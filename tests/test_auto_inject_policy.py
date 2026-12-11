@@ -281,6 +281,17 @@ class TestHostedControlPlaneMutations:
             assert r_ok.json()["onboarding"]["auto_inject"] is False
             assert written_column == [("org-15816", False)]
             assert jsonb_calls == []
+
+            # Suspended org -> 403 with zero side effects. This is the only row that
+            # grades `_ensure_not_suspended(org)` in the `has_auto_inject` block: every
+            # other row of this test supplies `suspended_at: None`, and without the call
+            # the admin membership check above passes and the column IS written.
+            current_org["suspended_at"] = "2026-12-01T00:00:00Z"
+            r_susp = client.patch("/v1/onboarding/state", json={"auto_inject": True})
+            assert r_susp.status_code == 403
+            assert written_column == [("org-15816", False)]
+            assert jsonb_calls == []
+            current_org["suspended_at"] = None
         finally:
             hosted_api.app.dependency_overrides.pop(
                 hosted_api.get_current_org_session_ungated, None

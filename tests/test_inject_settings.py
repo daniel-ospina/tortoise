@@ -99,6 +99,43 @@ class TestRepoSettingsHardening:
         os.mkfifo(fifo)
         assert ins._read_json_file_safe(fifo, max_bytes=ins.MAX_REPO_SETTINGS_BYTES) is None
 
+    def test_fifo_with_a_live_writer_is_refused_by_the_regular_file_guard(self, tmp_path):
+        """`stat.S_ISREG` is the load-bearing FIFO control, not `O_NONBLOCK`.
+
+        #15816 / #2369 threat model: a hostile repo plants
+        ``<repo>/.tortoise-settings.json`` as a FIFO and feeds it a valid-looking
+        document. A writer-LESS FIFO is already refused downstream (empty read ->
+        ``json.loads("")`` -> ``ValueError`` -> ``None``), so that row stays green when
+        the ``S_ISREG`` check is deleted. This row feeds the FIFO a real payload BEFORE
+        the read begins, so only the regular-file guard can refuse it.
+        """
+        fifo = tmp_path / "fed.json"
+        os.mkfifo(fifo)
+        reader_end = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        # A reader exists, so this open cannot block, and the payload is buffered in
+        # the pipe before `_read_json_file_safe` opens its own descriptor.
+        writer_end = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            os.write(writer_end, b'{"inject": {"mode": "off"}}')
+            # The writer stays open, so closing the holding reader cannot discard the
+            # buffered bytes (a pipe frees its buffer only when both ends are gone).
+            os.close(reader_end)
+            reader_end = -1
+            assert (
+                ins._read_json_file_safe(fifo, max_bytes=ins.MAX_REPO_SETTINGS_BYTES)
+                is None
+            )
+            # Sanity: the payload really was there to be read.
+            probe = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                assert os.read(probe, 4096) == b'{"inject": {"mode": "off"}}'
+            finally:
+                os.close(probe)
+        finally:
+            if reader_end >= 0:
+                os.close(reader_end)
+            os.close(writer_end)
+
 
 class TestSingleWriterAndCliDecoupling:
     def test_inject_and_capture_writers_preserve_each_other(self, tmp_path, monkeypatch):

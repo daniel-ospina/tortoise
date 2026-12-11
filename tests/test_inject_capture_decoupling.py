@@ -23,6 +23,18 @@ from tortoise import capture_install, hook_install, inject_settings
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _load_hermes_plugin():
+    """Import ``tortoise/hermes-plugin/__init__.py`` as a throwaway module."""
+    spec = importlib.util.spec_from_file_location(
+        "tortoise_hermes_plugin_test",
+        REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class TestClaudeAndCodexDefaultOnAndDecoupling:
     def test_claude_default_on_install_record_off_and_uninstall_decoupling(
         self, tmp_path, monkeypatch
@@ -113,14 +125,35 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
 
 
 class TestHermesAndOpenClawDecoupling:
+    def test_hermes_pre_llm_kill_switch_is_attributable(self, monkeypatch):
+        """`_disabled()` on `pre_llm_call` graded by a row that would inject.
+
+        A temp HOME resolves no reflex, so `on_pre_llm_call(...) is None` on its own
+        stays GREEN when `if _disabled(): return None` is deleted — the empty-reflex
+        path returns None anyway. Patching `_reflex_block` to yield a block makes the
+        kill switch the only thing standing between the call and `{"context": ...}`.
+        """
+        mod = _load_hermes_plugin()
+        monkeypatch.setattr(mod, "_reflex_block", lambda *_a, **_k: "Remember X")
+
+        # Positive control: with no kill switch set, the block IS injected.
+        monkeypatch.delenv("TORTOISE_INJECT", raising=False)
+        monkeypatch.delenv("TORTOISE_VOLUNTEER_DISABLE", raising=False)
+        assert mod.on_pre_llm_call(user_message="hello", session_id="s1") == {
+            "context": "Remember X"
+        }
+
+        # TORTOISE_INJECT=0 -> no injection (reddens when `_disabled()` is dropped).
+        monkeypatch.setenv("TORTOISE_INJECT", "0")
+        assert mod.on_pre_llm_call(user_message="hello", session_id="s1") is None
+
+        # TORTOISE_VOLUNTEER_DISABLE=1 -> no injection (Hermes' own alias arm).
+        monkeypatch.delenv("TORTOISE_INJECT", raising=False)
+        monkeypatch.setenv("TORTOISE_VOLUNTEER_DISABLE", "1")
+        assert mod.on_pre_llm_call(user_message="hello", session_id="s1") is None
+
     def test_hermes_reverse_decoupling_and_record_off(self, tmp_path, monkeypatch):
-        spec = importlib.util.spec_from_file_location(
-            "tortoise_hermes_plugin_test",
-            REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py",
-        )
-        assert spec and spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _load_hermes_plugin()
 
         home = tmp_path / "home"
         home.mkdir()
