@@ -238,7 +238,7 @@ If the owner takes the recorded recommendation instead, the pool revert is
 
 ⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it now makes servable are pinned for
 reasons that are NOT speed.** A label cannot be scoped to "the legs it starves": the moment the pool
-carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Ten of
+carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Nine of
 those pins exist to keep the job OFF the fleet, and none is about the watchdog — `test-slow` is the
 only leg whose pin is about speed, and the mitigation buys it nothing (above):
 
