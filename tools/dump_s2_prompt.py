@@ -23,9 +23,22 @@ the reader is looking AT the prompt, not at prose that happens to be shaped like
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level 3.11+-only import would
+# fail first (D9 shape). Must be the FIRST statement after the docstring and `__future__`, and
+# `tests/test_entry_point_python_guard.py` derives its corpus from `tools/*.py`, so a new tool
+# without this guard reds a test in `main` the moment it is staged. This tool landed (#14936/#15666)
+# without it and has been reddening `test (b)` since.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/dump_s2_prompt.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/dump_s2_prompt.py`"
+    )
+
 import argparse
 import re
-import sys
 from collections import Counter
 from pathlib import Path
 

@@ -27,9 +27,22 @@ result.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level 3.11+-only import would
+# fail first (D9 shape). Must be the FIRST statement after the docstring and `__future__`, and
+# `tests/test_entry_point_python_guard.py` derives its corpus from `tools/*.py`, so a new tool
+# without this guard reds a test in `main` the moment it is staged. This tool landed (#14936/#15666)
+# without it and has been reddening `test (b)` since.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/s1_sweep.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/s1_sweep.py`"
+    )
+
 import argparse
 import json
-import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
