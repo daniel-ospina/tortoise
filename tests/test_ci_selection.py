@@ -18688,7 +18688,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         that no longer exist), not a single-environment cache, and it is not
         claimed as a size bound: the fail-open time bound is what bounds the write.
       * TIME — 1 m for the prune and 7 m for the save, both `continue-on-error`,
-        the save additionally gated on `cache-hit != 'true'` (the output is
+        both gated on `!cancelled()` (#15856: `always()` also runs on a CANCELLED
+        run, where a just-started `save-only/index.js` is SIGKILLed with its worker
+        and orphaned at PPID=1 — the write must not start once cancellation has
+        begun), the save additionally gated on `cache-hit != 'true'` (the output is
         `'true'` only on an exact primary-key match; `'false'` on a
         `restore-keys` match, unset on a full miss). An aborted save is a MISS:
         it can never red the leg and can never withhold a required check.
@@ -19188,10 +19191,14 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "save's `if:` cannot reference its outcome — a leg that died inside "
         "`uv sync` would then write a partial archive into an immutable key")
     expected_gate = (
-        f"always() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
-        f" && steps.{install_id}.outcome == 'success'")
+        f"${{{{ !cancelled() && steps.{uv_restore.get('id')}.outputs.cache-hit != 'true'"
+        f" && steps.{install_id}.outcome == 'success' }}}}")
     assert gate == expected_gate, (
         f"the uv save's `if:` is {gate!r}; it must be exactly {expected_gate!r}. "
+        "`!cancelled()` — not `always()` — is the only gate that runs on success "
+        "AND failure (so a red suite still warms the cache) while refusing to "
+        "start on a CANCELLED run, where a just-started `save-only/index.js` is "
+        "SIGKILLed with its worker and orphaned at PPID=1 (#15856). "
         "`cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a "
         "`restore-keys` match, unset on a full miss), so any other spelling either "
         "re-saves on every hit or never saves on a miss — a substring match is not "
@@ -19224,17 +19231,21 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "lines are searched, so a commented-out prune does not satisfy this arm.")
     prune = pruners[0]
     prune_code = "\n".join(_code_lines(prune))
-    # ⛔ `always()`, and asserted — the SAVE runs unconditionally, so a prune left
-    # on GitHub's default `success()` gate is SKIPPED on any earlier failure while
-    # the save still writes: a red-suite run would then archive the UNPRUNED
+    # ⛔ `!cancelled()`, and asserted — the SAVE runs on a RED suite too, so a prune
+    # left on GitHub's default `success()` gate is SKIPPED on any earlier failure
+    # while the save still writes: a red-suite run would then archive the UNPRUNED
     # accumulation into an immutable key, which is the case #11063 exists to bound
-    # (#11065 cycle 6, finding 2).
-    assert str(prune.get("if") or "").strip() == "always()", (
+    # (#11065 cycle 6, finding 2). It is NOT `always()`: a CANCELLED run must not
+    # start either writer (#15856 — a doomed `uv`/`save-only` process is orphaned
+    # on the runner when the worker is SIGKILLed at its cancellation timeout).
+    assert str(prune.get("if") or "").strip() == "${{ !cancelled() }}", (
         f"the uv prune's `if:` is {str(prune.get('if') or '').strip()!r}; it must be "
-        "`always()`, the same status function the uv save carries. On the default "
-        "`success()` gate a run whose suite FAILED still saves (the save is "
-        "`always() && …`) but skips the prune, so an unpruned archive lands in a "
-        "key that can never be overwritten.")
+        "`${{ !cancelled() }}`, the same status function the uv save carries. On the "
+        "default `success()` gate a run whose suite FAILED still saves (the save is "
+        "`!cancelled() && …`) but skips the prune, so an unpruned archive lands in a "
+        "key that can never be overwritten. `always()` would also run it on a "
+        "CANCELLED run, which is the #15856 orphan: the save/prune must not start "
+        "once cancellation has begun.")
     # ⛔ The `OVERRIDES:` departure is PLAIN `prune`, and an unguarded substring
     # let the vendor's `--ci` variant read green (#11065 cycle 5, finding 4) —
     # which deletes the pre-built registry wheels `uv sync --frozen` re-resolves
@@ -19475,6 +19486,10 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # repo-relative tree — read GREEN: the exact #11063 shape, one path over. Naming
     # the admitted exception makes the NEXT writer red instead of invisible.
     _ADMITTED_OUTSIDE_CACHE = "Save pytest last-failed state (#6142)"
+    # ⛔ KEEP SEPARATE: `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract
+    # (this step stays `pull_request`-gated and non-gating); the workflow-wide
+    # cancel-guard census below owns every cache writer's `if:` — one contract per
+    # file, no second copy (#15856).
     _outside = {s.get("name") for s in steps
                 if _is_writer(s) and "~/.cache" not in _path_of(s)}
     # ⛔ `map(str, …)` because unnamed steps are NORMAL in this job: the mixed set raised
@@ -19504,6 +19519,81 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             f"the cache write {s.get('name')!r} must be `continue-on-error: true`: "
             "a save aborted at its bound is a MISS, and a missing cache must never "
             "red a shard whose suite passed (#5219)")
+
+    # ── NO CACHE WRITE MAY START ON A CANCELLED RUN (#15856) ────────────────
+    #
+    # A cancelled run is NOT over when it is cancelled on a persistent
+    # self-hosted runner: `Runner.Listener` SIGKILLs `Runner.Worker` at its
+    # cancellation timeout (exit 137), so the worker's `RUNNER_TRACKING_ID`
+    # orphan sweep never runs, and a `save-only/index.js` it had just started is
+    # reparented to PID 1 and spins CPU forever (measured: 49 such processes over
+    # 16 days on one host, pegging the host). So the cache writers — the explicit
+    # `actions/cache/save@v4` steps and the `uv cache prune` that bounds the uv
+    # upload — are pinned to `!cancelled()` on the POPULATION, every job, not
+    # merely on the `test` job's own steps.
+    #
+    # ⛔ KEEP SEPARATE (one owner per contract, no second copy):
+    # `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract on the
+    # last-failed step (`pull_request`-gated, `continue-on-error`); THIS arm owns
+    # the workflow-wide cancel-guard CENSUS — every job, every cache writer, one
+    # question each: can a cancelled run start it? Restating either contract in
+    # the other file is how the two drift apart.
+    #
+    # `!cancelled()` means "success OR failure", so it PRESERVES the #6142/#11063
+    # behaviour (a red suite still saves, and still prunes before saving) while
+    # excluding the one status that must not start a write. An OMITTED `if:` is
+    # accepted (GitHub's default `success()` is strictly narrower); `always()` is
+    # not, and neither is an unnegated `cancelled()`.
+    def _cancel_guarded(gate: str) -> bool:
+        """Does this step's `if:` refuse to run on an already-CANCELLED job?
+
+        True for `!cancelled()`, `!cancelled() && …`, and an omitted `if:`
+        (default `success()`). False for `always()`, `always() && !cancelled()`,
+        `cancelled()`, `!!cancelled()` and `failure() || cancelled()`.
+        """
+        if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
+            return False
+        # Normalise negation so `! cancelled()` and `!!cancelled()` read alike:
+        # the first is a valid spelling (YAML needs the `${{ … }}` wrapper, not
+        # the glue), the second is a no-op double negation meaning `cancelled()`.
+        norm = re.sub(r"!\s+", "!", gate)
+        while "!!" in norm:
+            norm = norm.replace("!!", "")
+        # `(?<![!])` — an UNNEGATED `cancelled()` anywhere in the expression is a
+        # red: `failure() || cancelled()` runs precisely on the status this arm
+        # exists to exclude, while a substring search for `cancelled()` is
+        # satisfied by the correct `!cancelled()` too.
+        return not re.search(r"(?<![!])\bcancelled\s*\(", norm, re.IGNORECASE)
+
+    cancel_writers = []
+    for job_id, job_def in wf["jobs"].items():
+        for st in (job_def.get("steps") or []):
+            is_save = (_uses_of(st).split("@")[0].strip().lower()
+                       == "actions/cache/save")
+            is_prune = any("uv cache prune" in ln for ln in _code_lines(st))
+            if is_save or is_prune:
+                cancel_writers.append((job_id, st))
+    # Non-vacuous: a scan that matches nothing certifies nothing, and this
+    # workflow ships two `actions/cache/save@v4` steps plus the uv prune.
+    assert len(cancel_writers) >= 3, (
+        f"the cancel-guard census found {len(cancel_writers)} cache writer(s) across "
+        "every job; `python-ci.yml` carries two `actions/cache/save@v4` steps and one "
+        "`uv cache prune`. A scan that finds fewer is INERT — it would certify a "
+        "workflow it cannot see (#15856, and the `_CACHE_WRITING_ACTIONS` lesson: "
+        "a table that stops matching silently stops enforcing).")
+    for job_id, st in cancel_writers:
+        gate = str(st.get("if") or "").strip()
+        assert _cancel_guarded(gate), (
+            f"`{job_id}`'s cache write {st.get('name')!r} can start on a CANCELLED "
+            f"run: `if: {gate}`. #15856: a cache save started after cancellation is "
+            "doomed — `Runner.Listener` SIGKILLs `Runner.Worker` at its "
+            "cancellation timeout (exit 137), the orphan sweep never runs, and the "
+            "just-started `save-only/index.js` is reparented to PID 1 and spins CPU "
+            "forever. Use `if: ${{ !cancelled() && … }}`: it still runs on success "
+            "AND failure (a RED suite keeps saving, #6142/#11063) and skips only "
+            "cancelled. ⛔ This does NOT cover teardown that holds a HOST resource: "
+            "`Stop FalkorDB services (#6673)` keeps `always()` on purpose — a "
+            "container left holding memory is a host-level fault, not a cache write.")
 
     # The HF key takes the READ-ONLY remedy: three sibling jobs write it.
     hf_here = [s for s in steps if "~/.cache/huggingface" in _path_of(s)]
