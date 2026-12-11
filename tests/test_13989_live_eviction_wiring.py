@@ -470,6 +470,12 @@ def test_the_kill_switch_does_nothing_and_an_unusable_signal_never_ranks(
         UsageReading(**{**base.__dict__, "pooled": True}),
         UsageReading(**{**base.__dict__, "stale": True}),
         UsageReading(**{**base.__dict__, "lines_skipped": 2}),
+        # ⛔ The FIFTH untrustworthy class, and `projection_eviction`'s own
+        # addition: `orderable` does not carry `pruned_undated`, so an entry the
+        # window dropped for having no parseable time still counts as
+        # never-served and would be deleted FIRST as the coldest node — the
+        # creation-recency fallback `usage_signal` exists to remove.
+        UsageReading(**{**base.__dict__, "pruned_undated": 1}),
     ):
         assert rank_from_usage_signal(graph, broken, tenant=ORG) == []
     # Unobserved: ranked ONLY behind the explicit escape.
@@ -1131,49 +1137,52 @@ def test_an_org_already_UNDER_its_target_is_never_swept(wiring, monkeypatch):
         "suppresses that read and the gate refuses on a stale figure")
 
 
-def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
+def test_the_write_DOOR_hands_the_gate_the_live_meter_and_only_the_armed_hook(
         monkeypatch):
-    """⛔ The stale-cache divergence, end to end through the REAL gate (P2).
+    """⛔ THIS PR's defect #2, asserted at the line the PR changed (P2).
 
-    The gate's read is the live meter WITHOUT a forced refresh, so it can serve a
-    per-graph cache entry up to `LIVE_STORAGE_CACHE_TTL_S` old; the hook forces a
-    refresh of the target graph. This test is that divergence: the gate's first
-    figure is over the stop, the hook's own reset figure is under the target. The
-    write must be ADMITTED — nothing was deleted, and the gate's re-read is the
-    authority.
+    `quota.enforce_org_limit` now passes `meters=` and `make_room=` to the gate.
+    Nothing else in the tree observes that: every other seam assertion calls
+    `_graph_storage_write_seams` DIRECTLY, one layer below the door, so both
+    halves of this PR can be reverted with the whole file green
+    (`agent-infra#3442`).
 
-    The instrument is `enforce_allowances` with a counter-shaped meter standing in
-    for the live one, so what is measured is the GATE's behaviour (does it re-read
-    and admit?) rather than the hook's internals.
+    The instrument is the DOOR with the gate itself spied, which is what makes
+    the wiring observable: an unarmed deployment hands the gate the live meter
+    and NO hook (a pass cannot move a ledger figure, so arming it there would be
+    a destructive no-op), and an armed one hands it the production hook.
     """
-    from tortoise.allowance_gate import MeterReading, enforce_allowances
+    from tortoise import allowance_gate as ag
+    from tortoise import quota
 
-    reads = {"n": 0}
+    seen: dict = {}
 
-    def _meter(_org):
-        reads["n"] += 1
-        # First read: the stale, over-stop figure. Every later read: the
-        # re-measured, under-target one.
-        used = 500.0 if reads["n"] == 1 else 5.0
-        return MeterReading(used=used, measured_at=_fresh_stamp())
+    def _spy(limits, **kwargs):
+        seen.clear()
+        seen.update(kwargs)
+        return None
 
-    hook_calls = []
+    monkeypatch.setattr(ag, "enforce_allowances", _spy)
 
-    def _make_room(_dim, _org, _allowance, _refuse_at):
-        hook_calls.append(_org)
-        return True
+    graph = _FakeGraph({"Point": ["a"]})
+    sdk = _FakeSDK(_FakeProj(graph, _FakeDB({GRAPH: graph})))
+    # `max_points` present-and-None = UNLIMITED, so the legacy node count after
+    # the gate cannot fire: this test is about the two keywords, not the cap.
+    limits = {"org_id": ORG, "max_graph_storage_mb": 70, "max_points": None}
 
-    # A refusal would raise; a served write returns normally.
-    enforce_allowances(
-        _limits(max_graph_storage_mb=100),
-        resource="points",
-        meters={"graph_storage": _meter},
-        make_room=_make_room)
+    monkeypatch.delenv(EVICTION_ARMED_ENV, raising=False)
+    quota.enforce_org_limit(limits, "points", sdk=sdk)
+    assert set(seen["meters"]) == {"graph_storage"}, (
+        "the door must hand the gate the LIVE meter for the graph dimension")
+    assert seen["make_room"] is None, (
+        "an unarmed deployment must reach the gate with NO hook")
 
-    assert hook_calls == [ORG], "the gate never consulted the make-room hook"
-    assert reads["n"] >= 2, (
-        "the gate called the hook and then did NOT re-read the meter — the "
-        "refusal would fire on the stale figure the hook exists to replace")
+    monkeypatch.setenv(EVICTION_ARMED_ENV, "1")
+    quota.enforce_org_limit(limits, "points", sdk=sdk)
+    assert set(seen["meters"]) == {"graph_storage"}
+    assert seen["make_room"] is not None, (
+        "an armed door reached the gate WITHOUT the make-room hook — defect #2 "
+        "of #15822, restored")
 
 
 def test_the_PARTIAL_marker_lands_BEFORE_the_between_pass_measurement():
