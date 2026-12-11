@@ -11475,9 +11475,11 @@ surfaces:
   # `duplicate entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]
   # (lines 4190, 11367)`, the duplicate-mapping-key class the `#5373` check exists for.
   # ⚠️ NEITHER PR COULD SEE IT LOCALLY: each parent tree held exactly one row, so the
-  # duplicate existed only in the merged tree — the same shape as the `#14491` duplicate
-  # two rows below. The row is declared ONCE, in the `core:` block above; the rationale
-  # stays here because it is the fuller record of WHY. Do not re-add a row at this site.
+  # duplicate existed only in the merged tree — the `merge=union` class this file already
+  # measures in the `#15208`/`#15204` anchor note above (`:4246`: the SAME row at two
+  # DIFFERENT positions survives as TWO rows). The row is declared ONCE, in the `core:`
+  # block above; the rationale stays here because it is the fuller record of WHY. Do not
+  # re-add a row at this site.
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the

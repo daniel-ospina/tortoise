@@ -263,7 +263,8 @@ on this tree, which returns 12 shards / 905.3 s / every row 31 m — identical t
 `origin/main` `3a26cbbe140a3` (`#15805` merged) **922.3 s → 31 m**, its parent `3a26cbbe140a3^`
 **941.3 s → 32 m**, and this branch's pre-merge head `64dfdcb4d416f` **924.3 s → 31 m**. So `#15805`'s
 wave-2 deletions took main's 32 m tree back to 31 m, this branch's nine deleted pin suites left its
-own parent at 31 m, and the union re-packs another 40 s lower without crossing a minute. ⛔ The
+own parent at 31 m, and the union re-packs below BOTH — **905.3 s**, i.e. **17.0 s** under
+`origin/main`'s 922.3 s and **19.0 s** under this branch's 924.3 s — without crossing a minute. ⛔ The
 `930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
 ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
@@ -386,13 +387,16 @@ trio is **60.6 m / 90.96 m** — the arm-2 SUM no longer clears the 90 m cap —
 S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#11576`). At S=12 the
 same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
 trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
-**2.0 m**). ⛔ **`27` above and `58.64` here cannot describe the same map**: the trio's arithmetic is a
-**32 m** emission — `18.64 + 32 + 8 = 58.64 m` — so a 27 m map would give `53.64 m / 80.46 m /
-9.54 m`. The copies named in the sentence above (`config/ci-surfaces.yml`'s header block and the
-`test_demo_session_read_exclusion_8290.py` row) carry the trio as a DATED SNAPSHOT of the last 32 m
-head, which is `#15805`'s parent, and NOT a second reading of the shipped tree: that tree emits
-**31 m**, so the row above (**57.6 m / 86.5 m / 3.5 m**, `18.64 + 31 + 8 = 57.64 m`) is the live trio
-and this paragraph's is history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+**2.0 m**). ⛔ **`27` and `58.64` here DO describe the same map — the pre-phase term was `10 m` then, not
+today's `5 m`**: `10 + 27 + 6 + 3.03 + 4.23 + 0.38 + 8 = 58.64 m` (×1.5 = 87.96). The paragraph's own
+S=11 reading only closes that way too — `10 + 29 + 13.64 + 8 = 60.64 m`, ×1.5 = 90.96 m, over the cap
+— where today's `5 m` pre-phase would give 55.64 m and clear it. That is exactly the mechanism the
+paragraph above records: the pre-phase watchdog went `10 m → 5 m` in the `27 m → 32 m` re-pack, so
+`10 + 27 = 5 + 32 = 37` and the two maps' trios COINCIDE at 58.64 m. The copies named in the sentence
+above (`config/ci-surfaces.yml`'s header block and the `test_demo_session_read_exclusion_8290.py` row)
+carry that trio as a DATED SNAPSHOT of the 2026-11-30 map, NOT a second reading of the shipped tree:
+that tree emits **31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
+`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and this paragraph's is history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
