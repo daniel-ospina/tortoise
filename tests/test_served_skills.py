@@ -303,8 +303,10 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     The negative occurrences are the CORRECT guidance and must stay: three
     mirrors and this repo's onboarding document the refusal explicitly (`… is
     REFUSED`), and deleting those would re-open the defect for the next reader.
-    So the rule is per LINE — a line may carry the call only when it also carries
-    the word REFUSED on that same line.
+    So the rule is per CALL SITE — the call may appear only where the word
+    REFUSED sits on a line the call SPANS, because these skills wrap a call
+    across lines and a per-physical-line test is blind to the wrapped form (the
+    `#15852` review's second P1: a two-line teaching call passed).
 
     ⛔ `⛔` IS NOT A REFUSAL MARKER, and accepting it here was a false PASS (the
     `#15852` review's P1): the glyph is this corpus's generic EMPHASIS, used on
@@ -317,16 +319,28 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     decide mirror passed this arm and fails it once the marker is the word
     alone. Every LIVE occurrence of the call already carries REFUSED, so the
     tightening costs nothing the corpus needs.
+
+    SCOPE, stated rather than implied: this matches the argument NAME `relation`
+    written AT THE CALL SITE, in either quote style, on any line the call spans.
+    A relation smuggled through `**{"relation": ...}` or through a variable is
+    NOT matched — that is a different class (a programmatic construction, where
+    the server's `Unknown predicate` refusal is the guard), and saying so here
+    stops this arm being read as a promise it does not make.
     """
     offenders: dict[str, list[str]] = {}
     for name in _served_skill_dirs():
         path = os.path.join(SERVED, name, "SKILL.md")
-        for lineno, line in enumerate(_read(path).splitlines(), 1):
-            if not EXTRACTED_FROM_CALL.search(line):
+        text = _read(path)
+        lines = text.splitlines()
+        # ⛔ NOT a per-line loop: `splitlines()` would make the matcher's own
+        # `\s*` dead code and admit the wrapped call, which is the form this
+        # corpus actually uses (the siblings above wrap their arguments).
+        for match in EXTRACTED_FROM_CALL.finditer(text):
+            first = text.count("\n", 0, match.start())
+            last = text.count("\n", 0, match.end())
+            if "REFUSED" in "\n".join(lines[first:last + 1]):
                 continue
-            if "REFUSED" in line:
-                continue
-            offenders.setdefault(name, []).append(f"{name}/SKILL.md:{lineno}")
+            offenders.setdefault(name, []).append(f"{name}/SKILL.md:{first + 1}")
     assert not offenders, (
         "these served skills teach `extractedFrom` as a link relation, which the "
         "server REFUSES — attach it as a props field in the create call instead "
