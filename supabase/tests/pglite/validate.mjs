@@ -3569,5 +3569,175 @@ try {
   process.exit(1);
 }
 
+// ── #13207: the point BASELINE TRIPLE against the real CHECKs ───────────────
+//
+// `public.point` carries two paired CHECKs and the producer satisfied neither:
+// `chk_point_baseline_author_set` accepts only `baseline_source='set-by-author'`
+// (the recomputable `system-default` / `inherited-from-source` are forbidden),
+// and `chk_point_baseline_complete` pairs the source with
+// `(baseline_alpha, baseline_beta)`. On a cut-over graph the first refused EVERY
+// decide part (live production outage, 2026-12-10) and the second refused every
+// point created with an explicit `credibility` — both counted `write_failed` and
+// the whole batch rolled back.
+//
+// This is the REAL-POSTGRES half of `tests/test_record_projection.py` and
+// `tests/test_13207_point_baseline_projection.py`: those pin the producer and the
+// split, this proves the statements the split emits are ACCEPTED by the schema's
+// own constraints — including the `ON CONFLICT DO UPDATE` path, which a second
+// replay exercises.
+const BASELINE_13207 = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("record_projection", sys.argv[1])
+rp = importlib.util.module_from_spec(spec)
+sys.modules["record_projection"] = rp
+spec.loader.exec_module(rp)
+records = json.load(open(sys.argv[2], encoding="utf-8"))
+plan = []
+for statement in rp.replay_plan(records, org_id=sys.argv[3], graph_id=sys.argv[4]):
+    sql, params = rp.to_dollar_placeholders(statement)
+    plan.append({"sql": sql, "params": params})
+json.dump({"plan": plan}, sys.stdout)
+`;
+
+function pointAdded13207(id, baseline) {
+  return {
+    type: 'PointAdded', ts: '2026-12-10T00:00:00Z', event_id: `ev-${id}`,
+    projection_version: 2, id, kind: 'statement',
+    point: {
+      id, content: `${id} claim`, pointKind: 'statement', status: 'live',
+      createdAt: '2026-12-10T00:00:00Z', ...baseline,
+    },
+  };
+}
+
+try {
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('13207-org', '13207-org', 'org_13207-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('13207-graph', '13207-org', '13207-graph', 'org_13207-org_13207-graph');
+  `);
+  // One record per shape the producer can emit. `p-incomplete` and
+  // `p-inherited` are the two the record must DECLINE without failing: they
+  // land with no prior at all (store what can be stored, #11783).
+  const records13207 = [
+    // the NEW producer's author-set shape — the triple the record wants
+    pointAdded13207('p-author', {
+      baseline_source: 'set-by-author', baseline_alpha: 1.1, baseline_beta: 1.0,
+      ep_alpha: 1.1, ep_beta: 1.0, baseline_set: true,
+    }),
+    // a HISTORICAL journal: the prior under the names the record refuses
+    pointAdded13207('p-historical', {
+      baseline_source: 'set-by-author', ep_alpha: 2.2, ep_beta: 1.0,
+      baseline_set: true,
+    }),
+    // the outage half: a decide part born live, no explicit credibility
+    pointAdded13207('p-default', {
+      baseline_source: 'system-default', ep_alpha: 3.0, ep_beta: 1.0,
+      baseline_set: true, baseline_system_default: true,
+    }),
+    // an author-set token with NO pair (the #13207 original report)
+    pointAdded13207('p-incomplete', {baseline_source: 'set-by-author'}),
+    // an inherited prior: recomputable, storable nowhere
+    pointAdded13207('p-inherited', {
+      baseline_source: 'inherited-from-source', ep_alpha: 2.5, ep_beta: 2.0,
+      baseline_set: true,
+    }),
+    // THE CLEAR TRANSITION (review cycle 5, P2-3): an author-set triple that a
+    // LATER snapshot moves to a recomputable token. Its statement is an
+    // `ON CONFLICT DO UPDATE` that must write explicit NULLs — the omission
+    // defect is satisfied by *dropping* the columns, so a same-input replay can
+    // never distinguish the two. Only this transition executes the upsert CLEAR
+    // against both CHECKs.
+    pointAdded13207('p-cleared', {
+      baseline_source: 'set-by-author', baseline_alpha: 1.9, baseline_beta: 1.0,
+      ep_alpha: 1.9, ep_beta: 1.0, baseline_set: true,
+    }),
+    {...pointAdded13207('p-cleared', {baseline_source: 'system-default'}),
+      event_id: 'ev-p-cleared-clear'},
+  ];
+  const recordsPath = join(tmpdir(), `13207-records-${process.pid}.json`);
+  writeFileSync(recordsPath, JSON.stringify(records13207));
+  const emitted13207 = JSON.parse(execFileSync(
+    'python3',
+    ['-c', BASELINE_13207, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
+     recordsPath, '13207-org', '13207-graph'],
+    { encoding: 'utf8' },
+  ));
+  unlinkSync(recordsPath);
+  if (!emitted13207.plan.length) {
+    throw new Error('the projection emitted no statements for the baseline batch');
+  }
+
+  const apply13207 = async () => {
+    await db.exec('BEGIN');
+    for (const statement of emitted13207.plan) {
+      await db.query(statement.sql, statement.params);
+    }
+    await db.exec('COMMIT');
+  };
+  const baselineSnapshot13207 = async () => JSON.stringify(
+    (await db.query(`SELECT id, baseline_source, baseline_alpha, baseline_beta
+       FROM public.point WHERE org_id = '13207-org' ORDER BY id`)).rows);
+
+  // FIRST replay: the INSERT path. A single CHECK violation here aborts the
+  // transaction — which is exactly what the production outage was.
+  await apply13207();
+  const first13207 = await baselineSnapshot13207();
+  const rows13207 = JSON.parse(first13207);
+  const points13207 = new Set(records13207.map((r) => r.id)).size;
+  if (rows13207.length !== points13207) {
+    throw new Error(`the record holds ${rows13207.length} of `
+      + `${points13207} points — a refusal rolled the batch back`);
+  }
+  const byId13207 = Object.fromEntries(rows13207.map((row) => [row.id, row]));
+  const triplet13207 = (row) => [row.baseline_source, row.baseline_alpha, row.baseline_beta];
+  const expected13207 = {
+    'p-author': ['set-by-author', 1.1, 1.0],
+    'p-historical': ['set-by-author', 2.2, 1.0],
+    'p-default': [null, null, null],
+    'p-incomplete': [null, null, null],
+    'p-inherited': [null, null, null],
+    // the CLEAR: 1.9 set-by-author first, then a recomputable token in the same
+    // batch — the row must hold explicit NULLs, never the superseded pair
+    'p-cleared': [null, null, null],
+  };
+  for (const [id, expected] of Object.entries(expected13207)) {
+    const got = triplet13207(byId13207[id]).map(
+      (v, i) => (i === 0 || v === null ? v : Number(v)));
+    if (JSON.stringify(got) !== JSON.stringify(expected)) {
+      throw new Error(`${id}: stored (${JSON.stringify(got)}) but the schema `
+        + `requires (${JSON.stringify(expected)}) — the row either carries a `
+        + `recomputable token or an incomplete baseline triple`);
+    }
+  }
+
+  // SECOND replay: the ON CONFLICT DO UPDATE path. A triple that is present in
+  // the INSERT but a lone NULL in the update list would violate a CHECK HERE
+  // and nowhere else, so the re-application is the half that pins the upsert.
+  await apply13207();
+  const second13207 = await baselineSnapshot13207();
+  if (first13207 !== second13207) {
+    throw new Error('a second replay CHANGED the baseline columns — the '
+      + 'ON CONFLICT update path writes a shape the INSERT does not');
+  }
+
+  await db.exec(`SET LOCAL app.record_journal_purge = 'on';
+     DELETE FROM public.journal_event WHERE org_id = '13207-org';
+     DELETE FROM public.graphs WHERE id = '13207-graph';
+     DELETE FROM public.organizations WHERE id = '13207-org';`);
+  console.log('✓ #13207: both `chk_point_baseline_author_set` and '
+    + '`chk_point_baseline_complete` accept every point shape the producer '
+    + 'emits — an author-set prior lands as the complete PRIMARY triple '
+    + '(including from a historical `ep_*` journal), a recomputable or '
+    + 'incomplete baseline lands with NO prior instead of rolling the batch '
+    + 'back, and an author triple a later snapshot SUPERSEDES is CLEARED to '
+    + 'explicit NULLs — through both the INSERT and the `ON CONFLICT DO UPDATE` '
+    + 'path');
+} catch (e) {
+  console.error(`✗ #13207 POINT BASELINE DRILL FAILED:\n  ${e.message.split('\n').slice(0, 12).join('\n  ')}`);
+  process.exit(1);
+}
+
 console.log('✅ ALL MIGRATIONS + BOTH TEST SUITES + SPOT CHECKS PASSED');
 await db.close();

@@ -4213,6 +4213,11 @@ surfaces:
   # belt-and-braces for the same reason.
   - test_stdlib_shadow_guard.py
   core:
+  # #13207: the record can HOLD an author-set prior and a rebuild re-derives the
+  # EP pair. `core` because every subject is `core`-selecting (`sdk.py`'s baseline
+  # producers, `record_projection.py`'s split, `projection/__init__.py`'s rebuild),
+  # and none of them matches a `SOURCE_PATTERN` for a narrower surface.
+  - test_13207_point_baseline_projection.py
   # #15691: the PROPS DOOR (`sdk._update_entity`, the write surface behind
   # `update_knowledge`) must mark the belief network for recalculation, and
   # `#15768` added its suite WITHOUT this row — `--integrity` redded on main
@@ -11431,6 +11436,12 @@ surfaces:
   # re-spelled or reversed (`#14304` measured that shape on `ownedBy`). The embedded
   # engine is `TortoiseSDK(<tmp>/relations15642.db)`: no docker, no network, no model.
   - test_15642_operating_model_relations.py
+  # ⛔ #15691's `core` registration lives at the FIRST `core:` block beside the
+  # other write-door pins (#15817). An earlier merge of #15007's duplicate row
+  # here was DEDUPED in this resolution: `--integrity` reds `main` on
+  # `duplicate entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]`,
+  # and two identical registrations are one registration — this is the #11978
+  # class (a registration landing twice on `main`), not a second suite to keep.
   # ⛔ NO ROW HERE — `test_15691_props_door_marks_dirty.py` is registered ONCE, in the
   # `#15691` block ABOVE, beside its `#9649` sibling. It took TWO `main`-side commits to
   # get there and the second made `--integrity` red on `main`: `67518b2a4e94f` (`#15817`)
