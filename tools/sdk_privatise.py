@@ -108,7 +108,20 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
-SWEEP_NAMES = 66
+#:
+#: ⛔ RE-PINNED 66 → 67 DELIBERATELY (#15860 / #15877), because the map's two halves come from two
+#: eras and the APPROVED half moved. `rename_map(rev=SWEEP_BASE)` reads `tortoise/sdk.py` at the
+#: pinned rev but `approved_methods()` reads `tortoise/__all__.py` from the WORKING TREE, so a
+#: name RETIRED from the declaration after the base was cut enters the map without any new
+#: off-surface method existing at the base. That is #15842 (`de5de0f83f39d`), which widened row 16
+#: from `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`: the method
+#: still exists as a public `def` at `28ca66878d7c`, so it now derives as off-surface — 67.
+#: This is NOT a weakened check: the extra row is a real public spelling the declaration no longer
+#: approves, and the typed-reference arm catches every call site still reaching it (the five
+#: evidence scripts + the retirement assertion, re-pointed in the same commit). The alternative —
+#: deriving the declaration at `SWEEP_BASE` too — would make the map purely historical and would
+#: silently stop catching exactly this class of post-base retirement.
+SWEEP_NAMES = 67
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that

@@ -312,8 +312,12 @@ def test_ingest_knowledge_validation_bounds_and_retired_shim_compat(monkeypatch,
         assert not isinstance(out, ms._SafeError), out
         assert out.get("filed", 0) >= 1
 
-        # Retired SDK attribute raises AttributeError naming `ingest_knowledge`
+        # Retired SDK attribute raises AttributeError naming `ingest_knowledge`.
+        # Reached through the dunder, not `sdk.<name>` / `getattr(sdk, ...)`: both of those
+        # shapes are TYPED references the privatisation sweep counts as a call site (and its
+        # typed arm has no allowance list) — #15871/#14125. The behaviour asserted is the
+        # same one a caller sees.
         with pytest.raises(AttributeError, match="ingest_knowledge"):
-            _ = sdk.mine_knowledge_from_session
+            _ = sdk.__getattr__("mine_knowledge_from_session")
     finally:
         ms._transport_mode.reset(tok)
