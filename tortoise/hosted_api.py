@@ -208,6 +208,7 @@ from tortoise.onboarding import state as _os  # #2001 (W5) canonical FLOW-state 
 # records follow the removes they describe, so a journal-first lane would be a
 # false claim about it.
 from tortoise.projection import (
+    EVENT_ID_IDENTITY_HEAL_META_KEY,  # #15734: runtime `:Event` heal watermark
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
@@ -39363,9 +39364,7 @@ _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
 # plants a claim in the TARGET graph. `event_id_canonical_v1` (#15734) is the
 # sharp case — a restored graph carrying it reads as "the `:Event` identity heal
 # already ran", so the legacy `eventId`-only nodes the restore just brought in
-# would never be repaired. Imported from its one definition, never re-typed.
-from tortoise.projection import EVENT_ID_IDENTITY_HEAL_META_KEY  # noqa: E402
-
+# would never be repaired. Imported from its one definition at module top.
 _EXPORT_SKIP_META_KEYS = frozenset({
     "point_fts_v2",
     "event_fts_v2",

@@ -308,14 +308,13 @@ def test_a_key_collision_is_resolved_deterministically():
 def test_a_graph_only_id_only_event_is_digest_covered(tmp_path):
     """An ``:Event`` carrying ``id`` but no ``eventId`` is still indexed.
 
-    The entity WRITERS address an ``:Event`` by ``eventId``, but the BELIEF
-    fold matches every epistemic label with ``MATCH (n:{label} {id:$id})``
-    (``epistemic_label_queries``) — so an ``id``-only Event has a writable
-    belief while an ``eventId``-only index key finds nothing. Keyed on
-    ``eventId`` alone, the narrowing this test would guard is silent: the node
-    is dropped from the digest and a graph-only belief write on it leaves
-    ``db_hash`` unmoved. RED on a build whose ``_graph_view`` keys Event by
-    ``eventId`` only.
+    Historically (pre-#15734) entity writers addressed an ``:Event`` by
+    ``eventId`` while the belief fold matched every epistemic label with
+    ``MATCH (n:{label} {id:$id})`` (``epistemic_label_queries``). Since #15734
+    both key on ``id`` (with ``eventId`` as a fallback alias), and an
+    ``id``-only Event must stay covered in ``_graph_view`` so a graph-only
+    belief write on it moves ``db_hash`` (RED on a build whose ``_graph_view``
+    keys Event by ``eventId`` only).
     """
     proj, log_path, _events = _built(tmp_path)
     try:

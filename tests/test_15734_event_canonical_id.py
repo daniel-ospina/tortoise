@@ -220,8 +220,20 @@ def test_the_heal_watermark_is_not_exported_content():
     # Clean/empty graph takes no write and mints no watermark on open.
     clean = _embedded("watermark-clean.db")
     assert not clean._fts_flag(clean._EVENT_ID_HEAL_FLAG), (
-        "an empty graph has no legacy Events to heal and must not mint a :Meta node")
+        "an empty graph has no Events and must not mint a :Meta node")
     assert dump_graph(clean.g, "test")["node_count"] == 0
+
+    # A graph that already holds a canonical Event mints the watermark on its
+    # first pass so every subsequent open pays ONE keyed :Meta read with zero
+    # :Event label scans — and the watermark stays excluded from export.
+    canonical = _embedded("watermark-canonical.db")
+    _raw_write(canonical, "CREATE (e:Event {id:'canon-w', eventId:'canon-w', eventKind:'AgentSession'})")
+    canonical._heal_event_identity()
+    assert canonical._fts_flag(canonical._EVENT_ID_HEAL_FLAG), (
+        "a graph holding canonical Events must still mint its watermark so steady-state opens do not rescan :Event")
+    canonical_dump = dump_graph(canonical.g, "test")
+    assert canonical_dump["node_count"] == 1, canonical_dump["nodes"]
+    assert not [n for n in canonical_dump["nodes"] if "Meta" in n["labels"]], canonical_dump["nodes"]
 
     # A graph with a legacy Event heals it, mints the watermark, and excludes
     # that watermark from export.
@@ -274,6 +286,8 @@ def test_the_record_key_contract_says_event_keys_on_id():
 
     sql = (Path(__file__).resolve().parent.parent / "supabase" / "migrations"
            / "20261210000005_record_event_id_key.sql").read_text(encoding="utf-8")
-    assert ("ADD CONSTRAINT chk_event_node_key_is_contract_key CHECK ("
-            "\n        id IS NOT NULL AND event_id IS NOT NULL AND node_key = id"
-            ) in sql, sql[-600:]
+    normalized_sql = " ".join(sql.split())
+    assert (
+        "ADD CONSTRAINT chk_event_node_key_is_contract_key CHECK ( "
+        "id IS NOT NULL AND event_id IS NOT NULL AND node_key = id"
+    ) in normalized_sql, sql[-600:]

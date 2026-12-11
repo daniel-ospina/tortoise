@@ -554,7 +554,7 @@ NODE_TABLES: dict[str, tuple[str, str]] = {
 #: :data:`NODE_TABLES`). An edge endpoint names its label, and the relation's
 #: `(label, key)` FK is into `node_identity`, so the endpoint's key must be the
 #: label's CANONICAL key (`Object`/`Subject`→`id` since #9881, `Source`→`url`,
-#: `Point`/`Session`→`id`, `Event`→`event_id`), resolved from the projection's
+#: `Point`/`Session`→`id`, `Event`→`id` since #15734), resolved from the projection's
 #: own node row — never the raw journal id.
 _LABEL_TABLES: dict[str, str] = {
     label: table for table, (label, _key_column) in NODE_TABLES.items()
@@ -4782,7 +4782,8 @@ def _endpoint_resolution(
     `projection/entities.py::_fold_entity_linked_reason` — and that is what the
     producers emit (`sdk.py::link_entity` passes `o.id`;
     `subject_binding._resolve_target` returns `n.id`). But the RECORD's
-    canonical key is `Point`/`Session`→`id`, `Event`→`event_id`,
+    canonical key is `Point`/`Session`→`id`, `Event`→`id` (since #15734;
+    migration `20261210000005`, with `event_id` mirrored as a read alias),
     `Source`→`url`, `Object`/`Subject`→`id` (since #9881 — `name` is a mutable
     natural key, so it is the LOOKUP and never the identity;
     `node_identity.key_property`, re-declared by migration `20261027000001`), and
@@ -6865,9 +6866,9 @@ def _epistemic_endpoint(
         # `name` → `id`) made it wrong: the resolver selected the row's `name`
         # while `node_identity` held its `id`, so every operator edge over a
         # Subject/Object landed a `tgt_key` the FK refused. `Point`→`id` and
-        # `Event`→`event_id` are the same columns the old expression reached (a
-        # Point's `id` IS its `node_key`, `event_id` is the Event's pin), so this
-        # is one rule for every label rather than a special case per label.
+        # `Event`→`id` (#15734; previously `event_id`) both derive from
+        # `NODE_TABLES`, so this is one rule for every label rather than a
+        # special case per label.
         key_column = NODE_TABLES[table][1]
         # The FOLD's match column is `s.id`, and WHICH record column carries it
         # is `_ENTITY_MATCH_COLUMNS`' own answer — DERIVED here, never restated.

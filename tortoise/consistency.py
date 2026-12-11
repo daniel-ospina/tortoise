@@ -2010,10 +2010,11 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
 #     vocabulary AND the ownership rule (a lifecycle-declaring kind suppresses
 #     the built-in connector fold), which is its own change (#8652).
 #: The non-Point labels the ENTITY leg models, with the graph MATCH key each is
-#: addressed by (``_ENTITY_ID_PROP`` — Event differs on purpose: it is the one
-#: label whose GRAPH key is not ``id``). Kept as a declaration even though
-#: :func:`_graph_view` indexes the WHOLE ``(label, id)`` set, so the entity half
-#: has a named home and a reader can see the two sets are different questions.
+#: addressed by (``_ENTITY_ID_PROP`` — since #15734 every entity label including
+#: Event keys on ``id``, with ``eventId`` mirrored as a legacy read alias). Kept
+#: as a declaration even though :func:`_graph_view` indexes the WHOLE
+#: ``(label, id)`` set, so the entity half has a named home and a reader can see
+#: the two sets are different questions.
 _ENTITY_PARITY: tuple[tuple[str, str], ...] = tuple(
     (label, _ENTITY_ID_PROP[label])
     # #8859 follow-up review round 2 (P2, same fail-open-drift class): DERIVED from

@@ -88,7 +88,7 @@ _NAME_PROPERTIES = ("name", "canonical_name")
 #: same value); a ``Source`` may also key on ``url`` (source side only).
 _ID_ENDPOINT_BRANCHES = (("Point", "id"), ("Subject", "id"),
                          ("Object", "id"), ("Source", "id"),
-                         ("Event", "id"))
+                         ("Event", "id"), ("Event", "eventId"))
 _URL_ENDPOINT_BRANCHES = (("Source", "url"),)
 
 #: ``addressing`` modes: the SOURCE OR-set includes ``Source.url``; the TARGET

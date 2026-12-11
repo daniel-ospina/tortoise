@@ -22910,19 +22910,19 @@ class FalkorProjection(
             if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
                 return
             # Probe read-only before taking any write or minting a `:Meta`
-            # watermark. An empty or already-canonical graph has nothing to
-            # repair and must not acquire an extra `:Meta` node on open (which
-            # breaks empty-graph checks, node-budget eviction ceilings, and
-            # excluded-node counts).
-            needs_heal = bool(self._ro_query(
-                "MATCH (e:Event) "
-                "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
-                "       AND (e.id IS NULL OR e.id <> e.eventId)) "
-                "   OR ((e.eventId IS NULL OR e.eventId = '') "
-                "       AND e.id IS NOT NULL AND e.id <> '') "
-                "RETURN 1 LIMIT 1"
+            # watermark. An empty (Event-free) graph has nothing to repair and
+            # must not acquire an extra `:Meta` node on open (which breaks
+            # empty-graph checks, node-budget eviction ceilings, and
+            # excluded-node counts). Checking `MATCH (e:Event) RETURN 1 LIMIT 1`
+            # is O(1) on Event-free graphs (empty `:Event` label set). Once at
+            # least one `:Event` exists, we run the single heal pass and stamp
+            # the `:Meta` watermark even if all existing Events are already
+            # canonical, so every subsequent open takes ONE keyed `:Meta` read
+            # with zero `:Event` label scans.
+            has_event = bool(self._ro_query(
+                "MATCH (e:Event) RETURN 1 LIMIT 1"
             ).result_set)
-            if not needs_heal:
+            if not has_event:
                 return
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(

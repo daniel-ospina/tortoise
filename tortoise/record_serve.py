@@ -1306,14 +1306,15 @@ def entity_coverage_complete() -> bool:
 
     ⛔ `False` TODAY, AND SAYING SO PLAINLY IS PART OF THE FIX. #13322's second
     review measured that the previous spelling (``… and KEY_PROPERTY[label] ==
-    "id"``) is `False` for EVERY reachable configuration: `KEY_PROPERTY['Event']`
-    is ``eventId`` and `KEY_PROPERTY['Source']` is ``url``, both fixed by the
-    record's identity contract (a generated ``public.node_identity`` CASE, movable
-    only by a migration) — so no code change could flip it, while the docstring
-    claimed it *"becomes True exactly when the union genuinely covers the
-    addressable labels"*. It never did, and **#9721 landing does not make it**:
-    adding ``Event``/``Source`` to :data:`ENTITY_UNION_LABELS` leaves the
-    jurisdiction at five labels and the name test still reads ``eventId``/``url``.
+    "id"``) was `False` for EVERY reachable configuration: `KEY_PROPERTY['Source']`
+    is ``url`` (and historically `KEY_PROPERTY['Event']` was ``eventId`` prior to
+    #15734), fixed by the record's identity contract (a generated
+    ``public.node_identity`` CASE, movable only by a migration) — so no code
+    change could flip it, while the docstring claimed it *"becomes True exactly
+    when the union genuinely covers the addressable labels"*. It never did, and
+    **#9721 landing does not make it**: adding ``Event``/``Source`` to
+    :data:`ENTITY_UNION_LABELS` leaves the jurisdiction at five labels while
+    ``Source`` still keys on ``url``.
 
     Its consequences, stated here rather than left to be discovered in
     production:
