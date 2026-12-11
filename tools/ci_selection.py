@@ -2361,6 +2361,18 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # the entries above. Pinned by
              # tests/test_ci_selection.py::test_a_graphevent_census_tool_only_diff_selects_its_pins.
              "tools/graphevent_home.py",
+             # #15857: the CUTOVER instrument's own entry, on the same reasoning as
+             # the census entry directly above (`tools/` is in
+             # `NON_PYTHON_PREFIXES`, so a tool-only diff filters to `changed == []`
+             # and takes the docs-only early return). Its falsifiers live in
+             # `tests/test_13094_graphevent_cutover.py` (registered `core`), and the
+             # diff class this closes is the tool's WRITE half — a preview that
+             # stopped being the default, a `strip` that lost its same-process
+             # census, its digest binding, its `record_only` precondition, or its
+             # "never touch `:GraphEventMeta`" arm. Every one of those would merge
+             # with every falsifier asleep on a later tool-only edit. Pinned by
+             # tests/test_ci_selection.py::test_a_graphevent_census_tool_only_diff_selects_its_pins.
+             "tools/graphevent_cutover.py",
 
              # #12926: the pre-merge deployment-config check. `tools/` is in
              # `NON_PYTHON_PREFIXES`, so `_keep_changed` DROPS every `tools/` path and a

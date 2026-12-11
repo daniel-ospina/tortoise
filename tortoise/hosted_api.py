@@ -8736,7 +8736,60 @@ def _change_feed_health() -> dict:
         "feeds": len(rows),
         "stages": [{"stage": k, "feeds": v} for k, v in sorted(stages.items())],
         "error": None,
+        # ── #15857: the coverage gate's own state, beside the latch above ──
+        # The GATE is not the LATCH and the two must not be read as one: `degraded`
+        # above is permanent-until-acknowledged (an event is lost); a coverage
+        # refusal is a REMEASURABLE verdict that clears itself within
+        # `event_record.COVERAGE_TTL_SECONDS` of the record catching up. Publishing
+        # only the first would make a backfill look like it had not worked.
+        "mode": _change_feed_mode(),
+        # Counts, never names — same rule as `stages` (this route is
+        # unauthenticated, and tenant graph names are not ours to publish).
+        "mirror_deficits": _mirror_deficit_count(),
+        "coverage_refusals": _coverage_refusal_report(),
     }
+
+
+def _change_feed_mode() -> str | None:
+    """Which rung of the cutover ladder this worker is on (`#15857`).
+
+    Reported because the gate's answer is only meaningful WITH the rung: `null`
+    or ``graph`` says the coverage gate is not consulted at all, and an operator
+    reading a 503 needs to know which home was asked. An unrecognised value raises
+    at every read by design (`event_record.event_store_mode`), so this reports the
+    refusal as a string rather than 5xxing the health route.
+    """
+    try:
+        from tortoise.event_record import event_store_mode
+
+        return event_store_mode()
+    except Exception as exc:  # noqa: BLE001, RUF100 — health must answer
+        return f"invalid: {type(exc).__name__}"
+
+
+def _mirror_deficit_count() -> int:
+    """This process's refused-mirror-write count (`#15857`), or 0.
+
+    The process-local half of the mirror-hole detector: a peer worker's deficit is
+    invisible here (the same stated limit `event_record.deficits` carries), and
+    the census — not this count — is the authority on coverage.
+    """
+    try:
+        from tortoise.event_record import deficits
+
+        return len(deficits())
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return 0
+
+
+def _coverage_refusal_report() -> dict:
+    """Coverage refusals served by this process, by reason (`#15857`)."""
+    try:
+        from tortoise.event_record import coverage_refusals
+
+        return coverage_refusals()
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return {"total": 0, "reasons": []}
 
 
 def _backup_watcher_health() -> dict:
@@ -39364,6 +39417,12 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
                 "an empty event list would be indistinguishable from an empty "
                 "feed (#13094)")
         if _tenant is not None:
+            # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
+            # artefact: an `events` list read from an uncovered record is not a
+            # degraded export, it is a WRONG one that a restore would copy. The
+            # gate runs on the export's own projection, so it measures the same
+            # tenant the rows come from.
+            _event_record.require_record_coverage(proj, tenant=_tenant)
             _conn = _event_record.open_record_for_read()
             try:
                 record_events, record_total = _event_record.record_recent_events(

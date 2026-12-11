@@ -122,26 +122,33 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: `getattr`, or a direct `__getattribute__`/dunder call — the untyped-receiver ratchet is what
 #: covers the receivers it cannot type). The five evidence scripts that reached the name were
 #: re-pointed to `ingest_knowledge` in the same commit.
-#: ⛔ THE COMPETING FIX, NAMED: #15862 (`fix/15860-sdk-privatise-rev`) makes
-#: `approved_methods()` read `tortoise/__all__.py` at the rev too, so its map stays at 66 and its
-#: test asserts this name must NOT be in the map; #15840 carries a second copy of that same fix.
-#: Only one may land. THIS one wins, because it also repairs the call sites #15871 records as
-#: reaching a door that now raises `AttributeError` at runtime — five evidence scripts plus that
-#: issue's sixth entry, this tree's retirement assertion — where the historical map leaves them
-#: broken and silent. Whichever lands second DROPS its copy rather than hand-resolving: keeping 67
-#: on top of a rev-reading `approved_methods()` re-reds the vacuity guard at 66, and keeping 66 on
-#: top of this map re-reds it at 67.
-#: ⛔ THE 67th ROW'S PRIVATE SPELLING IS NOMINAL, unlike the other 66. `rename_map` derives a
+#: ⛔ **AND THEN THE COMPETING FIX LANDED, WHICH IS WHY THIS IS 66 AGAIN** (`#15886`, whose own
+#: docstring on `approved_methods` records it): `approved_methods()` now reads
+#: `tortoise/__all__.py` at the REV too, so the two halves come from ONE tree, the base is compared
+#: with ITSELF, and the map derives **66** on `main` as much as on any branch. ⛔ The pin was left at
+#: 67 by that landing, so `--check` exited 2 on EVERY tree — a red gate on `main`, not on the branch
+#: that noticed it (measured here: `git diff --stat origin/main -- tools/sdk_privatise.py
+#: tortoise/__all__.py` is EMPTY and `--check` still reports `holds 66 name(s), expected exactly 67`).
+#: Re-pinned to 66 deliberately, which is the resolution this comment block's own paragraph already
+#: prescribed ("keeping 67 on top of a rev-reading `approved_methods()` re-reds the vacuity guard at
+#: 66") — the LATER of the two fixes wins, and it is the rev-reading one. ⛔ This does NOT retract the
+#: 67-row finding: the typed-reference arm and the five re-pointed evidence scripts are unchanged,
+#: and `mine_knowledge_from_session` is still a public spelling the declaration no longer approves —
+#: it is simply not counted here any more, because the count now describes a base compared with its
+#: OWN declaration. ⛔ #15862 and #15840 carried the code half of this repair independently; with the
+#: code already on `main`, what either of them would still add is this one pin, so whichever lands
+#: first wins and the others drop it rather than hand-resolving.
+#: ⛔ THE OLD 67th ROW'S PRIVATE SPELLING WAS NOMINAL, unlike the other 66. `rename_map` derives a
 #: target mechanically as `_<name>`, and `_mine_knowledge_from_session` exists nowhere: the door was
 #: retired FORWARD into `ingest_knowledge` (the registry shim names it), with the body at
-#: `_capture_session`. So `--apply` is never the remedy for this row — the remedy is re-pointing the
-#: call site at `ingest_knowledge`, which is what the same commit does for the five EVIDENCE scripts.
+#: `_capture_session`. So `--apply` was never the remedy for this row — the remedy was re-pointing the
+#: call site at `ingest_knowledge`, which is what the same commit did for the five EVIDENCE scripts.
 #: (The sixth site, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
 #: `operator.attrgetter` rather than re-pointed: re-pointing it would delete the assertion that the
 #: retired spelling is gone.)
-#: The alternative — deriving the declaration at `SWEEP_BASE` too — would make the map purely
-#: historical and would silently stop catching exactly this class of post-base retirement.
-SWEEP_NAMES = 67
+#: The alternative — deriving the declaration at `SWEEP_BASE` in `rename_map` only — would leave the
+#: two halves on two trees again; it is the rev-reading `approved_methods()` that makes them one.
+SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that

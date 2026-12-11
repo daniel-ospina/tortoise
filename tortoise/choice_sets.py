@@ -317,6 +317,10 @@ def _journal_rows_from_record(proj) -> list[tuple]:
             "(org_id, graph_id) tenant is resolvable for this projection — an "
             "empty fold would report that every choice set is empty (#13094).")
     org_id, graph_id = tenant
+    # ⛔ THE COVERAGE GATE (`#15857`): an empty or partial fold reports every
+    # choice set as EMPTY (or as the last state the record happened to hold),
+    # which is a valid answer — indistinguishable from the truth.
+    event_record.require_record_coverage(proj, tenant=tenant)
     conn = event_record.open_record_for_read()
     try:
         rows = event_record.record_journal_rows(

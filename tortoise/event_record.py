@@ -81,10 +81,12 @@ refuse", and a mirror hole is not that.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 import math
 import threading
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -265,6 +267,15 @@ _DEFICITS: dict[tuple[str, str], dict[str, Any]] = {}
 def _record_deficit(graph: str, stage: str, event_type: str,
                     event_id: str | None, reason: str) -> dict[str, Any]:
     key = (graph, stage)
+    # ⛔ A NEW DEFICIT INVALIDATES THE COVERAGE VERDICT IMMEDIATELY (`#15857`).
+    # The verdict is a sticky cache and this is the one event that can make a
+    # VERIFIED one wrong: a mirror write was just refused, so the record now has
+    # a hole the previous census could not have seen. Leaving the cache in place
+    # would keep serving the record through the gap for as long as the process
+    # lives (a verified verdict never expires), which is the silent short page
+    # this whole route exists to refuse. Cleared BEFORE the lock below so the two
+    # locks cannot be taken in both orders by two threads.
+    _invalidate_coverage_cache(graph)
     with _DEFICIT_LOCK:
         state = _DEFICITS.get(key)
         if state is None:
@@ -1094,6 +1105,54 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
             return out
 
 
+def record_coverage_rows(conn: Any, *, org_id: str, graph_id: str,
+                         page: int = MAX_PAGE,
+                         limit: int = 200_000) -> list[dict[str, Any]]:
+    """EVERY row of the tenant's record, in `(seq, event_id)` order — the census
+    read `compare()` measures (`#15857`).
+
+    Not `record_journal_rows` and not `record_rows`: the first takes a TYPE filter
+    (a census that filtered types would certify holes in the types it skipped) and
+    the second is ONE page (a census over a page is a census over part of a feed).
+    This walk is the same keyset paging as both — ``(seq, event_id)``, the total
+    order the primary key makes possible — with no type predicate and no result
+    cap: it returns the whole population, or raises.
+
+    ``limit`` is a REFUSAL BOUND, not a page size (the same rule
+    `event_store.graph_events_for_compare` states): a population above it raises
+    rather than certifying part of itself.
+    """
+    if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGE:
+        raise ValueError(
+            f"page must be a whole number in 1..{MAX_PAGE}, got {page!r}")
+    out: list[dict[str, Any]] = []
+    last_seq = -1
+    last_id = ""
+    while True:
+        with _scoped_read(conn, org_id), conn.cursor() as cur:
+            cur.execute(
+                f"SELECT seq, event_id, type FROM public.{GRAPH_EVENT_TABLE} "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (seq, event_id) > (%s, %s) "
+                "ORDER BY seq ASC, event_id ASC LIMIT %s",
+                (org_id, graph_id, last_seq, last_id, page),
+            )
+            batch = cur.fetchall()
+        if not batch:
+            return out
+        for seq, event_id, row_type in batch:
+            out.append({"seq": seq, "event_id": event_id, "type": row_type})
+        if len(out) > limit:
+            raise ValueError(
+                f"the record holds more than {limit} row(s) for this tenant, above "
+                "the coverage census bound — refusing rather than measuring part "
+                "of it (#15857)")
+        last_seq = batch[-1][0]
+        last_id = batch[-1][1]
+        if len(batch) < page:
+            return out
+
+
 def record_recent_events(conn: Any, *, org_id: str, graph_id: str,
                          limit: int) -> tuple[list[dict[str, Any]], int]:
     """The newest ``limit`` events plus the tenant's TOTAL, in ONE snapshot.
@@ -1441,3 +1500,401 @@ def _seq(row: Mapping[str, Any]) -> int | None:
         except ValueError:
             return None
     return None
+
+
+# ── The runtime coverage gate (#15857 / #13094 PR 2) ────────────────────────
+#
+# WHY A GATE AND NOT THE `#9208` LATCH. `sdk.poll_events` raises
+# `ChangeFeedDegraded` from `degraded(proj)` on EVERY rung, so the rejected
+# proposal — latch the degraded state on `mirrors_to_record()` — would 503 every
+# poll on the graph-honest `mirror` rung during a copy outage: a tenant whose
+# reads are perfectly served from the graph would stop being served, because a
+# COPY of its feed was refused. The correct detector is the coverage census:
+# does the record PROVABLY hold what the graph holds? That question is answerable
+# on `record_read` (the graph is still written there) and it is the same question
+# the mirror-hole-after-flip case asks, so one gate answers both.
+#
+# ⛔ IT NEVER RUNS ON `graph` OR `mirror`. Those rungs read the graph, whose
+# population IS the authority — a record-side shortfall says nothing about the
+# answer they are about to give. That is not a softening of the gate; it is the
+# `#9208` falsification, kept as code.
+
+#: How long one tenant's UNVERIFIED coverage verdict is trusted (seconds).
+#:
+#: Both verdicts are cached and they are cached DIFFERENTLY on purpose, the same
+#: discipline `record_vector.COVERAGE_TTL_SECONDS` states for the dense leg:
+#:
+#: * a VERIFIED verdict NEVER expires — the census is a whole-feed walk, and
+#:   re-taking it on every poll would put a full two-store comparison on the
+#:   serving path. It is a one-way claim in practice: the record is append-only
+#:   and the graph only loses rows to retention, so a verified tenant does not
+#:   go short on its own. The one event that CAN falsify it mid-process is a
+#:   refused mirror write, which invalidates it at the source
+#:   (`_record_deficit` → `_invalidate_coverage_cache`).
+#: * an UNVERIFIED verdict expires after this window, so a backfilled tenant
+#:   starts being served within 30 s of catching up, WITHOUT a worker restart.
+#:   A stale negative costs a refusal it did not need to make; a stale positive
+#:   would serve rows the record does not hold, which is the silent short page.
+#:
+#: ⛔ The window bounds the CACHE, never the measurement.
+COVERAGE_TTL_SECONDS = 30.0
+
+#: The verdict names. ``COVERED`` / ``SHORT`` / ``NO_VERDICT`` are `compare()`'s
+#: own vocabulary and are reused verbatim (a second spelling for the same
+#: judgement is how the gate and the census drift apart).
+COVERAGE_GRAPH_EMPTY = "graph_empty"
+COVERAGE_NOT_APPLICABLE = "not_applicable"
+
+
+@dataclasses.dataclass(frozen=True)
+class CoverageVerdict:
+    """One tenant's answer to "may a record-reading rung serve this graph?".
+
+    ``verified`` is the whole gate; the rest is the DIAGNOSIS an operator needs
+    and the counts `/health` publishes. ⛔ ``verified`` is never inferred from a
+    count alone: the per-``event_id`` pairing `compare()` does is what makes a
+    permuted or retention-masked population visible, and an aggregate would
+    certify both.
+    """
+
+    verified: bool
+    verdict: str
+    reason: str
+    graph_rows: int = 0
+    record_rows: int = 0
+    missing_event_ids: int = 0
+    extra_event_ids: int = 0
+    reordered_event_ids: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+#: `(store identity, graph name, dsn fingerprint, org, graph) -> (checked_at, verdict)`.
+_COVERAGE: dict[tuple[str, str, str, str, str], tuple[float, CoverageVerdict]] = {}
+_COVERAGE_LOCK = threading.Lock()
+
+
+def reset_coverage_cache(graph: str | None = None) -> None:
+    """Forget coverage verdicts — every tenant's, or ONE graph's.
+
+    For tests, and for an operator who has just finished a backfill and does not
+    want to wait out :data:`COVERAGE_TTL_SECONDS`. The backfill CLI calls it for
+    the same reason. ⛔ A named ``graph`` is matched on the GRAPH NAME across every
+    store (the same shape `clear_deficits` uses), because that is all the caller
+    has when it is a tool rather than a projection.
+    """
+    with _COVERAGE_LOCK:
+        if graph is None:
+            _COVERAGE.clear()
+            return
+        for key in [k for k in _COVERAGE if k[1] == graph]:
+            del _COVERAGE[key]
+
+
+def _invalidate_coverage_cache(graph: str) -> None:
+    """The named graph's verdict is no longer trusted (`_record_deficit`)."""
+    reset_coverage_cache(graph)
+
+
+def _coverage_key(store_key: tuple[str, str],
+                  tenant: tuple[str, str]) -> tuple[str, str, str, str, str]:
+    """The cache key — the DSN's FINGERPRINT, never the DSN (#2903/#2796).
+
+    This dict is process-global and a raw DSN is secret material, so the same
+    rule `record_vector._coverage_key` follows applies here. An unresolvable DSN
+    still yields a key (the empty fingerprint): the census itself will refuse.
+    """
+    from .record_writer import dsn_fingerprint, record_dsn
+
+    try:
+        dsn = record_dsn() or ""
+    except Exception:  # noqa: BLE001, RUF100 — an unreadable DSN is "unmeasured"
+        dsn = ""
+    return (store_key[0], store_key[1], dsn_fingerprint(dsn) if dsn else "",
+            tenant[0], tenant[1])
+
+
+def _cached_coverage(key: tuple[str, str, str, str, str]) -> CoverageVerdict | None:
+    with _COVERAGE_LOCK:
+        entry = _COVERAGE.get(key)
+    if entry is None:
+        return None
+    checked_at, verdict = entry
+    if not verdict.verified and (time.monotonic() - checked_at) > COVERAGE_TTL_SECONDS:
+        return None
+    return verdict
+
+
+def _remember_coverage(key: tuple[str, str, str, str, str],
+                       verdict: CoverageVerdict) -> CoverageVerdict:
+    with _COVERAGE_LOCK:
+        _COVERAGE[key] = (time.monotonic(), verdict)
+    return verdict
+
+
+#: Coverage refusals served by THIS process, by reason. Never carries a graph
+#: name (the `/health` block that publishes it is unauthenticated — the same rule
+#: `_change_feed_health` states for the `#9208` stages).
+_COVERAGE_REFUSALS: dict[str, int] = {}
+_COVERAGE_REFUSAL_LOCK = threading.Lock()
+
+
+def _note_coverage_refusal(reason: str) -> None:
+    with _COVERAGE_REFUSAL_LOCK:
+        _COVERAGE_REFUSALS[reason] = _COVERAGE_REFUSALS.get(reason, 0) + 1
+
+
+def coverage_refusals() -> dict[str, Any]:
+    """How many coverage refusals this process has served, and why.
+
+    ``{"total": N, "reasons": [{"reason": ..., "count": N}, ...]}`` — the shape
+    `/health`'s ``change_feed`` block publishes. Counts only: no graph names, no
+    store identities, for the reason the `#9208` report states.
+    """
+    with _COVERAGE_REFUSAL_LOCK:
+        snapshot = dict(_COVERAGE_REFUSALS)
+    return {
+        "total": sum(snapshot.values()),
+        "reasons": [{"reason": r, "count": n} for r, n in sorted(snapshot.items())],
+    }
+
+
+def reset_coverage_refusals() -> None:
+    """Forget the refusal counters (tests; an operator's post-repair reset)."""
+    with _COVERAGE_REFUSAL_LOCK:
+        _COVERAGE_REFUSALS.clear()
+
+
+def _deficit_present(graph_name: str) -> bool:
+    """Has THIS process recorded a mirror refusal for ``graph_name``?
+
+    ⚠️ Process-scoped by construction, like every other reader of `_DEFICITS`: a
+    PEER worker's hole is invisible here, and `compare()` — which reads the two
+    populations — is the authority. This is the one place a process-local fact is
+    load-bearing, and it is load-bearing in the FAIL-CLOSED direction only: it can
+    add a refusal, never remove one.
+    """
+    with _DEFICIT_LOCK:
+        return any(key[0] == graph_name for key in _DEFICITS)
+
+
+def _tail_only_missing(graph_rows: Sequence[Mapping[str, Any]],
+                       record_rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Is every `event_id` the record lacks at the very TAIL of the feed?
+
+    The live-write race (`#15857` edge case 4): `append_event` writes the graph
+    row and calls `_mirror_append` immediately after, so a census taken in the
+    microseconds between them sees the graph one or two rows ahead. Those rows
+    arrive; the ones before them do not. ``graph_max - 1`` is the tolerance — a
+    gap ANYWHERE below the last two rows is a real hole and is never retried into
+    a pass.
+    """
+    record_ids = {row.get("event_id") for row in record_rows}
+    missing = [row for row in graph_rows if row.get("event_id") not in record_ids]
+    if not missing:
+        return False
+    seqs = [s for s in (_seq(row) for row in graph_rows) if s is not None]
+    if not seqs:
+        return False
+    floor = max(seqs) - 1
+    return all((_seq(row) is not None and _seq(row) >= floor) for row in missing)
+
+
+def verify_record_coverage(proj: Any = None, *,
+                           tenant: tuple[str, str] | None = None,
+                           graph: Any = None,
+                           force: bool = False) -> CoverageVerdict:
+    """Measure (or reuse) the coverage verdict for ONE tenant.
+
+    The verdict answers `compare()`'s question, cached per
+    ``(store identity, graph name, dsn fingerprint, org, graph)`` and never
+    expires once verified — see :data:`COVERAGE_TTL_SECONDS` for both halves and
+    why they differ.
+
+    THE FOUR EDGE CASES, each a verified counterexample to the naive gate:
+
+    1. **``graph_count == 0`` with no in-process deficit** → ``graph_empty``, PASS,
+       ZERO Postgres round trips (an O(1) ``count(e)`` on the graph only). This is
+       a fresh tenant and a post-strip ``record_only`` one, and a literal
+       ``verdict == COVERED`` check would 503 both forever: `compare([], rows)`
+       answers ``NO_VERDICT`` because an empty graph is the purged/mistyped-graph
+       case, not a coverage claim.
+       ⛔ WITH a deficit recorded in this process it REFUSES instead: a mirror hole
+       that a strip then emptied the graph over is exactly the silent short page
+       this gate exists for.
+       ⚠️ DISCLOSED RESIDUAL: with the graph at ZERO there is no population left
+       for `compare()` to be short OF, so a hole is visible only to the process
+       that emitted it. `tools/graphevent_cutover.py verify` cannot see one either
+       — it reads the same two populations. The deficit map is the only evidence
+       that exists for that shape, which is why it is consulted here.
+    2. **``COVERED``, or ``SHORT`` carrying ``record_only_reading``** → PASS. The
+       second arm is retention: the record is append-only while FalkorDB purges,
+       so a purged graph is legitimately SUBSET of the record. ⛔ It does not
+       soften the mirror-hole detector: the retention-MASKED shape — graph
+       ``{2,3,4,5}`` against record ``{1,2,4,5}``, equal count, equal ``max_seq`` —
+       does NOT carry ``record_only_reading`` (`compare()` sets it only when there
+       are no missing/reordered ids and no missing type), so it is REFUSED.
+    3. **One immediate retry** on ``NO_VERDICT`` or a TAIL-ONLY shortfall
+       (:func:`_tail_only_missing`) — the live-write race. One retry only: a gap
+       that survives a second read is not a race.
+    4. **Never on ``graph``/``mirror``** — :data:`COVERAGE_NOT_APPLICABLE`, verified,
+       without touching either store.
+
+    An unreadable store is ``no_verdict`` and REFUSES: a census that could not run
+    is not a pass.
+    """
+    from . import event_store
+
+    if not reads_from_record():
+        return CoverageVerdict(
+            verified=True, verdict=COVERAGE_NOT_APPLICABLE,
+            reason=("this process is on the "
+                    f"{event_store_mode()!r} rung, which reads the GRAPH (whose "
+                    "population IS the authority) — the record's coverage says "
+                    "nothing about that answer, so it is not consulted"))
+
+    g = graph if graph is not None else getattr(proj, "g", None)
+    resolved = tenant if tenant is not None else resolve_tenant_for_proj(proj)
+    if g is None or resolved is None:
+        return CoverageVerdict(
+            verified=False, verdict=NO_VERDICT,
+            reason=("the coverage census cannot run: "
+                    + ("no graph handle" if g is None else "no (org_id, graph_id) tenant")
+                    + " — a census that could not run is not a pass"))
+    store_key = event_store.coverage_store_key(proj, graph=g)
+    key = _coverage_key(store_key, resolved)
+    if not force:
+        cached = _cached_coverage(key)
+        if cached is not None:
+            return cached
+
+    try:
+        graph_count = event_store.graph_event_count(g)
+    except Exception as exc:  # noqa: BLE001, RUF100 — unreadable is a verdict
+        return _remember_coverage(key, CoverageVerdict(
+            verified=False, verdict=NO_VERDICT,
+            reason=f"the :GraphEvent count could not be read ({type(exc).__name__}) "
+                   "— a store that could not be read is not an empty store"))
+
+    if graph_count == 0:
+        if _deficit_present(store_key[1]):
+            return _remember_coverage(key, CoverageVerdict(
+                verified=False, verdict=NO_VERDICT,
+                reason=("the graph holds no :GraphEvent rows AND this process has "
+                        "recorded a refused mirror write for it, so the record is "
+                        "known-incomplete and an empty graph must not certify it")))
+        return _remember_coverage(key, CoverageVerdict(
+            verified=True, verdict=COVERAGE_GRAPH_EMPTY,
+            reason=("the graph holds no :GraphEvent rows, so there is nothing to "
+                    "cover (a fresh tenant, or a post-strip `record_only` one)")))
+
+    org_id, graph_id = resolved
+    attempt = 0
+    verdict: CoverageVerdict | None = None
+    while True:
+        attempt += 1
+        try:
+            graph_rows, total = event_store.graph_events_for_compare(g)
+        except ValueError as exc:
+            # The population is above the census bound: a NAMED refusal, not a
+            # partial walk.
+            return _remember_coverage(key, CoverageVerdict(
+                verified=False, verdict=NO_VERDICT, reason=str(exc)))
+        except Exception as exc:  # noqa: BLE001, RUF100
+            return _remember_coverage(key, CoverageVerdict(
+                verified=False, verdict=NO_VERDICT,
+                reason=(f"the graph walk failed ({type(exc).__name__}: {exc}) — "
+                        "no verdict about coverage is available")))
+        conn = None
+        try:
+            conn = open_record_for_read()
+            record_rows = record_coverage_rows(
+                conn, org_id=org_id, graph_id=graph_id)
+        except Exception as exc:  # noqa: BLE001, RUF100
+            return _remember_coverage(key, CoverageVerdict(
+                verified=False, verdict=NO_VERDICT,
+                reason=(f"the record walk failed ({type(exc).__name__}: {exc}) — "
+                        "no verdict about coverage is available")))
+        finally:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+
+        census = compare(graph_rows, record_rows, graph_total=total)
+        raw = census.get("verdict")
+        base = dict(
+            graph_rows=len(graph_rows), record_rows=len(record_rows),
+            missing_event_ids=int(census.get("missing_event_ids") or 0),
+            extra_event_ids=int(census.get("extra_event_ids") or 0),
+            reordered_event_ids=int(census.get("reordered_event_ids") or 0),
+        )
+        if raw == COVERED:
+            verdict = CoverageVerdict(
+                verified=True, verdict=COVERED,
+                reason=f"the record covers all {len(graph_rows)} graph row(s)",
+                **base)
+            break
+        retention_reading = bool(census.get("record_only_reading"))
+        if raw == SHORT and retention_reading:
+            verdict = CoverageVerdict(
+                verified=True, verdict=SHORT,
+                reason=("every graph row is present at its own `seq`; the record's "
+                        "extra rows are the RETENTION reading `compare()` publishes "
+                        "(`record_only_reading`) — nothing is missing"),
+                **base)
+            break
+        retryable = raw == NO_VERDICT or (
+            raw == SHORT and _tail_only_missing(graph_rows, record_rows))
+        if retryable and attempt < 2:
+            continue
+        verdict = CoverageVerdict(
+            verified=False, verdict=str(raw),
+            reason=(
+                f"{census.get('reason')}"
+                + (" (retried once: the shortfall is not a live-write race)"
+                   if raw == SHORT else "")),
+            **base)
+        break
+    return _remember_coverage(key, verdict)
+
+
+def require_record_coverage(proj: Any = None, *,
+                            tenant: tuple[str, str] | None = None,
+                            graph: Any = None) -> CoverageVerdict:
+    """The gate every record-reading door calls before it serves a row.
+
+    Raises :class:`event_store.RecordCoverageRefused` (a ``ChangeFeedDegraded``,
+    so ``GET /v1/events`` answers **503** — see that class for why it is a
+    subclass and not the ``#9208`` latch) when the record does not provably cover
+    the graph. Returns the verdict otherwise, so a caller that wants the counts
+    (``_change_feed_health``) has them without a second measurement.
+
+    ⛔ CALLED ON THE SERVING PATH, so on a VERIFIED tenant it is one dict lookup:
+    the census runs at most once per process per tenant, and on a refused one once
+    per :data:`COVERAGE_TTL_SECONDS`.
+
+    The refusal message carries the populations, the diagnosis and the remedy —
+    an operator reading a 503 has no way to ask a follow-up question.
+    """
+    from .event_store import RecordCoverageRefused
+
+    verdict = verify_record_coverage(proj, tenant=tenant, graph=graph)
+    if verdict.verified:
+        return verdict
+    reason = verdict.reason
+    _note_coverage_refusal(reason.split(" —")[0][:120] or verdict.verdict)
+    raise RecordCoverageRefused(
+        "the change feed's RECORD does not provably cover this graph, so no page "
+        f"can be served from it (mode {event_store_mode()!r}; census verdict "
+        f"{verdict.verdict!r}): {reason}. Graph rows {verdict.graph_rows}, record "
+        f"rows {verdict.record_rows}; {verdict.missing_event_ids} event_id(s) the "
+        f"graph holds are absent from the record, {verdict.extra_event_ids} the "
+        f"record holds are absent from the graph, {verdict.reordered_event_ids} "
+        "sit at a different `seq`. Serving through this would advance every "
+        "subscriber's cursor past events the new home never received — the silent "
+        "subscriber gap #4653/#8447 refuse. Remedy: backfill with "
+        "`python -m tools.graphevent_cutover backfill` (preview by default), then "
+        "`verify`; this refusal self-clears within "
+        f"{COVERAGE_TTL_SECONDS:.0f}s of the record catching up, with no restart "
+        "(#15857)")
