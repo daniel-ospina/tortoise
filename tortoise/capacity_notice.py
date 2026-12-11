@@ -48,8 +48,12 @@ arithmetic (#13998 requirement 5):
   meter=make_cached_graph_storage_meter())` — the CACHED live figure the write
   gate now refuses on (#15822), read without opening a projection the sweep has
   no tenant handle for. The same reading, so the email cannot disagree with what
-  happens to the account; a cold/partial cache answers NO READING rather than the
-  durable ledger the gate no longer acts on;
+  happens to the account; a cold or partial LIVE cache answers NO READING rather
+  than a guess. ⛔ THE LEDGER IS STILL THE GATE'S FIGURE when the live meter is
+  switched off (`TORTOISE_LIVE_GRAPH_METER=0`) or the live read FAILED, and this
+  reader follows it there (`make_cached_graph_storage_meter`); "the ledger the
+  gate no longer acts on" described only the healthy-live path (review cycle 8,
+  P3);
 * ⛔ IF EITHER CANNOT BE READ, NOTHING IS SENT AND THE PASS LOGS IT
   (:func:`evaluate` returns a named reason instead of a percentage). A guessed
   percentage in a customer's inbox is worse than no email.

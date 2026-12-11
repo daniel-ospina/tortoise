@@ -529,9 +529,12 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
 #: it, which would have misled an operator rolling back).
 EVICTION_ARMED_ENV = "TORTOISE_PROJECTION_EVICTION_ARMED"
 
-#: Upper bound on ONE pass, in seconds. Must stay inside `_graph_offload`'s wait
-#: bound; the pass checks it BETWEEN batches and stops early rather than
-#: exceeding it.
+#: Upper bound on ONE make-room pass, in seconds. Must stay inside
+#: `_graph_offload`'s wait bound. ⛔ THE GRANULARITY IS A PASS, NOT A BATCH
+#: (review cycle 8, P3): the bound is checked BETWEEN passes and the pass in
+#: flight always finishes, so PASS 1 ALWAYS RUNS — it is the pass the caller is
+#: waiting for, and the earlier wording ("checks it BETWEEN batches") promised a
+#: protection inside one pass that the code does not provide.
 EVICTION_TIME_BUDGET_ENV = "TORTOISE_EVICTION_TIME_BUDGET_S"
 DEFAULT_TIME_BUDGET_S = 4.0
 
