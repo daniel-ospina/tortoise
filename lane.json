@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-3.kprfix-orch-15745-1796943894-p940720-be1ecb4a",
+  "_sha": "1b57c2229e79972b53529d8cceff4aca510c6cb1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/orch-15745.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15745-wall-clock-emission-claim"
+    },
+    {
+      "kind": "sha",
+      "value": "eaeb50786efd5b0320f6de8c669679ed31371150"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/orch-15745"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3610,
+  "ended_at": 1796947504,
+  "exit_code": 143,
+  "heartbeat_at": 1796947504,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-orch-15745-1796943894-p940720-be1ecb4a",
+  "lease_until": 1796951704,
+  "pid": 940720,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796943894,
+  "state": "FAILED",
+  "tag": "orch-15745",
+  "worktree": "/home/cmux/tortoise/.worktrees/orch-15745"
+}
