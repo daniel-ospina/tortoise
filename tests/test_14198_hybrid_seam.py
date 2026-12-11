@@ -117,9 +117,17 @@ class TestTheIdentityGuardIsOrdered:
             ("The delta is \u22125 units.", "The delta is 5 units."),
             ("The delta is \u20145 units.", "The delta is 5 units."),
             ("The delta is - 5 units.", "The delta is 5 units."),
+            # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR `_DASHES`, and the one the rows
+            # above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION there
+            # is no space for `_NUMBER`'s `\\s?` to consume, so the double-space artefact
+            # that masks the unicode rows is absent and losing the dash table really does
+            # restore `verdict="entailment", band="identity"` (measured: `($\u22125)` vs
+            # `($5)`). Without this row a tidy-up that deletes `_DASHES` keeps the whole
+            # suite green over the guard's one SILENT wrong answer.
+            ("The delta is ($\u22125).", "The delta is ($5)."),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
-             "unicode-minus", "em-dash-minus", "spaced-sign"],
+             "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:
