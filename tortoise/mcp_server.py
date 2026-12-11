@@ -295,9 +295,10 @@ _pending_telemetry: set = set()
 
 #: Keys under which a tool result carries its item collection, in priority
 #: order. ``result`` is FastMCP's own ``x-fastmcp-wrap-result`` envelope for a
-#: function annotated ``-> list[...]`` — measured on the pinned FastMCP 4.2.6,
-#: where the wrap comes from the OUTPUT SCHEMA's flag, and a tool with NO schema
-#: structures a dict ONLY — an unannotated list has none (`fastmcp/tools/base.py:537-549`).
+#: function annotated ``-> list[...]`` — measured on FastMCP 4.2.6 (the pin then;
+#: 4.2.7 derives the same shape), where the wrap comes from the OUTPUT SCHEMA's
+#: flag, and a tool with NO schema structures a dict ONLY — an unannotated list
+#: has none (`fastmcp/tools/base.py:537-549`).
 #: ``results`` is ``tortoise_recall``'s non-subgraph envelope and ``nodes`` its
 #: subgraph one; both are on the scorecard's retrieval allowlist, so a shape
 #: that stopped being countable would blind the measurement rather than be
