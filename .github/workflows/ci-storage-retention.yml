@@ -40,7 +40,12 @@ on:
     # documented limit (5,000/hour is a PAT figure, and this job deliberately uses the repo
     # token). That is why `--max-deletes` is 400 and not the whole hour: 400 x 2 ticks ≈
     # 800 requests/hour ≈ 80 % of the bucket, leaving the rest for every other job in the
-    # repo that draws on `github.token`. At ~19k runs/day the backlog drains in ~12 days —
+    # repo that draws on `github.token`. ⛔ That 800 counts RUN deletions only: a tick also
+    # issues the cache arm's paced DELETEs (ceiling `total − keep_min`, 207 on the measured
+    # tree) plus ~40 listing reads, so the pass CEILING is ~650 requests/tick ≈ 1,300/hour —
+    # over the bucket. It is not reachable in the measured state (`would evict=1`), and
+    # `--max-seconds` now bounds a tick under the job timeout, but the numbers here are a
+    # run-deletion budget and must not be read as the pass's whole cost. At ~19k runs/day the backlog drains in ~12 days —
     # slower than a PAT would, and STATED rather than assumed. A `user`-scoped PAT secret
     # would raise the budget 5x and cut that to ~2 days; it is an owner decision (the same
     # credential also unlocks the billing line-item split #15851 still cannot read).

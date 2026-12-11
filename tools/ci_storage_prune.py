@@ -197,22 +197,49 @@ def _token() -> str:
     )
 
 
+def _now() -> float:
+    """The pass's clock. A seam so the wall-clock bound is TESTABLE without sleeping."""
+    return time.monotonic()
+
+
 def _request(
-    method: str, path: str, *, token: str, timeout: float = 60.0, retries: int = 2
+    method: str,
+    path: str,
+    *,
+    token: str,
+    timeout: float = 60.0,
+    retries: int = 2,
+    deadline: float | None = None,
 ) -> tuple[int, object]:
     """One API call. Returns ``(status, payload)``; never raises on an HTTP status.
 
     A non-2xx answer is DATA here, not an exception: the caller decides whether it means
     UNMEASURED or FAILED, and both are reported rather than raised out of the program.
-    Retries cover the transient class only (429/502/503) — a 403 is a credential answer
-    and retrying it just spends budget.
+    Retries cover the transient class (429/502/503) AND a RATE-LIMIT 403 — the body is the
+    discriminator, because a credential 403 must not be retried but aborting a working
+    drain on a secondary limit is worse. A credential 403 is never retried.
+
+    ⛔ ``deadline`` (a ``_now()`` stamp) is what makes the pass bound REAL. A per-call
+    timeout alone does not bound a walk: with 2 retries x 60 s backoff one call is ~121 s,
+    so a check made only BETWEEN pages lets a single page outrun any budget. When a deadline
+    is supplied each attempt's timeout is clamped to the time left, each BACKOFF is clamped
+    to it, and an attempt that would begin after it is not made at all.
     """
+    elapsed_out = {"message": "pass deadline reached — no attempt started"}
     url = path if path.startswith("http") else f"{API_ROOT}{path}"
     data = None
     if method in ("POST", "PUT", "PATCH"):
         data = b"{}"
     attempt = 0
     while True:
+        # ⛔ Not just the caller's between-page check: an attempt that would BEGIN past the
+        # deadline is not made at all, and the ones that do run are clamped to the time
+        # left. Without this a page of 100 throttled DELETEs outran a 1200 s bound by 10x.
+        if deadline is not None:
+            left = deadline - _now()
+            if left <= 0:
+                return 0, elapsed_out
+            timeout = max(0.1, min(timeout, left))
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Authorization", f"Bearer {token}")
         req.add_header("Accept", "application/vnd.github+json")
@@ -230,9 +257,13 @@ def _request(
                 payload = json.loads(raw) if raw.strip() else {}
             except json.JSONDecodeError:
                 payload = {"message": raw[:400]}
+            # `retry-after` is authoritative when present: GitHub asks for a specific wait
+            # during a conjunction, and a hardcoded 60 s is both too short (it asks again)
+            # and spent against the same 1,000 req/h bucket this drain's budget assumes.
+            retry_after = _retry_after(exc.headers) if exc.headers else None
             if exc.code in (429, 502, 503) and attempt < retries:
                 attempt += 1
-                _SLEEP(min(30.0, 2.0**attempt))
+                _sleep_clamped(retry_after or min(30.0, 2.0**attempt), deadline)
                 continue
             # ⛔ A RATE LIMIT IS A 403 AS OFTEN AS A 429. GitHub: "If you exceed your
             # primary rate limit, you will receive a 403 or 429 response… If you exceed a
@@ -248,18 +279,35 @@ def _request(
             ):
                 attempt += 1
                 # ⛔ GitHub's own guidance for a secondary limit: wait AT LEAST A MINUTE
-                # (or honour `retry-after`). Backing off at 5 s/10 s triples the request
-                # count against the same 1,000 req/h bucket the workflow's budget argument
-                # assumes, and makes one counted attempt cost ~16 s of wall clock.
-                _SLEEP(60.0)
+                # (or honour `retry-after`, which wins when present). Backing off at 5 s
+                # triples the request count against the same 1,000 req/h bucket the
+                # workflow's budget argument assumes.
+                _sleep_clamped(retry_after or 60.0, deadline)
                 continue
             return exc.code, payload
         except urllib.error.URLError as exc:  # type: ignore[attr-defined]
             if attempt < retries:
                 attempt += 1
-                _SLEEP(min(30.0, 2.0**attempt))
+                _sleep_clamped(min(30.0, 2.0**attempt), deadline)
                 continue
             return 0, {"message": f"transport: {exc.reason}"}
+
+
+def _retry_after(headers: object) -> float | None:
+    """The server's own wait, when it states one. A malformed value is ignored."""
+    try:
+        raw = headers.get("retry-after")  # type: ignore[union-attr]
+        return float(raw) if raw is not None else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _sleep_clamped(seconds: float, deadline: float | None) -> None:
+    """Sleep, but never past the pass deadline — a backoff must not outlive the bound."""
+    if deadline is not None:
+        seconds = min(seconds, max(0.0, deadline - _now()))
+    if seconds > 0:
+        _SLEEP(seconds)
 
 
 def _message(payload: object) -> str:
@@ -301,7 +349,9 @@ def _iso_days_ago(days: float) -> str:
 # ── scope: workflow runs (the artifact + log drain) ──────────────────────────
 
 
-def _open_pull_request_heads(repo: str, *, token: str) -> set[str]:
+def _open_pull_request_heads(
+    repo: str, *, token: str, deadline: float | None = None
+) -> set[str]:
     """The head SHAs of every OPEN pull request (bounded, and a refusal is reported).
 
     A refused read raises ``Unmeasured`` rather than returning an empty set: an empty set
@@ -326,7 +376,8 @@ def _open_pull_request_heads(repo: str, *, token: str) -> set[str]:
                 "be told from history. Raise the cap before draining."
             )
         status, payload = _request(
-            "GET", f"/repos/{repo}/pulls?state=open&per_page=100&page={page}", token=token
+            "GET", f"/repos/{repo}/pulls?state=open&per_page=100&page={page}", token=token,
+            deadline=deadline,
         )
         if status != 200 or not isinstance(payload, list):
             raise Unmeasured(
@@ -351,16 +402,18 @@ def prune_runs(
     max_deletes: int = DEFAULT_MAX_DELETES,
     apply: bool = False,
     max_seconds: float = DEFAULT_MAX_SECONDS,
+    deadline: float | None = None,
 ) -> dict:
     """Delete COMPLETED runs created before the cutoff. Returns a report dict."""
-    deadline = time.monotonic() + max_seconds
+    if deadline is None:
+        deadline = _now() + max_seconds
     cutoff = _iso_days_ago(keep_days)
     # ⛔ AN OPEN PR's RUNS ARE NOT HISTORY YET. Deleting one takes its CHECK-RUNS with it
     # (the premise this workflow is built on), which mutates a live PR's check state — and
     # `tools/merge_throughput.py` treats an unresolvable check-run as UNKNOWN, which BLOCKS.
     # Measured 2026-12-11: four open PRs (#14370, #14707, #15245, #15329) were already past
     # the 7-day cutoff. One cheap listing makes the sweep safe to run while PRs are in flight.
-    open_pr_heads = _open_pull_request_heads(repo, token=token)
+    open_pr_heads = _open_pull_request_heads(repo, token=token, deadline=deadline)
     query = urllib.parse.urlencode({"created": f"<{cutoff}", "per_page": 100})
     deleted = 0
     skipped_incomplete = 0
@@ -373,11 +426,12 @@ def prune_runs(
     while deleted + len(failures) < max_deletes:
         # ⛔ The CLOCK, not only the count (see `DEFAULT_MAX_SECONDS`). Returning with
         # `truncated` set writes the report; being KILLED at the job timeout does not.
-        if time.monotonic() >= deadline:
+        if _now() >= deadline:
             truncated = True
             break
         status, payload = _request(
-            "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token
+            "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token,
+            deadline=deadline,
         )
         if status != 200 or not isinstance(payload, dict):
             # Carry what this pass ALREADY did: a drain that deleted 800 runs and then hit
@@ -423,6 +477,14 @@ def prune_runs(
             break
         page_deletes = 0
         for run in runs:
+            # ⛔ INSIDE the row loop, not only once per page. A page is 100 rows and each
+            # DELETE can cost a pace plus a retried backoff, so a between-pages-only check
+            # let ONE page outrun a 1200 s bound by 10x (measured) — and a pass killed at
+            # the job timeout writes no report at all. The cache arm already checked per
+            # candidate; this is the same bound in the loop that actually spends the time.
+            if _now() >= deadline:
+                truncated = True
+                break
             examined += 1
             if str(run.get("status")) != "completed":
                 # ⛔ NEVER delete a live run: DELETE /actions/runs/{id} on a queued or
@@ -441,7 +503,10 @@ def prune_runs(
             else:
                 _pace()
                 rc, body = _request(
-                    "DELETE", f"/repos/{repo}/actions/runs/{run['id']}", token=token
+                    "DELETE",
+                    f"/repos/{repo}/actions/runs/{run['id']}",
+                    token=token,
+                    deadline=deadline,
                 )
                 if rc in (204, 200):
                     deleted += 1
@@ -457,8 +522,7 @@ def prune_runs(
                 truncated = True
                 break
         if truncated:
-            break
-        # Deleting shifts the page window, so re-read page 1 when THIS page produced a
+            break        # Deleting shifts the page window, so re-read page 1 when THIS page produced a
         # deletion, and advance when it did not. ⛔ The counter is per-PAGE, not
         # cumulative: a page whose rows are all undeletable (queued runs, or newer than
         # the cutoff) must ADVANCE, and testing the running total instead re-reads page 1
@@ -520,8 +584,10 @@ def _runs_report(
 # ── scope: Actions caches (the 10 GB free allowance) ─────────────────────────
 
 
-def _cache_usage(repo: str, *, token: str) -> int:
-    status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
+def _cache_usage(repo: str, *, token: str, deadline: float | None = None) -> int:
+    status, payload = _request(
+        "GET", f"/repos/{repo}/actions/cache/usage", token=token, deadline=deadline
+    )
     if status != 200 or not isinstance(payload, dict):
         raise Unmeasured(f"cache usage refused (HTTP {status}: {_message(payload)})")
     if "active_caches_size_in_bytes" not in payload:
@@ -544,6 +610,7 @@ def prune_caches(
     order: str = "largest",
     apply: bool = False,
     max_seconds: float = DEFAULT_MAX_SECONDS,
+    deadline: float | None = None,
 ) -> dict:
     """Evict STALE caches until the repo's active bytes are under the target.
 
@@ -559,9 +626,10 @@ def prune_caches(
     restoring it must not have it pulled out from under it. ``--cache-keep-min`` caps
     the number of deletions, so the sweep can never empty the repo to hit a number.
     """
-    usage = _cache_usage(repo, token=token)
-    total = _cache_count(repo, token=token)
-    deadline = time.monotonic() + max_seconds
+    usage = _cache_usage(repo, token=token, deadline=deadline)
+    total = _cache_count(repo, token=token, deadline=deadline)
+    if deadline is None:
+        deadline = _now() + max_seconds
     report = {
         "scope": "caches",
         "deadline_hit": False,
@@ -597,6 +665,7 @@ def prune_caches(
             f"/repos/{repo}/actions/caches?per_page=100&sort=last_accessed_at"
             f"&direction=asc&page={page}",
             token=token,
+            deadline=deadline,
         )
         if status != 200 or not isinstance(payload, dict):
             raise Unmeasured(
@@ -647,7 +716,7 @@ def prune_caches(
         # ⛔ The clock, on this scope too: a retried refusal class makes an attempt cost
         # several requests and its backoff, so the count alone cannot keep the pass inside
         # the job's `timeout-minutes` — and a killed pass writes no report.
-        if time.monotonic() >= deadline:
+        if _now() >= deadline:
             report["deadline_hit"] = True
             break
         if projected <= target_bytes or report["evicted"] >= max_evict:
@@ -660,7 +729,10 @@ def prune_caches(
         if apply:
             _pace()
             rc, body = _request(
-                "DELETE", f"/repos/{repo}/actions/caches/{candidate.get('id')}", token=token
+                "DELETE",
+                f"/repos/{repo}/actions/caches/{candidate.get('id')}",
+                token=token,
+                deadline=deadline,
             )
             if rc not in (200, 204, 404):
                 report["failures"].append(
@@ -677,7 +749,7 @@ def prune_caches(
     return report
 
 
-def _cache_count(repo: str, *, token: str) -> int:
+def _cache_count(repo: str, *, token: str, deadline: float | None = None) -> int:
     """The active-cache COUNT, from the same usage payload the byte figure came from.
 
     ⛔ A refusal RAISES, and folding it to ``0`` was a measured defect: the count sets
@@ -686,7 +758,9 @@ def _cache_count(repo: str, *, token: str) -> int:
     figure and the count come from ONE payload, so a second read failing is a real
     read failure, not a refinement.
     """
-    status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
+    status, payload = _request(
+        "GET", f"/repos/{repo}/actions/cache/usage", token=token, deadline=deadline
+    )
     if status != 200 or not isinstance(payload, dict):
         raise Unmeasured(f"cache usage/count refused (HTTP {status}: {_message(payload)})")
     if "active_caches_count" not in payload:
@@ -707,12 +781,14 @@ def prune_packages(
     packages: list[str],
     keep: int = DEFAULT_PACKAGE_KEEP,
     apply: bool = False,
+    deadline: float | None = None,
 ) -> dict:
     """Keep the newest ``keep`` container versions per package, plus protected tags."""
-    owner, namespace = _package_namespace(repo, token=token)
+    owner, namespace = _package_namespace(repo, token=token, deadline=deadline)
     report: dict = {
         "scope": "packages",
         "keep": keep,
+        "deadline_hit": False,
         "packages": [],
         "deleted": 0,
         "dry_run": not apply,
@@ -721,10 +797,17 @@ def prune_packages(
     }
     failures: list[dict] = []
     for name in packages:
+        # The clock, on this scope too: the other two bound themselves and this one — the
+        # only scope with NO per-run cap — would otherwise be the one that outlives the
+        # job timeout and loses the report.
+        if deadline is not None and _now() >= deadline:
+            report["deadline_hit"] = True
+            break
         status, payload = _request(
             "GET",
             f"/{namespace}/{owner}/packages/container/{name}/versions?per_page=100",
             token=token,
+            deadline=deadline,
         )
         if status != 200 or not isinstance(payload, list):
             # ⛔ 404 IS NOT PROOF OF ABSENCE. GitHub answers 404 — not 403 — for a
@@ -767,6 +850,7 @@ def prune_packages(
                 "DELETE",
                 f"/{namespace}/{owner}/packages/container/{name}/versions/{vid}",
                 token=token,
+                deadline=deadline,
             )
             if rc in (204, 200, 404):
                 entry["deleted"] += 1
@@ -782,7 +866,9 @@ def prune_packages(
     return report
 
 
-def _package_namespace(repo: str, *, token: str) -> tuple[str, str]:
+def _package_namespace(
+    repo: str, *, token: str, deadline: float | None = None
+) -> tuple[str, str]:
     """``(owner, "users"|"orgs")`` — the two package namespaces are different endpoints.
 
     A user-owned repository (this one) publishes under ``/users/<owner>/…``; an
@@ -791,7 +877,7 @@ def _package_namespace(repo: str, *, token: str) -> tuple[str, str]:
     back to ``users`` with the caller's report naming the failure to prune anyway.
     """
     owner = repo.split("/")[0]
-    status, payload = _request("GET", f"/repos/{repo}", token=token)
+    status, payload = _request("GET", f"/repos/{repo}", token=token, deadline=deadline)
     if status == 200 and isinstance(payload, dict):
         kind = str((payload.get("owner") or {}).get("type") or "")
         if kind == "Organization":
@@ -926,6 +1012,10 @@ def main(argv: list[str] | None = None) -> int:
 
     report: dict = {"repo": repo, "dry_run": not args.apply, "scopes": scopes, "unmeasured": {}}
     exit_code = 0
+    # ⛔ ONE deadline for the PASS, not one per scope: `--scope runs --scope caches` is
+    # what the workflow runs, so a per-scope budget made the shipped bound 2x the flag and
+    # 2400 s against a 1800 s job timeout.
+    deadline = _now() + args.max_seconds
     for scope in scopes:
         try:
             if scope == "runs":
@@ -935,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_days=args.run_keep_days,
                     max_deletes=args.max_deletes,
                     apply=args.apply,
-                    max_seconds=args.max_seconds,
+                    deadline=deadline,
                 )
             elif scope == "caches":
                 report["caches"] = prune_caches(
@@ -946,7 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_minutes=args.cache_keep_minutes,
                     order=args.cache_order,
                     apply=args.apply,
-                    max_seconds=args.max_seconds,
+                    deadline=deadline,
                 )
             else:
                 report["packages"] = prune_packages(
@@ -955,6 +1045,7 @@ def main(argv: list[str] | None = None) -> int:
                     packages=args.package,
                     keep=args.package_keep,
                     apply=args.apply,
+                    deadline=deadline,
                 )
         except Unmeasured as exc:
             report["unmeasured"][scope] = str(exc)
