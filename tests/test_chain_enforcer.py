@@ -25,7 +25,6 @@ from tests.test_extractor_v2 import MockModel  # noqa: E402, RUF100
 from tortoise import extractor_v2 as v2  # noqa: E402, RUF100
 from tortoise.chain_enforcer import validate_and_rewire
 
-
 #: The raw source for the two ORCHESTRATOR fixtures below (#15710 grounding).
 #: `tortoise.admission` verifies every mention against the conversation, so an
 #: entity the model invented — the exact hallucination that gate exists to refuse —
