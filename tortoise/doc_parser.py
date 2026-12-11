@@ -533,18 +533,28 @@ def _docx_heading_level(paragraph) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _docx_table_markdown(table) -> str:
+def _docx_table_markdown(table, depth: int = 0) -> str:
     """A ``w:tbl`` as a markdown table — rows on their own line, cells ``|``.
 
     A table flattened into prose loses the column association, which is most of
-    what a table means; keeping the pipes costs three tokens a row.
+    what a table means; keeping the pipes costs three tokens a row. Each cell
+    is walked with :func:`_docx_body_blocks` so paragraphs wrapped in ``w:sdt``
+    content controls or nested ``w:tbl`` cells are preserved under the same
+    :data:`MAX_XML_DEPTH` bound.
     """
+    if depth > MAX_XML_DEPTH:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this DOCX nests tables/wrappers more than {MAX_XML_DEPTH} deep, "
+            "past the depth bound — it is refused rather than walked",
+        )
     rows: list[str] = []
     for row in table.findall(f"{_W_NS}tr"):
         cells = []
         for cell in row.findall(f"{_W_NS}tc"):
-            paragraphs = [_normalize(_docx_paragraph_text(p)) for p in cell.findall(f"{_W_NS}p")]
-            cells.append(" ".join(p for p in paragraphs if p).strip())
+            cell_blocks = _docx_body_blocks(cell, depth + 1)
+            cell_text = _normalize(" ".join(cell_blocks).replace("\n", " "))
+            cells.append(cell_text)
         if any(cells):
             rows.append("| " + " | ".join(cells) + " |")
     return "\n".join(rows)
@@ -579,7 +589,7 @@ def _docx_body_blocks(container, depth: int = 0) -> list[str]:
                 text = f"{'#' * level} {text}"
             blocks.append(text)
         elif child.tag == f"{_W_NS}tbl":
-            table = _docx_table_markdown(child)
+            table = _docx_table_markdown(child, depth + 1)
             if table:
                 blocks.append(table)
         else:
@@ -677,7 +687,7 @@ def _html_containers_with_blocks(root) -> set[int]:
 
 
 def _html_collect(node, blocks: list[str], level: int, has_block: set[int],
-                  text_type: type) -> None:
+                  text_type: type, depth: int = 0) -> None:
     """Emit ``node``'s prose as lines, in DOCUMENT ORDER.
 
     A text run is the text between block boundaries: it is flushed whenever a
@@ -685,12 +695,22 @@ def _html_collect(node, blocks: list[str], level: int, has_block: set[int],
     one line, while text nested inside INLINE markup (``<p>a <em>b</em></p>``)
     stays in ONE line instead of being split at the ``<em>``.
 
+    ``depth`` enforces :data:`MAX_XML_DEPTH` so deeply nested HTML wrappers or
+    block tags raise a NAMED :class:`DocumentParseError` instead of a
+    ``RecursionError`` that would escape the closed refusal set.
+
     ⛔ A container that holds no block tag is CONTENT, not structure. Emitting
     only the ``p``/``li``/``h*`` family dropped every word a CMS or an SPA put
     directly in a ``div``/``span``/``section`` — silent content loss, with no
     warning and a ``contentHash`` over the truncated text, which is the failure
     mode this whole module exists to prevent.
     """
+    if depth > MAX_XML_DEPTH:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this HTML nests block/wrapper elements more than {MAX_XML_DEPTH} deep, "
+            "past the depth bound — it is refused rather than walked",
+        )
     buffer: list[str] = []
 
     def flush() -> None:
@@ -711,13 +731,13 @@ def _html_collect(node, blocks: list[str], level: int, has_block: set[int],
         elif name in _HTML_BLOCK_TAG_SET:
             flush()
             _html_collect(child, blocks, _HTML_HEADING_LEVELS.get(name, 0),
-                          has_block, text_type)
+                          has_block, text_type, depth + 1)
         elif id(child) in has_block:
             # A wrapper (``div``, ``section``, a ``li``'s nested list, …) that
             # holds blocks of its own: its direct text ends this run, and its
             # blocks are emitted where they sit in the document.
             flush()
-            _html_collect(child, blocks, level, has_block, text_type)
+            _html_collect(child, blocks, level, has_block, text_type, depth + 1)
         else:
             buffer.append(child.get_text(" ", strip=True))
     flush()
@@ -845,10 +865,10 @@ def declares_document_format(filename: str | None) -> bool:
     raw would put every ``<script>`` and every ``class="…"`` into the graph as
     if a customer had written it.
 
-    ⛔ Matching is CASE-SENSITIVE, the rule :func:`index_walk.is_indexable_name`
-    applies — ``REPORT.PDF`` is not indexed (§6.4). The two must agree: the
-    walker decides which files reach this door, so a case-insensitive test here
-    would parse a name the walker refused, and a reader would be told there is
-    one list while there are two that disagree.
+    Matching is CASE-INSENSITIVE: the directory walker still applies
+    :func:`index_walk.is_indexable_name`'s case-sensitive gate before reaching
+    this door, while the bulk route bypasses the walker and hands refs such as
+    ``Report.HTML`` straight to ``_index_process_unit`` — so case-insensitive
+    matching keeps uppercase HTML uploads from being filed raw as markup.
     """
-    return _raw_suffix(filename) in (_HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS)
+    return _suffix(filename) in (_HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS)

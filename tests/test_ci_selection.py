@@ -15467,6 +15467,8 @@ ROWED_BY_THIS_FOLD = (
     # `durations:` row and nothing reds.
     "test_14219_batch_ingest.py",
     "test_14219_batches_api.py",
+    # #14718 review F3 — dual-registered on `api` + `core`; carries a `durations:` row.
+    "test_14718_doc_parser_and_bulk_ingest.py",
     # #14185 (PR #14222) — the record fold's OWN loop: the projection worker and the seven
     # conditions under which a write may be deferred (four correctness arms, the
     # unimportable loop, and the two switches). A file this fold ADDED and registered

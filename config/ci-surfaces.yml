@@ -3876,6 +3876,10 @@ surfaces:
   # `_recover_org_batches`), so an api-only diff must run the state machine too.
   - test_14219_batch_ingest.py
   - test_14219_batches_api.py
+  # #14718 review F3: DUAL-REGISTERED with `core` because this suite drives
+  # `hosted_api._batch_item_runner`, and `tortoise/hosted_api.py` is an exact
+  # `api` SOURCE_PATTERNS match that replaces the `core` fallback.
+  - test_14718_doc_parser_and_bulk_ingest.py
   # #3540 ruling B: the consolidated source-management tool's handlers live in
   # `tortoise/mcp_server.py` + `tortoise/hosted_api.py`; the guard must run on
   # the surface change it guards.

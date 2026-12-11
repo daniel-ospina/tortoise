@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,7 @@ SOURCE_PREFIX = f"corpus://{CORPUS_NAME}/"
 
 
 def _sdk() -> TortoiseSDK:
-    return TortoiseSDK(harness.make_db(), namespace="test-issue-14718")
+    return TortoiseSDK(harness.make_db(), namespace=f"test-issue-14718-{uuid.uuid4().hex[:8]}")
 
 
 @pytest.fixture()
@@ -298,6 +299,60 @@ def test_a_deeply_nested_docx_is_refused_by_name_not_crashed_on(org_root):
         assert doc_parser.REASON_CORRUPT in outcome.reason, outcome.reason
     finally:
         sdk.close()
+
+
+def test_deeply_nested_html_is_refused_by_name_not_crashed_on(org_root):
+    """Deeply nested HTML wrappers are refused BY NAME under MAX_XML_DEPTH.
+
+    Mirrors ``test_a_deeply_nested_docx_is_refused_by_name_not_crashed_on``:
+    a small HTML file with >64 nested wrapper ``<div>``s around a ``<p>``
+    must raise ``DocumentParseError(corrupt_document)`` instead of
+    ``RecursionError``, and must settle as a terminal per-item failure through
+    the bulk route.
+    """
+    depth = doc_parser.MAX_XML_DEPTH + 10
+    payload = (
+        b"<!DOCTYPE html><html><body>"
+        + b"<div>" * depth
+        + b"<p>Nested prose.</p>"
+        + b"</div>" * depth
+        + b"</body></html>"
+    )
+    with pytest.raises(doc_parser.DocumentParseError) as caught:
+        doc_parser.parse_document_bytes(payload, filename="deep.html")
+    assert caught.value.reason == doc_parser.REASON_CORRUPT, caught.value
+
+    (org_root / "deep.HTML").write_bytes(payload)
+    sdk = _sdk()
+    try:
+        outcome = _run_batch_item(sdk, "deep.HTML")
+        assert str(outcome.state) == "failed", outcome.state
+        assert doc_parser.REASON_CORRUPT in outcome.reason, outcome.reason
+    finally:
+        sdk.close()
+
+
+def test_docx_table_cell_inside_content_control_is_not_dropped():
+    """DOCX table cells wrapped in ``w:sdt`` content controls preserve text."""
+    xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b"<w:body>"
+        b"<w:p><w:r><w:t>Before table.</w:t></w:r></w:p>"
+        b"<w:tbl><w:tr><w:tc>"
+        b"<w:sdt><w:sdtContent><w:p><w:r><w:t>cell-inside-content-control</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        b"</w:tc><w:tc>"
+        b"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>nested-cell-text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        b"</w:tc></w:tr></w:tbl>"
+        b"<w:p><w:r><w:t>After table.</w:t></w:r></w:p>"
+        b"</w:body></w:document>"
+    )
+    payload = mdc._zip({"word/document.xml": xml})
+    parsed = doc_parser.parse_document_bytes(payload, filename="template.docx")
+    assert "cell-inside-content-control" in parsed.text
+    assert "nested-cell-text" in parsed.text
+    assert "Before table." in parsed.text
+    assert "After table." in parsed.text
 
 
 # ── the measurement: a reproducible range per format ──────────────────────

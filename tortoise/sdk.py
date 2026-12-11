@@ -64923,8 +64923,9 @@ class TortoiseSDK:
         #      keeps its raw form (the extractor reads the markdown).
         #
         # The name test is ``doc_parser.declares_document_format`` — the format
-        # module's own answer, with the same case rule as ``index_walk``'s
-        # walker — rather than a second tuple here that could drift from it.
+        # module's own answer (case-insensitive so uppercase ``.HTML`` refs
+        # entering through the bulk route are parsed rather than filed raw,
+        # while the directory walker still enforces ``index_walk``'s own filter).
         from . import doc_parser
         if read_err == "decode":
             parsed, refusal = self._index_parse_document(raw, abs_path)
