@@ -24,8 +24,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -39,8 +39,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -54,8 +54,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -69,8 +69,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -114,8 +114,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -144,8 +144,8 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
-  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -173,9 +173,9 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -188,9 +188,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `dev:code` (sim 0.06) — Source code that implements features
+  - *(neither side resolves to a declared claim kind, so there is no vocabulary overlap to rank — see the notes above for why.)*
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -218,9 +216,9 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -233,9 +231,9 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -280,7 +278,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
   - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
-  - `dev:code` (sim 0.06) — Source code that implements features
+  - `dev:incident` (sim 0.05) — A production problem — service deviates from its SLO/standard (problem family)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -293,9 +291,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `dev:code` (sim 0.06) — Source code that implements features
+  - *(neither side resolves to a declared claim kind, so there is no vocabulary overlap to rank — see the notes above for why.)*
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -310,7 +306,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:WorkItem` (sim 0.14) — A unit of work
   - `dev:issue` (sim 0.11) — A tracked unit of work (≡ pm:issue)
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
+  - `pm:sprint` (sim 0.09) — A time-boxed work period in which cards are committed
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -323,9 +319,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `product-strategy:valueProposition` (sim 0.06) — Why a customer segment should choose this product over alternatives
+  - *(neither side resolves to a declared claim kind, so there is no vocabulary overlap to rank — see the notes above for why.)*
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -338,9 +332,9 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -353,9 +347,9 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -368,9 +362,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - *(neither side resolves to a declared claim kind, so there is no vocabulary overlap to rank — see the notes above for why.)*
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -383,7 +375,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
   - `core:organization` (sim 0.05) — An organization — a company, agency, or other collective entity
+  - `core:legalPerson` (sim 0.05) — A legal person — an entity with legal standing (company, foundation, org)
+  - `core:Problem` (sim 0.05) — A deviation between actual and desired state — problem-family parent (2026-08-31)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*

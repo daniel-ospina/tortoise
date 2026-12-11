@@ -171,12 +171,17 @@ def main(argv=None) -> int:
     # pure (no model, no I/O). So a run that predates the stored counts is re-split
     # here rather than disclaimed — a re-run is not required, and on a cell with no
     # provider key it is not even possible.
-    # The menu the run was SCORED against is recoverable too (the pre-#15897 instrument
-    # built it from `pack_kinds` + `points`, and the JSON records its size): a run that
-    # recorded only the bare spelling can still be resolved AS THE RUN RESOLVED IT, which
-    # is otherwise unanswerable today — `workflow` names one kind in that 48-kind menu
-    # and two in the current 78, so the bare record re-reads as "ambiguous" and blames
-    # the model for a resolution the run had actually made (measured: ladder row 32).
+    # ⚠️ The menu the run was SCORED against is NOT recoverable: the pre-#15897
+    # instrument built it from `pack_kinds` + `points`, and the JSON records only its
+    # SIZE. What follows is that CONSTRUCTION rebuilt from today's roster — the same key
+    # set, not the same keys, because the roster moves (measured: the run's own era has
+    # 46 of them and today's has 48, a swap of `product-strategy:architecture` for
+    # `component`/`interface`/`capability`). It is used only to read a BARE spelling that
+    # today's vocabulary calls ambiguous, which is otherwise unanswerable — `workflow`
+    # names one kind there and two here, so the bare record re-reads as "ambiguous" and
+    # blames the model for a resolution the run had made (measured: ladder row 32). A
+    # spelling that only the rebuilt roster can resolve is a roster change, and the note
+    # for it says so.
     run_menu = {k: d for section in ("pack_kinds", "points")
                 for k, d in (master.get(section) or {}).items() if isinstance(d, str)}
     if data.get("menu_size") != len(run_menu):
@@ -301,14 +306,15 @@ def main(argv=None) -> int:
         got_full = got_key or m["assigned"]
         gold_def = definition(row["kind"], gold_key, gold_how)
         got_def = definition(m["assigned"], got_key, got_how)
-        # Similarity is measured on the DEFINITION when the kind resolves, and on the
-        # rendered note only when it does not — the note is what a reader sees, but a note
-        # naming a SUCCESSOR must not make that successor a "competing kind": it is the
-        # replacement, so it is excluded from the set below.
+        # Similarity is measured ONLY on declared definitions. A rendered NOTE is prose
+        # this tool wrote, so scoring it ranks every kind that happens to share a template
+        # word as a "competing kind" — measured: the unrated note's `kind` scored
+        # `core:other` at 0.10 in 12 of 25 blocks, all of them competitors the vocabulary
+        # never suggested. When neither side resolves there is no confusion set to compute.
         gold_succ = successor_key(row["kind"], gold_key)
         got_succ = successor_key(m["assigned"], got_key)
-        gold_desc = kinds.get(gold_key or "") or gold_def
-        got_desc = kinds.get(got_key or "") or got_def
+        gold_desc = kinds.get(gold_key or "") or ""
+        got_desc = kinds.get(got_key or "") or ""
         gold_alias = (("  - *ladder spelling:* `" + clean(row["kind"])
                        + "` — not a declared kind key; resolved to the key above")
                       if gold_how == "alias" else None)
@@ -335,7 +341,7 @@ def main(argv=None) -> int:
                 if k not in (gold_full, got_full, gold_succ, got_succ)
             ),
             reverse=True,
-        )[: args.similar]
+        )[: args.similar] if (gold_desc or got_desc) else []
 
         out += [
             f"## missed {n} — row {m['id']} (lane {row['lane']})",
@@ -351,6 +357,9 @@ def main(argv=None) -> int:
         out += [
             "- **confusion set** (kinds competing with EITHER side, by vocabulary overlap):",
         ]
+        if not sims:
+            out.append("  - *(neither side resolves to a declared claim kind, so there is no "
+                       "vocabulary overlap to rank — see the notes above for why.)*")
         for r, k, d in sims:
             out.append(f"  - `{k}` (sim {r:.2f}) — {d}")
         out += [

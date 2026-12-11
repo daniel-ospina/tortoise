@@ -441,13 +441,15 @@ def test_a_retired_kind_names_its_declared_successor(tmp_path):
     assert "successor is `product-strategy:component`" in text, text
 
 
-def test_an_old_format_run_is_resolved_against_the_menu_it_was_scored_with(tmp_path):
-    """A run that recorded only the bare spelling is resolved AS THE RUN RESOLVED IT.
+def test_an_old_format_run_is_read_against_the_pre_15897_construction(tmp_path):
+    """A run that recorded only the bare spelling is not called "ambiguous" (row 32).
 
     The pre-#15897 JSON carries no `assigned_resolved_to`. `workflow` names one kind in
-    the 48-kind menu those runs were scored with and two in today's vocabulary, so
-    re-reading the bare record against today's kinds calls a resolved answer "ambiguous"
-    and blames the model for a resolution the run had made (measured: ladder row 32).
+    the 48-key construction those runs were scored with and two in today's vocabulary, so
+    reading the bare record against today's kinds alone calls a resolved answer
+    "ambiguous" and blames the model for a resolution the run had made (measured: ladder
+    row 32). ⚠️ That construction is REBUILT from today's roster and its membership has
+    moved since the run, so this pins the reading, not the historical key set.
     """
     from tools import kind_miss_decisions as consumer
 
@@ -475,6 +477,39 @@ def test_an_old_format_run_is_resolved_against_the_menu_it_was_scored_with(tmp_p
     # the defect: a resolved answer re-read against today's kinds reads as "ambiguous"
     assert "ambiguous — two or more declared kinds share this word" not in text, text
     assert "no declared kind — out of vocabulary" not in text, text
+
+
+def test_a_note_is_never_ranked_as_a_competing_kind(tmp_path):
+    """The confusion set ranks DECLARED definitions only (#15907).
+
+    When neither side resolves, the block carries a NOTE this tool wrote. Scoring that
+    prose against the vocabulary ranks every kind sharing a template word as a rival —
+    measured: the unrated note's word `kind` put `core:other` at sim 0.10 in 12 of 25
+    blocks, and #15643's note put `product-strategy:interface` beside them.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | S1 §1 | alpha | A | f | — |\n")
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        # NEITHER side resolves: the answer names two declared kinds, the gold is `—`
+        "items": [{"id": 1, "assigned": "issue"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    confusion = text.split("**confusion set**", 1)[1].split("**what research says**", 1)[0]
+    assert "(sim " not in confusion, confusion
+    assert "core:other" not in confusion, confusion
     assert "*(no declared kind — out of vocabulary)*" not in text, text
 
 
