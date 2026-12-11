@@ -239,6 +239,26 @@ class TestTheUnifiedQuestion:
         assert out["supersede_pairs"] == [], "two sources superseded each other"
         assert [o["op_type"] for o in out["operators"]] == ["NAND"]
 
+    def test_an_UNSTATED_source_is_one_capture_and_replaces(self) -> None:
+        """⛔ THE ARM PRODUCTION ACTUALLY EXERCISES (#15808 review 5, measured).
+
+        ``_same_source``'s both-unstated arm MATCHES — an assumption, in its own words,
+        and the only one a capture uses: ``extractor_v2`` calls
+        ``dispatch_connections(complete_list)`` with the OUTPUT_CONTRACT shape, which
+        states no source on either side. So if that arm ever flipped, EVERY production
+        supersession would silently downgrade to a contradiction and nothing would red:
+        the three source tests around this one all state a source explicitly. This is
+        the fourth arm, and its absence was a deletion side-effect.
+        """
+        out = dispatch_connections(
+            batch("The office is in Lisbon.", "We moved the office to Porto.",
+                  entity="office"),
+            escalate=stub_label("replacement"))
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == NLI_SUPERSEDE, verdict
+        assert verdict.get("provenance_downgraded") is not True, verdict
+        assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
+
     def test_a_one_sided_source_is_not_sameness(self) -> None:
         out = dispatch_connections(
             batch("The office is in Lisbon.", "We moved the office to Porto.",

@@ -15,8 +15,8 @@ At this head (`#14198`) exactly four legs decide, in this order, and nothing els
 
 | leg | decides |
 |---|---|
-| arithmetic over typed quantities + a declared rule | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
-| **exact ordered normalized identity** (`_ordered_identity`) | a restatement: the same statement, in the same order, is an entailment and costs no call |
+| **exact ordered normalized identity** (`_ordered_identity`) — Guard 1 | a restatement: the same statement, in the same order, is an entailment and costs no call |
+| arithmetic over typed quantities + a declared rule — Guard 2 | a conflict, alone — 60 % + 70 % of one budget, 20 seats against 25 people |
 | **the unified FOUR-way question** (`contradiction` / `replacement` / `entailment` / `neutral`) — to whichever rung answers (`jev` decider, or `escalate`) | everything the two guards above cannot settle; `replacement` maps back to `NLI_SUPERSEDE` |
 | **the provenance invariant, in code** (not a prompt) | a `replacement` across two DIFFERENT sources is downgraded to `contradiction` (`#14924` owner ruling) |
 | nothing answers | `held` — reported, never guessed, writes nothing |
@@ -59,9 +59,9 @@ The runner drives the **production decision path**: every case builds the captur
 own batch shape, the candidate pairs are built by the capture's own generator set
 (`connection_dispatch.nand_candidates` — `shared_constraint` → `shared_question` →
 the rest, NOT `question_scope` alone, which is only generator 2), and the pairs go
-through `connection_dispatch.triage_pairs` (mechanical band → `decider` →
-`escalate` → `held`). The mechanism is a PARAMETER, so an alternative path is a
-flag, never an edit to the eval:
+through `connection_dispatch.triage_pairs` (Guard 1 exact ordered identity → Guard 2 the
+arithmetic leg → `decider` → `escalate` → `held`). The mechanism is a PARAMETER, so an
+alternative path is a flag, never an edit to the eval:
 
 ⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
 as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
@@ -334,7 +334,7 @@ The columns, so they cannot be read as more than they are:
   recorded as a supersession; **false alarm** — a `want: nothing` case that wrote
   anything (contradiction, constraint or supersession). The two failures are
   counted apart and never averaged.
-- **held** — the mechanical band could not decide AND no rung answered. Holding
+- **held** — NEITHER deterministic guard decided AND no rung answered. Holding
   writes nothing, which is correct-but-uninformative on a `want: nothing` case and
   a MISS on the others.
 - **cost** — `reported` is the vendor's own charge; `priced` is this repo's
@@ -373,13 +373,15 @@ rung DECLINES (3 rounds without 2-of-3 agreement), which the corpus does not
 provoke. That is the honest reading of the row — do not read it as "escalation
 adds nothing".
 
-⚠️ **The one contradiction NO mechanism can catch here is `conflict-003`** ("vendor
-A is cheaper than B" / "vendor B is cheaper than A"): the mechanical band's
-restatement test compares the two answers as SETS, so the reversal is invisible and
-the pair is decided `neutral` before any rung is asked. This is the mechanical
-band's own documented limit ("answers that merely differ are not decided here") and
-the eval now shows what it costs. Changing it is a separate decision, not this
-eval's to make.
+⚠️ **`conflict-003` was the one contradiction the RETIRED matcher could never catch**
+("vendor A is cheaper than B" / "vendor B is cheaper than A"): its restatement test
+compared the two answers as SETS, so the reversal was invisible and the pair was typed
+`neutral` before any rung was asked. ⛔ THAT IS NO LONGER TRUE AT THIS HEAD, and reading
+it as true is how the deleted band gets re-added: Guard 1 is ORDERED now, so a model-less
+run HOLDs the pair (writes nothing, and is scored a MISS), and an armed run puts the
+four-way question to it —
+`tests/test_14198_hybrid_seam.py::test_an_opposite_comparative_REACHES_the_model` is the
+pin.
 
 ⛔ **The corpus GAINED a case (#14978 review round 4, finding 4), so figures are
 stated rather than carried.** `conflict-041` is the
@@ -393,10 +395,12 @@ question (`singleOwner`), which the mechanical legs do not answer. The rung answ
 
 What the figures say about the DECISION STEP, as against the legs around it:
 
-- **The no-model path is not empty.** It catches 12 of 17 conflicts and all 10
-replacements, and it never writes a false alarm. That is
-the band `#14924`'s audit said was absent from real captures — the absence was the
-FLAG, not a missing capability.
+- **The no-model path is not empty — and no longer wide.** RETIRED MATCHER: 12 of 17
+conflicts, all 10 replacements, no false alarm. AT THIS HEAD: **4 of 17 conflicts, 0 of
+11 replacements, 0 false alarms** (the 4 are the arithmetic leg's provable pairs; a
+supersession is a model's judgement now). The `#14924` finding stands as history — the
+band `#14924`'s audit said was absent from real captures was a missing FLAG, not a
+missing capability — but the CURRENT no-model row in the table above is the one to read.
 - **One mechanism-agnostic reference point is still the eval's to record, not to fix.**
   `conflict-003` ("vendor A is cheaper than B" / "vendor B is cheaper than A") is
   pre-empted by the mechanical band's set-equality restatement test, so NO rung is ever
@@ -706,9 +710,11 @@ design is cluttered" are recorded as conflicts. The owner ruling — relayed ont
 [boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
 not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
 and still critical for a founder handing autonomy to agents. Under that reading these two
-are **correct**, so an armed row's two recorded false alarms ARE these
-pairs, not errors — rather than carrying them as wrong. They are now the ONLY false alarms
-any mechanism records on this corpus.
+are **correct**, so an armed row's recorded false alarms on these two ARE these
+pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the only false
+alarms any mechanism records at this head: the `llm-escalate` row records five, and the
+other three (`report-005`, `report-015`, `report-021`) are report-class — see the by-class
+table above, where `report-021` is a reversed-order update (`#15835`).
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
 it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise

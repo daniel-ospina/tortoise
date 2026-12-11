@@ -667,8 +667,10 @@ class TestNand:
         can answer a fourth thing.
 
         ⛔ ``replacement`` is the label the 2-stage judge was validated on; the seam
-        maps it onto :data:`NLI_SUPERSEDE` (see ``test_a_replacement_answer_becomes_
-        a_supersession``).
+        maps it onto :data:`NLI_SUPERSEDE` (see
+        ``test_14198_hybrid_seam.py::TestTheUnifiedQuestion::
+        test_a_replacement_on_ONE_source_becomes_a_supersession`` — an earlier cut of
+        this citation named a test that does not exist).
         """
         batch = {
             "entities": [{"name": "launch date", "kind": "core:decision"}],

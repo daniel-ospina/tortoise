@@ -1295,9 +1295,14 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ``held``, writes nothing.
 
     It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
-    stays OPT-IN: a Jev credential is not guaranteed on a customer box, this rung
-    needs only the box's ordinary chat model, and Jev buys nothing over it on the
-    eval corpus (both 16/17 caught, both 2 false alarms). Arming the decider must
+    stays OPT-IN: a Jev credential is not guaranteed on a customer box, and this rung
+    needs only the box's ordinary chat model. ⛔ An earlier cut of this paragraph also
+    argued "Jev buys nothing over it: both 16/17 caught, both 2 false alarms" — those
+    are the RETIRED matcher's rows (``evals/claim-relations/README.md`` banners them),
+    so they are not evidence about the jev rung at this seam, which has NO precision
+    measurement at all. The still-valid reasons are the credential one above and the
+    fact that the capture-path decider would skip the Stage-2 confirm (``#15834``: the
+    confirm question is an open owner decision for that rung). Arming the decider must
     never happen as a side effect of arming this slot.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks

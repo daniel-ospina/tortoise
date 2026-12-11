@@ -6,16 +6,17 @@ measured a LOOKALIKE of the product: the mechanical band, the closed-choice rung
 and the escalation rung were all absent or re-implemented here. Every number it
 printed was therefore about a path the capture never runs. It now builds the real
 capture batch shape and calls :func:`tortoise.connection_dispatch.triage_pairs`
-for every case — the same function, in the same order (mechanical band →
-``decider`` → ``escalate`` → ``held``), with the mechanism as a PARAMETER.
+for every case — the same function, in the same order (Guard 1 exact ordered identity →
+Guard 2 the arithmetic leg → ``decider`` → ``escalate`` → ``held``), with the mechanism
+as a PARAMETER.
 
 That parameter is the owner's requirement (``#15629``): *"we can run the eval with
 the production path and also can run it with alternative paths for quick tests"*.
 One harness, N mechanisms, no edit to the eval:
 
 ===================  ==========================================================
-``--mechanism none``  today's default: no model at all (the mechanical band and
-                      the arithmetic leg only). Runs with no credential.
+``--mechanism none``  today's default: no model at all (Guard 1 exact ordered identity
+                      and Guard 2 the arithmetic leg only). Runs with no credential.
 ``--mechanism jev``   Jev as the ``decider`` — the shipped closed-choice rung
                       (``s2_decision_seam.classify_decider``); the vendor and
                       model live in that module's ONE constant.
@@ -566,9 +567,9 @@ def main() -> int:
                              "none = no model, jev = the closed-choice rung, "
                              "llm = the box's chat model in that same slot "
                              "(3 rounds, 2-of-3), llm-escalate = the same model in "
-                             "the ESCALATE slot (one call — the shape the capture "
-                             "flag arms), jev+llm = Jev then the chat model as "
-                             "escalate.")
+                             "the ESCALATE slot (one TRIAGE call, plus one confirm "
+                             "call per proposed write — the shape the capture flag "
+                             "arms), jev+llm = Jev then the chat model as escalate.")
     parser.add_argument("--all", action="store_true",
                         help="run every mechanism (the five-row table)")
     parser.add_argument("--with-model", action="store_true",
