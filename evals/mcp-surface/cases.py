@@ -268,12 +268,6 @@ CASES = [
         "why": "a HOST filesystem walk is excluded from the tenant door by design — the refusal IS the contract.",
     },
     {
-        # ⛔ THE LIVE DOOR, NOT THE SHIM (#15842 renamed row 16).
-        # `tortoise_mine_knowledge_from_session` moved into `RETIRED_USE_INSTEAD`, so
-        # `TOOL_REGISTRY` excludes it and `test_every_live_tool_has_a_line` reports this line
-        # as `stale` while reporting the live `tortoise_ingest_knowledge` as `missing`. Both
-        # are the same one-line defect: the table was not retargeted when the name moved.
-        # `items=` is the arm that moved with it, so nothing the line measures changes.
         "tool": "tortoise_ingest_knowledge",
         "args": {"items": [{"wing": "surface", "room": "eval", "content": "A mined surface-eval fact."}]},
         "expect": {"filed": 1, "duplicates": 0},
