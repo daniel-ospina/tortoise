@@ -39,7 +39,7 @@ jobs:
     # #11063: BOUND the job. A post step cannot carry its OWN separately-declared bound — the bound
     # open to it is the `uses:` step's — and this job declared none at either level, so the only
     # automatic limit was GitHub's 360-minute default. This repo records the JOB-clock half with its
-    # own measurement (`python-ci.yml:1160`): "`actions/cache` saves in a POST step charged against
+    # own measurement (`python-ci.yml:1133`): "`actions/cache` saves in a POST step charged against
     # this job's `timeout-minutes`". Its tail, "… with no timeout of its own", is true only of a
     # `uses:` step that declares none — the case that line was describing. It is NOT a claim that a
     # post step cannot be bounded: an earlier draft of this comment read it that way and said so
@@ -124,7 +124,7 @@ jobs:
     # for a reason a band alone cannot see (its own comment below).
     # ⛔ NOTE THE CLOCK, because getting it backwards is how this comment contradicted itself in
     # review: `timeout-minutes` measures the JOB — the mandatory post steps are INSIDE it, which is
-    # exactly why it can end a park (see `python-ci.yml:1160` above, and the measured instance in
+    # exactly why it can end a park (see `python-ci.yml:1133` above, and the measured instance in
     # `docs/ops/ci-wall-clock.md`: a pip cache POST step cancelled a job at 10m15s against a 10m
     # cap). Only the 11m35s
     # REAL-WORK figure ABOVE excludes them: that window is job start → the last real step, so it

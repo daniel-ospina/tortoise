@@ -594,14 +594,17 @@ What gates hosted capture is **per-surface**, and not yet uniform (#3615):
 - **The consent-gated in-repo paths** fail closed on the explicit
   `TORTOISE_CAPTURE=1` opt-in (`tortoise/capture_consent.py`); the credential
   never enables capture there, so on those paths the alias is inert.
-- **The Pi `reflect-hook` is not gated that way.**
-  `agent-infra/extensions/reflect-hook.ts` resolves the credential itself
-  (`env.TORTOISE_API_KEY || file.apiKey`) and starts hosted capture whenever it
-  is present — it never reads `TORTOISE_CAPTURE`. On a Pi host, exporting
-  `TORTOISE_API_KEY` (directly, or via the alias above) therefore ships session
-  transcripts to the hosted org. That gap is **agent-infra#1117**, still open:
-  until it closes, treat that export on a Pi host as a data-sharing opt-in, not
-  a credential-only change.
+- **The Pi `reflect-hook` uses its own config-file opt-in (since `agent-infra` `7e77470e4`, 2026-10-16).**
+  Current checkouts of `agent-infra/extensions/reflect-hook.ts` gate hosted
+  capture behind `extensions/shared/capture-gate.ts`: upload requires an
+  explicit `"cloud": true` opt-in in `~/.pi/agent/tortoise-config.json` (plus
+  no `TORTOISE_CAPTURE_CLOUD=0` env deny or repo `.pi/tortoise-capture.json`
+  deny), rather than reading `TORTOISE_CAPTURE`. Credential presence alone no
+  longer enables capture on checkouts at or after `7e77470e4`; **older
+  pre-`7e77470e4` checkouts** did capture on credential presence alone, so on
+  unverified or older Pi dev-farm boxes still treat exporting
+  `TORTOISE_API_KEY` carefully until you confirm the checkout carries
+  `7e77470e4`.
 
 **2. Create/merge the committable `.mcp.json` (project scope) in this project**
 (MERGE — never replace an
@@ -700,10 +703,12 @@ records the defect it came from.
 >    `${TORTOISE_MCP_API_KEY}`) is a **policy difference, not a defect**: a
 >    profile may deliberately name its MCP credential separately — worth
 >    preserving, because capture gating is per-surface (#3615): the in-repo
->    consent-gated paths fail closed on explicit `TORTOISE_CAPTURE=1`, but the
->    Pi `reflect-hook` starts hosted capture on credential presence alone
->    (agent-infra#1117, open), so a separately-named credential that is NOT
->    aliased is still one way to keep a Pi host capture-free. Report it
+>    consent-gated paths fail closed on explicit `TORTOISE_CAPTURE=1`, while the
+>    Pi `reflect-hook` requires explicit `"cloud": true` in
+>    `~/.pi/agent/tortoise-config.json` since `agent-infra` `7e77470e4`
+>    (older pre-`7e77470e4` checkouts captured on credential presence alone, so
+>    keeping a separately-named credential unaliased can still isolate older
+>    boxes). Report it
 >    and ASK; do not rewrite it on your own initiative, and treat "this profile
 >    intentionally defines that variable" as the human's decision rather than a
 >    misconfiguration to repair. It is only *complete*, though, when that
@@ -783,12 +788,13 @@ verify: its MCP client was built before the export.
 
 ### Claude Desktop (teach-human)
 
-You cannot edit local files. Walk the human through the Connectors flow:
+You cannot edit local files. Walk the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
 
 1. Open Claude Desktop → **Settings → Connectors → Add custom connector**.
 2. Name: `Tortoise`
-3. Server URL: `https://api.premiselabs.co/mcp/`
-4. Request headers: `Authorization: Bearer <TORTOISE_API_KEY>`
+3. Server URL: `https://api.premiselabs.co/mcp`
+4. Leave Request headers empty (no API key is needed).
+5. Sign in to Tortoise when Claude opens the authorization page, pick the Organization you are onboarding, and click **Authorize**.
 
 Restart is not required — the connector's `tortoise_*` MCP tools appear in a
 new chat. The config file at
@@ -799,14 +805,17 @@ advanced/local stdio setups only.
 
 ### Claude Web (teach-human)
 
-Guide the human through:
+Guide the human through the key-less OAuth Connectors flow (#5304, matching the dashboard):
 
-1. claude.ai > Settings > Connectors > Add custom connector, name it
-   "Tortoise".
-2. Server URL: `https://api.premiselabs.co/mcp/`; Request headers:
-   `Authorization: Bearer <TORTOISE_API_KEY>` (stored by
-   Anthropic — your key, their cloud).
-3. The connector exposes the `tortoise_*` MCP tools to claude.ai workflows.
+1. `claude.ai` → **Settings → Connectors → Add custom connector**, name it
+   `Tortoise`.
+2. Server URL: `https://api.premiselabs.co/mcp` — leave Request headers empty
+   (no API key is needed).
+3. Sign in to Tortoise when Claude opens the authorization page, pick the
+   Organization you are onboarding, and click **Authorize** (Claude connects
+   from its own cloud — the OAuth authorization lives with Anthropic, not on
+   the user's machine).
+4. The connector exposes the `tortoise_*` MCP tools to `claude.ai` workflows.
 
 **Already installed — refreshing is the same command.** An install is not a
 one-time write. The installer owns two things inside your project: the skills
@@ -1246,6 +1255,40 @@ read **first**, and let the grid render what the backend already exposes. An
 integration whose only enable path is a bespoke UI flow is a design bug, not a
 feature.
 
+### First-run context discovery (onboarding only — #15763)
+
+Run this **only when the graph is sparse or the user is making their first
+onboarding decision** — never re-run a business-context interview on every
+routine `tortoise-decide` session once their docs and sessions are already in
+Tortoise.
+
+1. **Check the graph first** (`tortoise_graph_overview(section="taxonomy")` /
+   `tortoise_search_knowledge`). Never ask the user to repeat context already
+   stored in Tortoise.
+2. **Discover existing local context before asking.** Inspect what you already
+   have access to: repo README, docs, roadmaps, open issues, connected tools
+   (GitHub, Linear, Notion, Slack), and product/company docs.
+3. **Establish minimum viable context for this decision.** Adapt these six
+   default categories to the decision (skip what is irrelevant for a purely
+   technical build-vs-buy choice):
+   - **Product** (what we are building and its core value)
+   - **Customers** (who we serve and their key problems)
+   - **Stage** (pre-launch, validating demand, growing, scaling)
+   - **Objectives** (top 30-90 day outcomes)
+   - **Bottlenecks** (what is holding those outcomes back)
+   - **Constraints** (capacity, budget, deadlines, technical limits)
+4. **Run an adaptive mini-interview (at most 3 questions).** Present what you
+   learned first so the user can correct misunderstandings, then ask only for
+   material gaps that could change the decision.
+5. **Persist context as discovered, separating facts from assumptions.** File
+   verified facts with sources (`props={"source": {"url": ...}}` or
+   `tortoise_register_source` + `tortoise_link_entities(relation="extractedFrom", ...)`)
+   and mark inferred assumptions clearly so missing information never becomes
+   fabricated certainty.
+6. **Hand off to `tortoise-decide`**, then close by noting that the business
+   context, evidence, and decision are now saved in Tortoise so future sessions
+   and new evidence can build on them and reassess confidence automatically.
+
 ### The generic MCP-tool decide protocol (options → criteria → findings → EP ranking)
 
 Use ONLY the standard Tortoise MCP tools (all always-listable during
@@ -1257,41 +1300,29 @@ connection):
 1. **Refine the decision with the user.** Write it as a short domain label
    (e.g. `2026-Q3-db-migration`). Get the options right first — the user owns
    the option set.
-2. **File the decision parts as points** with
-   `tortoise_create_entity(type="point", ...)`:
-   - one `decision` point per option (`kind="decision"`, content = the
-     option),
-   - one `criterion` point per decision criterion,
-   - `evidence` points for findings that bear on the choice.
-   Use stable ids (returned ids or your own) — the graph is edge-based and
-   the ranking reads the wiring.
-
-   ⚠️ **`option`, `criterion` and `evidence` are ROLES, not kinds** (#14910),
-   and the current `tortoise-decide` skill does not write them: an option is an
-   ordinary entity there, a criterion or a finding is a `statement` Point, and
-   the decision is an `eventKind: decision` Event. This onboarding flow still
-   files the parts as Points because the `decide-completed` step OBSERVES that
-   shape (`tortoise/mcp_server.py` `DECISION_SHAPED_POINT_KINDS`, #3916) — a
-   point spelling here is what the step detects, never a claim that the graph
-   models an option kind. Follow this protocol if you are running the onboarding
-   walkthrough, and the `tortoise-decide` skill's if you are deciding for real.
-   Never re-label the nodes to unblock a step that looks open.
-
-   **Calibration is automatic (#2199) — no promote/calibrate chores.**
-   Decision parts are HUMAN-authored judgment, so they are born LIVE with an
-   explicit, provenance-recorded starting belief: omit `credibility` and the
-   system applies its standard starting belief (medium = Beta(3,1), mean
-   0.75, provenance `system-default` — visible per point in
-   `tortoise_check_confidence(calibrate=True)`). Pass `credibility="high"` (ladder: gold /
-   high / medium / low / unverified) when you have a real belief — it is
-   recorded as `set-by-author`. The documented flow below ranks on the FIRST
-   attempt with zero undocumented calls (0 CalibrationError).
+2. **File the decision as an Event, options as entities, and criteria/findings
+   as `statement` Points** with `tortoise_create_entity`:
+   - one decision Event (`type="event"`, `props={"eventKind": "decision"}`) —
+     persisting this Event observes `decide-completed` automatically (#15763),
+   - one entity per option (`type="object"`, `props={"objectKind": ..., "status": "draft"}`
+     for a new candidate, or reuse the existing entity id if it already exists),
+     linked to the decision via `consideredIn`,
+   - `statement` Points for criteria and findings (`credibility="high"|"medium"|"low"`),
+     wired to the **options** they judge (never to the decision Event).
+   Rank candidates read-only with `tortoise_rank_options(decision=<decision_id>)`
+   (which includes the decision's draft options without mutating committed
+   beliefs), group mutually exclusive alternatives with `tortoise_choices` if
+   applicable, and record the chosen option(s) via
+   `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`.
+   (Legacy `pointKind="decision"`/`"option"` writes remain recognized by
+   `decide-completed` for backward compatibility, but new decisions should use
+   the Event + entity model above.)
 3. **Confirm with the user before wiring:** list the criteria (for value)
    and the options (for completeness).
 4. **Wire criteria → options** with `tortoise_link_entities` (`target_ids=[…]` selects the operator writer):
    - `criterion -[IMPL]-> option` — the criterion argues FOR the option,
    - `criterion -[NAND]-> option` — the criterion argues AGAINST the option.
-   A ranking needs ≥1 IMPL edge before `tortoise_check_confidence(recompute=True)` can
+   A ranking needs ≥1 IMPL edge before `tortoise_rank_options(decision=<decision_id>)` can
    produce signal.
 5. **Mitigate, don't NAND, for fit.** When a finding is true but matters
    less — or matters MORE — express it on the OPERATOR with
@@ -1351,10 +1382,13 @@ connection):
    replaced it with that modulator — it was never this multiplier's rule.
 6. **Options can IMPL/NAND each other** — two go well together (IMPL), three
    are mutually exclusive (NAND).
-7. **Rank + sanity-check.** Run `tortoise_check_confidence(recompute=True)` (anchors =
-   the decision/options) → present the ranked options with EP confidence AND the
-   *why*: the top edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
-   to confirm no orphaned operators.
+7. **Rank, sanity-check, and close.** Run `tortoise_rank_options(decision=<decision_id>)`
+   (read-only scenario over committed neighbourhood + this decision's drafts) →
+   present the ranked options with scenario confidence AND the *why*: the top
+   edges that moved each option. Run `tortoise_graph_overview(section="structure_check")`
+   to confirm no orphaned operators. Once the user chooses, record the winner(s)
+   via `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
+   and stamp `endedAt` on the decision Event with `tortoise_update_knowledge`.
 
 ## 8. Capture-announcement COPY CONTRACT (W6 implements the trigger)
 
@@ -1432,9 +1466,10 @@ Contract notes:
   opt-in `TORTOISE_CAPTURE=1`; a credential (`TORTOISE_API_KEY`) never enables
   capture on those consent-gated paths. On hook paths there is no
   in-conversation turn, so that opt-in IS the consent act and this line is the
-  disclosure that follows it. The one surface not yet covered is the Pi
-  `reflect-hook`, which captures on credential presence and reads no
-  `TORTOISE_CAPTURE` (agent-infra#1117, open).
+  disclosure that follows it. The Pi `reflect-hook` uses its own explicit
+  opt-in (`"cloud": true` in `~/.pi/agent/tortoise-config.json` since
+  `agent-infra` `7e77470e4`, rather than `TORTOISE_CAPTURE`; pre-`7e77470e4`
+  checkouts captured on credential presence alone).
 - **Timing:** first capture only, in-conversation, one line, non-blocking.
   The off-switch stays quiet-409 (no re-gate, #1927).
 - **Destination (#2002):** `Settings → Captured sessions` — the capture

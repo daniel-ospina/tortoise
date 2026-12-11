@@ -512,14 +512,20 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
     assert 'tortoise_create_entity(type="point"' in body, (
         "…and must still file the first memory through an ADVERTISED door, which is "
         "what marks it connected")
-    # The shared body is correct where the legacy name still answers (get_tool):
-    # the other six harnesses keep it, so this is a per-harness fix, not a
-    # rewrite of everyone's copy.
-    for harness in ("pi", "cursor", "claude", "codex", "claude-desktop",
-                    "claude-web"):
-        assert "tortoise_health" in snap["prompts"][f"{harness}/2"], (
-            f"{harness}: the shared verify body is unchanged for config-file "
-            "harnesses — a per-harness fix must not reword theirs")
+    # #5439 / #15764: EVERY harness now verifies and files through advertised
+    # tools (`tortoise_graph_overview(section="health")` and
+    # `tortoise_create_entity(type="point", ...)`), with zero retired names.
+    for harness in ("pi", "cursor", "claude", "codex", "hermes",
+                    "claude-desktop", "claude-web"):
+        step2 = snap["prompts"][f"{harness}/2"]
+        assert 'tortoise_graph_overview(section="health")' in step2, (
+            f"{harness}: step 2 must verify through the advertised health section (#5439)")
+        assert 'tortoise_create_entity(type="point"' in step2, (
+            f"{harness}: step 2 must file through the advertised entity door (#5439)")
+        assert "tortoise_health" not in step2, (
+            f"{harness}: step 2 must not name retired tortoise_health (#5439)")
+        assert "tortoise_create_point" not in step2, (
+            f"{harness}: step 2 must not name retired tortoise_create_point (#5439)")
 
 
 def test_parity_gate_fails_closed_on_a_missing_or_unreadable_copy(tmp_path):
@@ -750,15 +756,15 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
     Canonical only: the mirror is pinned byte-identical by
     `test_m8_deploy_mirror_matches_canonical`, so this covers both copies.
 
-    #5153 P1 review: the paragraph must NOT re-assert the credential-
-    independent capture reassurance. That reassurance is FALSE on the Pi host
-    this very step instructs: `agent-infra/extensions/reflect-hook.ts`
-    resolves the credential itself and starts hosted capture on its mere
-    PRESENCE (`env.TORTOISE_API_KEY || file.apiKey`), reading no
-    `TORTOISE_CAPTURE`. The claim is true only of the in-repo consent-gated
-    paths (`tortoise/capture_consent.py`), so the document must name the
-    per-surface split and the open dependency (`agent-infra#1117`) instead of
-    generalising."""
+    #5153 P1 / #8900: the paragraph must NOT re-assert a blanket credential-
+    independent capture reassurance without naming the per-surface split. Since
+    `agent-infra` commit `7e77470e4` (2026-10-16), `reflect-hook.ts` requires an
+    explicit `"cloud": true` opt-in in `~/.pi/agent/tortoise-config.json` (via
+    `extensions/shared/capture-gate.ts`), while older pre-`7e77470e4` checkouts
+    captured on credential presence alone. The document must state both the
+    in-repo `TORTOISE_CAPTURE=1` gate (`tortoise/capture_consent.py`) and the
+    Pi `reflect-hook` opt-in + `7e77470e4` version boundary instead of claiming
+    either an unverified blanket guarantee or the stale pre-`7e77470e4` gap."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
     # The claim is "canonical, and the name every recipe uses" — not "the only
     # name any code path reads". The MCP HTTP client ALSO accepts
@@ -838,33 +844,36 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
         "the served Bearer snippet references a variable the MCP HTTP client "
         f"never reads ({', '.join('$' + v for v in unread)}) — the 401 in #5153")
 
-    # ── #5153 P1: no credential-independent capture reassurance ────────────
-    # The false claim, in the two forms the doc carried it. "The alias is safe
-    # since #3615" is the added sentence; "never on the credential" is the
-    # generalisation that made it read as authoritative. Both are false on a
-    # Pi host and must not come back.
+    # ── #5153 P1 / #8900: per-surface capture gate + 7e77470e4 boundary ────
+    # The blanket reassurance must not return ("The alias is safe since #3615",
+    # "never on the credential") because older pre-7e77470e4 checkouts captured
+    # on credential presence alone, and current checkouts use `"cloud": true` in
+    # `~/.pi/agent/tortoise-config.json` rather than `TORTOISE_CAPTURE`.
     for stale in ("The alias is safe since #3615", "never on the credential",
-                  "no longer required for that purpose"):
+                  "no longer required for that purpose",
+                  "agent-infra#1117, still open", "agent-infra#1117, open"):
         assert stale not in skill, (
-            "the false credential-independent capture reassurance returned "
-            f"({stale!r}): the Pi reflect-hook captures on credential presence, "
-            "not on TORTOISE_CAPTURE — agent-infra#1117")
+            "stale capture-gating claim returned "
+            f"({stale!r}): reflect-hook requires explicit '\"cloud\": true' "
+            "since agent-infra commit 7e77470e4 (#8900)")
     # The replacement must be per-surface and name the truth on each side:
-    # the in-repo consent gate, the ungated Pi reflect-hook, and the open
-    # dependency that makes the Pi side a known gap rather than a settled fact.
+    # the in-repo consent gate, the Pi reflect-hook opt-in, and the 7e77470e4
+    # version boundary.
     for required in ("tortoise/capture_consent.py", "reflect-hook",
-                     "agent-infra#1117"):
+                     '"cloud": true', "7e77470e4"):
         assert required in skill, (
             "the capture-gating claim must be per-surface and name "
-            f"{required!r} (#5153 P1)")
+            f"{required!r} (#5153 P1 / #8900)")
 
-    # The same reassurance was mirrored in .env.example; pin it there too.
+    # The same disclosure is mirrored in .env.example; pin it there too.
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-    for stale in ("The alias is safe since #3615", "never on the credential"):
+    for stale in ("The alias is safe since #3615", "never on the credential",
+                  "agent-infra#1117"):
         assert stale not in env_example, (
-            f".env.example repeats the false reassurance ({stale!r})")
-    assert "agent-infra#1117" in env_example, (
-        ".env.example must name the open Pi reflect-hook dependency (#1117)")
+            f".env.example repeats stale claim ({stale!r})")
+    assert "7e77470e4" in env_example and '"cloud": true' in env_example, (
+        ".env.example must document the Pi reflect-hook '\"cloud\": true' opt-in "
+        "and 7e77470e4 version boundary (#8900)")
 
 
 def test_8169_onboarding_documents_the_support_direction_of_strength():
@@ -1597,17 +1606,18 @@ def test_skill_decide_protocol_tools_are_registered_mcp_tools():
     # `test_m8_deploy_mirror_matches_canonical`, and a revert of BOTH copies by
     # `test_1652_served_skills_name_only_advertised_tools` — neither of those keeps the
     # protocol teaching the part/whole fan-out, which is what the arm pin below does.
-    for required in ("tortoise_check_confidence", "tortoise_link_entities"):
+    # #15763 (#15147 S9): decision ranking moved onto `tortoise_rank_options`
+    # (read-only what-if scenario over committed neighbourhood + draft options).
+    for required in ("tortoise_rank_options", "tortoise_link_entities"):
         assert required in tokens, f"decide protocol must use {required}"
     assert "`target_ids=[…]` selects the operator writer" in decide_section, (
         "the decide protocol must wire through `tortoise_link_entities`'s "
         "`target_ids=[…]` arm — that arm is the part/whole fan-out the retired "
         "`tortoise_create_operator` had (one operator over N targets), and the "
         "plain two-endpoint `link_entities` call does not reproduce it")
-    assert "check_confidence(recompute=True)" in decide_section, (
-        "the decide protocol must RANK through the confidence container's recompute "
-        "arm — the container's default answers the stored calibration view, so a "
-        "protocol naming it without the arm presents no ranking at all")
+    assert "tortoise_rank_options(decision=" in decide_section, (
+        "the decide protocol must RANK through `tortoise_rank_options(decision=...)` "
+        "(read-only scenario ranking that includes draft candidate options)")
     assert 'tortoise_graph_overview(section="health")' in decide_section, (
         "the decide protocol must verify the live connection through the "
         "container's health section — the retired `tortoise_health` name is not "

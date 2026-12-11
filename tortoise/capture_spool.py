@@ -4745,6 +4745,19 @@ def _refusal_label(reason: object) -> str:
     categories and reading the org's SPEND CAP as "out of plan allowance" sends
     the owner to buy a plan that cannot lift it (``tortoise/cohort_cost.py``).
     """
+    # ⛔ `not reason` is SHARED WITH THE PI LEG ON PURPOSE (`refusalLabel`,
+    # `tortoise/pi-hooks/tortoise-capture.ts`): the two legs grade the same
+    # `status.json`, so a word that differs renders one box two ways, and the
+    # sameness is pinned by RUNTIME cross-leg rows in
+    # `tests/test_capture_spool.py::test_the_health_line_is_the_SAME_STRING_on_both_legs`.
+    # ⚠️ It DOES grade a falsy non-string as "no reason": in Python every one of
+    # `0`, `false`, `0.0`, `[]`, `{}` renders the plan-allowance story
+    # `409 quota` — a "buy a plan" reading that cannot lift the refusal. The Pi leg
+    # shares the `0` / `false` / `0.0` half (JS falsiness), but `[]` and `{}` are
+    # TRUTHY in JS, so they fall through to `return reason` and render a blank /
+    # `[object Object]` label — the two legs therefore ALREADY disagree on those
+    # two inputs, and a Python-only relabel would split the scalars as well. Filed
+    # as **#15815** (both legs + a runtime cross-leg row), not half-fixed here.
     if not reason or reason in (QUOTA_EXCEEDED_CODE, "402"):
         return "quota"
     if reason == CAPTURE_CAPACITY_CODE:

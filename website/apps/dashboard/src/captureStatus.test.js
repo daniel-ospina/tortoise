@@ -406,3 +406,41 @@ test('#14907 w3: a leaf with no recorder has no evidence, whatever the projectio
   assert.equal(harnessConnectionEvidence(null, 'claude'), false)
   assert.equal(harnessConnectionEvidence({ install_probe_claude: true }, null), false)
 })
+
+test('#14958 / #15764: record_off_<h> newer than receipt/probe makes START reachable again; newer receipt restores active', () => {
+  const stopped = {
+    session_recording: true,
+    session_capture_receipt_claude: '2026-12-10T10:00:00Z',
+    install_probe_claude: '2026-12-10T09:00:00Z',
+    record_off_claude: '2026-12-10T11:00:00+00:00',
+  }
+  assert.equal(captureStatusForHarness(stopped, 'claude'), 'install-pending',
+    'record_off newer than receipt and probe must reconcile out of active so STOP is not permanent')
+  assert.equal(captureActionForHarness(stopped, 'claude'), 'on',
+    'START sentence must become reachable again after local record off')
+
+  // Newer capture receipt (e.g. another machine or after re-enabling) restores active
+  const resumedReceipt = {
+    ...stopped,
+    session_capture_receipt_claude: '2026-12-10T12:00:00Z',
+  }
+  assert.equal(captureStatusForHarness(resumedReceipt, 'claude'), 'active')
+  assert.equal(captureActionForHarness(resumedReceipt, 'claude'), 'off')
+
+  // `record on` clears record_off and stamps install_probe
+  const resumedOn = {
+    ...stopped,
+    install_probe_claude: '2026-12-10T12:00:00Z',
+    record_off_claude: null,
+  }
+  assert.equal(captureStatusForHarness(resumedOn, 'claude'), 'active')
+  assert.equal(captureActionForHarness(resumedOn, 'claude'), 'off')
+
+  // Stopping claude does not affect codex
+  const isolated = {
+    ...stopped,
+    session_capture_receipt_codex: '2026-12-10T10:00:00Z',
+  }
+  assert.equal(captureStatusForHarness(isolated, 'codex'), 'active')
+  assert.equal(captureActionForHarness(isolated, 'codex'), 'off')
+})

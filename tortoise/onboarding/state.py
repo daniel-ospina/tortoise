@@ -1523,7 +1523,9 @@ DECISION_EVIDENCE_EVENT_KINDS: frozenset[str] = frozenset({"decision"})
 
 
 def _event_kind_is_decision(kind: str) -> bool:
-    return kind.rsplit(":", 1)[-1] in DECISION_EVIDENCE_EVENT_KINDS
+    if not isinstance(kind, str) or not kind.strip():
+        return False
+    return kind.strip().lower().rsplit(":", 1)[-1] in DECISION_EVIDENCE_EVENT_KINDS
 
 
 REPAIR_REASON_FALSE_DECIDE = "false-decide-completed (#3912)"

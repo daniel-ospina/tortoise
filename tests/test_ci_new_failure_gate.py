@@ -63,9 +63,10 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #: step in that job can export `BASH_ENV` and make the required check exit 0 over a
 #: red leg") until that CI-shape pin was deleted as a re-cut treadmill. The property
 #: is unchanged, and its live owner is
-#: `tests/test_ci_selection.py::test_the_capstone_gate_and_the_required_aggregate_cannot_be_silenced`
+#: `tests/test_ci_selection.py::test_the_required_aggregate_cannot_be_silenced`
 #: (that test refuses an `env:`/`shell:`/`continue-on-error:` hook on the aggregate's one
-#: step, and a second invoking step anywhere); this digest is the second half, and it covers
+#: step); the arm that also refused a SECOND invoking step left with the `#9075` step it
+#: graded (#15731). This digest is the second half, and it covers
 #: a DIFFERENT file (the verdict's author, not the workflow step). The blocking path is
 #: pinned by execution (the `_decision_stub` cases below run in CI), so this digest is
 #: the second half: it makes every edit to the verdict's author DELIBERATE rather than
@@ -1074,92 +1075,6 @@ def test_the_deferrable_arms_are_exactly_the_verdict_jobs_needs():
         "the verdict job must RUN on exactly the red runs it exists for, or the "
         "predicate is never asked (default `success()` skips the red ones)")
 
-
-def test_the_docs_point_the_aggregates_needs_citation_at_the_needs_line():
-    """Docs cite the required aggregate's `needs:` BY LINE; every cite must land on it.
-
-    `needs:` here IS the required-check surface (#5215 I5): a lane editing that list
-    from a doc's anchor edits whatever line the anchor names. PR #11429 inserted 24
-    lines above the aggregate, and only ONE of the two cites was re-cut —
-    `docs/ops/ci-runner-x64.md` moved to `:4975`, while `docs/00_index.md`'s #5215 row
-    stayed on `:4951`, which is the `python-ci-gate:` JOB HEADER. Nothing parses that
-    row's number, so no check red, and the next reader is landed 24 lines early.
-
-    Every cite is therefore pinned against the workflow itself — one row per
-    (document, WORDING), because a row only inspects the lines ITS OWN phrase matches.
-    A single phrase per document is how #13513's plan doc kept two hand-maintained
-    cites that no pin ever read: it names this line in three different phrases, and
-    only the one carrying `python-ci-gate.needs` was checked.
-
-    Non-vacuity (measured at the pre-fix head, #11429 review cycle 5): the index row
-    cited `:4951`, whose content is `python-ci-gate:` rather than `needs:` — the
-    landing check reds on that line alone, before agreement is even considered.
-
-    Mutation: add or remove a line above the aggregate in `python-ci.yml` without
-    re-cutting the docs -> RED, naming each doc, the line it cites, what is actually
-    there, and where the list really is.
-    """
-    import re
-
-    workflow_lines = (REPO / ".github" / "workflows" / "python-ci.yml").read_text(
-        encoding="utf-8").splitlines()
-
-    # Located by CONTENT, not by a literal: a pin that knew the number already could
-    # agree with a stale doc by accident, which is the defect this test exists for.
-    header = next((i for i, line in enumerate(workflow_lines)
-                   if re.fullmatch(r"\s*python-ci-gate:\s*", line)), None)
-    assert header is not None, (
-        "`python-ci-gate` is no longer a job in python-ci.yml — this pin's anchor is "
-        "gone, so re-anchor it rather than deleting it")
-    needs_at = next((i + 1 for i, line in enumerate(workflow_lines[header:], start=header)
-                     if re.match(r"\s+needs:", line)), None)
-    assert needs_at is not None, (
-        "the aggregate carries no `needs:` under its header — the required-check "
-        "surface this test locates no longer exists in the shape it reads")
-
-    # (doc, a phrase on the SAME line that the cited number is there to support).
-    # ONE ROW PER (DOC, WORDING) — the reader below only inspects the lines its own
-    # phrase matches, so a document that names the same line in two or three different
-    # words needs a row for each. #13513: the plan doc cites this `needs:` line three
-    # times and no pin covered any of them, so it was ALREADY stale at the previous
-    # head (it pointed at `python-ci.yml:5343`, a comment inside the predicate step,
-    # not the `needs:` at all) and this change would have moved it again. Added here
-    # rather than only re-cut by hand, because a hand-fix is exactly what drifts next
-    # time — which is only true for the wordings that have a row.
-    claims: list[tuple[str, str]] = [
-        ("docs/00_index.md", r"python-ci-gate\.needs"),
-        ("docs/ops/ci-runner-x64.md", r"required aggregate's `needs:`"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md", r"python-ci-gate\.needs"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md",
-         r"required aggregate's `needs:` is load-bearing"),
-        ("docs/plans/2026-09-26-5215-merge-throughput.md", r"required-ness is the aggregate"),
-    ]
-    cite = re.compile(r"python-ci\.yml:(\d+)")
-    wrong: list[str] = []
-    for rel, claim in claims:
-        lines = (REPO / rel).read_text(encoding="utf-8").splitlines()
-        found = [(n, int(m.group(1)))
-                 for n, line in enumerate(lines, start=1) if re.search(claim, line)
-                 for m in cite.finditer(line)]
-        assert found, (
-            f"{rel} no longer carries the claim this pin anchors ({claim!r}) — re-anchor "
-            "the pin onto wherever the claim moved; deleting it leaves the number "
-            "unchecked, which is the staleness #11429 review cycle 5 found")
-        for doc_line, cited in found:
-            landed = (workflow_lines[cited - 1].strip()
-                      if 1 <= cited <= len(workflow_lines) else "")
-            if not landed.startswith("needs:"):
-                wrong.append(f"{rel}:{doc_line} cites python-ci.yml:{cited} "
-                             f"({landed or 'past EOF'!r})")
-
-    assert not wrong, (
-        "the required aggregate's `needs:` list is at "
-        f"python-ci.yml:{needs_at} on this head, but " + "; ".join(wrong) +
-        f". Re-cut every cite to :{needs_at} — `needs:` is the required-check surface, "
-        "so a lane editing the list from a stale anchor edits the wrong line (#11429).")
-
-
-# --- #10911: the cancelled-run wedge, and why the obvious fix is a FALSE PASS ----
 
 def _condition_holds(expr, *, run_cancelled: bool, legs_failed: bool) -> bool:
     """Evaluate a job-level `if:` over the two states this defect turns on.

@@ -20,7 +20,7 @@ import {
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
 // it as source is the mechanism that produced five false greens.
-import { COPY_PROMPT_LABEL, DECIDE_PROMPT, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
+import { COPY_PROMPT_LABEL, DECIDE_PAYOFF_NOTE, DECIDE_PROMPT_OPTIONS, HARNESS_DIAGNOSTIC_PROMPT, WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizardPrompts.js'
 // #1728 Slice 3 (Tasks 16-17): the SHARED 4-state capture-status derivation
 // (off → install-pending → waiting → active, probe-driven) — pure, node --test
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
@@ -1939,6 +1939,7 @@ function claimIntentInFlight() {
   // key reveal; for returning empty-graph users it re-opens at step 0
   // (harness); step-0 Back returns to the orientation card.
   const [wizardStep, setWizardStepRaw] = React.useState(0)
+  const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
   // the mount effect below re-seated any other value on 'pi'), so the whole
@@ -1978,6 +1979,15 @@ function claimIntentInFlight() {
   // `renderHarnessGroup` (also component scope) needs it and the picker branch
   // cannot pass it down without a second source of truth.
   const recordingBlockLeaf = wizardHarnesses.find((lh) => HARNESS_RECORDER[lh]) || null
+  // #15764 (#14907 wave 3 residual): the Organization-wide durable API key is ONE
+  // org-wide resource — rendering `wizardKeyAffordance` (and `#wizard-paste-row`)
+  // inside every ticked keyed group duplicated `id="wizard-paste-row"`, broke
+  // `aria-controls`, and mirrored two inputs on one state. Mirroring
+  // `recordingBlockLeaf` above, render the key-creation / paste affordance in
+  // exactly ONE keyed group (the first ticked keyed leaf); subsequent keyed
+  // groups without an in-memory key point to that shared block above, and once
+  // the key is created or pasted every keyed group immediately receives it.
+  const keyBlockLeaf = wizardHarnesses.find((lh) => !HARNESS_OAUTH.includes(lh)) || null
   // #14907: which family's surfaces are REVEALED — deliberately separate from
   // the selection, because a family click opens its surfaces without picking
   // one, and single-surface families are selected by their own click. It is
@@ -10064,7 +10074,13 @@ function claimIntentInFlight() {
                                   <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
                                   {procedure}
                                 </>
-                              ) : wizardKeyAffordance}
+                              ) : leaf === keyBlockLeaf ? (
+                                wizardKeyAffordance
+                              ) : (
+                                <p className="dim small">
+                                  Uses the same organization API key as {harnessDisplayName(keyBlockLeaf)} above. Create or paste it once to include it here too.
+                                </p>
+                              )}
                             </WizardBlock>
                           ) : (
                             <>
@@ -10104,7 +10120,7 @@ function claimIntentInFlight() {
                                         (review cycle 1, P1). */}
                                     <p className="wizard-note">{KEY_VISIBILITY_NOTE}</p>
                                   </>
-                                ) : (
+                                ) : leaf === keyBlockLeaf ? (
                                   /* #2865: only an owner/admin can mint
                                      (POST /v1/team/keys is owner/admin-gated).
                                      A member on a keyed leaf keeps the paste
@@ -10115,6 +10131,10 @@ function claimIntentInFlight() {
                                      path instead of minting a second (which
                                      spends the free tier's allowance). */
                                   wizardKeyAffordance
+                                ) : (
+                                  <p className="dim small">
+                                    Uses the same organization API key as {harnessDisplayName(keyBlockLeaf)} above. Create or paste it once to include it here too.
+                                  </p>
                                 )}
                               </WizardBlock>
 
@@ -10300,29 +10320,10 @@ function claimIntentInFlight() {
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
   //
-  // ⛔ #14907 wave 3 (code-review P2): this row is rendered PER GROUP, so with
-  // two keyed harnesses ticked it appears twice — the same `wizardShowPaste` flag
-  // opens both, and `id="wizard-paste-row"` is then duplicated (invalid HTML;
-  // `aria-controls` resolves to the first). Two fixes, both scoped so the row
-  // stays where the design puts it: Enter is resolved against THIS row
-  // (`currentTarget.parentElement`), never a document-wide `[data-paste-use]`,
-  // so it cannot click the other group's button. The duplicated ID and the
-  // doubled form are the residual — the real fix is a decision about whether the
-  // Organization-wide key is a per-group BLOCK at all (the same question block 4
-  // answers with `recordingBlockLeaf`), so it is recorded on #14907 (comment
-  // 7503103804, with the measurement) rather than invented here. The mechanical
-  // half is independent, and ⛔ #14907 wave 3 (review cycle 2, P2) CORRECTED what
-  // this comment used to claim about it: `React.useId()` at THIS scope does NOT
-  // fix it. `wizardPasteRow` is one `const` JSX element at component scope, so a
-  // single `useId()` returns ONE id per component instance and every reuse of the
-  // element carries the same value — the duplicate survives. Calling `useId()`
-  // inside `renderHarnessGroup` instead is a hook call from a `.map` body
-  // (variable call count) and breaks the rules of hooks. The real mechanical fix
-  // is a per-LEAF id threaded into `wizardPasteRow`, `wizardNoKeyAffordance` and
-  // `wizardExistingKeyAffordance` plus a `data-*` locator to replace the literal
-  // `#wizard-paste-row` that three e2e locators pin
-  // (`tests/e2e/test_dashboard_onboarding.py`). Materially larger than "call
-  // useId" — so do not land that as a fix; it would be a false one.
+  // #15764 (#14907 wave 3 residual): `keyBlockLeaf` ensures `wizardKeyAffordance`
+  // (and therefore `#wizard-paste-row`) renders in at most ONE keyed harness
+  // group even under multi-select, so `id="wizard-paste-row"` and its
+  // `aria-controls` target are always unique in the document.
   const wizardPasteRow = (
     <>
       <div id="wizard-paste-row" style={{ marginTop: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -11500,10 +11501,40 @@ function claimIntentInFlight() {
                         // The header's <h1> and lede are this page's title and one
                         // line (wizardStageLabel / wizardStepSub) — rendering them
                         // again here would say one thing twice in one viewport.
-                        <WizardPromptCard
-                          text={DECIDE_PROMPT}
-                          label={COPY_PROMPT_LABEL}
-                        />
+                        // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
+                        // Step 5 keeps the clean success screen and adds a lightweight
+                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // plus a 1-line persistent-memory payoff note (no em dashes).
+                        (() => {
+                          const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
+                          return (
+                            <>
+                              <div className="decide-prompt-switcher" role="group" aria-label="Starter decision">
+                                {DECIDE_PROMPT_OPTIONS.map((opt) => {
+                                  const selected = opt.id === activeDecide.id
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      className={'decide-prompt-chip' + (selected ? ' active' : '')}
+                                      aria-pressed={selected}
+                                      onClick={() => setWizardDecideOption(opt.id)}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <WizardPromptCard
+                                text={activeDecide.text}
+                                label={COPY_PROMPT_LABEL}
+                              />
+                              <p className="dim small done-payoff">
+                                {DECIDE_PAYOFF_NOTE}
+                              </p>
+                            </>
+                          )
+                        })()
                       )}
                       {/* #3428/#2937 (lane B3, review cycle 3 P2-8): the poll
                           backs off after consecutive failures; past its threshold
