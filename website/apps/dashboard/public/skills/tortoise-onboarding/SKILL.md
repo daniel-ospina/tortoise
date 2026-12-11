@@ -1286,7 +1286,7 @@ Tortoise.
    learned first so the user can correct misunderstandings, then ask only for
    material gaps that could change the decision.
 5. **Persist context as discovered, separating facts from assumptions.** Two
-   doors — pick by size, never transcribe a document by hand:
+   doors, picked by size. Never transcribe a document by hand:
    - **A whole document** (README, roadmap, strategy memo, Notion export): hand
      the raw Markdown to `tortoise_ingest_knowledge(text=..., title=...,
      source_url=..., source_kind=...)`. The server scrubs secrets (#4911),
@@ -1294,12 +1294,12 @@ Tortoise.
      document converges instead of duplicating), and files the Points plus
      their IMPL/NAND operators with `extractedFrom` provenance in ONE call.
      `text=` caps at 100,000 bytes per call and a larger document returns
-     `ERR_QUOTA` — split it by section and ingest each part.
+     `ERR_QUOTA`, so split it by section and ingest each part.
    - **An individual verified fact** from the mini-interview:
      `tortoise_create_entity(type="point", name=<claim>, props={"pointKind":
      "statement", "credibility": "high"|"medium"|"low", "extractedFrom":
      <source_url>})`. `extractedFrom` is a **props field, not a link relation**
-     — it creates the `:Source` and the `extractedFrom` edge in the same write;
+     it creates the `:Source` and the `extractedFrom` edge in the same write;
      ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED
      (`Unknown predicate: extractedFrom`).
    Mark inferred assumptions clearly (state them as assumptions, at a low
