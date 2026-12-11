@@ -17,7 +17,7 @@ removed.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -181,6 +181,52 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] != "identity", (
             "two different numbers folded to the same statement, so the identity guard "
             f"answered over the arithmetic leg: {verdict}")
+
+    #: ⛔ EVERY declared modifier glyph, spelled LITERALLY — never derived from
+    #: `_QTY_MODIFIER`. A row computed from the constant cannot fail when the constant loses
+    #: a glyph, which is the deletion these rows exist to catch: measured, twelve of the
+    #: alternatives were unpinned and deleting them left the suite green.
+    MODIFIER_GLYPHS: ClassVar[list[str]] = [
+        "~", "\u00b1", "\u2213", "\u2248", "\u2245", "\u2243", "\u2252", "\u223c",
+        "\u2244", "\u2249", "\u2260", "\u2262", "\u2264", "\u2265", "\u2266",
+        "\u2267", "\u226e", "\u226f", "\u2270", "\u2271", "\u2272", "\u2273",
+        "\u2a7d", "\u2a7e", "<", ">", "\uff1c", "\uff1e",
+    ]
+
+    MODIFIER_DIGRAPHS: ClassVar[list[str]] = ["<=", ">=", "!=", "~="]
+
+    @pytest.mark.parametrize("glyph", MODIFIER_GLYPHS)
+    def test_every_declared_modifier_glyph_is_a_different_quantity(
+            self, glyph: str) -> None:
+        """⛔ One row per GLYPH (coarsest grain that still catches a per-glyph deletion).
+
+        A bound, a "not equal" or an approximation read as an EQUALITY is the silent
+        wrong-answer direction: `entailment`/`identity`, nothing written, the rung never
+        asked. The Unicode siblings are what a PDF or an OCR pass emits.
+        """
+        out = dispatch_connections(
+            batch(f"the value is {glyph}5 units", "the value is 5 units"),
+            escalate=stub_label(NLI_ENTAILMENT, calls=[]))
+        verdict = out["nand"][0]
+        assert verdict["rung"] != "identity", (
+            f"the modifier {glyph!r} folded away, so Guard 1 answered over the arithmetic "
+            f"leg: {verdict}")
+
+    @pytest.mark.parametrize("digraph", MODIFIER_DIGRAPHS)
+    def test_every_declared_modifier_digraph_is_a_different_quantity(
+            self, digraph: str) -> None:
+        """The ASCII digraphs, pinned whole — `<=` must not degrade to a bare `<`."""
+        out = dispatch_connections(
+            batch(f"the value is {digraph}5 units", "the value is 5 units"),
+            escalate=stub_label(NLI_ENTAILMENT, calls=[]))
+        assert out["nand"][0]["rung"] != "identity", out["nand"][0]
+
+    def test_a_PERCENT_SIGN_BEFORE_the_value_is_not_absent(self) -> None:
+        """`%50` is a real percentile spelling; folding it to `50` states agreement."""
+        out = dispatch_connections(
+            batch("the share was %50", "the share was 50"),
+            escalate=stub_label(NLI_ENTAILMENT, calls=[]))
+        assert out["nand"][0]["rung"] != "identity", out["nand"][0]
 
     def test_an_opposite_comparative_REACHES_the_model(self) -> None:
         """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so

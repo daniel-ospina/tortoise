@@ -2252,15 +2252,16 @@ _CROSS_SOURCE_PROVENANCE = (
 #: `≦`/`≧`, `≲`/`≳`, `≅`, `∓`) are the same concept in the glyph a PDF or a model emits.
 _QTY_MODIFIER = (
     r"(?:[<>!]=|~=|"
-    r"[~\u00b1\u2213\u2248\u2245\u223c\u2264\u2265\u2a7d\u2a7e\u2266\u2267"
-    r"\u2272\u2273<>\uff1c\uff1e])"
+    r"[~\u00b1\u2213\u2248\u2245\u2243\u2252\u223c\u2244\u2249"
+    r"\u2260\u2262\u2264\u2265\u2266\u2267\u226e\u226f\u2270\u2271\u2272\u2273"
+    r"\u2a7d\u2a7e<>\uff1c\uff1e])"
 )
 
 #: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
 #: postfix), a currency glyph and a unit marker riding inside it.
 _NUMBER = re.compile(
     r"(?:" + _QTY_MODIFIER + r"\s*)?"
-    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*)?"
+    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]|%\s*)?"
     r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?\s?"
     r"(?:" + _QTY_MODIFIER + r"|\+|~)?"
 )
