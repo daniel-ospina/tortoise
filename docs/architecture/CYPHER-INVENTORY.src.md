@@ -333,7 +333,7 @@ an unpinned face does) — and it has moved ONCE MORE since, `394` → **395**, 
 `dc7ce97df1` (`#15744`) then added a further one — `_provenance`'s
 `MATCH (p:Point {id:$pid}) RETURN labels(p)`, a `plain` READ — taking it to **396**; and `#15768` took
 it to **403** (the per-file table above carries that reading and §7 enumerates that cut's seven new
-sites) rather than either of the two figures named here. `tortoise/projection/__init__.py` `93` → **92** IS this branch's — the consolidation's net, FOUR fulltext-flag statement lines becoming THREE (`_fts_flag`, `_set_fts_flag`, and the new `_clear_fts_flag` retract) — and it is the
+sites) rather than any of the three readings named above (`394`, `395`, `396`). `tortoise/projection/__init__.py` `93` → **92** IS this branch's — the consolidation's net, FOUR fulltext-flag statement lines becoming THREE (`_fts_flag`, `_set_fts_flag`, and the new `_clear_fts_flag` retract) — and it is the
 same consolidation §3 attributes — the fulltext-flag Cypher now lives once in `_fts_flag` /
 `_set_fts_flag` and the drop `CALL` once in `_drop_fulltext_index_verdict`.
 
