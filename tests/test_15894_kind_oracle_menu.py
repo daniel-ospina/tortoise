@@ -20,7 +20,10 @@ So this pins BROADER BEHAVIOUR than "the menu got bigger":
 * the three populations — unrated, out-of-vocabulary, in-vocabulary — are
   reported apart, so a stale ladder label (``observation``, ``hypothesis``,
   ``rationale``) can never masquerade as a model miss, and the gated lane is
-  split the same way;
+  split the same way; the gold is RESOLVED to a declared kind rather than
+  compared as a bare word, so a spelling that names no declared kind (or two)
+  is named instead of scored, and the rows that reach their kind by an
+  undeclared spelling are counted separately;
 * ``--only-doc ALL`` scores every document's rows.
 
 The ladder used here is a SYNTHETIC one: the real ladder is the artifact under
@@ -134,7 +137,7 @@ def test_undeclared_gold_labels_are_reported_apart_from_model_misses():
     res = oracle.score_rows(rows, ["decision", "observation", ""], menu)
     assert res["rows"] == 3
     assert res["choosable_rows"] == 1, "only the declared gold kind is a candidate"
-    assert res["oov_rows"] == 1 and res["oov_gold_kinds"] == {"observation": 1}
+    assert res["oov_rows"] == 1 and res["oov_gold_kinds"] == {"core:observation": 1}
     assert res["unrated_rows"] == 1
     assert res["kind_match_choosable"] == 1
     # `kind_match_all` keeps the historical numerator: echoing the undeclared gold
@@ -169,15 +172,65 @@ def test_only_doc_all_scores_every_document(monkeypatch, tmp_path):
     assert {i["id"] for i in one_doc["items"]} <= {i["id"] for i in everything["items"]}
 
     for res in (everything, one_doc):
-        # the three populations partition the rows — a row is never both a
-        # candidate and out-of-vocabulary, and nothing silently falls out.
-        assert res["choosable_rows"] + res["oov_rows"] + res["unrated_rows"] == res["rows"]
+        # the populations partition the rows — a row is never both a candidate
+        # and out-of-vocabulary, and nothing silently falls out.
+        assert (res["choosable_rows"] + res["oov_rows"] + res["ambiguous_rows"]
+                + res["unrated_rows"] == res["rows"])
         # the stub answers each gold sentence with its own kind, so every
         # in-vocabulary row matches and no in-vocabulary row is blamed.
         assert res["kind_match_choosable"] == res["choosable_rows"]
         assert res["kind_match_gated_choosable"] == res["gated_choosable"]
         assert all(not m["unrated"] and m["choosable"] for m in res["misses"])
-        assert set(res["oov_gold_kinds"]) == {i["gold_kind"] for i in res["oov_items"]}
+        assert set(res["oov_gold_kinds"]) == {i["gold_spelling"] for i in res["oov_items"]}
+
+
+def test_the_gold_is_resolved_to_a_declared_kind_not_matched_as_a_bare_word():
+    """A gold spelling reaches a DECLARED kind explicitly, or it is not a candidate.
+
+    Bare-word matching cannot tell a spelling that names exactly one declared kind
+    from one that names none or two, and that let an undeclared gold (`core:rule`,
+    28 ladder rows) be scored in-vocabulary because another NAMESPACE declared the
+    same word (`agent-ops:rule`). The resolution is reported, not assumed, so the
+    ladder audit can see how many rows reach their kind by an undeclared spelling.
+    """
+    menu = {
+        "statement": "a claim",
+        "agent-ops:rule": "an operational rule",
+        "core:workflow": "a procedure",
+        "product-strategy:workflow": "a procedure (chain step)",
+    }
+    rows = [
+        {"id": 1, "lane": "A", "kind": "`core:statement`", "text": "a"},
+        {"id": 2, "lane": "A", "kind": "`core:workflow`", "text": "b"},
+        {"id": 3, "lane": "A", "kind": "`core:nowhere`", "text": "c"},
+    ]
+    # row 1 answers the only declared kind its word can mean; row 2 answers the
+    # OTHER of two declared kinds sharing a word; row 3 names nothing declared.
+    res = oracle.score_rows(
+        rows, ["statement", "product-strategy:workflow", "core:nowhere"], menu)
+
+    assert res["choosable_rows"] == 2 and res["oov_rows"] == 1
+    assert res["alias_rows"] == 1
+    assert res["alias_gold_kinds"] == {"core:statement -> statement": 1}
+    assert res["oov_gold_kinds"] == {"core:nowhere": 1}
+    # the alias is a match, because it resolved to the kind the model named…
+    assert res["kind_match_choosable"] == 1
+    # …and the wrong one of two same-worded declared kinds is a MISS, even though
+    # the bare word is identical (`match_bare` is the pre-fix reading, kept only
+    # for comparability, and it credits it).
+    assert [m["id"] for m in res["misses"]] == [2]
+    # the pre-fix numerator (bare equality) credits all three, which is why it is
+    # kept ONLY for comparability and is not the number a ruling should read
+    assert res["kind_match_all"] == 3
+    assert res["items"][1]["gold_resolved_to"] == "core:workflow"
+
+    # a WORD declared on two kinds is ambiguous, not a candidate and not a miss.
+    ambiguous = oracle.score_rows(
+        [{"id": 9, "lane": "A", "kind": "`workflow`", "text": "d"}],
+        ["core:workflow"], menu)
+    assert ambiguous["choosable_rows"] == 0
+    assert ambiguous["ambiguous_gold_kinds"] == {"workflow": 1}
+    assert ambiguous["misses"] == []
 
 
 def test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch(

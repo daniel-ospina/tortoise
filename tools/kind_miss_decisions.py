@@ -97,8 +97,12 @@ def main(argv=None) -> int:
         "",
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
         f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
-        f"extraction loss.** {len(misses)} misses with a gold kind (rows whose gold kind is `—` are excluded: they are a",
-        "recall question, not a kind question).",
+        f"extraction loss.** {len(misses)} in-vocabulary miss{'es' if len(misses) != 1 else ''}. Also "
+        "excluded, and named so the reasons stay apart: "
+        f"{data.get('oov_rows', '?')} out-of-vocabulary rows (no declared kind shares the gold's word — a "
+        "vocabulary question, not a model one), "
+        f"{data.get('ambiguous_rows', 0)} ambiguous rows (the gold word is declared on two kinds), and "
+        f"{data.get('unrated_rows', '?')} unrated rows (no gold kind at all, `—` — a recall question).",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
@@ -110,10 +114,18 @@ def main(argv=None) -> int:
     for n, m in enumerate(misses, 1):
         row = rows[m["id"]]
         gold_short, got_short = m["gold_kind"], m["assigned"]
-        gold_full = full_name(gold_short, kinds)
-        got_full = full_name(got_short, kinds)
+        # The RESOLVED declared key is what carries a definition. A miss can arrive
+        # with a gold spelling the vocabulary does not declare key-for-key
+        # (`core:statement` for the declared `statement`), so resolve rather than
+        # guess the first bare-name hit — and say so, because which key it resolved
+        # to is itself a ruling the reader has to be able to see.
+        gold_full = m.get("gold_resolved_to") or full_name(gold_short, kinds)
+        got_full = m.get("assigned_resolved_to") or full_name(got_short, kinds)
         gold_def = kinds.get(gold_full, "*(no declaration found)*")
         got_def = kinds.get(got_full, "*(no declaration found)*")
+        gold_alias = (("  - *ladder spelling:* `" + str(m.get("gold_spelling"))
+                       + "` — not a declared kind key; resolved to the key above")
+                      if m.get("gold_resolution") == "alias" else None)
 
         # kinds with a description close to the GOLD kind's — the confusion set
         # ⚠️ nearest-to-GOLD alone was the wrong list: it surfaced dev:incident/dev:bug
@@ -147,6 +159,10 @@ def main(argv=None) -> int:
             f"  - *definition:* {got_def}",
             f"- **gold set proposed** — `{gold_full}`",
             f"  - *definition:* {gold_def}",
+        ]
+        if gold_alias:
+            out.append(gold_alias)
+        out += [
             "- **confusion set** (kinds competing with EITHER side, by vocabulary overlap):",
         ]
         for r, k, d in sims:
