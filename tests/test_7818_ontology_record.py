@@ -51,46 +51,6 @@ def _method_body(source: str, name: str) -> str:
     return source[start:sibling if sibling != -1 else len(source)]
 
 
-def test_ontology_section_4_7_states_the_coverage_boundary() -> None:
-    """ONTOLOGY §4.7 records the boundary rule, its consequence, and the OPEN flag.
-
-    (1) *What value makes this test fail?*  Any of the anchors above; the last
-        two single out the OPEN decision — see the comment on the flattened
-        phrase below.
-    (2) *Does the test reach it?*  Yes — the section is located by its unique
-        heading and sliced to the next heading, so an anchor moved OUT of §4.7
-        also reds.
-    """
-    doc = ONTOLOGY.read_text(encoding="utf-8")
-    start = doc.index("### §4.7 Temporal Model")
-    ends = [doc.find(m, start + 1) for m in ("\n### ", "\n## ")]
-    ends = [e for e in ends if e != -1]
-    section = doc[start:min(ends)] if ends else doc[start:]
-
-    assert "coverage boundary is stated here because it was not (#7818)" in section
-    # the implemented rule, and the test that pins it
-    assert "`_covers`" in section and "`vF <= t <= vT`" in section
-    assert "#5374" in section
-    # the consequence: one shared instant, and its entry-point dependence
-    assert "well-formed contiguous chain" in section.lower()
-    assert "entry-point-dependent" in section
-    # the half-open alternative is NAMED, not silently dropped
-    assert "[vF, vT)" in section
-    # and the decision is flagged OPEN at the issue that owns it.
-    #
-    # Flatten the blockquote wrapping before matching, and pin the PHRASE rather
-    # than the bare word ``open``: §4.7 already says "open/unbounded start" in
-    # its `validFrom` row, so ``"open" in section`` passes on an edit that flips
-    # the decision to DECIDED while keeping the #7818 mention — the exact
-    # weakening this assertion exists to prevent.
-    flat = " ".join(section.replace(">", " ").split())
-    assert "Which is canonical is an **open decision**" in flat, (
-        "§4.7 must keep the OPEN-decision sentence — a bare `open` substring "
-        "also matches the `validFrom` row's `open/unbounded start` prose")
-    assert "tracked at **#7818**" in flat, (
-        "the open decision must still name the issue that owns it (#7818)")
-
-
 def test_ontology_section_4_7_states_the_half_open_zero_length_consequence() -> None:
     """§4.7 records what a half-open `_covers` does to an ALREADY-persisted `[t, t]`.
 

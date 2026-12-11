@@ -33,6 +33,18 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.44 (2026-12-10 — canonical table-driven refactor + provenance/identity additions — #15733, #15700, #15707):**
+>
+> **What changed.** Refactored `docs/ONTOLOGY.md` into a lean, table-driven canonical model specification (`1,863 → ~993` lines): added `§3.3a` (edge/operator properties) and `§4.0` (common entity fields), moved historical decision rationales and dated status notes verbatim into the migrated section at the bottom of `docs/ONTOLOGY-CHANGELOG.md`, and moved projection/replay/writer wiring verbatim into `docs/architecture/STORAGE-ARCHITECTURE.md`.
+>
+> **Additive model updates (owner rulings, 2026-12-10):**
+>
+> 1. **`extractedFrom.quote` (§3.3a, #15700, Decision 4A):** Optional per-link supporting quote (`string ≤200`) stored on the `extractedFrom` edge (in Postgres `public.relation.quote`, never indexed in FalkorDB) when a Point is backed by multiple Sources whose wording differs from the Point's primary `quote` (§4.1).
+> 2. **`Source → references → Subject` (§3.4, #15707, Decision 4C):** Widens `references` from `Event/Object/Source` to `Subject/Event/Object/Source`; `Subject`, `Object`, and `Event` links are reference links with no `sourceVersion` anchor.
+> 3. **`Subject.externalIds` (§4.2, #15707, Decision 4C):** Optional external-identity reconciliation list `list[{provider, id, permanence}]` (`permanence` ∈ `{permanent, temporary}`) enabling IAM/IdP identity reconciliation (Entra, Okta, OIDC, GitHub/Slack, temporary session IDs) without minting synthetic Subjects for anonymous assertions.
+
+---
+
 > **Changelog v3.43 (2026-12-09 — `architecture` is replaced by `component` + `interface` — #15643):**
 >
 > **Owner ruling:** given 2026-12-09 and recorded verbatim on **#15643** (``### RULING`` comment). That
@@ -2240,3 +2252,267 @@ claims are the two the owner reversed there: the END now reads `end_state: "unkn
 owner's open call), and a caller end that declares no date is **shaped**, while one that attempts an
 instant and fails is **refused** — no longer "stored verbatim, merely warned about". This entry stands as
 the record of what was true on 2026-10-24; it is not rewritten.
+
+---
+
+## Migrated from `ONTOLOGY.md` (#15733) — decision history and build records
+
+Moved verbatim out of `docs/ONTOLOGY.md` when it was refactored into a model-only specification: rationale, superseded rulings, dated status notes and per-writer build records that had accumulated inline in the canonical model. The model itself lives in `docs/ONTOLOGY.md`.
+
+### `related` — the #5566 breach that undercut its neutrality
+
+> ⛔ **"Carries no epistemic weight" — the decision held, and the breach that
+> undercut it is now closed (#5566).** The EP affected-set traversal was unfiltered
+> on relation (`ep.py` `_affected_claims` / `_live_neighbors`), so a `related` edge
+> landing on an operator *did* reach `_update_claim_posterior`, which recomputed that
+> node as `Beta(1,1)` and **discarded its prior**. The operator-mediated hops are now
+> **factor-bearing-only**: typed `IMPL|NAND` *and* directed
+> (`(n)<-[r:IMPL|NAND]-(op)-[r2:IMPL|NAND]->(m)`), so only operator **inputs** — the
+> relations `_affected_factors` actually turns into factors — are admitted. Neither a
+> structural predicate (`related`, `aboutSubject`, `memberOf`, …) nor a reverse-only
+> `IMPL` (the mitigation back-link `(m)-[:IMPL]->(op)`) can admit a claim. `related`
+> therefore **cannot** change a belief number, in fact as well as by decision. Pinned
+> by `tests/test_ep_local_395.py::test_ac3_max_hops_none_both_impls_and_run_contract`.
+> *(The owner reservation on the belief model proper — DECISION-LEDGER §22 — stands;
+> this change only brings the traversal into line with the #5025 decision in `docs/ONTOLOGY.md` §3.9.)*
+
+### Mitigation modulator — #2315 graded dampener and its #14936 replacement
+
+> **Hard rule (#2315, pinned 2026-09-07):** a `mitigated_by` edge can ONLY
+> originate from an `is_operator:true` Point. `mitigate_operator` is the
+> SINGLE writer gate and enforces it (raises on non-operators); generic
+> `create_edge` cannot write the predicate (its allowlist is the §3.9 set
+> in `docs/ONTOLOGY.md`, which excludes `mitigated_by`); rebuild/commit paths route through
+> `mitigate_operator`. A raw graph write that attaches `mitigated_by` to a
+> non-operator violates the ontology — no EP factor ever reads it (factor
+> extraction addresses operators only), so such an edge would be dead
+> structure.
+>
+> **Modulator semantics (#14936, owner ruling 2026-12-09 — SUPERSEDING the
+> #2315 graded-dampener band):** a mitigation is a signed **modulator** of the
+> operator's relevance, and `w_eff = w × m` in `compute_operator_weight`
+> (`tortoise/weights.py` is still the single source of the convention, and §8 still
+> has the operator-mediated (op-123) mitigation-anchor diagram). Baseline
+> **`m = 1.0` is EXACTLY neutral**; `m < 1` lowers the link's relevance and
+> `m > 1` raises it.
+>
+> ```text
+> charge='decrease'   slight ×0.80 · moderate ×0.625 · strong ×0.50 · decisive ×0.10
+> charge='increase'   slight ×1.25 · moderate ×1.60  · strong ×2.00 · decisive — REFUSED
+> ```
+>
+> The declared pair is stored as `mitigation_charge` / `mitigation_magnitude`;
+> the ladder is GEOMETRIC so equal grades are equal and opposite in log space
+> (±0.223 / ±0.470 / ±0.693). The extremes are ASYMMETRIC ON PURPOSE — relevance
+> has a floor (zero bearing) and no ceiling above "fully bearing", so
+> `increase × decisive` has **no valid cell** and the write doors REFUSE it rather
+> than letting a formula return the strongest possible down-shift to a caller who
+> asked for up. The effect is applied AFTER the structural derivation and its
+> clamp, then re-clamped to the band-expanded ceiling (#14936's blocking defect:
+> `NAND_BASE_WEIGHT × 2.0 = 16.0` already exceeded that ceiling, so a boost
+> applied inside the structural product was a silent no-op at the top of the
+> range). Several mitigations on one operator never stack: the strongest
+> DISPLACEMENT (`max |ln m|`) governs, and on a tie the down side wins.
+>
+> ⛔ **WHY THE OLD BAND WAS REPLACED.** The #2315 decision of 2026-09-07 declared
+> a GRADED DAMPENER — `mitigation_strength ∈ [0.10, 0.50]`, `w_eff = w × (1 −
+> strength)` — with the note *">0.50 would invert the claim — use NAND"*. That
+> band could say "somewhat less relevant" and nothing else: it could not say
+> *irrelevant* (≈0) and could not say *especially relevant* (>1). Two claims can
+> both be true and still be irrelevant to each other, so **relevance is its own
+> axis** and needs both directions. The "use NAND instead" clause was answering a
+> different question — whether the two claims contradict — and is now struck from
+> this section: a mitigation never refutes and never contradicts (that remains
+> NAND's job), it moves how much the connection BEARS on the matter.
+>
+> **Legacy rows are migrated, never reinterpreted silently.** A pre-#14936
+> `mitigation_strength` still reads as `decrease` at the nearest ladder step —
+> `s ≤ 0.293 ⇒ slight`, `≤ 0.441 ⇒ moderate`, else `strong`, and never `decisive`
+> — the thresholds being the geometric midpoints of the adjacent steps on the old
+> strength scale. A row whose declared grade came from that mapping keeps the raw
+> number as `legacy_strength`; a new write that declares a charge+pair also stores
+> the number as the DERIVED down-only projection of the pair, so a strength-only
+> reader can never mistake a boost for a dampening.
+>
+> ⚠️ **This is a LIVE belief shift on rows already in a graph, not only on new
+> writes — stated here so nobody meets it downstream as a surprise.** The ladder
+> is four steps where the old band was a continuum, so every stored
+> `mitigation_strength` is re-graded the moment this reads it: `0.10` prices
+> ×0.80 where it priced ×0.90, `0.30` prices ×0.625 where it priced ×0.70, and
+> only `0.50` is unchanged (×0.50 = `strong`). The MCP door's own default moves
+> with it: a `mitigate` carrying no declaration used to mean ×0.50 and now means
+> `decrease × moderate` (×0.625). The two spellings of one declaration are
+> priced by the SAME rule, attenuation included: ε (the mitigating premise's
+> own confidence, `clamp(2 × confidence, 0, 1)`) scales a legacy
+> `mitigation_strength` exactly as it scales a declared pair, so a doubted
+> reason shrinks toward neutral and a REFUTED one is exactly neutral from both
+> spellings. That is what makes
+> `tools/migrate_mitigation_ladder.py` invisible to EP at EVERY confidence
+> (not merely at neutral): it records the grade a row already resolves to, it
+> does not re-price it. No migration is run, and none is required —
+> the number is not rewritten, its READING is what changed — but resolved EP
+> weights on already-written mitigations move, so a caller comparing weights
+> across the change is comparing two different readings of the same row.
+> The declaration is NOT how true the reason is and is NOT fused into the
+> mitigation point's own Beta prior (#2199 decision 3); the mitigation's
+> confidence is read only as the attenuation scale on its own declared effect
+> (§2 State-centric model in `docs/ONTOLOGY.md`, which is where the "contributes
+> no confidence of its own" rule is stated and kept).
+
+### Value shapes — the percent status note and `asOf` retirement
+
+> **Historical status note (2026-11-11, #11915):** The original §4.1 Values clause
+> read *"Percent, ratio, duration and quantity are declared value shapes with no
+> storing implementation yet."* In #11915, **percent** gained a storing shape
+> (`tortoise/percent.py` — `basisPoints` int 0–10000, plus `verbatim` only where
+> the value came from prose, validated at the SDK's props intake and at the
+> journal-payload seam exactly as `money` is). In v3.44 (#15733) §4.1 was updated
+> to state that directly while keeping ratio, duration and quantity as the shapes
+> still without a storing implementation.
+>
+> **`asOf` retirement (#11827):** A value carries no temporal slot of its own —
+> its instant is the carrier's valid-time start (`when`/`validFrom` on a Point,
+> `startedAt` on an Event); `asOf` was retired for this reason.
+
+### A document is a `:Source` — why the two nodes stay two nodes
+
+**A document is a `:Source` — and it stays TWO nodes (`#5142`).** D10 preserves node
+TOPOLOGY: the document node (`url = <document id>`) remains **distinct** from the corpus
+`#205` provenance Source (`url = source_url`). **The collapse is deliberately DEFERRED, not
+done** — merging the two turns the `(corpus Source)-[:references]->(document Source)` edge
+into a dropped self-loop, and the index-completeness gate's `edge` clause then reports every
+doc unit **incomplete forever**. Read *"a document is a `:Source`"* as **a label and a field
+model**, never as an invitation to merge the two nodes. The reasoning is pinned in
+`tortoise/projection/entities.py::_upsert_document` and in the epic's test-design doc
+(`docs/epics/2026-09-24-5088-d10-fold/01-test-design.md`, the *Idempotency* clause).
+
+### Event status — the corrected-clause status note (#15691)
+
+> ⚠️ **Status note on `docs/ONTOLOGY.md` §4.5 (2026-12-09):** The closing requirement
+> in §4.5 — *"Correcting content that changes what the record supports marks the
+> belief network for recalculation"* — is the **target state, not the behaviour**:
+> a content correction lands on `_update_entity`, and that door never calls
+> `_mark_dirty`, so belief that depended on what the record said is left unmarked.
+> `tortoise/ep.py`'s `SCENARIO_DOES_NOT_INVALIDATE_ON` states the same limit for
+> the props door as a measured one. Filed as **#15691**. The approved sentence
+> remains verbatim in `docs/ONTOLOGY.md` §4.5 as target state; this status note
+> records the implementation gap.
+
+### `:Session` retrofit — the recorded honest gaps
+
+The #3554 (D9) retrofit audit (`tortoise/session_schema.py::audit_session_retrofit`,
+reached via `tools/session_retrofit_audit.py retrofit`) quantifies three
+divergences on existing graphs. In all three the **decision is to record the
+gap, not to rewrite the stored record** — the reasons live in
+`RETROFIT_VERDICTS`, and are summarised here so the decision has a canonical
+doc home:
+
+- **`turn_count` shortfall under `capture_ok = true`** — `capture_ok` is the
+  **extraction-attempt** outcome, never a store-integrity flag. Rewriting it to
+  `false` would re-label a store loss as an extraction failure and arm the #2335
+  TRUE-retry gate, so the next same-session POST re-runs extraction and can mint
+  duplicate claims. The shortfall is derivable from graph truth (stored
+  `turn_count` vs the Session's live episodic turn members), which is what the
+  audit reads. **Recorded gap.**
+- **`capture_ok` pre/post-verification-read ordering** — the hosted lane
+  computes `capture_ok` AFTER the post-write verification read (and downgrades
+  on `skipped`); the SDK lane computes it BEFORE. No writer stamps which lane
+  computed it (`harness` is written by both, `capture_extractor` names the
+  extractor, and `machine_id`/`model` are hosted-claimed, not lane markers), so
+  per-record retro-attribution is **not possible**. The class is bounded rather
+  than invented: both lanes compute the same `ok` and the hosted lane can only
+  be equal or more pessimistic, so only `capture_ok = true` records could
+  differ from a re-computation. **Recorded gap.**
+- **`entity_links_created` under-count** — the counter is non-monotone by
+  construction: the capture-time pass writes this capture's numbers and the
+  index-completion re-link (`_relink_sessions_after_index`) overwrites them with
+  that run's, so a session can hold more `aboutObject` edges than the counter
+  records. The counter is per-run **evidence**; rewriting it to the live edge
+  count would destroy what the runs reported. The audit compares the recorded
+  counter against the live edge count and reports the per-session under-count.
+  **Recorded gap.**
+- **`turn_count` with no turn member at all — the store, not a shortfall
+  (#10000)** — after `#10011` the capture writer stores a turn's text and
+  vector in the **record** and writes **no turn node** whenever the record can
+  hold them, so on an armed deployment `turn_count` is truth about Postgres and
+  the graph has no episodic turn member to compare it against. A session with
+  **zero** turn nodes is therefore **ambiguous graph-side** — a correctly-stored
+  armed capture, or a genuine loss — and no query the graph can answer
+  separates them. Such sessions are reported in their own `turns_record_held`
+  bucket with `retro_quantifiable: False` (ids included, so the record can be
+  asked) rather than as a shortfall: the shortfall class is what a
+  retrofit/backfill acts on, and counting every armed capture into it would
+  read as a mandate to write the transcript back into the graph — the placement
+  §9.1/D1 of `STORAGE-ARCHITECTURE.md` forbids. Only the **partial** shortfall
+  (`0 < stored turns < turn_count`, which the graph does witness) stays in the
+  short class. **Not graph-quantifiable.**
+
+Each verdict's `where_recorded` field in `RETROFIT_VERDICTS` points at `docs/ONTOLOGY.md` §4.8
+and at the `#3554 amendment` in
+`docs/plans/2026-08-25-1714-memory-capture-onboarding.md`.
+
+### Goal state — the `guideline` removal status note
+
+> **Status note (2026-11-17, owner-approved — #11824):** `guideline` was
+> **removed** from `goalState`. The owner's #6792 form ruling is **not
+> withdrawn**; it is reassigned — whether a goal is directional with no
+> pass/fail is a question about **priority**, not achievement, and priority has
+> no design yet. So `<10 min of CI` is still a legitimate commitment to make; it
+> is simply no longer expressed as a `goalState` word. The two must not be conflated:
+> a goal that reads `status='met'` is a lifecycle violation, and `goalState` is never
+> `draft`/`live`. Because a **draft Point that is only ever a TARGET is
+> EP-inert** (wiring promotes only the SOURCE, #131) while `converged=True` is
+> still reported, a `goal`-kind **Point** created without an explicit status is
+> **born live** (issue #7856) — a goal that can never influence a verdict must
+> not be creatable by default. The canonical representation of a goal remains
+> an **Object**; the born-live rule is the legacy-Point-leg safety net.
+
+### Layer-2 operating-model relations and `produces` restoration
+
+Four owner-ruled decisions from 2026-12-09 (#15642, implemented in `pack_registry.py` / `relation_write.py`):
+
+1. **`realises`, `serves`, `access` join the closed Layer-2 vocabulary** (13 → 16). Measured
+   symptom behind it: a real business document produced **4 operators for 33 points (~12 %
+   connectivity)** (the run is committed at `docs/evidence/14936/runs/om-probe/narrative.json`; a
+   second probe of the same arm, `runs/narrative.json`, produced 7 for 31 — both minority
+   connectivity) — the set could say what was decided and why, and nothing about who does what for
+   whom. `dependsOn` absorbed both provision ("I do this for you") and use ("I read your data"),
+   which can distinguish neither.
+2. **`dependsOn` is narrowed to PREREQUISITE.** *"The target must exist, or must have happened, for
+   this to work."* Without the narrowing it becomes the next `architecture`: the label the model
+   reaches for because it is vague rather than because it is right.
+3. **Direction is pinned, and the inverse spelling is forbidden.** `serves` records **provider →
+   consumer**; the consumer's dependency is implied. `dependsOn` must not be used as `serves`'s
+   inverse spelling — one fact, one edge.
+4. **`outcome` is a core Object kind** (§5): the REALISED end state — what actually changed and why —
+   distinct from `goal` (intended end), `indicator` (the measure) and a reading of an indicator (one
+   measurement).
+
+**Not adopted, for the record (#14936, `docs/evidence/14936/`):** `constraint` (ArchiMate — the
+standard that invented it — deleted it in 2026, folding it into `requirement`, and our ontology
+already splits it correctly: the limit is a `requirement` Object, the instrument behind it a
+`standard`/`agreement` Object), `principle` (stays under `rule`), `stakeholder` (a `:Subject` plus
+concern statements, linked by `addresses`), `driver`, `value`, `meaning`, `assessment`.
+
+**`produces` restoration (#11083, owner ruling 2026-11-05, citing `#7848`'s `OVERRIDES:`):**
+Restored as a Layer-2 meaning (`<-`, production entity → entity); the pre-#11083 mapping onto
+`causes` changed the meaning and inverted the direction. `funds` remains a Layer-3 predicate (#2766
+/ #7848 correction of 2026-11-08 withdrew its earlier promotion to Layer-2 semantics).
+
+### Recency — the v3.2 deferred-granularity decision log
+
+> **Decision log (v3.2, #398 open question):** temporal decay granularity = **deferred**
+> (per-field / per-sourceType decay curves NOT shipped). Retained: the validated
+> `0.95^years` modulation, T0-exempt, keyed on `sourceDate` else `ingestedAt`, recomputed
+> per EP run via provenance-marked inherited baselines (`baseline_source='inherited-from-source'`,
+> per-point time gate). Differentiated per-tier aging (§10 "ages differently") is a
+> §10-implied follow-up; the extension point is the source-type registry's per-kind
+> default/tier slot.
+
+### Cascading invalidation — the #2488 rebuild-fold merge-blocker
+
+**#2488 merge-blocker:** the rebuild-side fold decay applies to the *supersede*
+fold only. The `PointInvalidated` rebuild fold (`_fold_point_invalidated`) ships
+with **#2488**, so until it lands an invalidate→rebuild cycle **resurrects the
+frozen posterior** (no fold re-applies decay). **#2490** is gated on #2488 and
+adds `decay_clause('n')` to `_fold_point_invalidated`'s SET when it lands.
