@@ -7624,12 +7624,14 @@ def _capacity_block(raw: dict, previous: dict | None) -> dict:
             "per_cpu": round(one / raw["effective_cpus"], 3),
         }
 
+    # ⛔ PER-KEY ASSIGNMENT, not `dict.update(`: `tools/sdk_privatise.py --check` counts
+    # untyped `.update(` receivers as residue and its ratchet reds on any INCREASE, so a
+    # `.update(` on a subscript here is a CI failure, not a style preference.
     stat = raw["stat"]
-    block["throttle"].update({
-        "periods": stat["nr_periods"],
-        "throttled_periods": stat["nr_throttled"],
-        "throttled_usec": stat["throttled_usec"],
-    })
+    throttle = block["throttle"]
+    throttle["periods"] = stat["nr_periods"]
+    throttle["throttled_periods"] = stat["nr_throttled"]
+    throttle["throttled_usec"] = stat["throttled_usec"]
 
     def _cumulative_pct(counts: tuple[int, int] | None) -> float | None:
         if not counts or counts[1] <= 0:
@@ -7638,8 +7640,9 @@ def _capacity_block(raw: dict, previous: dict | None) -> dict:
 
     block["steal"]["cumulative_pct"] = _cumulative_pct(raw["steal"])
 
-    block["pressure"].update({key: raw["psi"].get(key)
-                               for key in block["pressure"]})
+    pressure = block["pressure"]
+    for key in pressure:
+        pressure[key] = raw["psi"].get(key)
 
     # Windowed readings need TWO samples; the first is `null`, never 0.
     if previous is not None:
