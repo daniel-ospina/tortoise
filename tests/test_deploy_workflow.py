@@ -3953,11 +3953,13 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
     They are kept here because the failure they name is cheap to read next to the
     workflow, not because they are its only pin — and the closing block asserts
     those owners still exist under those names, so this note cannot rot into a
-    pointer at a renamed test. What this test ALONE owns is the matrix **row's
-    existence** for its own hardcoded name — a `gh-secret:` declaration landing
-    with no row is unpinned THERE. ⚠️ Scoped deliberately, measured at `#14948`:
-    the manifest declares 44 `gh-secret:` names, the Secrets Matrix carries 19
-    rows, and 31 of the 44 have no row at all, so this test covers ONE of them.
+    pointer at a renamed test. What this test ALONE owns, for its own hardcoded
+    name, is the matrix **row's existence AND that row's GitHub Actions cell** —
+    it asserts the row is present and that the cell reads `✅`, so after `#14948`
+    this is the ONE name whose blanked GitHub home still reds (every other name's
+    does not). ⚠️ Scoped deliberately, measured at `#14948`: the manifest declares
+    44 `gh-secret:` names, the Secrets Matrix carries 19 rows, and 31 of the 44
+    have no row at all, so this test covers ONE of them.
     `#14948` did not widen that (it retired the derived matrix-COLUMN guard, which
     read the runbook's cells); a completeness guard over rows would be a new doc
     pin, and the ruling is against new ones.

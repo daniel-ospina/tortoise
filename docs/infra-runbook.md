@@ -213,13 +213,17 @@ would put a *second* value on Fly, which the next deploy overwrites with
 GitHub's: a rotation that never actually rotated. The `NEW=` line below is that
 rule, not decoration.
 
-> ⛔ **Nothing enforces the two rules above any more — they are on the reader.** `#14948` retired the
-> guards that did: the Secrets Matrix column pins (a `gh-secret:` name whose GitHub Actions cell read
-> `—`/`-`/`n/a`/`none` instead of `✅`) and the recipe scan (a `fly`/`flyctl secrets set <gh-secret>=$(…)`
-> inline-minted value). They graded THIS document, so their only repair was editing it, which is the
-> re-pin treadmill that ruling ends. The consequence is concrete and it is the #8614 silent-revert
-> class: write `fly secrets set FASTAPI_INTERNAL_KEY=$(openssl rand -hex 32)` here and **nothing reds** —
-> the next deploy silently re-stages GitHub's value over it. Check your own edit against the two rules.
+> ⛔ **Read the two rules above as UN-ENFORCED, with exactly one narrow exception — they are on the
+> reader.** `#14948` retired the guards that graded THIS document: the **derived** Secrets Matrix
+> column pins (every `gh-secret:` name whose GitHub Actions cell read `—`/`-`/`n/a`/`none` instead of
+> `✅`) and the recipe scan (a `fly`/`flyctl secrets set <gh-secret>=$(…)` inline-minted value). Their
+> only repair was editing this document, which is the re-pin treadmill that ruling ends. **The
+> exception, stated so this is not an overclaim:** `tests/test_deploy_workflow.py` hardcodes
+> `TORTOISE_RECORD_DSN` and still asserts that its row exists **and** that its GitHub Actions cell
+> reads `✅` — flip THAT one cell and CI reds. Every other row, and the inline-`$(…)` recipe rule in
+> full, is on you. The consequence is concrete and it is the #8614 silent-revert class: write
+> `fly secrets set FASTAPI_INTERNAL_KEY=$(openssl rand -hex 32)` here and **nothing reds** — the next
+> deploy silently re-stages GitHub's value over it. Check your own edit against both rules.
 
 ```bash
 # Rotate FASTAPI_INTERNAL_KEY (no downtime — old key works during deploy)
