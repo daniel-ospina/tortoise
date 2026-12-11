@@ -83,9 +83,12 @@ UNBOUND = "unbound"
 #: beside the producer it describes. ⛔ It lives HERE and not in `search_engine`
 #: since #13103: two guards could not both hold in that one file — the marker
 #: must NAME the object-side predicate (tests/test_subject_layer_read_surfaces_4889
-#: asserts the tokens) while docs/architecture/STORAGE-ARCHITECTURE.md §13 pins
-#: `search_engine.py` to ZERO occurrences of that word as the whole evidence for
-#: the `#7948` ruling, re-run by tests/test_9399_search_path_claim_scope.py.
+#: asserts the tokens) while docs/architecture/STORAGE-ARCHITECTURE.md §13's
+#: headline sentence put `search_engine.py` at ZERO occurrences of that word as
+#: the whole evidence for the `#7948` ruling. ⛔ That sentence's re-run arm was
+#: DELETED with `#15474`, and the `#7948` census was DELETED by `#14948` /
+#: `#15732`, so §13's read-site rows are hand-measured prose now and nothing reds
+#: a spelling in `search_engine` — only the token assertion above is still live.
 #: `search_engine` re-exports this name, so no importer changes.
 #: #4889 — the fail-loud reason for a structurally-empty ``SearchResult.subject``.
 #:
