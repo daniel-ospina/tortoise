@@ -43,9 +43,9 @@ classifiers = [
 # StreamableHttpTransport) WITHOUT the server extra (uvicorn/websockets/cyclopts)
 # and WITHOUT fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the
 # engine's: tortoise-graph moved to fastmcp 4 / mcp 2 (the `mcp-server-stack` bump,
-# #15311) and this dist followed it in #15310, so the two happen to match today —
-# but that is this batch, not a rule, and "lockstep" is not the claim. Interop is
-# a PROTOCOL question and it holds either way: `mcp-types` 2.3's
+# #15311) and this dist followed it in #15310. That the two happened to agree there
+# is this batch, not a rule, and "lockstep" is not the claim. Interop is a PROTOCOL
+# question and it holds either way: `mcp-types` 2.3's
 # `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` still carries the version
 # mcp 1.30 speaks (2025-11-25), so the two generations negotiate. What the split means for
 # `mcp_client.py` — a module SHARED with this dist — is that its Auth base comes
@@ -58,7 +58,7 @@ classifiers = [
 # transport library is whatever `fastmcp-slim[client]` ships (`httpx2` on fastmcp 4,
 # `httpx` on fastmcp 3).
 dependencies = [
-    "fastmcp-slim[client]==4.2.6",
+    "fastmcp-slim[client]==4.2.7",
     "httpx>=0.27",
 ]
 

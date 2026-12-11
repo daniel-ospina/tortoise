@@ -108,6 +108,36 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: Non-vacuity of the map: `SWEEP_BASE` holds this many off-surface methods, and a check that
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
+#:
+#: ⛔ TWO FIXES FOR #15860 LANDED, AND THIS CONSTANT IS WHERE THEY COLLIDED. Both say: whichever
+#: lands SECOND **DROPS its copy**, because keeping both halves re-reds this vacuity guard. The
+#: map's two halves are `public methods on TortoiseSDK` and `the approved declaration`, and there
+#: are two ways to make them agree with each other:
+#:
+#:   1. read BOTH at `SWEEP_BASE` ("a rename is not a privatisation") — the map is then purely
+#:      historical and holds the 66 that base defines. Landed FIRST, in `35e7eddebf30` (#15886).
+#:   2. read the declaration from the WORKING TREE and re-pin this floor to 67, so a name RETIRED
+#:      from the declaration after the base was cut (that is #15842, `de5de0f83f39d`, widening row
+#:      16 from `mine_knowledge_from_session` to `ingest_knowledge`) still derives as off-surface.
+#:      Landed SECOND, in `aa31e7de365b` (#15869) — and it kept its copy on top of (1).
+#:
+#: (2) on top of (1) is measured RED on `main`: with `approved_methods(rev)` reading the
+#: declaration at the rev too, the derived map holds 66, so `--check` exits 2 with
+#: `VACUOUS CHECK ... holds 66 name(s), expected exactly 67` — the `surface-guard` outage #15860
+#: exists to end, re-created by the reconciliation. So (2)'s copy is dropped here, per (2)'s own
+#: instruction, and this floor returns to the 66 the landed mechanism derives.
+#:
+#: ⛔ WHAT DROPPING THIS COSTS, STATED RATHER THAN CLAIMED AWAY: the map is now historical, so a
+#: name retired from the declaration AFTER `SWEEP_BASE` stops being the sweep's business. The
+#: post-base fallout #15842 left behind is repaired by the commits that landed with (2) and is NOT
+#: recovered by this count: the five EVIDENCE scripts that reached the name were re-pointed to
+#: `ingest_knowledge` (`docs/evidence/*/run_ingest.py|run_tiers.py`), and the sixth site,
+#: `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
+#: `operator.attrgetter` rather than re-pointed — re-pointing it would delete the assertion that
+#: the retired spelling is gone. `_mine_knowledge_from_session` exists in no tree (the door was
+#: retired FORWARD into `ingest_knowledge`, body at `_capture_session`), which is why `--apply` was
+#: never the remedy for that row; a follow-up that restores the post-base arm must do it by
+#: deriving both halves from the SAME era deliberately, not by re-pinning this count.
 SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
@@ -2429,8 +2459,38 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
-def approved_methods() -> set[str]:
-    """The owner-approved set, read from the declaration — never re-typed here."""
+def approved_methods(rev: str | None = None) -> set[str]:
+    """The owner-approved set, read from the declaration — never re-typed here.
+
+    ``rev`` reads `tortoise/__all__.py` at that revision instead of the working tree.
+
+    ⛔ THE TWO SIDES OF `off_surface_names` MUST COME FROM THE SAME TREE (#15886). The
+    subtraction is `public methods on TortoiseSDK at SWEEP_BASE` minus `approved names`, and
+    reading the second side from the WORKING TREE made a surface RENAME look like a new
+    off-surface method: PR #15842 renamed the approved row `mine_knowledge_from_session` ->
+    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, and no longer on
+    today's approval list) appeared in the map as a 67th name — and the non-vacuity guard below
+    then failed EVERY `--check`, on `main` as much as on a PR, with exit 2. MEASURED: the
+    `surface-guard` required check is `failure` on `main` at `32e88853cb9a` (run 48698650768,
+    job 149729040051), step "The privatisation sweep's check reports no typed reference left".
+    A rename is not a privatisation, and the sweep's rewrite would have pointed callers at a
+    private spelling (`_mine_knowledge_from_session`) that no tree has ever defined.
+
+    So: a base-rev derivation compares the base with ITSELF, and the working-tree path (the
+    default, and what `--plan`/`--apply`/`--report` use) is unchanged.
+    """
+    if rev is not None:
+        # ⛔ PARSED, NOT EXECUTED: a tree you are only READING must never run in this process.
+        # The defaults path below executes the working-tree module for compatibility with the
+        # tests that import it by path; a historical revision has no such reason.
+        tree = ast.parse(_declaration_source(rev))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
+                return set(ast.literal_eval(node.value)) - {"Tortoise"}
+        raise SystemExit(
+            f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
+            "surface cannot be read from that tree.")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
@@ -2438,6 +2498,18 @@ def approved_methods() -> set[str]:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return set(module.__all__) - {"Tortoise"}
+
+
+def _declaration_source(rev: str) -> str:
+    """`tortoise/__all__.py` at `rev`. Refuses rather than silently answering about HEAD."""
+    out = subprocess.run(
+        ["git", "show", f"{rev}:tortoise/__all__.py"], cwd=ROOT,
+        capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        raise SystemExit(
+            f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}")
+    return out.stdout
 
 
 def _sdk_source(rev: str | None = None) -> str:
@@ -2486,9 +2558,15 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
     return out
 
 
-def off_surface_names(src: str | None = None) -> list[str]:
-    """Public methods on `TortoiseSDK` that are NOT on the approved surface."""
-    approved = approved_methods()
+def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
+    """Public methods on `TortoiseSDK` that are NOT on the approved surface.
+
+    ⛔ `rev` and `src` MUST DESCRIBE THE SAME TREE — a class read from a revision is
+    subtracted from THAT revision's approval list, never from the working tree's (#15886,
+    see `approved_methods`). Mixing the two turns every surface rename into a phantom
+    off-surface name, and the sweep then offers to privatise a spelling nothing defines.
+    """
+    approved = approved_methods(rev)
     public = {
         n.name
         for n in class_body(src).body
@@ -2518,7 +2596,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src):
+    for name in off_surface_names(src, rev=rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))

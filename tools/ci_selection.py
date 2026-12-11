@@ -416,7 +416,14 @@ SOURCE_PATTERNS = {
     # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
     # #1349/#3332 silent-drop class for other tools either — their own suites are
     # registered on `core`, not here.
-    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/"),
+    # #15851: `tools/ci_storage_prune.py` DECIDES what gets deleted (up to 400 workflow
+    # runs per pass — `DEFAULT_MAX_DELETES`; the figure here is the shipped cap, not an
+    # aspiration, plus caches and GHCR versions). `tools/` is in NON_PYTHON_PREFIXES, so
+    # a tool-only diff selected NO surface at all — measured:
+    # `--changed-files tools/ci_storage_prune.py` → `surfaces []`, and its safety suite
+    # (live-run protection, dry-run default, exit codes, cache floor) never ran. Same
+    # silent-drop class as `tools/reap_empty_test_graphs.py` (#1349/#3332/#3616).
+    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/", "tools/ci_storage_prune.py"),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's

@@ -15328,6 +15328,12 @@ ROWED_BY_THIS_FOLD = (
     # iterates this EXPLICIT tuple, so a file nobody listed has no `durations:` row and
     # deleting the row this PR adds reds nothing.
     "test_13722_projection_open_round_trips.py",
+    # #13722 (PR #15886) - the `/health` `capacity` block's pins, a file this fold ADDED.
+    # Same rule as the row above: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody lists here has a `durations:` row nothing defends — deleting it reds nothing
+    # (#15886 review, P3; the defect that survived a round at #13110 and again at
+    # #13422/#13854).
+    "test_13722_health_capacity.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,

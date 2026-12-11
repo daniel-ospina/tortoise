@@ -254,6 +254,9 @@ jobs:
           name: published-artifact-canary-log
           path: ${{ runner.temp }}/canary/
           if-no-files-found: warn
+          # #15851: 7 days (repo default was 90). Daily cron, small log, read by
+          # the `report` job of THIS run and by a human diagnosing a red day.
+          retention-days: 7
 
   # ⛔ THE REPORT RUNS IN ITS OWN JOB, and this is not stylistic. `if: failure()` is
   # JOB-scoped, so a step's own condition cannot rescue it; and an in-job gate is a gate
