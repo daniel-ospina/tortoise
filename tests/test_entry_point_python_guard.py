@@ -1976,12 +1976,20 @@ def _help_advice_corpus() -> list[str]:
         # DERIVED (it contains both strings) and then graded as naming no flag — `proved`
         # 0 against `assert proved`, i.e. a false red blaming the derivation for an accurate
         # message. Deriving with the leg's own regex makes the two the same question.
+        #
+        # ⛔ `startswith("--help")`, not `== "--help"`: the leg reds on ANY flag-bearing
+        # suffix that is not exactly `--help`, so an exact-token derivation would let a
+        # malformed `--help.` / `--help,` / `[--help]` leave the graded set instead of
+        # redding the claim. Widening it to a prefix restores the red without re-opening the
+        # false-red above, and a row naming its own valid flags (`--check`, `--json`) is
+        # still not derived — it makes no `--help` claim.
         if any(
-            "--help" in match.group("suffix").split()
+            tok.startswith("--help")
             for t in texts
             for match in re.finditer(
                 rf"uv run python {re.escape(rel)}(?P<suffix>(?: [^\s`]+)*)", t
             )
+            for tok in match.group("suffix").split()
         ):
             out.append(rel)
     return sorted(out)
