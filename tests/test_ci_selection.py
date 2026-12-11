@@ -19689,16 +19689,34 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             if _wrapped:
                 expr = _wrapped.group(1).strip()
             expr = _strip_grouping(expr)
+            # A gate this guard cannot even PARSE must not be certified. The
+            # `"unbalanced"` message existed but no code could produce it (#15865
+            # cycle 11, P3), while `!cancelled(` was misreported as a conjunction and
+            # `!cancelled())` was CERTIFIED because the trailing `)` was absorbed.
+            _depth = 0
+            for _ch in expr:
+                if _ch == "(":
+                    _depth += 1
+                elif _ch == ")":
+                    _depth -= 1
+                    if _depth < 0:
+                        return "unbalanced"
+            if _depth:
+                return "unbalanced"
             pieces = _conjuncts(expr)
             if len(pieces) > 1:
                 for piece in pieces:
-                    if "cancelled" not in piece.lower():
+                    # Only a `cancelled()` CALL is a term. A piece whose only mention
+                    # is the STRING `'cancelled'` — `steps.tests.outcome != 'cancelled'`
+                    # — is a legitimate conjunct and was refused before this
+                    # (#15865 cycle 11, P3: a false red on a spellable gate).
+                    if not re.search(r"\bcancelled\s*\(", piece, re.IGNORECASE):
                         continue
                     why = _refusal(piece)
                     if why is not None:
                         return why
                 return None
-            if "cancelled" not in expr.lower():
+            if not re.search(r"\bcancelled\s*\(", expr, re.IGNORECASE):
                 return None
             term = expr.strip()
             if _NEG_TERM.match(term):
@@ -19716,8 +19734,14 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             core = re.sub(r"^[)\s]+", "", after)
             if re.match(_CMP, core):
                 return "comparison"            # comparison AFTER the term
-            return ("scope-comparison" if re.match(_CMP, core.lstrip("("))
-                    else "scope-conjunction")
+            # `scope-conjunction` only when the operand really HAS a top-level `&&`.
+            # `!!cancelled()` and `!(!cancelled())` have none, and were told about a
+            # conjunction they do not contain (#15865 cycle 11, P3).
+            if len(_conjuncts(re.sub(r"^!\s*(?:\(\s*)*", "", term))) > 1:
+                return "scope-conjunction"
+            if re.match(_CMP, core.lstrip("(")):
+                return "scope-comparison"
+            return "not-negated"
 
         return _refusal(gate)
 
@@ -19732,6 +19756,18 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     for _gate, _certified in (
         # CERTIFIED — spellings an author may legitimately write.
         ("!cancelled()", True),
+        # The PER-CONJUNCT recursion, pinned (#15865 cycle 11, P2). Without these two
+        # rows the recursion can be deleted with the whole suite green, and
+        # `!cancelled() && cancelled()` then certifies — measured.
+        ("!cancelled() && cancelled()", False),
+        ("!cancelled() && !(!cancelled())", False),
+        # The `${{ … }}` unwrap, pinned here rather than left to the workflow gates.
+        ("${{ !cancelled() && github.event_name == 'push' }}", True),
+        # Parse refusals: a gate the guard cannot read is certified by nothing.
+        ("!cancelled(", False),
+        ("!cancelled())", False),
+        # A conjunct that merely NAMES the word is not a term.
+        ("!cancelled() && steps.tests.outcome != 'cancelled'", True),
         ("!cancelled() && github.event_name == 'pull_request'", True),
         ("!cancelled() && steps.uv-cache.outputs.cache-hit != 'true'", True),  # != on ANOTHER term
         ("!cancelled() && steps.install-extras.outcome == 'success'", True),
@@ -19805,8 +19841,8 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             "its `cancelled()` term is not negated with `!` — or is negated an even "
             "number of times (`!!cancelled()`, `!(!cancelled())`), the same truth "
             "value — so this arm cannot certify that the gate excludes an "
-            "already-cancelled run. Only `!cancelled()` and `!(cancelled())` are "
-            "accepted."),
+            "already-cancelled run. `!cancelled()` is accepted, with or without "
+            "redundant grouping (`!(cancelled())`, `!((cancelled()))`)."),
         # `always()` and `||` are HOUSE RULES, not polarity findings — neither may claim
         # the gate can start on a cancelled run. They live here rather than at the call
         # site so `_REFUSAL[reason]` is TOTAL: a wording edit that made a local `why`
