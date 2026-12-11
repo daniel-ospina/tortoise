@@ -388,8 +388,12 @@ def test_skill_markers_contract():
     # ⛔ THE MARKER NAMES THE ROUTE, NOT THE VERB (#15867 review, P2). `tortoise_update_knowledge`
     # is also named in the skill's tool TABLE, so a bare `in text` stayed GREEN when the
     # promotion-routes bullet was deleted outright — the marker outlived the thing it names.
-    # MEASURED: deleting served `SKILL.md:632-636` left this arm at `1 passed`. The section is
-    # required to exist AND to teach the door inside it, so the deletion now reds.
+    # MEASURED by mutation, not by reading: deleting the blank line and the bullet's first four
+    # lines leaves its dangling `` `tortoise_update_knowledge` there. `` fragment standing, so the
+    # arm sat at `1 passed`; deleting the bullet PROPER (all five of its lines) is the mutant that
+    # reds. The section must therefore exist AND teach the door inside it. ⛔ The mutant is named by
+    # CONTENT, not by line number: those numbers moved once already (#15872), and a citation that
+    # rots hands the next reader a range that no longer holds the bullet.
     routes = text.split("The sanctioned promotion routes:", 1)
     assert len(routes) == 2, "the skill must carry a promotion-routes section"
     assert "tortoise_update_knowledge" in routes[1], "the interim promotion entry"
