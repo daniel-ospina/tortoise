@@ -65,9 +65,8 @@ jobs:
     #     — with 574s and 499s elsewhere. So 900s would NOT have killed it (it finished 132s inside);
     #     it would have left **1.17x / 17% of headroom**, under the 1.5x margin this repo applies to
     #     cache-save caps (`docs/ops/ci-wall-clock.md` §2, "Rule used." — the arm-1 bullet's
-    #     `test-record-postgres` clause, `13 m × 1.5 → 20`; the ratio and the round-up are what
-    #     transfer here, not that rule's own 3.6 GB-archive predicate, which would size this job at
-    #     40 min). 768s x 1.5 → 1152s → **20 min**.
+    #     `test-record-postgres` clause, `13 m × 1.5 → 20`; its ratio and round-up transfer here, not
+    #     its 3.6 GB-archive predicate, which would size this job at 40 min). 768s x 1.5 → 1152s → **20 min**.
     #  2. AND WHAT IT WOULD BUY IS A POLARITY FLIP, NOT AN EARLIER DEADLINE ON EVERY RUN. A 20-minute
     #     step bound beats this job's 1500s (25m) cap whenever the post step starts before
     #     1500 − 1200 = **300s**. The MEDIAN `deploy` execution is **45s** (quoted below), so on the
