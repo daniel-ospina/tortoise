@@ -120,6 +120,14 @@ DEFAULT_CACHE_TARGET_BYTES = 9 * 1024**3
 #: is REFUSED rather than silently shortening the set — see `_open_pull_request_heads`.
 _OPEN_PR_PAGE_CAP = 10
 
+#: ⛔ A WALL-CLOCK bound, because the attempt cap bounds the COUNT and not the CLOCK.
+#: A counted attempt is 1 request + 1 s pace ONLY for the non-retried refusal class. For
+#: the retried class (a rate-limit 403, 429, 502/503, transport) one attempt is 3 requests
+#: and its backoff, so 400 attempts can exceed the job's `timeout-minutes: 30` — and a run
+#: killed at the timeout writes NO report, which loses the counters the whole design exists
+#: to keep. Under the timeout with margin, so the pass always RETURNS a report.
+DEFAULT_MAX_SECONDS = 1200.0
+
 DEFAULT_RUN_KEEP_DAYS = 7
 #: ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY — that is `GITHUB_TOKEN`'s
 #: documented limit, NOT the 5,000/hour a PAT gets, and this tool is normally run with the
@@ -239,7 +247,11 @@ def _request(
                 and attempt < retries
             ):
                 attempt += 1
-                _SLEEP(min(60.0, 5.0 * attempt))
+                # ⛔ GitHub's own guidance for a secondary limit: wait AT LEAST A MINUTE
+                # (or honour `retry-after`). Backing off at 5 s/10 s triples the request
+                # count against the same 1,000 req/h bucket the workflow's budget argument
+                # assumes, and makes one counted attempt cost ~16 s of wall clock.
+                _SLEEP(60.0)
                 continue
             return exc.code, payload
         except urllib.error.URLError as exc:  # type: ignore[attr-defined]
@@ -338,8 +350,10 @@ def prune_runs(
     keep_days: float = DEFAULT_RUN_KEEP_DAYS,
     max_deletes: int = DEFAULT_MAX_DELETES,
     apply: bool = False,
+    max_seconds: float = DEFAULT_MAX_SECONDS,
 ) -> dict:
     """Delete COMPLETED runs created before the cutoff. Returns a report dict."""
+    deadline = time.monotonic() + max_seconds
     cutoff = _iso_days_ago(keep_days)
     # ⛔ AN OPEN PR's RUNS ARE NOT HISTORY YET. Deleting one takes its CHECK-RUNS with it
     # (the premise this workflow is built on), which mutates a live PR's check state — and
@@ -357,6 +371,11 @@ def prune_runs(
     truncated = False
 
     while deleted + len(failures) < max_deletes:
+        # ⛔ The CLOCK, not only the count (see `DEFAULT_MAX_SECONDS`). Returning with
+        # `truncated` set writes the report; being KILLED at the job timeout does not.
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
         status, payload = _request(
             "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token
         )
@@ -524,6 +543,7 @@ def prune_caches(
     keep_minutes: int = DEFAULT_CACHE_KEEP_MINUTES,
     order: str = "largest",
     apply: bool = False,
+    max_seconds: float = DEFAULT_MAX_SECONDS,
 ) -> dict:
     """Evict STALE caches until the repo's active bytes are under the target.
 
@@ -541,8 +561,10 @@ def prune_caches(
     """
     usage = _cache_usage(repo, token=token)
     total = _cache_count(repo, token=token)
+    deadline = time.monotonic() + max_seconds
     report = {
         "scope": "caches",
+        "deadline_hit": False,
         "usage_bytes": usage,
         "target_bytes": target_bytes,
         "over_by_bytes": max(0, usage - target_bytes),
@@ -622,6 +644,12 @@ def prune_caches(
     # outage producing no report at all, plus starvation of every peer on `github.token`.
     # A transient refusal now costs one slot out of the cap and is reported.
     for candidate in candidates:
+        # ⛔ The clock, on this scope too: a retried refusal class makes an attempt cost
+        # several requests and its backoff, so the count alone cannot keep the pass inside
+        # the job's `timeout-minutes` — and a killed pass writes no report.
+        if time.monotonic() >= deadline:
+            report["deadline_hit"] = True
+            break
         if projected <= target_bytes or report["evicted"] >= max_evict:
             break
         if report["evicted"] + len(report["failures"]) >= max_evict:
@@ -838,6 +866,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--run-keep-days", type=float, default=DEFAULT_RUN_KEEP_DAYS)
     parser.add_argument("--max-deletes", type=int, default=DEFAULT_MAX_DELETES)
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=DEFAULT_MAX_SECONDS,
+        help=(
+            "wall-clock bound for one pass (default 1200s, under the job's 30-minute "
+            "timeout). A pass that is KILLED at the timeout writes no report, losing the "
+            "counters the design exists to keep; hitting this bound RETURNS one with "
+            "truncated/deadline_hit set instead."
+        ),
+    )
     parser.add_argument("--cache-target-bytes", type=int, default=DEFAULT_CACHE_TARGET_BYTES)
     parser.add_argument("--cache-keep-min", type=int, default=DEFAULT_CACHE_KEEP_MIN)
     parser.add_argument("--cache-keep-minutes", type=int, default=DEFAULT_CACHE_KEEP_MINUTES)
@@ -896,6 +935,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_days=args.run_keep_days,
                     max_deletes=args.max_deletes,
                     apply=args.apply,
+                    max_seconds=args.max_seconds,
                 )
             elif scope == "caches":
                 report["caches"] = prune_caches(
@@ -906,6 +946,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_minutes=args.cache_keep_minutes,
                     order=args.cache_order,
                     apply=args.apply,
+                    max_seconds=args.max_seconds,
                 )
             else:
                 report["packages"] = prune_packages(

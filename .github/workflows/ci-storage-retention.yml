@@ -45,9 +45,14 @@ on:
     # would raise the budget 5x and cut that to ~2 days; it is an owner decision (the same
     # credential also unlocks the billing line-item split #15851 still cannot read).
     #
-    # The pass is paced at the documented >=1 s between mutations, so ~7 min — inside
-    # `timeout-minutes: 30`. Once `total_count` is small a pass is a handful of calls and
-    # finishes in seconds; drop the cadence back to daily then.
+    # The pass is paced at the documented >=1 s between mutations, so a CLEAN pass of 400
+    # is ~7 min. ⛔ That is the non-retried class only: a rate-limit 403/429 or a 5xx is
+    # retried, so one counted attempt costs several requests plus backoff and the pass can
+    # outrun `timeout-minutes: 30` — and a run KILLED at the timeout writes no report at
+    # all, losing every counter. The tool therefore carries a wall-clock bound
+    # (`--max-seconds`, default 1200 s) that RETURNS the report with `truncated` set
+    # instead of dying silently. Once `total_count` is small a pass is a handful of calls
+    # and finishes in seconds; drop the cadence back to daily then.
     - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
