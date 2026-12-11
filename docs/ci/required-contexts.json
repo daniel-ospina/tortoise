@@ -244,6 +244,12 @@
         "hosted-e2e"
       ]
     ],
+    "hygiene (public-repo confidentiality)": [
+      [
+        "security.yml",
+        "hygiene"
+      ]
+    ],
     "legal-e2e": [
       [
         "ci.yml",
@@ -607,7 +613,7 @@
       ]
     ]
   },
-  "gate_digest": "88e5c0d4a5225127707515970f8f0f2745ee864d826ef5d5f56ad4f725e98edd",
+  "gate_digest": "9b7f534bb9e4474965991640c5e8b72fe2ef1f1c9f59cd7af6da6dae099a6f8c",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -635,5 +641,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-11T21:10:12Z"
+  "verified_at": "2026-12-11T23:34:50Z"
 }

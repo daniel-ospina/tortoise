@@ -1220,3 +1220,42 @@ jobs:
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
+
+  hygiene:
+    name: hygiene (public-repo confidentiality)
+    # Every event except the schedule: this is a property of the TREE a PR or a push
+    # carries, and a cron re-check of a tree nobody changed has nothing to add.
+    #
+    # ⛔ FORK PRs SKIP (#15267 A / #15408): this job RUNS CODE FROM THE CHECKOUT
+    # (`python3 tools/public_repo_hygiene.py`), so outsider code must not reach a runner —
+    # the repo-wide guard, not a judgement about this particular script. It is a SKIP, not
+    # a rejection, so a contribution still displays non-red and is auto-checked once a
+    # member pushes it. The `!= 'pull_request'` arm is load-bearing: without it the
+    # comparison against an absent `head.repo` skips the job on `push` to main too, i.e.
+    # silently disables it everywhere (`tests/test_fork_pr_pool_guard.py`).
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Measured locally: `--all` over 5,562 tracked files takes ~1.1 s. The cap bounds a
+    # hung runner, not a slow check.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12' # the tool's own #5128 floor; `--all` is stdlib-only, no install step
+      # ⛔ `--all`, NOT `--staged`/`--diff`: CI grades the whole tree a merge would publish,
+      # so a private document that slipped in on an earlier commit is caught here rather
+      # than only on the commit that adds another one. The deterministic layer needs no
+      # secrets, which is why it — and only it — is wired into CI: `--semantic` is a local
+      # pre-push pass that fails open by design and must never be a required check (a fork
+      # PR without a `TYPESAFE_API_KEY` would then be permanently red).
+      #
+      # WHEN THIS REDS, the failing step prints, per file: the rule that fired, the
+      # `premise-labs/<path>` destination the content belongs in, and both overrides
+      # (`audience: public` frontmatter, `# public-repo-ok: <reason>`). Read that block
+      # rather than grepping this file — it is the whole diagnosis, and it is generated
+      # from the same rule set the check used.
+      - name: "No private company material in a public repo (tools/public_repo_hygiene.py --all)"
+        run: python3 tools/public_repo_hygiene.py --all

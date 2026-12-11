@@ -53,12 +53,22 @@ Exit codes: 0 clean (including Layer 1.5 fail-open) · 1 refusals · 2 usage or 
 
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import would fail first and unattributed (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/public_repo_hygiene.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/public_repo_hygiene.py`"
+    )
+
 import argparse
 import json
 import os
 import re
 import subprocess
-import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
