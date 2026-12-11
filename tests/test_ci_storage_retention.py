@@ -99,19 +99,30 @@ class TestEveryUploadDeclaresAWindow:
     def test_the_green_shard_logs_are_still_uploaded(self):
         """⛔ The seductive wrong fix is `if: failure()` on the shard logs. It would
         silently starve `ci-timing.yml`, which samples a GREEN run to recover per-FILE
-        durations — and the weekly measurement would then have nothing to read."""
-        logged = {name: step for name, step in _upload_steps()}
+        durations — and the weekly measurement would then have nothing to read.
+
+        Iterates the POPULATION, never a dict keyed on the workflow file. Keyed that
+        way the 18 upload steps collapse to 6 (one surviving step per workflow), so
+        this test inspected 1 of the 8 shard-log steps and could not fail on the other
+        7 — flipping the primary fast-matrix upload in `python-ci.yml` to `if:
+        failure()` left it green. The floor is what makes a dropped or renamed step
+        visible instead of silently shrinking the population.
+        """
         shard = [
-            step
-            for step in logged.values()
+            (workflow, step)
+            for workflow, step in _upload_steps()
             if str((step.get("with") or {}).get("name") or "").startswith("pytest-log-")
         ]
-        assert shard, "the per-shard log uploads are the thing this test guards"
-        for step in shard:
+        assert len(shard) >= 8, (
+            f"expected the whole shard-log population, found {len(shard)} — a shrunken "
+            "list is exactly how this test went vacuous before"
+        )
+        for workflow, step in shard:
             condition = str(step.get("if") or "")
             assert "failure()" not in condition, (
-                "a shard log upload became failure-only — ci-timing consumes GREEN "
-                "shard logs for per-file durations (docs/ops/ci-storage-retention.md §2)"
+                f"{workflow}: a shard log upload became failure-only — ci-timing "
+                "consumes GREEN shard logs for per-file durations "
+                "(docs/ops/ci-storage-retention.md §2)"
             )
 
 

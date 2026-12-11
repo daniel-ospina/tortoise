@@ -28,8 +28,8 @@ name: test-graph-reaper
 # bounds a burst's resident cost at ~36 graphs ≈ 53 MB between sweeps (1.46 MB per
 # graph, measured by DELETE — the create-probe's 346 KiB is a false negative, see
 # the tool's docstring). That is ~5.5x under the 200-graph / 292 MB resident band
-# this workflow enforces, i.e. the band is reached by roughly 7 hours of UNBROKEN
-# burst, not by one skipped tick. The original 15-minute cadence (96 runs/day,
+# this workflow enforces, i.e. the band is reached by under 3 hours (200 ÷ 1.2
+# graphs/min ≈ 167 min) of UNBROKEN burst, not by one skipped tick. The original 15-minute cadence (96 runs/day,
 # ~18 graphs) bought ~8 MB of additional headroom and cost a hosted-runner wake
 # every quarter hour — #15851 measured 642 runs in 7 days and moved every internal
 # housekeeping cron UP one tick to take the free half. Hourly was rejected on the

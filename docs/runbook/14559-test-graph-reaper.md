@@ -36,7 +36,8 @@ arrive as `Recurrence #N`) and that issue **closes itself on the next clean run*
 graphs/min, so a 30-minute sweep bounds a burst at ~36 graphs ≈ 53 MB resident
 (1.46 MB/graph, measured **by deleting** — a create-probe reads ~346 KiB and is a
 false negative) — ~5.5x under the 200-graph / 292 MB band the workflow enforces,
-i.e. roughly 7 hours of UNBROKEN burst before the band is reached. #15851 halved the
+i.e. under 3 hours of UNBROKEN burst (200 ÷ 1.2 graphs/min ≈ 167 min) before the band
+is reached. #15851 halved the
 original 15-minute tick (96 runs/day) because the extra ~8 MB of headroom cost a
 hosted-runner wake every quarter hour; hourly (~70 graphs ≈ 100 MB against a
 1 GB instance that already carried 138) is what the original derivation rejected.

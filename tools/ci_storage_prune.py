@@ -755,7 +755,10 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         choices=["runs", "caches", "packages"],
-        help="repeatable; default: all three",
+        help=(
+            "repeatable; default: runs + caches. `packages` is NEVER in the default — "
+            "it needs --package, so a plan without it has not asked GHCR anything"
+        ),
     )
     parser.add_argument(
         "--apply", action="store_true", help="actually delete (default: report only)"
