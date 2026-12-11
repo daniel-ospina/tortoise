@@ -64,15 +64,19 @@ GRAPH = "org_15822"
 MB_PER_NODE = 10.0
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
-#: ⛔ A LITERAL STAMP IS A CALENDAR BOMB (#9127, third recurrence). `NOW` is the
-#: fixed instant the HEAT math is evaluated at (`rank_from_usage_signal(now=NOW)`
-#: and the usage entries' `last_served_at`), and it is deliberately frozen. But
-#: the `graph_storage` dimension declares `stale_after_seconds = 24 h`, and the
-#: REAL gate ages every reading it is handed: stamping `NOW` into a reading that
-#: reaches `enforce_allowances` unarms the cap 24 h after `NOW` — the gate then
-#: SERVES the write, and this whole battery inverts (it is registered `core`, so
-#: the leg reddens on its own). Measured at a 24.5 h age: `SERVED (cap unarmed)`.
-#: Every reading a gate sees therefore takes the CLOCK, never `NOW`.
+#: ⛔ A LITERAL STAMP IS A CALENDAR BOMB (#9127, third recurrence), AND IT BITES
+#: TWICE. (1) The `graph_storage` dimension declares `stale_after_seconds = 24 h`
+#: and the REAL gate ages every reading it is handed, so stamping `NOW` into a
+#: reading that reaches `enforce_allowances` unarms the cap 24 h after `NOW` —
+#: measured at a 24.5 h age: `SERVED (cap unarmed)`. Every gate-facing
+#: `measured_at` therefore takes the CLOCK (`_fresh_stamp()`). (2) The PRODUCTION
+#: pass ranks with `rank_from_usage_signal(..., now=None)`, which compares
+#: `heat()` against the wall clock: frozen `last_served_at` stamps age out of
+#: `PRODUCTION_HOT_FLOOR` (measured at +43 d: the served key becomes selectable
+#: and `assert "hot" not in graph.deleted` reds on `main` with no code change).
+#: `_usage()` therefore stamps with the clock too. `NOW` remains ONLY as a literal
+#: instant where a consumer reads it as data and nothing ages it (`as_of`, and the
+#: deliberately-old `last_served_at` a staleness test needs).
 def _fresh_stamp() -> str:
     """A `measured_at` the REAL gate can age — the clock, never the frozen NOW."""
     return datetime.now(UTC).isoformat()
@@ -209,7 +213,15 @@ class _Pins:
 def _usage(*served: tuple[str, str], ago_minutes: float = 1.0) -> UsageReading:
     entries = {}
     for label, key in served:
-        stamp = (NOW - timedelta(minutes=ago_minutes)).isoformat()
+        # ⛔ THE WALL CLOCK, NOT THE FROZEN `NOW` (review cycle 9, P1 — the same
+        # calendar bomb the previous round defused on the `measured_at` axis).
+        # These entries are ranked by the PRODUCTION path, which calls
+        # `rank_from_usage_signal(..., now=None)` and so compares `heat()`
+        # against `datetime.now`. A frozen stamp ages out of
+        # `PRODUCTION_HOT_FLOOR` and "hot" stops being protected — measured at
+        # +43 d, where the served key becomes selectable and
+        # `assert "hot" not in graph.deleted` reds on `main` with no code change.
+        stamp = (datetime.now(UTC) - timedelta(minutes=ago_minutes)).isoformat()
         entries[(ORG, label, key)] = UsageEntry(
             tenant=ORG, label=label, key=key, last_served_at=stamp,
             first_served_at=stamp, serve_count=3)
@@ -319,8 +331,10 @@ def test_an_over_cap_write_is_admitted_because_the_projection_was_evicted(wiring
     assert graph.node_count == 10
 
     # (a) the ORDER the policy produces: never-served bulk first, hubs last.
+    # The PRODUCTION shape (`now=None`): the entries and the evaluation instant
+    # are both the wall clock, so this cannot age into a different answer.
     ranked = rank_from_usage_signal(
-        graph, _usage(("Point", "hub1")), tenant=ORG, now=NOW)
+        graph, _usage(("Point", "hub1")), tenant=ORG)
     assert ranked[0].label == "point"
     coldest_point = next(c for c in ranked if c.label == "point")
     coldest_object = next(c for c in ranked if c.label == "object")
@@ -1257,3 +1271,53 @@ def test_a_broken_live_read_enforces_a_FRESH_ledger_row_and_is_unarmed_without_o
         limits, org_id=ORG, resource="points",
         meters={"graph_storage": make_live_graph_storage_meter(None)}) is None, (
         "an unrunnable instrument with no ledger row must serve the write")
+
+
+# ── 10. the armed pin budget actually REFUSES an over-budget claim ──────────
+
+
+def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
+    """⛔ The refusal the budget arm exists for must be REACHABLE (review cycle 9, P3).
+
+    `PinReading.over_budget()` answers ``None`` without a budget, so reading the
+    declaration with no `budget=` made the over-budget refusal unreachable on the
+    door that runs unattended on customer writes — while `tools/cache_evict.py`
+    resolved a `PinBudget` and re-read for the same control. The previous cycle
+    armed the arm; this pins that it can still FIRE, because a control that cannot
+    fire is the class-A defect ("inert enforcer") the arming was for.
+
+    The instrument is the production hook over the `wiring` fakes: a declaration
+    whose gate names an over-budget closure must stop the pass BEFORE it deletes
+    anything.
+    """
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("TORTOISE_CACHE_MAX_NODES", "100")
+
+    class _OverBudgetPins:
+        keys = frozenset({"pinned"})
+
+        def gate_reason(self) -> str:
+            return "pinned closure 120 exceeds the window budget 100"
+
+    reads = []
+
+    def _read(graph, **kwargs):
+        reads.append(kwargs)
+        return _OverBudgetPins()
+
+    monkeypatch.setattr("tortoise.resident_pin.read", _read)
+
+    graph, hook = wiring["graph"], wiring["hook"]
+    before = graph.node_count
+
+    moved = hook(SimpleNamespace(dimension="graph_storage"), ORG, 70.0, 105.0)
+
+    assert moved is False, "an over-budget pin declaration must stop the sweep"
+    assert graph.deleted == [], (
+        "the pass deleted nodes while a pin declaration was over budget — "
+        "honouring it lets pins take over the fast layer")
+    assert graph.node_count == before
+    assert any("budget" in kwargs for kwargs in reads), (
+        "the declaration was read WITHOUT a budget, so `over_budget()` cannot "
+        "see the invariant it exists to enforce")

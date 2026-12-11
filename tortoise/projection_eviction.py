@@ -732,8 +732,11 @@ def make_room(
     not read the ledger (`SEARCH-ARCHITECTURE.md` §7).
 
     ``time_budget_s`` bounds the WHOLE pass (default from
-    ``TORTOISE_EVICTION_TIME_BUDGET_S``, 4 s). The bound is checked between
-    batches, and a pass that runs out of time STOPS AND REPORTS rather than
+    ``TORTOISE_EVICTION_TIME_BUDGET_S``, 4 s). ⛔ The bound is checked BETWEEN
+    PASSES and the pass in flight always finishes, so PASS 1 ALWAYS RUNS — it is
+    the pass the caller is waiting for (review cycle 9, P3; an earlier spelling
+    said "between batches", promising a granularity the code does not have). A
+    pass that runs out of time STOPS AND REPORTS rather than
     overrunning the write door's wait bound.
 
     ⛔ ``graph`` may be a `FalkorProjection` OR its handle. A projection is
@@ -1662,19 +1665,37 @@ def _run_production_pass(
         # deployment inert, which is the defect class this whole change exists to
         # remove; so the arm is applied exactly where it is meaningful and its
         # absence is stated rather than assumed.
+        window = None
+        unusable_bound = None
         try:
             from .cache_evictor import EvictionPolicy
 
             window = EvictionPolicy.resolve().max_nodes
-        except Exception:
-            window = None
-        if window is None:
+        except Exception as exc:  # classified below, never swallowed
+            # ⛔ UNSET AND UNUSABLE ARE DIFFERENT DIAGNOSES (review cycle 9, P3):
+            # `EvictionConfigError` is raised both for "no bound declared" and for
+            # an unparseable or `< 1` value, so reporting the second as "no cache
+            # window is configured" sends an operator to look for a setting that
+            # is present and broken. The BEHAVIOUR is the same either way — the
+            # sweep proceeds, because an inert sweep is the defect class this
+            # change removes — but the message must not misdiagnose.
+            from .cache_evictor import EvictionConfigError
+
+            if isinstance(exc, EvictionConfigError):
+                unusable_bound = exc
+                _logger.warning(
+                    "projection eviction: %s declares resident pins and its "
+                    "cache window is CONFIGURED BUT UNUSABLE (%s) — the pin "
+                    "budget's invariant has no sound bound to check, so the "
+                    "declaration is honoured as read; fix the bound",
+                    org_id, exc)
+        if window is None and unusable_bound is None:
             _logger.info(
                 "projection eviction: %s declares resident pins and no cache "
                 "window is configured (%s), so the pin budget's invariant has no "
                 "bound to check — the declaration is honoured as read",
                 org_id, "TORTOISE_CACHE_MAX_NODES")
-        else:
+        if window is not None:
             try:
                 pins = resident_pin.read(
                     raw_graph,
