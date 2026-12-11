@@ -6518,3 +6518,63 @@ def test_combine_graph_storage_readings_unit_5331():
 
     # No input → nothing to record.
     assert combine_graph_storage_readings([]) is None
+
+
+# ── #13094 P0 hazard 2: the exemption AS THE SWEEP APPLIES IT ───────────────
+def test_the_cutover_collapse_is_not_a_data_loss_candidate_but_a_wipe_still_is(
+        shared_proj, monkeypatch):
+    """#13094 P0 hazard 2, driven through `run_backup_sweep`, not its helpers.
+
+    ⛔ WHY THIS ROW EXISTS (final review, P2): the previous coverage called
+    `_graph_events_retired_by_cutover` / `_check_per_label_drift` in isolation and
+    then asserted ARITHMETIC OVER LITERALS, so it could not see whether the sweep
+    APPLIED the exemption — mutating
+    `effective_prev_count = prev_node_count - retired_graph_events` back to
+    `= prev_node_count` (i.e. restoring the false `drop_pct` accusation) left the
+    suite GREEN. This drives the real decision:
+
+    * a `record_only` sweep that sees the change feed retired, with the rest of
+      the graph intact, must NOT be a `data_loss_candidate` (the archive it would
+      delete is the good one); and
+    * the SAME rung must still accuse a real wipe that happens alongside it.
+    """
+    import tortoise.event_record as er_mod
+
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    team = proj.db.select_graph(_team_graph("team_x"))
+
+    # The pre-cutover population: 1 Point (from `_make_env`) + 3 feed rows.
+    team.query(
+        "UNWIND range(1, 3) AS s CREATE (:GraphEvent {seq: s, event_id: 'e' + toString(s), "
+        "type: 'PointAdded', payload: '{}', ts: '2026-12-10T00:00:00Z'})")
+    # the baseline sweep records node_count AND the per-label census
+    first = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    assert first["results"]["team_x"]["status"] == "backed_up", first["results"]["team_x"]
+    baseline = read_org_state(store, "team_x")
+    assert baseline["label_counts"].get("GraphEvent") == 3, baseline.get("label_counts")
+
+    # The CUTOVER: the strip removes the feed label only. Nothing else moves.
+    monkeypatch.setenv(er_mod.MODE_ENV, er_mod.MODE_RECORD_ONLY)
+    team.query("MATCH (e:GraphEvent) DETACH DELETE e")
+
+    second = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    res = second["results"]["team_x"]
+    assert res["status"] != "data_loss_candidate", (
+        "the planned cutover collapse (4 -> 1 nodes, 100% of :GraphEvent) was "
+        f"accused of data loss: {res}")
+    assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in second["incidents"]), \
+        second["incidents"]
+
+    # ── and the SAME rung still accuses a real wipe alongside it ──────────
+    team.query("MATCH (p:Point) DETACH DELETE p")
+    third = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    res3 = third["results"]["team_x"]
+    assert res3["status"] == "data_loss_candidate", (
+        "a real Point wipe (1 -> 0 nodes) on the cutover rung must still be a "
+        f"data-loss candidate: {res3}")
+    assert any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in third["incidents"]), \
+        third["incidents"]
