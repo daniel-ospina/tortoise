@@ -119,6 +119,77 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     assert "mine_knowledge_from_session" not in {e.name for e in entries}
 
 
+#: A three-line `TortoiseSDK` for the coupling arm below: valid for `ast`, no imports, no git.
+_COUPLING_SDK_SRC = "class TortoiseSDK:\n    def update(self):\n        pass\n"
+
+
+def test_the_map_derives_the_approved_set_at_the_SAME_revision_as_the_sdk(monkeypatch):
+    """⛔ THE COUPLING (#15860): a base-derived map must not be half-baseline, half-working-tree.
+
+    `rename_map(SWEEP_BASE)` asks what the sweep was applied WITH. It therefore reads the SDK
+    `TortoiseSDK` source at the pinned base — and it must read the DECLARED approved set there
+    too. Pairing the pinned source with the WORKING TREE's set makes the map's SIZE a function
+    of unrelated merges: `#15842` renamed one approved name
+    (`mine_knowledge_from_session` -> `ingest_knowledge`, row 16), the base's 66 became 67, and
+    `--check` refused `VACUOUS CHECK` (exit 2) on `main` and on every open PR — while
+    `SWEEP_NAMES == 66` was still the right number. A re-pin to 67 doubles the re-pin treadmill;
+    the constant was correct and the derivation was not.
+
+    Discrimination: the approved set is stubbed REVISION-SENSITIVELY — `update` is approved at
+    the base and not in the working tree — so the map's CONTENT says which revision it was read
+    at. Before the fix `off_surface_names` asked for the set with NO revision, took the
+    working-tree answer, and reported `update` as off-surface at the base: RED. After it the
+    base-derived map is empty, because the base approved the only public method it has.
+    Hermetic on purpose (stubbed source, stubbed declaration): no git object, no network, no
+    shallow-clone skip. ⛔ Asserts the MAP, never the spy's recorded argument: unapproved names
+    are the output this guards, and a refactor that resolves the set once in `rename_map` and
+    threads it down must not red a behavioural test.
+    """
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: _COUPLING_SDK_SRC)
+    monkeypatch.setattr(
+        privatise, "approved_methods", lambda rev=None: {"update"} if rev else set()
+    )
+    assert privatise.rename_map(rev="deadbeefcafe") == [], (
+        "the base approved `update`, so a base-derived map is EMPTY; a non-empty one read the "
+        "approved set from the working tree — a cross-time difference")
+    assert [e.name for e in privatise.rename_map()] == ["update"], (
+        "the working tree approves nothing here, so `update` IS off-surface and the map must "
+        "report it — otherwise this arm cannot tell the two revisions apart")
+    assert privatise.off_surface_names(rev="deadbeefcafe") == [], (
+        "`rev` ALONE must read both halves there: with `src` omitted the SDK source must come "
+        "from the same revision, not from the working tree — otherwise the half-baseline answer "
+        "this arm exists to forbid is still one argument away")
+
+
+def test_a_COMPUTED_historical_all_is_refused_not_reported_as_a_sweep_verdict(monkeypatch):
+    """⛔ THE MALFORMED-TREE ARM: a computed `__all__` at a historical rev is UNREADABLE, not red.
+
+    `approved_methods(rev)` PARSES the declaration at that revision, so `ast.literal_eval` meets
+    whatever the historical file happens to hold. A non-literal `__all__` (a call, a name, a
+    comprehension) raises `ValueError` — and exit 1 is this check's FAILURE VERDICT, the same code
+    the "typed references still point at a public name" arm returns. Letting the exception escape
+    would report a tree that cannot be READ as a sweep that FOUND something, which is the worst
+    confusion available to a gate whose other arms are cheap to satisfy: the operator sees a
+    privatisation verdict and the truth is that nothing was ever measured.
+
+    Hermetic: `_declaration_source` is the git seam and it is stubbed, so no object is read and no
+    clone depth is required.
+
+    ⛔ THE ASSERTION IS THE EXCEPTION TYPE, NOT THE SENTENCE (#15860, #15862 — merged into this
+    branch). The wording belongs to whichever reader is in the tree, and this branch's copy of
+    that reader is GONE: `main` landed a hardened one whose message is a different sentence. A
+    test keyed on the sentence reds on every legitimate reword of a refusal nobody disputes, so
+    it measures the documentation rather than the behaviour. What is load-bearing is that the
+    CHECK's failure path is a `SystemExit` — its own CANNOT-ANSWER verdict — and never a bare
+    `ValueError` escaping from `ast.literal_eval`, which would hand the required `surface-guard`
+    step a traceback with no verdict framing at all. `_literal` owns the wording; this owns the
+    contract.
+    """
+    monkeypatch.setattr(privatise, "_declaration_source", lambda rev: "__all__ = compute()\n")
+    with pytest.raises(SystemExit):
+        privatise.approved_methods("deadbeefcafe")
+
+
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
     """⛔ THE IMPORT-SHAPE ARM: the declaration is read BY PATH, never as `tortoise.__all__`.
 

@@ -6,25 +6,46 @@ measured a LOOKALIKE of the product: the mechanical band, the closed-choice rung
 and the escalation rung were all absent or re-implemented here. Every number it
 printed was therefore about a path the capture never runs. It now builds the real
 capture batch shape and calls :func:`tortoise.connection_dispatch.triage_pairs`
-for every case — the same function, in the same order (mechanical band →
-``decider`` → ``escalate`` → ``held``), with the mechanism as a PARAMETER.
+for every case — the same function, in the same order (Guard 1 exact ordered identity →
+Guard 2 the arithmetic leg → ``decider`` → ``escalate`` → ``held``), with the mechanism
+as a PARAMETER.
+
+⛔ **EXCEPT ONE FIELD, WHICH IS LARGE ENOUGH TO CHANGE THE ANSWER (#15808 review, P1).**
+:func:`batch_for` stamps each point with a ``source_ref`` carrying the case's ``author``,
+because without it the provenance dimension is inert — all 25 ``author: different`` cases
+would take ``_same_source``'s both-unstated arm. The CAPTURE stamps nothing: its batch
+carries no ``doc_id`` / ``source_id`` / ``source_ref`` (see ``nand_candidates`` in
+``connection_dispatch``). So the two do not ask the model the same question, and the
+divergence is MEASURED rather than asserted: ``--shape labelled`` answers ``15-16/17``
+conflicts, ``--shape production`` answers ``11/17``, and Guard 5 (the cross-source
+downgrade) is unreachable in the second. ⛔ **``--shape production`` is the shipped
+measurement; the default is the seam measured GIVEN source identity.** Threading an
+episode identity onto the capture's items closes it, changes what the write path records,
+and is therefore an owner decision (#15892), not an eval fix.
 
 That parameter is the owner's requirement (``#15629``): *"we can run the eval with
 the production path and also can run it with alternative paths for quick tests"*.
 One harness, N mechanisms, no edit to the eval:
 
 ===================  ==========================================================
-``--mechanism none``  today's default: no model at all (the mechanical band and
-                      the arithmetic leg only). Runs with no credential.
+``--mechanism none``  today's default: no model at all (Guard 1 exact ordered identity
+                      and Guard 2 the arithmetic leg only). Runs with no credential.
 ``--mechanism jev``   Jev as the ``decider`` — the shipped closed-choice rung
                       (``s2_decision_seam.classify_decider``); the vendor and
                       model live in that module's ONE constant.
 ``--mechanism llm``   the box's own chat model in the SAME closed-choice slot
-                      (``llm_choice.as_decider``), so the comparison is the
-                      mechanism and nothing else: both are asked through
-                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3).
+                      (``llm_choice.as_decider``): both decider rows ride
+                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3) and are
+                      offered the same label set, so the row is comparable — but it
+                      is ⛔ NOT a clean single-variable comparison: the slots ask
+                      DIFFERENT instructions (Jev's ``classify_tail`` poses the
+                      kinds question; ``llm_choice.ask`` carries the relation
+                      legend) and DIFFER in call count (``ask`` adds the reasoned
+                      confirm on a proposed write, ``classify_tail`` does not). A
+                      delta between them mixes mechanism with prompt and confirm.
 ``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
-                      call per pair, and the only shape a capture can arm
+                      TRIAGE call per pair plus one confirm call per proposed
+                      write, and the only shape a capture can arm
                       (``TORTOISE_S3_DISPATCH_ESCALATE`` alone — ON by default since
                       `#15629`, `=0` disarms it — arms this slot and NO decider,
                       because the decider is gated by ``TORTOISE_S3_DISPATCH_JEV``).
@@ -70,12 +91,24 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: ⛔ ``llm`` and ``llm-escalate`` are DIFFERENT SIGHTS OF THE SAME MODEL, and the
 #: difference is the one an operator arming the capture flag must know: ``llm`` puts
 #: it in the DECIDER slot, where ``batch_normalise.closed_choice`` asks it 3 times and
-#: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, which
-#: asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE``
+#: requires 2-of-3 agreement; ``llm-escalate`` puts it in the ESCALATE slot, whose
+#: TRIAGE asks ONCE and accepts the answer — the shape ``TORTOISE_S3_DISPATCH_ESCALATE``
 #: alone arms on a capture (ON by default since `#15629`), with no decider beside it
-#: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. Measuring only the
+#: because that slot is gated by ``TORTOISE_S3_DISPATCH_JEV``. ⛔ "ONCE" is the triage
+#: call: a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned
+#: confirm (`#14198`), which is why the armed row's call count is `116-120` for 83 cases. Measuring only the
 #: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
+
+#: Which batch shape :func:`batch_for` builds, set once by ``--shape`` before any case runs.
+#:
+#: ``labelled`` (the DEFAULT, and the shape every published row was measured on) stamps each
+#: point with a ``source_ref`` carrying the case's ``author``. ``production`` stamps NOTHING —
+#: the shape the one production caller really hands over. ⛔ THE TWO ARE NOT THE SAME
+#: QUESTION: with no identity on either side ``_provenance_line`` emits the
+#: *"No source identity distinguishes the two sides"* sentence and Guard 5 cannot fire, so
+#: a row measured in one shape is not evidence about the other. See :func:`batch_for`.
+SHAPE = "labelled"
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never
 #: inferred from the wording — which is the whole point of the pack-declaration seam:
@@ -242,19 +275,43 @@ def batch_for(case: dict) -> dict:
     """ONE case as the capture batch the dispatch reads (two assertions).
 
     ⛔ ``source_ref`` CARRIES THE CASE'S ``author`` FIELD, and without it that
-    dimension is inert: ``_triage_one``'s state leg asks ``_same_source`` whether the
-    two sides have the standing a replacement needs, and an unlabelled pair takes
+    dimension is inert: ``_triage_one``'s provenance guard asks ``_same_source`` whether
+    the two sides have the standing a replacement needs, and an unlabelled pair takes
     that function's BOTH-UNSTATED arm (True — an assumption, in its own words), so
-    all six ``author: different`` cases could be replaced as if one source had said
+    all 25 ``author: different`` cases could be replaced as if one source had said
     both. Labelling them is what makes the three replacements demonstrate the
     same-source ARM instead of the assumption.
+
+    ⛔ BUT THE LABEL IS THE EVAL'S, NOT THE CAPTURE'S — MEASURED, AND IT CHANGES WHAT THE
+    ROW MEANS (#15808 review, P1). ``_assertion_rows`` folds ``doc_id`` / ``source_id`` /
+    ``source_ref`` into each row's ``source_ref``, and the ONE production caller
+    (``extractor_v2``'s ``dispatch_connections(complete_list)``) carries the
+    OUTPUT_CONTRACT shape, which states NONE of the three. So on the capture path every
+    pair takes ``_provenance_line``'s THIRD arm — *"No source identity distinguishes the
+    two sides (treat them as one conversation; …)"* — a sentence this eval never emits:
+    it emits "SAME standing source/conversation." for the 58 ``author: same`` cases and
+    ``_CROSS_SOURCE_PROVENANCE`` for the 25 ``author: different`` ones.
+
+    Consequences a reader of the numbers must be told, both pinned by measurement rather
+    than argued: (1) the ``llm-escalate`` row describes THIS batch shape, so it is the
+    seam's precision WITH source identity, not the capture's; (2) Guard 5 — the
+    provenance invariant enforced in code — needs ``_same_source(...) is False``, which
+    the both-unstated arm cannot return, so it is exercisable HERE and not on the
+    capture path. ``--shape production`` builds the unlabelled batch the capture really
+    hands over, and that is the row to quote for shipped write precision.
+
+    Threading an episode/document identity onto the capture's items is what closes the
+    gap; ``_same_source``'s own docstring names it as deferred and it is NOT done here —
+    it changes what the write path records, which is an owner decision, not this lane's.
     """
     entity = entity_for(case)
     same_author = str(case.get("author") or "same") != "different"
     # ⛔ A CASE THAT MEANS TWO DISTINCT IDENTITIES DECLARES THEM (``values``), and the
     # declaration is carried the way a CAPTURE BATCH carries it — on each point's
     # ``about_entities``, which ``connection_dispatch._assertion_rows`` folds into
-    # ``row["names"]`` and ``_attribution_decides`` reads as the pair's ``known_names``.
+    # ``row["names"]`` for ``constraint_incompatibility.check_pair(subjects=…)`` to read.
+    # ⛔ NOT ``_attribution_decides``: that leg is RETIRED with ``#15646`` — naming it here
+    # would tell a reader the claim-attribution rule still consumes this field.
     # *"the office is in Lisbon"* / *"… in Porto"* is a CONFLICT only with that evidence:
     # capitalisation is not evidence of two distinct identities, which is why an
     # unresolved value abstains (and why *"… in Lisbon"* / *"… in Portugal"* no longer
@@ -269,13 +326,15 @@ def batch_for(case: dict) -> dict:
     # declaration that changes the state must be present when the state is built, so the
     # eval grades what ships.
     resolved = [str(v) for v in (case.get("values") or ())]
+    points = [
+        {"content": case["a"], "about_entities": [entity["name"], *resolved]},
+        {"content": case["b"], "about_entities": [entity["name"], *resolved]},
+    ]
+    if SHAPE != "production":
+        points[0]["source_ref"] = "capture" if same_author else "capture-a"
+        points[1]["source_ref"] = "capture" if same_author else "capture-b"
     return {
-        "points": [
-            {"content": case["a"], "about_entities": [entity["name"], *resolved],
-             "source_ref": "capture" if same_author else "capture-a"},
-            {"content": case["b"], "about_entities": [entity["name"], *resolved],
-             "source_ref": "capture" if same_author else "capture-b"},
-        ],
+        "points": points,
         "events": [], "entities": [entity], "operators": [], "relations": [],
     }
 
@@ -473,6 +532,11 @@ def evaluate(mechanism: str = "none") -> dict:
     return {
         "mechanism": mechanism,
         "mechanism_label": label,
+        # ⛔ WHICH BATCH SHAPE THESE NUMBERS CAME FROM. Without it a row is
+        # unfalsifiable-in-the-retelling: `labelled` exercises the provenance sentence
+        # and Guard 5, `production` is the unlabelled batch the capture really hands over,
+        # and they are different questions. See `batch_for` / `--shape`.
+        "shape": SHAPE,
         # ⛔ `mode` is kept as the historical name of the no-model run. The
         # deterministic leg is the one a gate can run on a boxless CI worker, and
         # a reader who greps for it must not be told it vanished.
@@ -515,6 +579,12 @@ def predict_ok(row: dict) -> bool:
 
 
 def _print_table(reports: list[dict]) -> None:
+    # ⛔ THE SHAPE IS IN THE CAPTION, not only in `--json`. `labelled` and `production` ask
+    # the model DIFFERENT QUESTIONS (`15-16/17` vs `11/17` conflicts, measured), so a table that
+    # prints a row without saying which batch it came from is the same false PASS in a
+    # prettier font — the reader has no way to tell what they are looking at (#15892).
+    shapes = {report.get("shape") for report in reports}
+    print(f"shape: {'labelled (source identity supplied by the eval)' if shapes == {'labelled'} else '/'.join(sorted(s or '?' for s in shapes))}")
     print(f"{'mechanism':<10}{'caught':>10}{'replaced':>11}{'false alarm':>14}"
           f"{'held':>7}{'calls':>7}{'cost USD':>11}{'cost src':>11}{'wall':>9}")
     for report in reports:
@@ -562,15 +632,25 @@ def main() -> int:
                              "none = no model, jev = the closed-choice rung, "
                              "llm = the box's chat model in that same slot "
                              "(3 rounds, 2-of-3), llm-escalate = the same model in "
-                             "the ESCALATE slot (one call — the shape the capture "
-                             "flag arms), jev+llm = Jev then the chat model as "
-                             "escalate.")
+                             "the ESCALATE slot (one TRIAGE call, plus one confirm "
+                             "call per proposed write — the shape the capture flag "
+                             "arms), jev+llm = Jev then the chat model as escalate.")
     parser.add_argument("--all", action="store_true",
                         help="run every mechanism (the five-row table)")
     parser.add_argument("--with-model", action="store_true",
                         help="deprecated alias for --mechanism jev")
     parser.add_argument("--json", action="store_true", help="machine-readable summary")
+    parser.add_argument("--shape", choices=("labelled", "production"), default="labelled",
+                        help="which capture batch to build. `labelled` (default) stamps each "
+                             "point with a `source_ref` carrying the case's `author`, so the "
+                             "provenance sentence and Guard 5 are both exercised; `production` "
+                             "stamps NOTHING, which is the shape the one production caller "
+                             "(`extractor_v2`'s `dispatch_connections`) really hands over - the "
+                             "two shapes do not ask the model the same question, so a row from "
+                             "one is not evidence about the other (see `batch_for`).")
     args = parser.parse_args()
+    global SHAPE
+    SHAPE = args.shape
 
     names = list(args.mechanism or ())
     if args.with_model:
@@ -599,6 +679,7 @@ def main() -> int:
     else:
         report = reports[0]
         print(f"mechanism: {report['mechanism']} ({report['mechanism_label']})   "
+              f"shape: {report.get('shape')}   "
               f"{report['correct']}/{report['items']} = {report['accuracy']:.0%}")
         for band, counts in report["bands"].items():
             print(f"  {band:<12} {counts['correct']}/{counts['items']}")

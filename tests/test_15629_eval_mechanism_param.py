@@ -66,8 +66,24 @@ EVAL = REPO / "evals" / "claim-relations" / "run.py"
 #: merged run's — `caught 12`, `replaced 10`, `false alarms 0`, `held 31` — measured with
 #: the attribution leg and the pre-#15645 guard BOTH in place (a pair the attribution leg
 #: answers is never asked of the state leg, so the two legs' wins add).
-BASELINE = {"caught_min": 12, "conflicts": 17, "replaced_min": 10, "replaces": 10,
-            "false_alarms": 0, "nothing": 56, "held_max": 31}
+#: ⛔ THE NO-MODEL FLOORS DROPPED WHEN THE DETERMINISTIC MATCHER WAS RETIRED (#14198), and
+#: the drop is the point rather than a regression. The `scope` / `attribution` / state-leg
+#: bands are gone: the triage verdict is now the seam's (exact-identity guard, the
+#: arithmetic leg, then the model), so with NO model an ambiguous pair is HELD and writes
+#: nothing. Measured on this corpus at the retired-matcher head: `none` catches 12 of 17;
+#: measured after #14198: `none` catches 4 of 17 — the 4 the ARITHMETIC leg proves, which
+#: is the only non-model decision left that is not a text match. ⛔ The recall the matcher
+#: bought was not a recall the PRODUCT could use: on real captured pairs (the #14911
+#: audit) it lost 27 of 30 legitimate contradictions, because it answers before the model
+#: is asked. `llm-escalate` is the shipped configuration and its recall is measured in
+#: `evals/claim-relations` against this same corpus; `none` is the fail-closed baseline a
+#: box with no credential degrades to, and it must be SILENT rather than wrong.
+#: ⛔ The floors stay DIRECTIONAL (an improvement must not force a re-pin), except the
+#: three that are exact: the corpus counts (what `cases.json` declares), `false_alarms`,
+#: the one direction a miss cannot compensate for — and `replaced`, which is exact in the
+#: other direction (with no model it must be zero; a `>= 0` floor there could not fail).
+BASELINE = {"caught_min": 4, "conflicts": 17, "replaced": 0, "replaces": 11,
+            "false_alarms": 0, "nothing": 55, "held_max": 78}
 
 
 def _load_eval():
@@ -159,7 +175,13 @@ class TestNoneReproducesTheNoModelBaseline:
         # The BAND's reading is bounded, never pinned to a point: a regression reds,
         # an improvement does not force a re-pin (see `BASELINE`).
         assert report["caught_count"] >= BASELINE["caught_min"]
-        assert report["replaced_count"] >= BASELINE["replaced_min"]
+        # ⛔ NOT a `>= 0` floor, which cannot fail and is therefore a gate in name only
+        # (`#14198` review): with no model the supersession direction must produce
+        # EXACTLY ZERO, so it is asserted as the fail-closed invariant it is. A `>= 0`
+        # reading of this direction is what `test_14924_nand_constraint` carries too.
+        assert report["replaced_count"] == BASELINE["replaced"], (
+            "the no-model baseline minted a supersession — a supersession is a model's "
+            "judgement, so a box with no credential must hold, never replace")
         assert report["held_count"] <= BASELINE["held_max"]
         # A false alarm is the one direction that must never move: asserting
         # something about a `want: nothing` pair is a product defect, not a trade.
@@ -799,3 +821,79 @@ class TestTheReplyMustBeAnOfferedLabel:
         assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
             "Don't Panic Ltd")
         assert _offered_in("Acme EMEA", ["Acme", "Acme EMEA", "none"]) == "Acme EMEA"
+
+
+class TestTheShapeParameterIsTheOneThingThatDiffers:
+    """⛔ `--shape production` is what makes the eval's divergence from the capture MEASURABLE.
+
+    The eval stamps each point with a `source_ref` carrying the case's `author`; the capture
+    stamps nothing, so `_provenance_line` takes its third arm there and Guard 5 is unreachable
+    (#15892). `--shape production` builds the unlabelled batch, which is how that gap is
+    measured (`11/17` conflicts vs `15-16/17` labelled) instead of asserted. This arm is what
+    stops the flag silently regressing into a no-op: if `batch_for` ever stamps a source under
+    BOTH shapes, the two rows would agree for the wrong reason and every published number would
+    quietly become a claim about a batch the capture does not build.
+    """
+
+    def test_the_two_shapes_stamp_a_source_differently(self, run, monkeypatch):
+        case = next(c for c in run.CASES["items"] if c.get("author") == "different")
+
+        monkeypatch.setattr(run, "SHAPE", "labelled")
+        labelled = run.batch_for(case)["points"]
+        assert all(p.get("source_ref") for p in labelled), (
+            "the labelled shape must stamp a source on BOTH sides — that is what makes the "
+            f"provenance dimension non-inert; got {[p.get('source_ref') for p in labelled]}")
+        assert labelled[0]["source_ref"] != labelled[1]["source_ref"], (
+            "an `author: different` case must be stamped as two DIFFERENT sources, or the "
+            "cross-source ruling and Guard 5 are never exercised")
+
+        monkeypatch.setattr(run, "SHAPE", "production")
+        production = run.batch_for(case)["points"]
+        assert not any(p.get("source_ref") for p in production), (
+            "the production shape must stamp NOTHING — the capture's batch carries no "
+            f"`doc_id`/`source_id`/`source_ref`; got {[p.get('source_ref') for p in production]}")
+
+        # …and the difference is exactly what changes the seam's answer, so the two shapes are
+        # not two spellings of one measurement.
+        from tortoise import connection_dispatch
+        scope = {"same_author": True}
+        assert connection_dispatch._provenance_line(
+            labelled[0], labelled[1], scope).startswith("DIFFERENT authors/sources")
+        assert connection_dispatch._provenance_line(
+            production[0], production[1], scope).startswith(
+                "No source identity distinguishes the two sides")
+
+    def test_the_flag_reaches_the_batch_it_names(self):
+        """⛔ THE FLAG'S FIRST HOP — `SHAPE = args.shape` — pinned end-to-end through the CLI.
+
+        The arm above pins `batch_for`'s USE of `SHAPE`; this one pins the WIRING that sets it.
+        Both halves can regress independently, and the wiring half is the one that matters to a
+        reader: `--shape production` is the command the README labels **THE SHIPPED MEASUREMENT**,
+        and the published `11/17` is transcribed from its output. Measured before this arm
+        existed — with `global SHAPE` / `SHAPE = args.shape` deleted from `main()`, everything
+        was green and `--shape production` still exited 0 while reporting `"shape": "labelled"`,
+        i.e. the labelled row published under a production request (#15808 review cycle 5, P2).
+
+        A subprocess on purpose: `monkeypatch.setattr(run, "SHAPE", …)` in the arm above cannot
+        see the CLI, so only the real entry point proves the flag arrives.
+        """
+        import json as _json
+
+        proc = subprocess.run(
+            [sys.executable, str(EVAL), "--mechanism", "none",
+             "--shape", "production", "--json"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        report = _json.loads(proc.stdout)
+        assert report["shape"] == "production", (
+            "the flag must reach `batch_for`; a wiring regression measures the LABELLED batch "
+            "while exiting 0 — which is a published number about a batch nobody asked for")
+        # …and the DEFAULT is unchanged, so adding the flag did not silently re-point the gates
+        # that read `run.py --json`.
+        proc = subprocess.run(
+            [sys.executable, str(EVAL), "--mechanism", "none", "--json"],
+            cwd=str(REPO), capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert _json.loads(proc.stdout)["shape"] == "labelled", (
+            "the default shape must stay `labelled` — every published row and "
+            "`tests/test_14924_nand_constraint.py`'s floor read it")
