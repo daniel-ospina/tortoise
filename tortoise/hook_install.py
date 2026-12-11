@@ -72,6 +72,7 @@ import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -561,6 +562,18 @@ class HookScriptSpec:
     rel_command: str
     source_subdir: str | None = None
     source_name: str | None = None
+    # #15816: capability classification drives bidirectional capture/inject
+    # decoupling (`record off` removes only "capture", leaving "inject" and
+    # "both" intact). `optional_on_upgrade` marks per-turn read hooks that can
+    # be individually uninstalled (`install <h> --uninstall`) so `detect_install`
+    # / `upgrade_install` treat them as present-only optional and never re-add
+    # them on `hooks upgrade`.
+    capability: Literal["capture", "inject", "both"] = "capture"
+    optional_on_upgrade: bool = False
+    # Optional CLI arguments appended to the registered command (e.g.
+    # `("claude",)` for Claude's `volunteer-turn.sh claude`, `("codex",)` for
+    # Codex's `volunteer-turn.sh codex`).
+    command_args: tuple[str, ...] = ()
 
     @property
     def source(self) -> Path:
@@ -670,11 +683,42 @@ def _spec_command(layout: HarnessLayout, spec: HookScriptSpec,
     ``absolute_command`` (Codex) needs the script's absolute path, quoted the
     ONE way the installer quotes it (``shlex.quote``) so the drift detector,
     ``upgrade`` and ``capture_install._install_home_scoped`` agree
-    byte-for-byte.
+    byte-for-byte. Appends ``spec.command_args`` when declared (#15816).
     """
     if not layout.absolute_command or root is None:
-        return spec.rel_command
-    return shlex.quote(str(layout.hooks_root(Path(root)) / spec.name))
+        base = spec.rel_command
+    else:
+        base = shlex.quote(str(layout.hooks_root(Path(root)) / spec.name))
+    if spec.command_args:
+        return " ".join([base, *(shlex.quote(a) for a in spec.command_args)])
+    return base
+
+
+def _command_is_simple(tokens: list[tuple[str, bool, bool]]) -> bool:
+    """True when ``_split_command`` tokens represent a single simple command
+    (no unquoted shell separators, pipes, redirects, or subshells)."""
+    for tok, quoted, _lead_lit in tokens:
+        if quoted:
+            continue
+        if tok in _SEPARATORS or any(ch in tok for ch in "<>|;&`()"):
+            return False
+    return True
+
+
+def _repair_command_args(command: str, spec: HookScriptSpec) -> str | None:
+    """If ``command`` is a simple invocation of ``spec`` missing ``spec.command_args``,
+    return the repaired command string; otherwise return ``None`` (no change or
+    compound command left untouched, #15816)."""
+    if not spec.command_args or not isinstance(command, str):
+        return None
+    tokens = _split_command(command)
+    if not tokens or not _command_is_simple(tokens):
+        return None
+    raw_args = [tok for tok, _q, _l in tokens]
+    n_args = len(spec.command_args)
+    if len(raw_args) >= n_args + 1 and tuple(raw_args[-n_args:]) == spec.command_args:
+        return None
+    return " ".join([command.rstrip(), *(shlex.quote(a) for a in spec.command_args)])
 
 
 _CLAUDE_HOOKS_DIR = ".claude/hooks"
@@ -693,10 +737,12 @@ def _claude_layout() -> HarnessLayout:
             HookScriptSpec(
                 "session-start.sh", "SessionStart", 60,
                 f"{_CLAUDE_HOOKS_DIR}/session-start.sh",
+                capability="both",
             ),
             HookScriptSpec(
                 "session-end.sh", "SessionEnd", 60,
                 f"{_CLAUDE_HOOKS_DIR}/session-end.sh",
+                capability="capture",
             ),
             # #3963: the CHEAP per-turn capture. Capture used to happen only at
             # SessionEnd, which is cancelled at its ~1.5s default (#3754) and
@@ -707,6 +753,16 @@ def _claude_layout() -> HarnessLayout:
             HookScriptSpec(
                 "session-turn.sh", "UserPromptSubmit", 30,
                 f"{_CLAUDE_HOOKS_DIR}/session-turn.sh",
+                capability="capture",
+            ),
+            # #15816: per-turn automatic memory injection wired by default on
+            # `tortoise install claude` / `tortoise onboard --harness claude`.
+            HookScriptSpec(
+                "volunteer-turn.sh", "UserPromptSubmit", 10,
+                f"{_CLAUDE_HOOKS_DIR}/volunteer-turn.sh",
+                capability="inject",
+                optional_on_upgrade=True,
+                command_args=("claude",),
             ),
         ),
     )
@@ -777,11 +833,13 @@ def _cursor_layout() -> HarnessLayout:
                 "tortoise-session-end.sh", "sessionEnd", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="cursor-hooks", source_name="session-end.sh",
+                capability="capture",
             ),
             HookScriptSpec(
                 "tortoise-session-start.sh", "sessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="cursor-hooks", source_name="session-start.sh",
+                capability="inject",
             ),
         ),
     )
@@ -811,6 +869,18 @@ def _codex_layout() -> HarnessLayout:
                 "tortoise-session-end.sh", "SessionEnd", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="codex-hooks", source_name="session-end.sh",
+                capability="capture",
+            ),
+            # #15816: per-turn automatic memory injection in $CODEX_HOME/hooks.json
+            # (the live Codex hook source verified by #3818). Dedicated codex-hooks
+            # copy keeps Codex on its own single generation (v5).
+            HookScriptSpec(
+                "volunteer-turn.sh", "UserPromptSubmit", None,
+                "hooks/volunteer-turn.sh",
+                source_subdir="codex-hooks", source_name="volunteer-turn.sh",
+                capability="inject",
+                optional_on_upgrade=True,
+                command_args=("codex",),
             ),
         ),
     )
@@ -879,11 +949,13 @@ def _antigravity_layout() -> HarnessLayout:
                 "tortoise-session-end.sh", "Stop", None,
                 "hooks/tortoise-session-end.sh",
                 source_subdir="antigravity-hooks", source_name="session-end.sh",
+                capability="capture",
             ),
             HookScriptSpec(
                 "tortoise-session-start.sh", "SessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="antigravity-hooks", source_name="session-start.sh",
+                capability="capture",
             ),
         ),
     )
@@ -3221,6 +3293,13 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                 "settings-invalid-version",
                 f"{layout.harness} hooks.json {version}"))
     for spec in layout.scripts:
+        # #15816: inject-only scripts are present-only optional — if the script
+        # is not installed on disk (e.g. user ran `install <h> --uninstall` or
+        # capture-only install), its absent settings entry is NOT drift.
+        if (spec.optional_on_upgrade and root is not None
+                and not (layout.hooks_root(Path(root)) / spec.name).exists()
+                and not (layout.hooks_root(Path(root)) / spec.name).is_symlink()):
+            continue
         entries = hooks.get(spec.event)
         expected_entry = _expected_entry(layout, spec, root)
         if entries is None:
@@ -3271,6 +3350,15 @@ def _settings_findings(layout: HarnessLayout, data: dict,
                         f"{inner.get('command')!r}; expected the absolute "
                         f"path {expected_command!r} ({layout.harness} "
                         "resolves the command from its own cwd)",
+                        script=spec.name, event=spec.event,
+                    ))
+                elif (not layout.absolute_command
+                        and _repair_command_args(inner.get("command", ""), spec) is not None):
+                    findings.append(Finding(
+                        "settings-stale-command",
+                        f"{spec.event} entry for {spec.name} runs "
+                        f"{inner.get('command')!r}; missing required args "
+                        f"{' '.join(spec.command_args)!r}",
                         script=spec.name, event=spec.event,
                     ))
                 if spec.timeout is None:
@@ -3371,6 +3459,8 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
             ))
             continue
         if not installed.exists():
+            if spec.optional_on_upgrade:
+                continue
             findings.append(Finding(
                 "missing-script",
                 f"{installed} is not installed",
@@ -3863,6 +3953,8 @@ class UpgradeResult:
 
 def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                     root: str | os.PathLike[str] | None = None,
+                    *,
+                    skip_missing_specs: frozenset[str] = frozenset(),
                     ) -> bool:
     """Ensure each script's settings entry exists with the required timeout.
 
@@ -3928,6 +4020,10 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
             "Tortoise did not write, so switching it on would start that "
             "script too. Re-enable it yourself if you want both to run")
     for spec in layout.scripts:
+        if spec.name in skip_missing_specs:
+            # #15816: absent optional inject-only spec — skip BEFORE touching
+            # `hooks[spec.event]` so we never insert an empty event list.
+            continue
         entries = hooks.get(spec.event)
         if not isinstance(entries, list):
             entries = []
@@ -3975,6 +4071,15 @@ def _merge_settings(layout: HarnessLayout, data: dict, actions: list[str],
                         f"{expected_command!r})")
                     inner["command"] = expected_command
                     changed = True
+                elif not layout.absolute_command:
+                    repaired = _repair_command_args(inner.get("command", ""), spec)
+                    if repaired is not None:
+                        actions.append(
+                            f"settings: repaired {spec.event} command for "
+                            f"{spec.name} ({inner.get('command')!r} -> "
+                            f"{repaired!r})")
+                        inner["command"] = repaired
+                        changed = True
                 if spec.timeout is None:
                     continue
                 timeout = inner.get("timeout")
@@ -4096,6 +4201,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
 
     # ── plan the script writes (no writes yet) ──────────────────────────
     plan: list[tuple[HookScriptSpec, Path, int, bool]] = []
+    skip_missing_specs: set[str] = set()
     for spec in layout.scripts:
         expected = read_hook_version(spec.source)
         if expected is None:
@@ -4105,6 +4211,11 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             return result
         installed = layout.hooks_root(root) / spec.name
+        if spec.optional_on_upgrade and not installed.exists():
+            # #15816: never re-introduce an uninstalled optional read hook
+            # during `hooks upgrade` — only refresh one that is present.
+            skip_missing_specs.add(spec.name)
+            continue
         found = before[spec.name]
         content_differs = (
             installed.exists()
@@ -4133,7 +4244,10 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # ── settings plan (the #3801 half; mutates `data` + actions) ────────
     assert data is not None
     if settings_path is not None:
-        settings_changed = _merge_settings(layout, data, result.actions, root)
+        settings_changed = _merge_settings(
+            layout, data, result.actions, root,
+            skip_missing_specs=frozenset(skip_missing_specs),
+        )
     else:
         settings_changed = False  # scripts-only harness
 

@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh"
 SESSION_START_HOOK = (REPO_ROOT / "tortoise" / "cursor-hooks"
                       / "session-start.sh")
-VERSION_MARKER = "# tortoise-hook-version: 5"
+VERSION_MARKER = "# tortoise-hook-version: 6"
 
 #: How long a DETACHED worker may take to reach its own completion event.
 #:
@@ -183,12 +183,12 @@ def test_hook_artifact_carries_the_version_marker():
         text = path.read_text(encoding="utf-8")
         assert text.startswith(f"#!/usr/bin/env bash\n{VERSION_MARKER}\n"), (
             path, text[:120])
-        assert read_hook_version(path) == 5, path
+        assert read_hook_version(path) == 6, path
         assert count_canonical_markers(path) == 1, (
             "exactly one column-0 marker (an in-body mention is not a "
             f"declaration): {path}")
     assert hook_install.contract_version(
-        hook_install.get_layout("cursor")) == 5, (
+        hook_install.get_layout("cursor")) == 6, (
         "Cursor grades its seam as ONE generation — both scripts must agree")
 
 
@@ -1178,7 +1178,7 @@ def test_upgrade_from_a_generation_3_install_adds_the_injection_half(tmp_path):
     (root / "hooks.json").write_text(json.dumps(doc))
     stale = root / "hooks" / "tortoise-session-end.sh"
     stale.write_text(stale.read_text(encoding="utf-8").replace(
-        "# tortoise-hook-version: 5", "# tortoise-hook-version: 3"))
+        "# tortoise-hook-version: 6", "# tortoise-hook-version: 3"))
 
     kinds = {f.kind for f in hook_install.detect_install(root, "cursor")}
     assert {"stale-script", "missing-script", "missing-hook-entry"} <= kinds, kinds

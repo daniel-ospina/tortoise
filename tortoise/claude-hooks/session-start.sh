@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 12
+# tortoise-hook-version: 13
 # Tortoise memory injection for Claude Code — SessionStart hook.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -684,16 +684,59 @@ fi
 # prepends the process CWD ahead of PYTHONPATH for ``-m``, so a planted
 # ``tortoise/`` package in the workspace would execute as the user, CWE-427)
 # and never string-interpolated into the source.
+_tortoise_inject_disabled() {
+  case "${TORTOISE_INJECT:-}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) return 0 ;;
+  esac
+  case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+  esac
+  return 1
+}
+
+_tortoise_claude_capture_enabled() {
+  # #15816: bidirectional decoupling — `tortoise record off --harness claude`
+  # leaves session-start.sh installed (for session-start memory injection) and
+  # sets capture.harnesses.claude=false in ~/.tortoise/settings.json so probe
+  # and drain are skipped while injection keeps running.
+  local cfg="${HOME:-/nonexistent}/.tortoise/settings.json"
+  if [ ! -f "$cfg" ]; then
+    return 0
+  fi
+  local py="${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}"
+  if [ -z "$py" ]; then
+    return 0
+  fi
+  "$py" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+    v = d.get("capture", {}).get("harnesses", {}).get("claude")
+    raise SystemExit(1 if v is False else 0)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(0)
+' "$cfg" 2>/dev/null
+}
+
 _run_digest() {
+  # 0ms kill-switch fast-path (#15816): skips ONLY the digest; probe + drain
+  # stay decoupled and still run when capture is enabled.
+  if _tortoise_inject_disabled; then
+    return 0
+  fi
   if [ -n "$TORTOISE_BIN" ]; then
-    "$TORTOISE_BIN" context 2>/dev/null || true
+    "$TORTOISE_BIN" context --auto --harness claude 2>/dev/null || true
   elif [ -n "$PYTHON_BIN" ] && [ -d "${TORTOISE_MODULE:-}/tortoise" ]; then
     "$PYTHON_BIN" -c '
 import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 sys.path.insert(0, sys.argv[1])
 from tortoise.__main__ import main
-raise SystemExit(main(["context"]))
+raise SystemExit(main(["context", "--auto", "--harness", "claude"]))
 ' "$TORTOISE_MODULE" 2>/dev/null || true
   fi
   # ALWAYS 0.  The digest is a best-effort CONTRIBUTOR to a session start, so
@@ -771,6 +814,11 @@ raise SystemExit(main(["session", "probe", "--harness", "claude"]))
 # are initialised HERE — before the branch — so `set -u` cannot bite and a
 # branch that probes nothing can never read as accepted; a probe
 # that never ran leaves `probe_rc` as the bare JSON token `null`.
+_CLAUDE_CAPTURE_ON=1
+if ! _tortoise_claude_capture_enabled; then
+  _CLAUDE_CAPTURE_ON=0
+fi
+
 PROBE_RECORDED=false
 PROBE_RC=null
 # Initialised even when nothing is dispatched, so the `[ -n "$PROBE_PID" ]`
@@ -778,7 +826,7 @@ PROBE_RC=null
 PROBE_PID=""
 # Discovery is NOT re-run here (#3796): `TORTOISE_BIN` / `PYTHON_BIN` /
 # `TORTOISE_MODULE` were resolved exactly once, above.
-if _probe_reachable; then
+if [ "$_CLAUDE_CAPTURE_ON" -eq 1 ] && _probe_reachable; then
   # Mirror of the pre-existing "attempted" sentinel: a SUCCESS leaves it `0`,
   # and only a failure overwrites it with the observed status below.  A probe
   # that was never dispatched stays `null`.
@@ -807,6 +855,12 @@ fi
 # The hook's own observation that it ran, with the probe's outcome (#3797).
 # Best-effort: this can never change the exit-0 contract below.
 _record_hook_run claude "$PROBE_RECORDED" "$PROBE_RC"
+
+# #3963: the REPLAY OPPORTUNITY. Skipped when Claude capture is turned off
+# (`tortoise record off --harness claude`, #15816).
+if [ "$_CLAUDE_CAPTURE_ON" -ne 1 ]; then
+  exit 0
+fi
 
 # #3963: the REPLAY OPPORTUNITY. An interrupted or laptop-closed session left
 # its turns in the local capture spool (~/.tortoise/capture-spool) — the

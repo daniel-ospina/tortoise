@@ -681,7 +681,9 @@ def test_the_shipped_generation_was_bumped_for_this_behaviour_change():
     layout = HARNESS_LAYOUTS["claude"]
     versions = {spec.name: read_hook_version(spec.source)
                 for spec in layout.scripts}
-    assert len(versions) == 3, versions
+    # #15816: Claude ships 4 hooks in one generation (session-start.sh,
+    # session-end.sh, session-turn.sh, volunteer-turn.sh).
+    assert len(versions) == 4, versions
     assert all(v is not None for v in versions.values()), versions
     assert len(set(versions.values())) == 1, (
         f"the shipped claude hooks must declare ONE contract generation: "

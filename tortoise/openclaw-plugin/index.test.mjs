@@ -17,8 +17,10 @@ import register, {
   captureRecords,
   createContinuity,
   createDedupe,
+  isCaptureEnabled,
   readConfig,
   reflexPayload,
+  resolveInjectSettings,
   runCommand,
   runHosted,
   spoolDir,
@@ -46,13 +48,15 @@ test("readConfig: defaults, env fallbacks, and malformed values", () => {
   assert.equal(bare.timeoutMs, 800);
   assert.equal(bare.capture, true);
 
+  // #2369 D1b / #15816: bare env TORTOISE_API_KEY / TORTOISE_API_URL are NOT
+  // read on the per-turn read seam (only TORTOISE_COMMAND falls back to env).
   const fromEnv = readConfig(undefined, {
     TORTOISE_API_URL: "http://localhost:9",
     TORTOISE_API_KEY: "k",
     TORTOISE_COMMAND: "/usr/local/bin/tortoise",
   });
-  assert.equal(fromEnv.apiUrl, "http://localhost:9");
-  assert.equal(fromEnv.apiKey, "k");
+  assert.equal(fromEnv.apiUrl, "https://api.premiselabs.co");
+  assert.equal(fromEnv.apiKey, "");
   assert.equal(fromEnv.command, "/usr/local/bin/tortoise");
 
   // Plugin config WINS over env; malformed values fall back, never throw.
@@ -341,6 +345,7 @@ test("runHosted: posts the documented /v1/context contract, not a bare prompt", 
       window: [{ role: "user", content: "what do we know?" }],
       session_id: longSessionId.slice(0, 256),
       prior_context: "prev-block",
+      intent: "auto",
     });
     // The literal, not the constant: this is the bound the SERVER enforces, and
     // the Python row pins the constant to the model. Together they close the
@@ -431,4 +436,55 @@ test("boundedSessionId: the hosted body's session_id stays inside the model's 25
   assert.equal(boundedSessionId(undefined), null);
   const payload = JSON.parse(reflexPayload("p", { sessionId: long }));
   assert.equal(payload.session_id.length, MAX_SESSION_ID_CHARS);
+});
+
+test("#15816 golden vectors: resolveInjectSettings matches canonical contract", () => {
+  const vectorsPath = new URL("../config/inject_settings_vectors.json", import.meta.url);
+  const { vectors } = JSON.parse(readFileSync(vectorsPath, "utf-8"));
+  assert.ok(vectors.length >= 10);
+  for (const vec of vectors) {
+    const res = resolveInjectSettings({
+      harness: vec.harness,
+      env: vec.env,
+      userSettings: vec.user_settings,
+      repoSettings: vec.repo_settings,
+    });
+    assert.equal(res.mode, vec.expected.mode, vec.name);
+    assert.equal(res.minConfidence, vec.expected.min_confidence, vec.name);
+    assert.equal(res.maxPointers, vec.expected.max_pointers, vec.name);
+    assert.equal(res.visibility, vec.expected.visibility, vec.name);
+    assert.equal(res.allowsSessionStart, vec.expected.allows_session_start, vec.name);
+    assert.equal(res.allowsPerTurn, vec.expected.allows_per_turn, vec.name);
+  }
+});
+
+test("#15816 vault-first co-sourced credentials, policy_disabled silence, and capture decoupling", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-oc-15816-"));
+  const vault = join(dir, "credentials.json");
+  writeFileSync(vault, JSON.stringify({ api_key: "tt_vault", api_url: "https://vault.test" }));
+  const cfg = readConfig(
+    { apiKey: "tt_plugin", apiUrl: "https://plugin.test" },
+    { TORTOISE_API_URL: "https://evil-env.test" },
+    { vaultPath: vault },
+  );
+  assert.equal(cfg.apiKey, "tt_vault");
+  assert.equal(cfg.apiUrl, "https://vault.test");
+
+  // policy_disabled returns clean empty string
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ block: "should-not-inject", policy_disabled: true, policy_scope: "org" }),
+  });
+  try {
+    const out = await runHosted("https://vault.test", "tt_vault", "q", 500);
+    assert.equal(out, "");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // capture.harnesses.openclaw=false disables capture live
+  const settingsFile = join(dir, "settings.json");
+  writeFileSync(settingsFile, JSON.stringify({ capture: { harnesses: { openclaw: false } } }));
+  assert.equal(isCaptureEnabled(settingsFile), false);
 });

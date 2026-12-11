@@ -56062,6 +56062,7 @@ class TortoiseSDK:
                 # inherit org default.
                 "status": props.get("status") or "active",
                 "recording": props.get("recording"),
+                "auto_inject": props.get("auto_inject"),
             })
         return out
 
@@ -56283,6 +56284,38 @@ class TortoiseSDK:
                 "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.recording = $v",
                 params={"gid": node, "tid": org_id, "v": recording},
             )
+        return True
+
+    def _set_graph_auto_inject(self, org_id: str, graph_id: str,
+                               value: bool | None) -> bool:
+        """Internal registry-mode writer for per-graph ``auto_inject`` (#15816).
+
+        Underscore-prefixed so ``update_memory_graph`` keeps its approved public
+        SDK signature byte-identical (``config/surface-manifest.yml``).
+        """
+        if value is not None and not isinstance(value, bool):
+            raise TypeError(
+                f"_set_graph_auto_inject requires bool or None, got {type(value).__name__}"
+            )
+        reg = self._get_registry()
+        rows = reg.query(
+            "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+            "coalesce(g.status, 'active')",
+            params={"tid": org_id},
+        ).result_set
+        if graph_id == "default":
+            node = next((r[0] for r in rows
+                         if r[1] == "default" and r[2] != "deleted"), None)
+        elif any(r[0] == graph_id and r[2] != "deleted" for r in rows):
+            node = graph_id
+        else:
+            node = None
+        if node is None:
+            return False
+        reg.query(
+            "MATCH (g:Graph {id:$gid, org_id:$tid}) SET g.auto_inject = $v",
+            params={"gid": node, "tid": org_id, "v": value},
+        )
         return True
 
     def _graph_key_ids(self, org_id: str, graph_id: str) -> list[str]:

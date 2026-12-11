@@ -373,6 +373,15 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
       </ul>
       <p>For the keyed harnesses (Claude Code, Cursor, Pi, and both Codex surfaces) the in-app welcome flow includes a ready-to-copy setup with your key pre-filled.</p>
     </div>
+    <div class="card">
+      <h3 id="auto-inject">Automatic memory injection</h3>
+      <p>Installing a harness seam (<code>tortoise install &lt;harness&gt;</code>, <code>tortoise onboard --harness &lt;harness&gt;</code>, or the Claude Code plugin) wires automatic memory injection on by default — decoupled from session capture (<code>tortoise record</code>).</p>
+      <ul>
+        <li><strong>Local per-harness controls:</strong> <code>tortoise inject status</code>, <code>tortoise inject on|off --harness &lt;h&gt;</code>, or <code>tortoise inject set --mode off|session-start|per-turn|both --sensitivity quiet|balanced --visibility silent|marker</code> (stored in <code>~/.tortoise/settings.json</code>).</li>
+        <li><strong>Project &amp; session overrides:</strong> add a restrict-only <code>.tortoise-settings.json</code> at a repository root, or set <code>TORTOISE_INJECT=0</code> for a single shell session.</li>
+        <li><strong>Organization &amp; Graph ceiling:</strong> owners and admins can disable automatic memory injection across the whole Organization in <strong>Settings → Memory sources</strong> or per graph in the <strong>Graphs</strong> tab (Organization OFF overrides Graph ON; manual CLI/API reads and MCP tools remain available).</li>
+      </ul>
+    </div>
 
     <h2 id="api">API reference</h2>
     <p>Base URL: <code>https://api.premiselabs.co</code>. All endpoints require <code>Authorization: Bearer tt_&lt;key&gt;</code>.</p>

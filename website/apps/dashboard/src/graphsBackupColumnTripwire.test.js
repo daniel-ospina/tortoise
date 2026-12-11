@@ -48,10 +48,10 @@ test('#2784 tripwire: the anchors resolve to real regions (non-vacuity guard)', 
   assert.ok(cellStart !== -1 && cellBody.length > 0, 'GraphBackupCell body slice non-empty')
 })
 
-test('#2784 tripwire: the Graphs table declares exactly seven columns, Last backup before Recording before Actions', () => {
+test('#2784 tripwire: the Graphs table declares exactly eight columns, Last backup before Recording before Memory injection before Actions', () => {
   const header = mainJsx.slice(tableStart, mainJsx.indexOf('</thead>', tableStart))
   const ths = header.match(/<th[ >]/g) || []
-  assert.equal(ths.length, 7, `expected 7 <th>, got ${ths.length}`)
+  assert.equal(ths.length, 8, `expected 8 <th>, got ${ths.length}`)
   assert.match(header, /<th scope="col">Last backup<\/th>/, 'Last backup header present')
   assert.ok(header.indexOf('Last backup') > header.indexOf('Keys'),
     'Last backup sits AFTER Keys — the three e2e locators index the Keys cell positionally (nth(3))')
@@ -60,15 +60,21 @@ test('#2784 tripwire: the Graphs table declares exactly seven columns, Last back
   assert.match(header, /<th scope="col">Recording<\/th>/, 'Recording header present (#2650)')
   assert.ok(header.indexOf('Recording') > header.indexOf('Last backup'),
     'Recording sits AFTER Last backup — inserting it earlier would shift the Keys cell the e2e suite indexes at nth(3)')
+  // #15816: the per-graph Memory injection column sits AFTER Recording.
+  assert.match(header, /<th scope="col">Memory injection<\/th>/, 'Memory injection header present (#15816)')
+  assert.ok(header.indexOf('Memory injection') > header.indexOf('Recording'),
+    'Memory injection sits AFTER Recording')
   assert.match(header, /<span className="sr-only">Actions<\/span><\/th><\/tr>$/, 'Actions stays last')
   const scoped = header.match(/<th scope="col">/g) || []
-  assert.equal(scoped.length, 7, `every Graphs <th> must carry scope="col" (got ${scoped.length})`)
+  assert.equal(scoped.length, 8, `every Graphs <th> must carry scope="col" (got ${scoped.length})`)
 })
 
-test('#2784 tripwire: all four empty-state rows carry colSpan="7" and none is left at 6', () => {
+test('#2784 tripwire: all four empty-state rows carry colSpan="8" and none is left at 6 or 7', () => {
+  const spans8 = graphsTable.match(/colSpan="8"/g) || []
   const spans7 = graphsTable.match(/colSpan="7"/g) || []
   const spans6 = graphsTable.match(/colSpan="6"/g) || []
-  assert.equal(spans7.length, 4, `expected 4 colSpan="7" rows (loading/denied/error/empty), got ${spans7.length}`)
+  assert.equal(spans8.length, 4, `expected 4 colSpan="8" rows (loading/denied/error/empty), got ${spans8.length}`)
+  assert.equal(spans7.length, 0, 'no empty-state row may keep the 7-column span (#15816)')
   assert.equal(spans6.length, 0, 'no empty-state row may keep the 6-column span (#2650)')
 })
 
@@ -156,7 +162,7 @@ test('#2784 tripwire: loadBackups retains the payload and the pool is grouped on
 test('#2784 tripwire: the Graphs table is wrapped in the mobile scroller', () => {
   assert.match(mainJsx, /<div className="graphs-table-wrap">/, 'wrapper div present')
   assert.match(css, /\.graphs-table-wrap \{ overflow-x: auto; \}/, 'CSS scroller rule')
-  assert.match(css, /\.graphs-table-wrap table \{ min-width: 560px; \}/, 'CSS min-width rule')
+  assert.match(css, /\.graphs-table-wrap table \{ min-width: 700px; \}/, 'CSS min-width rule')
   const open = mainJsx.indexOf('<div className="graphs-table-wrap">')
   const close = mainJsx.indexOf('</div>', mainJsx.indexOf('</table>', open))
   assert.ok(open !== -1 && close !== -1 && close > open, 'wrapper opens before and closes after the table')

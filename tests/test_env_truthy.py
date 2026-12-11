@@ -496,10 +496,16 @@ _LEDGER_LITERAL_OWNERS: dict[str, tuple[int, str]] = {
            "SUPPRESSES the ENUM_DELTA data-loss incident guard for the #669 flip window, so "
            "`=on` must not gain the power to silence it"),
     "tortoise/hermes-plugin/__init__.py": (
-        1, "pinned mirror — the Hermes plugin is copied OUT of the package and loaded "
+        2, "pinned mirror — the Hermes plugin is copied OUT of the package and loaded "
            "by the HOST interpreter from its PATH, so `tortoise` need not be importable "
            "there at all; it imports only the stdlib — the same standalone-consumer "
-           "reason as the embedded reaper"),
+           "reason as the embedded reaper. TWO literals since #15816 because the "
+           "kill switch now reads BOTH directions of the same contract (`TORTOISE_INJECT` "
+           "off in `_FALSY`, the legacy `TORTOISE_VOLUNTEER_DISABLE` on in `_TRUTHY`), "
+           "and neither set can be derived from the other: `_FALSY` is not `_TRUTHY`'s "
+           "complement (an unrecognised value is falsy for the kill switch but NOT "
+           "truthy for the legacy one, which is what keeps `TORTOISE_INJECT=maybe` "
+           "from silencing a session)"),
     "tortoise/mcp_server.py": (
         1, "OVERRIDES: the ONE env-truthiness vocabulary (`TRUTHY`/`FALSY` from "
            "`tortoise.env_truthy`) — `_COERCES_TO_TRUE` is not an env read at all: it is "

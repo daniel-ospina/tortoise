@@ -11,7 +11,7 @@ This plugin is the one-step install for everything Tortoise puts in Claude:
 |---|---|---|
 | **MCP server** | `.mcp.json` | The hosted Tortoise tools (points, operators, mitigations, NAND edges, decisions, EP confidence) at `https://api.premiselabs.co/mcp`, over OAuth — no key to paste |
 | **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding` — the three served skills, with the fence-language tags the repo's markdown lint requires (see below) |
-| **Hooks** | `hooks/hooks.json` + `scripts/` | The Claude Code capture seam: memory digest at session start, local spool at every prompt, filing at session end |
+| **Hooks** | `hooks/hooks.json` + `scripts/` | The Claude Code capture + memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), local spool at every prompt, filing at session end |
 
 ## Install
 
@@ -129,12 +129,28 @@ break the user:
    a plugin is installed into a versioned cache directory. The manual installer
    still writes absolute paths by design; the plugin does not depend on it.
 
+## Automatic memory injection is ON by default (decoupled from capture)
+
+The bundled `SessionStart` (`session-start.sh`) and `UserPromptSubmit`
+(`volunteer-turn.sh`) hooks automatically surface relevant Tortoise memories
+whenever the local `tortoise` CLI and a credential are present — independent
+of `TORTOISE_CAPTURE=1`. Configure or disable automatic injection locally with:
+
+```bash
+tortoise inject status
+tortoise inject off --harness claude
+# or per-session kill switch:
+export TORTOISE_INJECT=0
+```
+
+Turning off recording (`tortoise record off --harness claude`) never disables
+automatic memory injection, and turning off memory injection never disables
+session recording or manual MCP tools. Organizations can enforce an org-wide
+or per-graph ceiling in Settings → Memory sources and the Graphs tab.
+
 ## What this plugin does not contain
 
-No `commands/` (skills supersede them for new work) and no `agents/`. The
-volunteering-memory hook (`tortoise/claude-hooks/volunteer-turn.sh` in the
-source tree) is deliberately not registered — it is an opt-in reflex, not part
-of the capture contract.
+No `commands/` (skills supersede them for new work) and no `agents/`.
 
 ## Links
 

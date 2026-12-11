@@ -849,12 +849,13 @@ mkdir -p .claude/hooks
 cp <path-to-tortoise>/tortoise/claude-hooks/session-start.sh .claude/hooks/session-start.sh
 cp <path-to-tortoise>/tortoise/claude-hooks/session-end.sh .claude/hooks/session-end.sh
 cp <path-to-tortoise>/tortoise/claude-hooks/session-turn.sh .claude/hooks/session-turn.sh
-chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh
+cp <path-to-tortoise>/tortoise/claude-hooks/volunteer-turn.sh .claude/hooks/volunteer-turn.sh
+chmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh .claude/hooks/volunteer-turn.sh
 # then merge into .claude/settings.json:
 # #3754: the explicit timeout is load-bearing — Claude Code cancels a SessionEnd
 # hook at its 1.5s default; the budget rises to the highest per-hook timeout (60
 # is the documented ceiling). session-end.sh measured 9.26s on a real run.
-# { "hooks": { "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-start.sh", "timeout": 60 }] }], "SessionEnd": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-end.sh", "timeout": 60 }] }], "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-turn.sh", "timeout": 30 }] }] } }`,
+# { "hooks": { "SessionStart": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-start.sh", "timeout": 60 }] }], "SessionEnd": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-end.sh", "timeout": 60 }] }], "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": ".claude/hooks/session-turn.sh", "timeout": 30 }, { "type": "command", "command": ".claude/hooks/volunteer-turn.sh claude", "timeout": 10 }] }] } }`,
   // #3575: the SAME constant HARNESS_INSTALL.pi installs — the in-repo
   // extension, not an agent-infra settings toggle. Shared so the Memory-
   // sources row and the setup prompt can never drift.

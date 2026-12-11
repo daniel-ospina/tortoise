@@ -113,6 +113,45 @@ export function graphRecordingBody(state) {
   return { recording: null }
 }
 
+// ── #15816: per-graph automatic memory injection override (Org ceiling) ──
+//
+// GET /v1/graphs rows carry `auto_inject: true | false | null`:
+//   true  → allow auto-injection on this graph (subject to Org ceiling)
+//   false → disable auto-injection on this graph
+//   null  → no override — inherit the Organization default (`organizations.auto_inject`)
+// Unlike session recording, automatic memory injection is a CEILING: when the
+// Organization default is OFF (`team.auto_inject === false`), Org-OFF wins over
+// Graph-ON everywhere on the server (`resolve_auto_inject_policy`), and the UI
+// disables the per-graph control while preserving its stored value.
+export const GRAPH_AUTO_INJECT_STATES = Object.freeze(['inherit', 'on', 'off'])
+
+export function teamAutoInjectEnabled(team) {
+  if (team && team.auto_inject === false) return false
+  return true
+}
+
+export function graphAutoInjectState(g) {
+  if (!g) return 'inherit'
+  if (g.auto_inject === true) return 'on'
+  if (g.auto_inject === false) return 'off'
+  return 'inherit'
+}
+
+export function graphAutoInjectLabel(g, orgEnabled = true) {
+  if (orgEnabled === false) return 'Off (Org off)'
+  switch (graphAutoInjectState(g)) {
+    case 'on': return 'On'
+    case 'off': return 'Off'
+    default: return 'Inherit'
+  }
+}
+
+export function graphAutoInjectBody(state) {
+  if (state === 'on') return { auto_inject: true }
+  if (state === 'off') return { auto_inject: false }
+  return { auto_inject: null }
+}
+
 // ── #2784: per-graph "last backup" for the Graphs table ─────────────────
 // Pure, node --test-able. The dashboard derives the column from the
 // GET /backups payload it already fetches (`loadBackups` retains the array)

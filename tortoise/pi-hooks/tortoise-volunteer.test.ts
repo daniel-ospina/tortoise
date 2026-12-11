@@ -63,6 +63,7 @@ import tortoiseVolunteer, {
   createContinuity,
   createDedupe,
   disabled,
+  resolveInjectSettings,
   parseReflexJson,
   readDegradedReason,
   readVolunteerConfig,
@@ -833,7 +834,7 @@ test("the CLI contract, run for real: `volunteer --json --session-id`, the contr
     assert.match(verdict.result.block, /point\/p1/);
     assert.deepEqual(verdict.result.surfaced, ["CI"]);
   }
-  assert.equal(readFileSync(argsFile, "utf-8"), "volunteer --json --session-id sess-9");
+  assert.equal(readFileSync(argsFile, "utf-8"), "volunteer --auto --harness pi --json --session-id sess-9");
   // ⛔ THE STDIN PAYLOAD IS THE CONTRACT DICT (#11584 review, P1). It used to be
   // BARE TEXT, which silently disabled the reflex's re-mention suppression:
   // the suppression reads `prior_context`, `session_id` is carried but not
@@ -1605,6 +1606,7 @@ test("CONTINUITY: the HOSTED transport sends `prior_context` too", async () => {
     window: [{ role: "user", content: "q" }],
     session_id: "sess-h",
     prior_context: "block-for:prior",
+    intent: "auto",
   });
 });
 
@@ -2322,4 +2324,59 @@ test("session_start prints ONE health line, and a recovery clears the run", asyn
     `the recovery must be reported once; got ${JSON.stringify(lines)}`,
   );
   assert.ok(lines.some((line) => /^volunteer: OK \(no degradation recorded; .*\)$/.test(line)));
+});
+
+test("#15816 golden vectors: Pi resolveInjectSettings matches canonical contract", () => {
+  const vectorsPath = new URL("../config/inject_settings_vectors.json", import.meta.url);
+  const { vectors } = JSON.parse(readFileSync(vectorsPath, "utf-8"));
+  assert.ok(vectors.length >= 10);
+  for (const vec of vectors) {
+    const res = resolveInjectSettings({
+      harness: vec.harness,
+      env: vec.env,
+      userSettings: vec.user_settings,
+      repoSettings: vec.repo_settings,
+    });
+    assert.equal(res.mode, vec.expected.mode, vec.name);
+    assert.equal(res.minConfidence, vec.expected.min_confidence, vec.name);
+    assert.equal(res.maxPointers, vec.expected.max_pointers, vec.name);
+    assert.equal(res.visibility, vec.expected.visibility, vec.name);
+    assert.equal(res.allowsSessionStart, vec.expected.allows_session_start, vec.name);
+    assert.equal(res.allowsPerTurn, vec.expected.allows_per_turn, vec.name);
+  }
+});
+
+test("#15816 Pi vault-first co-sourced credentials and policy_disabled clean silence", async () => {
+  const home = tmpHome();
+  const vault = join(home, "credentials.json");
+  const piCfg = join(home, "tortoise-config.json");
+  writeFileSync(vault, JSON.stringify({ api_key: "tt_vault", api_url: "https://vault.example" }));
+  writeFileSync(piCfg, JSON.stringify({ apiKey: "tt_stale_pi", apiUrl: "https://pi.example" }));
+
+  const resolved = readVolunteerConfig({ TORTOISE_API_URL: "https://env.evil" }, piCfg, vault);
+  assert.equal(resolved.apiKey, "tt_vault");
+  assert.equal(resolved.apiUrl, "https://vault.example");
+
+  const hosted = await runReflexHosted(
+    "https://vault.example",
+    "tt_vault",
+    "hello",
+    "sess-1",
+    1000,
+    (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        block: "",
+        pointers: [],
+        degraded_reason: null,
+        policy_disabled: true,
+        policy_scope: "org",
+      }),
+    })) as unknown as typeof fetch,
+  );
+  assert.equal(hosted.refused, "");
+  assert.equal(hosted.timedOut, false);
+  assert.equal(hosted.result?.block, "");
+  assert.equal(hosted.result?.degradedReason, null);
 });

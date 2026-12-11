@@ -94,10 +94,14 @@ def test_claude_round_trip_removes_scripts_and_registrations(root):
     assert res.ok, res.error
     assert res.changed is True
     assert not (hooks_dir / "session-end.sh").exists()
-    assert not (hooks_dir / "session-start.sh").exists()
     assert not (hooks_dir / "session-turn.sh").exists()
-    # Every event we registered under is gone (we emptied it), and the file
-    # itself survives — removing a recorder is not deleting a user's settings.
+    # #15816 bidirectional decoupling: session-start.sh ("both", gated on
+    # capture.harnesses.claude != false for capture) and volunteer-turn.sh
+    # ("inject") stay intact so automatic memory injection is not broken.
+    assert (hooks_dir / "session-start.sh").is_file()
+    assert (hooks_dir / "volunteer-turn.sh").is_file()
+    # Capture-only event is gone, and the file itself survives — removing a
+    # recorder is not deleting a user's settings.
     assert _settings(root).get("hooks", {}).get("SessionEnd") is None
     assert (root / ".claude" / "settings.json").is_file()
 
@@ -474,8 +478,11 @@ def test_cursor_round_trip_drops_the_flat_entries(home):
     assert res.changed is True
     doc = json.loads(reg.read_text())
     assert not doc["hooks"].get("sessionEnd"), "the flat capture entry survives"
-    assert not doc["hooks"].get("sessionStart"), "the flat start entry survives"
+    # #15816: Cursor sessionStart is capability="inject" (read-only digest) and
+    # survives `record off` so memory injection stays decoupled from capture.
+    assert doc["hooks"].get("sessionStart"), "sessionStart injection must survive record off"
     assert not (home / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    assert (home / ".cursor" / "hooks" / "tortoise-session-start.sh").is_file()
     # Cursor rejects the WHOLE file on a bad version key, so the key we set
     # stays (removing a recorder must not invalidate the user's config).
     assert doc["version"] == 1
@@ -509,12 +516,11 @@ def test_pi_removal_is_a_clean_no_op_on_a_clean_machine(home):
 # ── refusals ───────────────────────────────────────────────────────────
 
 
-def test_openclaw_is_refused_with_its_own_stop_path(home):
-    """Mutation: silently no-op for a seam this verb cannot stop, so a user
-    asking to stop OpenClaw recording believes it stopped."""
+def test_openclaw_is_recordable_and_decoupled_via_settings(home):
+    """#15816: OpenClaw is in RECORD_SEAMS; stopping capture toggles
+    capture.harnesses.openclaw=false without deleting the plugin directory."""
     res = remove_capture("openclaw", home=home)
-    assert not res.ok
-    assert "openclaw plugins uninstall tortoise" in res.error
+    assert res.ok and res.changed is False  # nothing installed yet -> clean no-op
 
 
 def test_a_harness_with_no_recorder_is_refused(home):
@@ -703,10 +709,7 @@ def test_cli_rejects_an_unknown_harness(cli):
         off = run("record", "off", "--harness", harness, "--dry-run")
         assert off.returncode == 0, (harness, off.stderr)
     assert set(capture_install.RECORD_SEAMS) == {
-        # #15607: Antigravity's recorder is the hook pair we write into
-        # ~/.gemini/config/, so `record on|off` owns it exactly as it owns
-        # claude/codex/cursor's.
-        "claude", "codex", "cursor", "pi", "hermes", "antigravity"}
+        "claude", "codex", "cursor", "pi", "hermes", "openclaw", "antigravity"}
     # And every recordable seam is a real capture seam.
     assert set(capture_install.RECORD_SEAMS) <= set(capture_install.CAPTURE_SEAM)
     # The consent-gated subset is exactly the seams whose shipped artifact gates
@@ -747,46 +750,22 @@ def test_cli_dir_acts_on_the_named_directory_not_on_the_cwd(cli, root, tmp_path)
     assert not (root / ".claude" / "hooks" / "session-end.sh").exists()
 
 
-def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
-    """The claude and cursor seams ship a session-start INJECTION hook in the
-    SAME install contract (#2122 grades the pair as one generation), so removing
-    the recorder removes it too. The verb must SAY that where it happens and must
-    not say it where it does not — the first cut printed "still reaches Tortoise
-    memory" over a run that had just deleted the injection (review P1)."""
+def test_cli_off_leaves_automatic_memory_injection_untouched(cli):
+    """#15816 bidirectional decoupling: `tortoise record off` stops session
+    capture ONLY and leaves automatic memory injection intact across all seams."""
     run, _env = cli
-    # Hermes joins the group for a different reason than claude/cursor (#15545
-    # review): its seam is ONE plugin module whose `register()` arms the recall
-    # hook and the capture hooks together, so removing the recorder takes the
-    # per-turn memory injection with it. The verb must say so there too.
-    for harness in ("claude", "cursor", "hermes"):
+    for harness in ("claude", "cursor", "hermes", "codex", "pi", "openclaw"):
         assert run("record", "on", "--harness", harness).returncode == 0
         off = run("record", "off", "--harness", harness)
         assert off.returncode == 0, off.stderr
-        assert "session-start memory INJECTION went with the recorder" in off.stdout, (
-            f"{harness}: the seam's injection half is part of what was removed")
-        assert f"tortoise install {harness}` puts both back" in off.stdout
-    # codex and pi have no injection half in the seam — never claim one.
-    for harness in ("codex", "pi"):
-        assert run("record", "on", "--harness", harness).returncode == 0
-        off = run("record", "off", "--harness", harness)
-        assert off.returncode == 0, off.stderr
-        assert "INJECTION" not in off.stdout, f"{harness}: no injection half exists"
-    # …and the clause belongs to a run that REMOVED something: a no-op or a
-    # nothing-found run must not announce a loss that did not happen, nor offer
-    # to restore an injection that was never installed (review round 3, P1).
-    # ⛔ THE NO-OP ARM IS DRIVEN FOR EVERY RECORDABLE SEAM (#15545 review): it
-    # resolves "the root that was read" through a harness-keyed dict, and a
-    # harness missing from it — hermes was — raised an uncaught KeyError out of
-    # the CLI on the SECOND `record off`, exactly where the contract promises
-    # `changed=False` and no error. The loop was `("claude", "cursor")`, so the
-    # defect was invisible in the suite that exists to grade this verb.
+        assert "Automatic memory injection was not touched" in off.stdout, (
+            f"{harness}: record off must state injection was not touched")
+        assert "tortoise inject off" in off.stdout
     for harness in sorted(capture_install.RECORD_SEAMS):
         second = run("record", "off", "--harness", harness)
         assert second.returncode == 0, (harness, second.stderr)
         assert "nothing to stop" in second.stdout, (harness, second.stdout)
         assert "Traceback" not in second.stderr, (harness, second.stderr)
-        assert "INJECTION" not in second.stdout, (
-            f"{harness}: a no-op run did not remove the injection")
 
 
 def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
@@ -829,105 +808,89 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
 
     off = run("record", "off", "--harness", "hermes")
     assert off.returncode == 0, off.stderr
-    assert not plugin_dir.exists(), (
-        "the plugin directory must be gone, not left as un-adoptable residue")
+    # #15816 bidirectional decoupling: `record off --harness hermes` flips
+    # `capture.harnesses.hermes=false` in `~/.tortoise/settings.json` while
+    # keeping the plugin directory installed for automatic memory injection.
+    assert plugin_dir.is_dir(), (
+        "record off must keep the Hermes plugin directory for memory injection")
+    from tortoise import inject_settings as _ins
+    _sp = Path(env["HOME"]) / ".tortoise" / "settings.json"
+    assert _ins.get_capture_enabled("hermes", settings_path=_sp) is False
 
     again = run("record", "on", "--harness", "hermes")
     assert again.returncode == 0, again.stderr
+    assert _ins.get_capture_enabled("hermes", settings_path=_sp) is True
 
-    # …and residue this installer's OWN artifacts produce is cleared too, not
-    # described as "files this verb did not write":
-    #  * a legacy in-directory `.bak` (an older head of this branch wrote them);
-    #  * `__pycache__`, which HERMES writes by IMPORTING the plugin — the one
-    #    residue that appears on a normal `on → (use) → off` cycle, and the exact
-    #    dead end again when left (one import reproduces it).
+    # Full directory removal (`_remove_hermes`) still clears our own residue
+    # (legacy `.bak`, `__pycache__`, symlinked `__pycache__`) while refusing to
+    # delete foreign plugins or backups.
     import shutil as _shutil
+    _home_path = Path(env["HOME"])
 
-    run("record", "on", "--harness", "hermes")
-    # A REAL legacy backup: the older installer's copy of the shipped manifest.
-    # (The sweep proves provenance from BYTES, so a file that is not a copy of ours
-    # is left alone — see the foreign-directory case below.)
     (plugin_dir / "plugin.yaml.bak").write_text(
         'name: tortoise-volunteer\nversion: "0.1.0"\n')
     cache = plugin_dir / "__pycache__"
     cache.mkdir()
     (cache / "__init__.cpython-312.pyc").write_bytes(b"\x00")
-    dry = run("record", "off", "--harness", "hermes", "--dry-run")
-    assert dry.returncode == 0, dry.stderr
-    assert "would remove" in dry.stdout and "__pycache__" in dry.stdout, dry.stdout
+    dry = capture_install._remove_hermes(_home_path, dry_run=True)
+    assert dry.ok, dry.error
+    dry_text = "\n".join(dry.actions)
+    assert "would remove" in dry_text and "__pycache__" in dry_text, dry_text
     assert cache.is_dir(), "a dry run must not delete anything"
-    final = run("record", "off", "--harness", "hermes")
-    assert final.returncode == 0, final.stderr
-    assert "backup residue" in final.stdout, final.stdout
-    assert "previous import" in final.stdout, final.stdout
+    final = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert final.ok, final.error
+    final_text = "\n".join(final.actions)
+    assert "backup residue" in final_text, final_text
+    assert "previous import" in final_text, final_text
     assert not plugin_dir.exists(), (
         "a directory holding only OUR byte-code must not survive the removal")
-    # The recovery the round-12 report had to do by hand is now the tool's job:
-    # re-enabling works, and a directory that genuinely holds a foreign file is
-    # still left alone and said so.
+    # Re-enabling works, and a foreign file still keeps the directory alive.
     assert run("record", "on", "--harness", "hermes").returncode == 0
     (plugin_dir / "their_module.py").write_text("# not ours\n")
-    last = run("record", "off", "--harness", "hermes")
-    assert last.returncode == 0, last.stderr
+    last = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert last.ok, last.error
+    last_text = "\n".join(last.actions)
     assert plugin_dir.is_dir() and (plugin_dir / "their_module.py").exists(), (
         "a foreign file must keep the directory alive — and be named")
-    assert "did not write" in last.stdout, last.stdout
+    assert "did not write" in last_text, last_text
     _shutil.rmtree(plugin_dir)
 
-    # ⛔ A LOCALLY EDITED ARTIFACT MUST SURVIVE THE RUN THAT BACKS IT UP. The
-    # removal backs a differing entry module up before deleting it — and its own
-    # `.bak` residue sweep then deleted that brand-new backup, printing "backed
-    # up …" and "removed … (backup residue)" in the same run. Measured: the
-    # user's edit existed nowhere afterwards.
+    # A locally edited artifact must survive the run that backs it up.
     marker = "# USER_LOCAL_EDIT_MARKER_15581\n"
     assert run("record", "on", "--harness", "hermes").returncode == 0
     entry = plugin_dir / "__init__.py"
     entry.write_text(entry.read_text() + marker)
-    off = run("record", "off", "--harness", "hermes")
-    assert off.returncode == 0, off.stderr
-    assert "backed up" in off.stdout, off.stdout
+    rem = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert rem.ok, rem.error
+    rem_text = "\n".join(rem.actions)
+    assert "backed up" in rem_text, rem_text
     survivors = [p for p in plugin_dir.parent.rglob("*") if p.is_file()
                  and marker in p.read_text(errors="ignore")]
     assert survivors, (
         "the backup the run just announced was swept in the same run:\n"
-        + off.stdout)
+        + rem_text)
     assert not plugin_dir.exists(), (
         "the removal must finish: no directory left once its files are gone")
 
-    # ⛔ A DIFFERING MANIFEST MUST NOT STRAND EITHER. `_looks_like_our_script` reads
-    # CODE signatures, which a YAML manifest cannot carry — so a stale
-    # `plugin.yaml` from an older release (exactly what the 0.1.0 -> 0.2.0 bump
-    # leaves on every pre-bump install) was "left in place", and the directory then
-    # refused `record on`, `install hermes` AND `--uninstall`. The directory's entry
-    # module is the ownership proof, and it carries to the manifest.
+    # A stale manifest from an older release must not strand the directory.
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "__init__.py").write_text("from tortoise import Tortoise  # 0.1.0\n")
     (plugin_dir / "plugin.yaml").write_text('name: tortoise-volunteer\nversion: "0.1.0"\n')
-    old_off = run("record", "off", "--harness", "hermes")
-    assert old_off.returncode == 0, old_off.stderr
-    assert "does not look like a Tortoise artifact" not in old_off.stdout, (
-        old_off.stdout)
+    old_off = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert old_off.ok, old_off.error
+    old_text = "\n".join(old_off.actions)
+    assert "does not look like a Tortoise artifact" not in old_text, old_text
     assert not plugin_dir.exists(), (
         "a stale manifest from an older release stranded the directory:\n"
-        + old_off.stdout)
+        + old_text)
     assert run("record", "on", "--harness", "hermes").returncode == 0
 
-    # A genuinely FOREIGN directory must be left COMPLETELY alone — including a
-    # user's own `<name>.bak` next to it. ⛔ The residue sweep used to run
-    # unconditionally over a directory the same run had just refused as foreign, so
-    # it unlinked the user's backup with no copy kept while printing a provenance
-    # claim the run had just denied — and the deletion bought nothing, because the
-    # artifacts were left and the `rmdir` could not succeed.
-    assert run("record", "off", "--harness", "hermes").returncode == 0
+    # A genuinely FOREIGN directory must be left COMPLETELY alone.
+    assert capture_install._remove_hermes(_home_path, dry_run=False).ok
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "__init__.py").write_text("# not tortoise at all\n")
     (plugin_dir / "plugin.yaml").write_text("name: theirs\n")
     (plugin_dir / "__init__.py.bak").write_text("USER_BACKUP_15581\n")
-    # ⛔ A REAL MEDIA `__pycache__`: importing a foreign `__init__.py` at OUR path
-    # produces exactly `__init__.<tags>.pyc`, and the byte-code embeds its source
-    # PATH — so it contains "tortoise-volunteer" whatever it imports. A filename
-    # alone is not provenance (that was the last hole: it deleted a foreign
-    # plugin irrecoverably when byte-code was all that was left).
     import py_compile
 
     foreign_cache = plugin_dir / "__pycache__"
@@ -935,8 +898,9 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     py_compile.compile(
         str(plugin_dir / "__init__.py"),
         cfile=str(foreign_cache / "__init__.cpython-312.pyc"))
-    foreign = run("record", "off", "--harness", "hermes")
-    assert foreign.returncode == 0, foreign.stderr
+    foreign = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert foreign.ok, foreign.error
+    foreign_text = "\n".join(foreign.actions)
     assert (plugin_dir / "plugin.yaml").exists(), (
         "a foreign directory's manifest must never be deleted")
     assert (plugin_dir / "__init__.py.bak").read_text() == "USER_BACKUP_15581\n", (
@@ -944,53 +908,46 @@ def test_hermes_on_off_on_survives_a_pre_existing_install(cli):
     assert (plugin_dir / "__pycache__" / "__init__.cpython-312.pyc").exists(), (
         "a foreign __pycache__ must never be recursed into, whatever its pyc is "
         "named — `<entry>.<tags>.pyc` is what ANY plugin here compiles to")
-    assert "not provably a copy of ours" in foreign.stdout, foreign.stdout
+    assert "not provably a copy of ours" in foreign_text, foreign_text
 
-    # …and OUR bytes as a `.bak` beside a LIVE foreign entry module are still not
-    # proof about the cache: a user who forked the plugin keeps our bytes as the
-    # backup, and the run refused the live module two lines earlier.
     (plugin_dir / "__init__.py.bak").write_text(
         (_REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py").read_text())
-    foreign2 = run("record", "off", "--harness", "hermes")
-    assert foreign2.returncode == 0, foreign2.stderr
+    foreign2 = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert foreign2.ok, foreign2.error
     assert (plugin_dir / "__pycache__" / "__init__.cpython-312.pyc").exists(), (
         "a `.bak` of ours must not license deleting a cache produced by the "
-        "FOREIGN live module the same run just refused:\n" + foreign2.stdout)
+        "FOREIGN live module the same run just refused:\n" + "\n".join(foreign2.actions))
     _shutil.rmtree(plugin_dir)
 
-    # …while OUR residue in a directory whose entry module is gone is still
-    # cleared (that is the stranded state the cleanup exists for).
+    # Our residue in a directory whose entry module is gone is still cleared.
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.yaml.bak").write_text(
         'name: tortoise-volunteer\nversion: "0.1.0"\n')
-    # Both halves, as the older installer left them — the `.bak` of the ENTRY
-    # module is the second ownership proof the cache needs (the entry itself is
-    # gone, so nothing proves the `__pycache__` by its name alone).
     (plugin_dir / "__init__.py.bak").write_text(
         (_REPO_ROOT / "tortoise" / "hermes-plugin" / "__init__.py").read_text())
     (plugin_dir / "__pycache__").mkdir()
     (plugin_dir / "__pycache__").joinpath("__init__.cpython-312.pyc").write_bytes(b"x")
-    rescued = run("record", "off", "--harness", "hermes")
-    assert rescued.returncode == 0, rescued.stderr
+    rescued = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert rescued.ok, rescued.error
     assert not plugin_dir.exists(), (
         "our own residue must still be cleared so the directory can come down:\n"
-        + rescued.stdout)
+        + "\n".join(rescued.actions))
     assert run("record", "on", "--harness", "hermes").returncode == 0
-    assert run("record", "off", "--harness", "hermes").returncode == 0
+    assert capture_install._remove_hermes(_home_path, dry_run=False).ok
 
-    # And a SYMLINKED `__pycache__` is unlinked (never followed) so the directory
-    # can still come down — leaving it was an honest sentence over a dead end.
+    # A symlinked `__pycache__` is unlinked (never followed).
     assert run("record", "on", "--harness", "hermes").returncode == 0
     outside = plugin_dir.parent / "external-cache"
     outside.mkdir()
     (outside / "keep.pyc").write_bytes(b"PRECIOUS")
     (plugin_dir / "__pycache__").symlink_to(outside, target_is_directory=True)
-    link_dry = run("record", "off", "--harness", "hermes", "--dry-run")
-    assert "would unlink" in link_dry.stdout and "never followed" not in link_dry.stdout, (
-        link_dry.stdout)
-    link_off = run("record", "off", "--harness", "hermes")
-    assert link_off.returncode == 0, link_off.stderr
-    assert not plugin_dir.exists(), link_off.stdout
+    link_dry = capture_install._remove_hermes(_home_path, dry_run=True)
+    link_dry_text = "\n".join(link_dry.actions)
+    assert "would unlink" in link_dry_text and "never followed" not in link_dry_text, (
+        link_dry_text)
+    link_off = capture_install._remove_hermes(_home_path, dry_run=False)
+    assert link_off.ok, link_off.error
+    assert not plugin_dir.exists(), "\n".join(link_off.actions)
     assert (outside / "keep.pyc").read_bytes() == b"PRECIOUS", (
         "the symlink's target must be untouched")
     _shutil.rmtree(outside)
@@ -1100,8 +1057,9 @@ def test_a_half_removal_keeps_the_receipt_of_what_it_already_deleted(root, monke
     assert any("registrations from" in a for a in res.actions), res.actions
     deleted = [a for a in res.actions if a.startswith("deleted ")]
     assert len(deleted) == 1, res.actions
-    # and the run stopped where it failed: the other two scripts survive
-    assert len(list(hooks.glob("*.sh"))) == 2
+    # and the run stopped where it failed: the remaining capture script plus
+    # the two preserved injection/both scripts (session-start.sh, volunteer-turn.sh) survive
+    assert len(list(hooks.glob("*.sh"))) == 3
 
 
 def test_cli_no_op_names_the_resolved_root_for_every_home_scoped_seam(cli, home):

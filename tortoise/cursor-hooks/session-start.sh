@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 5
+# tortoise-hook-version: 6
 # Tortoise memory injection for Cursor — sessionStart hook (#2122).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -54,6 +54,15 @@
 # (a wheel install, #2385) → the module under a resolved interpreter. Only
 # when EVERY candidate refuses does the inert branch record evidence.
 set -euo pipefail
+
+# 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
+# TORTOISE_VOLUNTEER_DISABLE truthy skips sessionStart injection with zero spawns.
+case "${TORTOISE_INJECT:-}" in
+  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
+esac
+case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
+esac
 
 # ── The interpreter guard (#4848) ─────────────────────────────────────────
 # BEGIN tortoise-interp-guard (#4848)
@@ -440,25 +449,25 @@ _run_reflex() {
 }
 
 if [ -n "$PATH_TORTOISE" ]; then
-  if DIGEST="$(_run_reflex "$PATH_TORTOISE" context)"; then
+  if DIGEST="$(_run_reflex "$PATH_TORTOISE" context --auto --harness cursor)"; then
     _ANSWERED="PATH"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "$TORTOISE_MODULE" ] \
    && [ -x "$TORTOISE_MODULE/.venv/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$TORTOISE_MODULE/.venv/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$TORTOISE_MODULE/.venv/bin/tortoise" context --auto --harness cursor)"; then
     _ANSWERED="checkout-venv"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "$TORTOISE_VENV" ] \
    && [ -x "$TORTOISE_VENV/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$TORTOISE_VENV/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$TORTOISE_VENV/bin/tortoise" context --auto --harness cursor)"; then
     _ANSWERED="owning-venv"
   fi
 fi
 if [ -z "$_ANSWERED" ] && [ -n "${VIRTUAL_ENV:-}" ] \
    && [ -x "$VIRTUAL_ENV/bin/tortoise" ]; then
-  if DIGEST="$(_run_reflex "$VIRTUAL_ENV/bin/tortoise" context)"; then
+  if DIGEST="$(_run_reflex "$VIRTUAL_ENV/bin/tortoise" context --auto --harness cursor)"; then
     _ANSWERED="active-venv"
   fi
 fi
@@ -469,7 +478,7 @@ if [ -z "$_ANSWERED" ] && [ -n "$PYTHON_BIN" ] && [ -n "$TORTOISE_MODULE" ]; the
   # agent's workspace would execute as the user, CWE-427) and never
   # string-interpolated into the source (a quote in the path must not inject
   # code).
-  if DIGEST="$(_run_reflex "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(["context"]))' "$TORTOISE_MODULE")"; then
+  if DIGEST="$(_run_reflex "$PYTHON_BIN" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(["context", "--auto", "--harness", "cursor"]))' "$TORTOISE_MODULE")"; then
     _ANSWERED="module"
   fi
 fi

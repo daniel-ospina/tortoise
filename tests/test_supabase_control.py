@@ -2274,7 +2274,13 @@ class TestTask8Helpers:
     def test_graph_metadata_derives_default(self, fake):
         """C1 (#2110): the seam emits the registry-shaped row
         {graph_id, org_id, name, kind, namespace, status} — default derived
-        from organizations.graph_name (no row needed), status active."""
+        from organizations.graph_name (no row needed), status active.
+
+        The key SET is the shape this asserts (a registry row, one dict per
+        graph), never a frozen length: #15816's per-graph `auto_inject`
+        override is additive to it and `None` here because this fake derives
+        the default graph from `organizations.graph_name` and no
+        `kind='default'` graphs row exists to carry an override."""
         fake.tables["organizations"][0]["graph_name"] = "team_team-free-001"
         assert graph_metadata(fake, "team-free-001") == [{
             "graph_id": "default", "org_id": "team-free-001",
@@ -2284,7 +2290,10 @@ class TestTask8Helpers:
             # #10025: additive — the default graph's STABLE row id, None when
             # no `kind='default'` row exists yet (`graph_id` keeps the
             # historical sentinel every existing consumer compares against).
-            "stable_id": None}]  # recording key present both modes (#2110)
+            "stable_id": None,
+            # #15816: additive — the per-graph inject override; None = inherit
+            # the org ceiling (which is what a derived default graph means).
+            "auto_inject": None}]  # recording key present both modes (#2110)
         assert graph_metadata(fake, "no-such-team") == []
         assert graph_metadata(fake, "team-free-001")[0]["graph_id"] == "default"
 
