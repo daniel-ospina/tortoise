@@ -34,6 +34,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/volunteer-turn.sh\" claude",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }

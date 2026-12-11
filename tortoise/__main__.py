@@ -1931,6 +1931,79 @@ def _cmd_record_text(args):
     return exit_code_for(outcome)
 
 
+def _write_global_credentials(
+    api_key: str,
+    api_url: str,
+    *,
+    org_id: str | None = None,
+    org_name: str | None = None,
+    device_id: str | None = None,
+    signup_token: str | None = None,
+    preserve_existing: bool = True,
+) -> Path:
+    """Atomically write ``~/.tortoise/credentials.json`` (dir 0700, file 0600, #1708 / #15816).
+
+    Unified single writer for ``signup``, ``recover``, ``init --global``,
+    ``onboard --api-key``, and ``install --api-key``. Sweeps stale tmp-* files
+    older than 1 hour and preserves existing ``signup_token`` / ``device_id`` on
+    same-org updates when ``preserve_existing=True``.
+    """
+    import json
+    import os
+    import time
+    import uuid
+    from pathlib import Path
+
+    home_dir = Path.home() / ".tortoise"
+    config_path = home_dir / "credentials.json"
+    existing: dict = {}
+    if preserve_existing and config_path.is_file():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError, TypeError, RecursionError):
+            existing = {}
+
+    same_org = (
+        org_id is None
+        or existing.get("org_id") is None
+        or existing.get("org_id") == org_id
+    )
+    config: dict[str, object] = {
+        "api_key": api_key.strip(),
+        "api_url": (api_url or "https://api.premiselabs.co").rstrip("/"),
+    }
+    eff_org_id = org_id if org_id is not None else (existing.get("org_id") if same_org else None)
+    eff_org_name = org_name if org_name is not None else (existing.get("org_name") if same_org else None)
+    eff_device_id = device_id if device_id is not None else (existing.get("device_id") if (preserve_existing and same_org) else None)
+    eff_signup_token = signup_token if signup_token is not None else (existing.get("signup_token") if (preserve_existing and same_org) else None)
+    if eff_org_id is not None:
+        config["org_id"] = eff_org_id
+    if eff_org_name is not None:
+        config["org_name"] = eff_org_name
+    if eff_device_id is not None:
+        config["device_id"] = eff_device_id
+    if eff_signup_token is not None:
+        config["signup_token"] = eff_signup_token
+
+    home_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(home_dir, 0o700)
+    now = time.time()
+    for stale in home_dir.glob("credentials.json.tmp-*"):
+        try:
+            if now - stale.stat().st_mtime > 3600:
+                stale.unlink()
+        except OSError:
+            pass
+    tmp_path = home_dir / f"credentials.json.tmp-{uuid.uuid4().hex}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(config, indent=2) + "\n")
+    os.replace(tmp_path, config_path)
+    return config_path
+
+
 def _cmd_init(args):
     """Auto-detect FalkorDB and create default graph — onboarding."""
     import json as _json  # noqa: I001
@@ -1945,15 +2018,28 @@ def _cmd_init(args):
     mcp_force = getattr(args, "force", False)
 
     if getattr(args, 'api_key', None):
-        config_path = Path.cwd() / ".tortoise"
+        write_global = bool(getattr(args, "global_store", False))
+        config_path = (
+            (Path.home() / ".tortoise" / "credentials.json")
+            if write_global
+            else (Path.cwd() / ".tortoise")
+        )
         if config_path.exists():
             existing = _json.loads(config_path.read_text())
             if existing.get("api_key") == args.api_key:
                 # Already connected — but still honor --write-mcp-config /
-                # --harness so a re-run provisions the MCP file instead of
-                # silently returning (#875 P2).
+                # --harness and --global so a re-run provisions the MCP file
+                # and/or global vault instead of silently returning (#875 P2, #15816).
                 existing_api_url = (existing.get("api_url")
                                     or os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co")).rstrip("/")
+                if write_global:
+                    config_path = _write_global_credentials(
+                        args.api_key,
+                        existing_api_url,
+                        org_id=existing.get("org_id"),
+                        org_name=existing.get("org_name"),
+                        preserve_existing=True,
+                    )
                 if write_mcp:
                     if not harness:
                         print("--harness required with --write-mcp-config (claude|codex|cursor|pi)", file=sys.stderr)
@@ -2101,8 +2187,16 @@ def _cmd_init(args):
                 _emit_json({"status": "error", "error": fail[0], "message": fail[1], "http_code": fail[2]})
             return 1
 
-        config_path.write_text(_json.dumps(config, indent=2) + "\n")
-        os.chmod(config_path, 0o600)
+        if write_global:
+            config_path = _write_global_credentials(
+                args.api_key,
+                base_url,
+                org_id=org_id,
+                preserve_existing=True,
+            )
+        else:
+            config_path.write_text(_json.dumps(config, indent=2) + "\n")
+            os.chmod(config_path, 0o600)
 
         if json_mode:
             if fail:
@@ -2618,8 +2712,7 @@ def _cmd_recover(args) -> int:
     persistence this surface would be one-shot-only and the NEXT key-loss
     would silently fresh-mint and orphan the recovered org.
     """
-    import json, os, sys, uuid  # noqa: E401, I001
-    from pathlib import Path
+    import json, os, sys  # noqa: E401, I001
     from urllib.request import Request, urlopen
     from urllib.error import URLError, HTTPError
 
@@ -2694,25 +2787,17 @@ def _cmd_recover(args) -> int:
               "before re-running; do NOT blindly retry.", file=sys.stderr)
         return 1
 
-    config = {
-        "api_key": data["key"],
-        "api_url": api_url,
-        "org_id": data["org_id"],
-        "org_name": data.get("org_name"),
-        "signup_token": token,  # ⛔ persist — recovery must not be one-shot
-    }
-    # Write to the #1708 global store (0600, dir 0700, atomic) — same shape
-    # _cmd_signup uses, so resolver precedence stays consistent.
+    # Write to the #1708 global store (0600, dir 0700, atomic) via the unified
+    # writer so resolver precedence and preservation stay consistent.
     try:
-        home_dir = Path.home() / ".tortoise"
-        home_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(home_dir, 0o700)
-        config_path = home_dir / "credentials.json"
-        tmp_path = home_dir / f"credentials.json.tmp-{uuid.uuid4().hex}"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(config, indent=2) + "\n")
-        os.replace(tmp_path, config_path)
+        config_path = _write_global_credentials(
+            data["key"],
+            api_url,
+            org_id=data["org_id"],
+            org_name=data.get("org_name"),
+            signup_token=token,  # ⛔ persist — recovery must not be one-shot
+            preserve_existing=True,
+        )
     except OSError as e:
         print(f"Recovered key could NOT be saved to config: {e}", file=sys.stderr)
         # #5109 NOTE: DELIBERATE show-once — the key was recovered but could
@@ -2862,7 +2947,6 @@ def _cmd_signup(args) -> int:
     import json
     import os
     import sys
-    import time
     import uuid
     from pathlib import Path
     from urllib.error import HTTPError, URLError
@@ -3174,48 +3258,17 @@ def _cmd_signup(args) -> int:
     # signup_token on the recovery branch must never overwrite the real
     # stored credential.
     new_token = data.get("signup_token") if not stored_token else None
-    config = {
-        "api_key": data["key"],
-        "api_url": mint_url,
-        "org_id": data.get("org_id"),
-        "org_name": data.get("org_name"),
-        "device_id": device_id,
-    }
-    if new_token:
-        config["signup_token"] = new_token
-    elif stored_token:
-        config["signup_token"] = stored_token
+    eff_signup_token = new_token or stored_token or None
     try:
-        home_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(home_dir, 0o700)
-        # Sweep stale tmp-* files (a crashed writer leaves one behind — key
-        # material residue; unbounded accumulation is the failure mode).
-        # Age-guarded (#1708 fixer, P2): sweeping FRESH tmps lets concurrent
-        # writers delete each other's in-flight file → FileNotFoundError on
-        # os.replace → a spurious "minted but could NOT be saved" orphan.
-        now = time.time()
-        for stale in home_dir.glob("credentials.json.tmp-*"):
-            try:
-                if now - stale.stat().st_mtime > 3600:
-                    stale.unlink()
-            except OSError:
-                pass
-        # tmp born at 0600 via os.open(O_EXCL) — write_text would create at
-        # umask (0644) with a plaintext-key window before the chmod; the
-        # unique per-writer name prevents concurrent-writer clobbering.
-        tmp_path = home_dir / f"credentials.json.tmp-{uuid.uuid4().hex}"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(config, indent=2) + "\n")
-        # NO suppress(FileNotFoundError) here: os.replace can never lose a
-        # rename race (POSIX last-writer-wins; the target being absent is
-        # fine). The only way it raises FileNotFoundError is a MISSING SOURCE
-        # — the fresh unique tmp was deleted (e.g. forward clock jump makes
-        # the age-guarded sweep eat it) — which means nothing was saved, and
-        # a silent exit-0 would be a minted-but-lost key with a false
-        # success. Let it fall through to the except OSError orphan handler
-        # (echo key + exit 1) — the correct fail-closed outcome.
-        os.replace(tmp_path, config_path)
+        config_path = _write_global_credentials(
+            data["key"],
+            mint_url,
+            org_id=data.get("org_id"),
+            org_name=data.get("org_name"),
+            device_id=device_id,
+            signup_token=eff_signup_token,
+            preserve_existing=False,
+        )
     except OSError as e:
         # Orphan class: the key was minted but cannot be saved — echo it AND
         # the recovery token (the success-path shown-once contract) and fail
@@ -3230,7 +3283,7 @@ def _cmd_signup(args) -> int:
         # stream — the harness still captures stderr in the same tool result,
         # so this is a deliberate exposure, not containment.
         print(f"Your API key (store it manually): {data['key']}", file=sys.stderr)
-        orphan_token = config.get("signup_token")
+        orphan_token = eff_signup_token
         if orphan_token:
             # #5109 NOTE: DELIBERATE show-once — same orphan contract as the
             # key above; STDERR only.
@@ -5483,6 +5536,12 @@ def _resolve_config_path(include_env: bool = True, *,
     for path in candidates:
         if not path.is_file():
             continue
+        # #10796 / #15816: a git-tracked credential store is repo-controlled
+        # and must NEVER be trusted as an identity source (GIT_* scrubbed).
+        from tortoise import mcp_client as _mcp_client
+        if _mcp_client._git_tracks(path):
+            _mcp_client._warn_if_store_is_git_tracked(path)
+            continue
         try:
             config = _json.loads(path.read_text())
         except (OSError, _json.JSONDecodeError, ValueError, TypeError,
@@ -6436,6 +6495,18 @@ def _cmd_context(args) -> int:
     """
     import json as _json, os as _os, sys as _sys  # noqa: E401, I001
 
+    auto_mode = bool(getattr(args, "auto", False))
+    harness_arg = getattr(args, "harness", None)
+    dir_arg = getattr(args, "dir", None)
+    if auto_mode:
+        from tortoise.inject_settings import resolve_inject_settings
+        _settings = resolve_inject_settings(
+            harness=harness_arg,
+            cwd=dir_arg or _os.getcwd(),
+        )
+        if not _settings.allows_session_start:
+            return 0
+
     # Transmitting-identity resolver (#2369 D1, supersedes #1708 D1b): the
     # session-start hosted digest transmits the stored Bearer key, so its
     # identity is co-sourced — file keys resolve their URL from the SAME
@@ -6462,9 +6533,10 @@ def _cmd_context(args) -> int:
         # ── Hosted: query the API ──
         from urllib.request import Request, urlopen  # noqa: I001
         from urllib.error import URLError, HTTPError
+        intent = "auto" if auto_mode else "manual"
         try:
             req = Request(
-                f"{api_url}/v1/context",
+                f"{api_url.rstrip('/')}/v1/context?intent={intent}",
                 headers={"Authorization": f"Bearer {api_key}"},
             )
             with urlopen(req, timeout=15) as resp:
@@ -6488,6 +6560,12 @@ def _cmd_context(args) -> int:
         except Exception as e:
             print(f"Tortoise unavailable: {e}", file=_sys.stderr)
             return 1
+
+    # #15816: check server policy_disabled BEFORE no_prior_sessions so an
+    # org/graph ceiling produces clean silence (empty stdout) rather than
+    # injecting "<Tortoise memory is empty...>".
+    if data.get("policy_disabled"):
+        return 0
 
     if data.get("no_prior_sessions") or not (data.get("diary_entries") or data.get("recent_points") or data.get("recent_events")):
         print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
@@ -6544,7 +6622,7 @@ def _cmd_volunteer(args) -> int:
     stdout (per-harness hooks append ``|| true`` so a failed reflex can
     never break the agent turn — fail-open content).
     """
-    import json as _json, os as _os, sys as _sys  # noqa: E401, I001
+    import json as _json, math as _math, os as _os, sys as _sys  # noqa: E401, I001
 
     def _fail(msg: str) -> int:
         # Machine contract: --json failures emit {status: error, ...} on
@@ -6554,6 +6632,28 @@ def _cmd_volunteer(args) -> int:
         else:
             print(msg, file=_sys.stderr)
         return 1
+
+    # #15816: automatic-injection mode evaluates local settings (env kill switch
+    # + ~/.tortoise/settings.json + restrict-only <repo>/.tortoise-settings.json).
+    # NEVER read `intent` from stdin JSON (prevents prompt/stdin ceiling bypass).
+    auto_mode = bool(getattr(args, "auto", False))
+    harness_arg = getattr(args, "harness", None)
+    dir_arg = getattr(args, "dir", None)
+    resolved_settings = None
+    if auto_mode:
+        from tortoise.inject_settings import resolve_inject_settings
+        resolved_settings = resolve_inject_settings(
+            harness=harness_arg,
+            cwd=dir_arg or _os.getcwd(),
+        )
+        if not resolved_settings.allows_per_turn:
+            if args.json:
+                print(_json.dumps({
+                    "pointers": [], "why": [], "surfaced": [],
+                    "block": "", "degraded_reason": None,
+                    "visibility": resolved_settings.effective_visibility,
+                }))
+            return 0
 
     raw = None
     if args.file:
@@ -6604,9 +6704,12 @@ def _cmd_volunteer(args) -> int:
         session_id = payload.get("session_id") or args.session_id
         if isinstance(payload.get("prior_context"), str):
             prior_context = payload["prior_context"]
-        if isinstance(payload.get("min_confidence"), (int, float)):
+        if (not isinstance(payload.get("min_confidence"), bool)
+                and isinstance(payload.get("min_confidence"), (int, float))
+                and _math.isfinite(float(payload["min_confidence"]))):
             payload_min_c = min(1.0, max(0.0, float(payload["min_confidence"])))
-        if isinstance(payload.get("max_pointers"), int):
+        if (not isinstance(payload.get("max_pointers"), bool)
+                and isinstance(payload.get("max_pointers"), int)):
             payload_max_p = min(5, max(1, int(payload["max_pointers"])))
         if isinstance(payload.get("why"), bool):
             payload_why = bool(payload["why"])
@@ -6649,19 +6752,43 @@ def _cmd_volunteer(args) -> int:
         # channel).
         _emit_hosted_mode_note("volunteer", _cfg_path, api_url)
 
+    cli_min_c = getattr(args, "min_confidence", None)
+    cli_max_p = getattr(args, "max_pointers", None)
+    if auto_mode and resolved_settings is not None:
+        # #15816: clamp stdin/CLI thresholds AFTER parsing so untrusted stdin
+        # JSON can never loosen user or repo settings.
+        eff_min_c = resolved_settings.min_confidence
+        if payload_min_c is not None:
+            eff_min_c = max(eff_min_c, payload_min_c)
+        elif cli_min_c is not None:
+            eff_min_c = max(eff_min_c, float(cli_min_c))
+        eff_max_p = resolved_settings.max_pointers
+        if payload_max_p is not None:
+            eff_max_p = min(eff_max_p, payload_max_p)
+        elif cli_max_p is not None:
+            eff_max_p = min(eff_max_p, int(cli_max_p))
+    else:
+        eff_min_c = (
+            payload_min_c
+            if payload_min_c is not None
+            else (float(cli_min_c) if cli_min_c is not None else 0.7)
+        )
+        eff_max_p = (
+            payload_max_p
+            if payload_max_p is not None
+            else (int(cli_max_p) if cli_max_p is not None else 3)
+        )
+
     body = {
         "window": window,
         "session_id": session_id,
         "prior_context": prior_context,
-        "min_confidence": (payload_min_c
-                           if payload_min_c is not None
-                           else getattr(args, "min_confidence", 0.7)),
-        "max_pointers": (payload_max_p
-                         if payload_max_p is not None
-                         else int(getattr(args, "max_pointers", 3))),
+        "min_confidence": eff_min_c,
+        "max_pointers": eff_max_p,
         "why": (payload_why
                 if payload_why is not None
                 else not getattr(args, "no_why", False)),
+        "intent": "auto" if auto_mode else "manual",
     }
     if api_key:
         from urllib.request import Request, urlopen  # noqa: I001
@@ -6697,6 +6824,14 @@ def _cmd_volunteer(args) -> int:
         except Exception as e:
             return _fail(f"Tortoise unavailable: {e}")
 
+    if auto_mode and resolved_settings is not None and isinstance(data, dict):
+        data = {**data, "visibility": resolved_settings.effective_visibility}
+
+    if data.get("policy_disabled"):
+        if args.json:
+            print(_json.dumps(data))
+        return 0
+
     if args.json:
         print(_json.dumps(data))
         return 0
@@ -6704,6 +6839,113 @@ def _cmd_volunteer(args) -> int:
     if block.strip():
         print(block)
     return 0
+
+
+def _cmd_inject(args) -> int:
+    """`tortoise inject status|on|off|set` — manage local automatic memory injection settings (#15816).
+
+    Decoupled from `tortoise record`: writes only the ``inject`` section of
+    ``~/.tortoise/settings.json``.
+    """
+    import json as _json
+    import os as _os
+    import sys as _sys
+
+    from tortoise.inject_settings import (
+        default_settings_path,
+        resolve_inject_settings,
+        set_inject_settings,
+    )
+
+    sub = getattr(args, "inject_cmd", None)
+    harness = getattr(args, "harness", None)
+    cwd = getattr(args, "dir", None) or _os.getcwd()
+
+    if sub == "status":
+        resolved = resolve_inject_settings(harness=harness, cwd=cwd)
+        if getattr(args, "json", False):
+            print(_json.dumps(resolved.to_dict(), indent=2))
+            return 0
+        scope_label = f"harness={resolved.harness}" if resolved.harness else "user default"
+        print(f"Tortoise automatic memory injection ({scope_label})")
+        print(f"  mode:           {resolved.mode}")
+        print(
+            f"  sensitivity:    {resolved.sensitivity} "
+            f"(min_confidence={resolved.min_confidence:.2f}, max_pointers={resolved.max_pointers})"
+        )
+        print(f"  visibility:     {resolved.visibility_note}")
+        if resolved.disabled_by_env:
+            print(f"  kill switch:    ACTIVE via {resolved.disabled_by_env} (overrides local config)")
+        if resolved.repo_settings_path:
+            status_str = "restricting" if resolved.repo_restricted else "present (no stricter bounds)"
+            print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
+        print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
+        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Memory sources")
+        return 0
+
+    if sub == "on":
+        mode = getattr(args, "mode", None) or "both"
+        try:
+            path = set_inject_settings(harness=harness, mode=mode)
+        except ValueError as e:
+            print(str(e), file=_sys.stderr)
+            return 1
+        target = f"for harness '{harness}'" if harness else "globally"
+        print(f"Automatic memory injection enabled ({mode}) {target} in {path}")
+        return 0
+
+    if sub == "off":
+        try:
+            path = set_inject_settings(harness=harness, mode="off")
+        except ValueError as e:
+            print(str(e), file=_sys.stderr)
+            return 1
+        target = f"for harness '{harness}'" if harness else "globally"
+        print(f"Automatic memory injection disabled {target} in {path}")
+        return 0
+
+    if sub == "set":
+        mode = getattr(args, "mode", None)
+        sensitivity = getattr(args, "sensitivity", None)
+        min_c = getattr(args, "min_confidence", None)
+        max_p = getattr(args, "max_pointers", None)
+        visibility = getattr(args, "visibility", None)
+        reset = bool(getattr(args, "reset", False))
+        if not reset and all(v is None for v in (mode, sensitivity, min_c, max_p, visibility)):
+            print(
+                "Specify at least one option (--mode, --sensitivity, --min-confidence, "
+                "--max-pointers, --visibility, or --reset).",
+                file=_sys.stderr,
+            )
+            return 1
+        try:
+            path = set_inject_settings(
+                harness=harness,
+                mode=mode,
+                sensitivity=sensitivity,
+                min_confidence=min_c,
+                max_pointers=max_p,
+                visibility=visibility,
+                reset=reset,
+            )
+        except ValueError as e:
+            print(str(e), file=_sys.stderr)
+            return 1
+        resolved = resolve_inject_settings(harness=harness, cwd=cwd)
+        if getattr(args, "json", False):
+            print(_json.dumps(resolved.to_dict(), indent=2))
+            return 0
+        target = f"for harness '{harness}'" if harness else "globally"
+        print(
+            f"Updated automatic memory injection {target} in {path}: "
+            f"mode={resolved.mode}, sensitivity={resolved.sensitivity} "
+            f"(min_confidence={resolved.min_confidence:.2f}, max_pointers={resolved.max_pointers}), "
+            f"visibility={resolved.visibility_note}"
+        )
+        return 0
+
+    print("Usage: tortoise inject {status|on|off|set}", file=_sys.stderr)
+    return 1
 
 
 def _cmd_install_antigravity(args) -> int:
@@ -6889,7 +7131,86 @@ def _cmd_install_hooks(args) -> int:
     # registration, the `else` branch of `_install_read_hook`), and the MCP
     # write is this module's, so the whole verb is handled here.
     if harness == "antigravity":
+        if not uninstall and not getattr(args, "dry_run", False):
+            _api_key = getattr(args, "api_key", None)
+            if _api_key and _api_key.strip():
+                import os as _os
+                _write_global_credentials(
+                    _api_key.strip(),
+                    _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
+                    preserve_existing=True,
+                )
         return _cmd_install_antigravity(args)
+
+    # #15816: explicit `--api-key` handoff persists to ~/.tortoise/credentials.json
+    # (0600) so hosted automatic memory injection hooks work immediately without
+    # relying on a bare env var (#2369 D1b).
+    if not uninstall and not listing and not getattr(args, "dry_run", False):
+        _api_key = getattr(args, "api_key", None)
+        if _api_key and _api_key.strip():
+            import os as _os
+            _cred_path = _write_global_credentials(
+                _api_key.strip(),
+                _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
+                preserve_existing=True,
+            )
+            print(f"Saved API key to {_cred_path} (0600)")
+
+    # #15816: Claude and Codex are unified layout-backed seams (capture +
+    # per-turn volunteer-turn.sh in ONE layout). Handle BOTH install and
+    # --uninstall BEFORE the legacy _install_read_hook path so Codex installs
+    # into $CODEX_HOME/hooks.json (not dead <repo>/.codex/hooks.json) and
+    # Claude gets a single clean UserPromptSubmit registration.
+    if harness in ("claude", "codex"):
+        if uninstall:
+            from pathlib import Path as _P
+
+            from tortoise.capture_install import uninstall_read_seam
+            dry_run = bool(getattr(args, "dry_run", False))
+            res = uninstall_read_seam(
+                harness,
+                root=_P(getattr(args, "dir", ".")),
+                home=_P.home(),
+                dry_run=dry_run,
+            )
+            for action in res.actions:
+                print(action)
+            if not res.ok:
+                print(f"Uninstall FAILED for {harness}: {res.error}", file=sys.stderr)
+                return 1
+            if dry_run:
+                print("(dry run — nothing was changed)")
+                return 0
+            if res.changed:
+                print(f"Uninstalled volunteer-turn.sh ({harness}).")
+            else:
+                print(f"No volunteer-turn.sh ({harness}) registration found — nothing to remove.")
+            if harness == "claude":
+                print(
+                    "Note: `--uninstall` removes only the per-turn read hook "
+                    "(volunteer-turn.sh). Capture hooks (session-start.sh, "
+                    "session-end.sh, session-turn.sh) were left in place."
+                )
+            else:
+                print(
+                    "Note: `--uninstall` removes only the per-turn read hook "
+                    "(volunteer-turn.sh). Codex capture (tortoise-session-end.sh) "
+                    "was left in place."
+                )
+            return 0
+        # #7807: validate `--dir` root shape BEFORE writing anything (including
+        # HOME-scoped Codex hooks) so a non-directory --dir fails atomically.
+        _dir_arg = getattr(args, "dir", None)
+        if _dir_arg is not None:
+            from pathlib import Path as _P
+            _rp = _P(_dir_arg)
+            if not _rp.is_dir():
+                print(
+                    f"Install failed: {_rp} is not a directory.",
+                    file=sys.stderr,
+                )
+                return 1
+        return _install_capture_seam(args, install_capture)
 
     if uninstall and harness == "pi":
         # #2119: Pi's read seam is NOT a shell-hook registration — it is the
@@ -6963,24 +7284,8 @@ def _cmd_install_hooks(args) -> int:
             )
         return rc
 
-    # Validate the read half BEFORE the capture half writes.  `tortoise install
-    # claude` and `tortoise install codex` each install two halves; if the read
-    # half refuses (a malformed ``UserPromptSubmit``, a symlink that escapes the
-    # root, a foreign cline hook) the command must fail with NOTHING written,
-    # not leave a project with capture installed and the read registration
-    # refused.  The read half's own dry run performs the exact checks the real
-    # run does and writes nothing.  ``pi`` has no *shell-hook* read
-    # registration (its read half is the extension); ``cline`` no capture.
-    if harness in ("claude", "codex"):
-        refusal = _read_hook_refusal(args)
-        if refusal != 0:
-            return refusal
-
-    # Capture first: if any half of the seam is REFUSED (the read half's
-    # shape/symlink checks above, or the capture half's own pre-flight), the
-    # command fails with NOTHING written rather than leave a project with a
-    # read hook and a silently-absent capture step.
-    if harness in ("claude", "codex", "pi", "cursor", "openclaw"):
+    # Capture + unified seam install for Pi, Cursor, OpenClaw.
+    if harness in ("pi", "cursor", "openclaw"):
         rc = _install_capture_seam(args, install_capture)
         if rc != 0:
             return rc
@@ -7367,7 +7672,7 @@ def _install_capture_seam(args, install_capture) -> int:
         # the opposite direction from `#3808 R13`'s.
         for action in result.actions:
             print(action)
-        print(f"Capture install FAILED for {args.harness}: {result.error}",
+        print(f"Install failed: Capture install FAILED for {args.harness}: {result.error}",
               file=sys.stderr)
         return 1
     for action in result.actions:
@@ -7740,6 +8045,7 @@ def _cmd_record(args) -> int:
                     codex_home,
                     cursor_home,
                     hermes_plugin_dir,
+                    openclaw_home,
                     pi_home,
                 )
                 resolver, hint = {
@@ -7753,6 +8059,10 @@ def _cmd_record(args) -> int:
                     # the Hermes seam has no file the verb could name.
                     "hermes": (lambda: hermes_plugin_dir(Path.home()),
                                "set $HERMES_HOME to relocate it"),
+                    # #15816: OpenClaw capture toggle lives in ~/.tortoise/settings.json
+                    # while the plugin lives under openclaw_home().
+                    "openclaw": (lambda: openclaw_home(Path.home()),
+                                 "set $OPENCLAW_STATE_DIR to relocate it"),
                     # #15607: Antigravity's hooks.json is GLOBAL
                     # (~/.gemini/config/hooks.json); there is no env var to
                     # relocate it, which is what the hint says.
@@ -7780,46 +8090,12 @@ def _cmd_record(args) -> int:
         # (#14907 stage 5 review round 5, P2): a Cursor install predating the
         # injection half (#8110) removes the capture script, sets `changed`, and
         # would have announced an injection that was never there.
-        injection_artifacts = {"claude": "session-start.sh",
-                               "cursor": "tortoise-session-start.sh",
-                               # #15545: the Hermes seam's ONE plugin module is
-                               # both halves — `register()` arms the recall hook
-                               # and the capture hooks from the same file, so
-                               # removing it takes `pre_llm_call` (the per-turn
-                               # memory injection) with the recorder. Saying only
-                               # "recording stopped" would hide that.
-                               "hermes": "__init__.py"}
-        seam_has_injection = (injection_artifacts.get(harness)
-                              in result.changed_artifacts)
-        print("The MCP connection was not touched."
-              # ⛔ AND NO CONNECTION CLAIM AT ALL (#14907 stage 5 final review,
-              # P2): earlier cuts printed "{harness} still reaches Tortoise
-              # memory" gated on `result.changed`, but `changed` only proves a
-              # RECORDER ARTIFACT was removed — this module never reads or writes
-              # an MCP config, so the reachability was asserted from a fact that
-              # does not establish it (a box can record without ever configuring
-              # MCP). "Not touched" is the only thing this verb knows, and it is
-              # true on every path.
-              + (" The seam's session-start memory INJECTION went with the "
-                 "recorder (they ship as one install); `tortoise install "
-                 f"{harness}` puts both back." if seam_has_injection else "")
+        # #15816: bidirectional decoupling — `tortoise record off` stops session
+        # capture ONLY and never removes automatic memory injection on any seam.
+        print("The MCP connection was not touched. Automatic memory injection "
+              "was not touched (disable separately with `tortoise inject off`)."
               + " To stop capture for the WHOLE Organization instead, turn off "
               "Agent session recording in Settings → Memory sources."
-              # ⛔ AND IT RECONCILES THE DASHBOARD (#14907, review P2): Settings
-              # renders `Recording` from a CAPTURE RECEIPT the server observed in
-              # the PAST, and this verb makes no API call, so nothing clears it —
-              # a user who stops here and then opens that page would read the row
-              # as contradicting this sentence. The reconciling line belongs on
-              # the path that CAUSES the mismatch (`captureStatus.js` names both
-              # carriers, and the served SKILL's "Stopping" bullet is the one that
-              # reaches an agent-mediated user).
-              # ⛔ AND SCOPED TO WHAT THIS VERB KNOWS (review, P2): an
-              # unconditional "keeps showing" is false on two reachable paths —
-              # with the Organization switch already OFF the row reads `Off`, and
-              # deleting the captured sessions clears their receipts
-              # (`_reconcile_capture_receipts`). So the sentence is CONDITIONAL,
-              # and the negative is about THIS RUN, which is the only thing a
-              # no-API-call verb can assert.
               + " If Settings → Memory sources still shows a session this machine "
               "filed, that row keeps showing the last session the server saw — "
               "this verb made no API call, so nothing you ran here clears it; the "
@@ -8942,6 +9218,13 @@ def _install_read_hook_impl(args) -> int:
             print(entry.refusal, file=_sys.stderr)
             return 1
 
+        # #15816: if `record off --harness hermes` previously flipped
+        # capture.harnesses.hermes=False, `tortoise install hermes` re-arms it.
+        if not dry:
+            from tortoise import inject_settings as _ins
+            if not _ins.get_capture_enabled("hermes"):
+                _ins.set_capture_enabled("hermes", True)
+
         print("Hermes discovers plugins from $HERMES_HOME/plugins/ (global — "
               "installed above) and ./.hermes/plugins/ (project). Validate "
               "with `hermes plugins doctor --ci`; session ingestion is "
@@ -9295,7 +9578,8 @@ def _upgrade_artifact_seam(args, root, home) -> int:
     try:
         result = install_capture(args.harness, root=root, home=home,
                                  dry_run=dry_run,
-                                 introduce_read_seam=False)
+                                 introduce_read_seam=False,
+                                 enable_capture=False)
     except MemoryError:
         raise  # resource exhaustion is not a refusal; the handler allocates
     except Exception as e:
@@ -14581,13 +14865,8 @@ def _cmd_onboard_harness(args) -> int:
     result = harness_onboard.onboard(
         args.harness,
         project_dir=_Path(getattr(args, "dir", ".") or "."),
-        # ⛔ NO `or DEFAULT_MCP_URL` here. That fallback made `url` never None on
-        # the CLI path, so `onboard` never consulted `harness_onboard.default_url()`
-        # and a box with `TORTOISE_MCP_URL` exported still got the HOSTED default
-        # written into its entry — the exact write-time disagreement the helper
-        # was added to close, passing at the library level and broken on the only
-        # path users run. `default_url()` is the one owner of "no url given".
         url=getattr(args, "url", None),
+        api_key=getattr(args, "api_key", None),
         dry_run=bool(getattr(args, "dry_run", False)),
         verify_only=bool(getattr(args, "verify", False)),
         live=not bool(getattr(args, "no_verify", False)),
@@ -19661,6 +19940,8 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--path", default=None, help="Path for embedded mode (opt-in)")
     init.add_argument("--yes", "-y", action="store_true", help="Skip prompts, auto-index repo")
     init.add_argument("--api-key", dest="api_key", default=None, help="Connect to Tortoise Cloud instead of local Docker")
+    init.add_argument("--global", dest="global_store", action="store_true",
+                      help="Save API key to ~/.tortoise/credentials.json (0600) instead of ./.tortoise")
     # #304 hosted-path extras
     init.add_argument("--json", action="store_true", help="Machine-readable JSON output (cloud mode)")
     init.add_argument("--harness", choices=["claude", "codex", "cursor", "pi"], default=None,
@@ -19724,6 +20005,11 @@ def main(argv: list[str] | None = None) -> int:
         help="MCP endpoint the bridge forwards to (default: the hosted "
              "https://api.premiselabs.co/mcp/). Self-hosters point this at "
              "http://localhost:8000/mcp")
+    onboard.add_argument(
+        "--api-key", dest="api_key", default=None, metavar="TT_KEY",
+        help="With --harness: persist this API key to ~/.tortoise/credentials.json "
+             "(0600) so hosted MCP and automatic memory injection hooks work "
+             "without a shell env var")
     onboard.add_argument(
         "--verify", action="store_true", default=False,
         help="With --harness: verify only — change nothing, print ONE health line")
@@ -20111,7 +20397,13 @@ def main(argv: list[str] | None = None) -> int:
     # tortoise list-kinds
     lk = sp.add_parser("list-kinds", help="List all pointKinds present in the graph with counts")  # noqa: F841
     # tortoise context — memory digest for agent session-start hooks
-    ctx = sp.add_parser("context", help="Print memory digest for agent session-start injection")  # noqa: F841
+    ctx = sp.add_parser("context", help="Print memory digest for agent session-start injection")
+    ctx.add_argument("--auto", action="store_true", default=False,
+                     help="Evaluate local auto-inject settings and send intent=auto (used by session-start hooks)")
+    ctx.add_argument("--harness", default=None,
+                     help="Harness name for per-harness auto-inject settings (e.g. claude, cursor)")
+    ctx.add_argument("--dir", default=None,
+                     help="Project directory for repo-level .tortoise-settings.json evaluation (default: cwd)")
     # tortoise install — agent-first harness seam onboarding (epic #2080
     # #2123/#2124 mandate: install = `tortoise install <harness>`). Writes the
     # per-harness UserPromptSubmit hook registration for the per-turn
@@ -20217,7 +20509,7 @@ def main(argv: list[str] | None = None) -> int:
         help="on = install the recorder for this harness; off = remove it")
     rec.add_argument(
         "--harness", required=True,
-        choices=["claude", "codex", "cursor", "pi", "hermes", "antigravity"],
+        choices=["claude", "codex", "cursor", "pi", "hermes", "openclaw", "antigravity"],
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
@@ -20247,15 +20539,66 @@ def main(argv: list[str] | None = None) -> int:
                      help="The block this seam injected on an earlier turn: the "
                           "reflex then suppresses pointers already surfaced in "
                           "it (cross-turn re-mention dedupe). Omit on turn 1")
-    vol.add_argument("--min-confidence", type=float, default=0.7,
-                     help="Confidence gate (default 0.7)")
-    vol.add_argument("--max-pointers", type=int, default=3,
-                     help="Pointer budget (default 3)")
+    vol.add_argument("--min-confidence", type=float, default=None,
+                     help="Confidence gate (default 0.7; clamped by local settings in --auto mode)")
+    vol.add_argument("--max-pointers", type=int, default=None,
+                     help="Pointer budget (default 3; clamped by local settings in --auto mode)")
+    vol.add_argument("--auto", action="store_true", default=False,
+                     help="Evaluate local auto-inject settings and send intent=auto (used by per-turn hooks)")
+    vol.add_argument("--manual", action="store_true", default=False,
+                     help="Explicit manual read (intent=manual; default for direct CLI invocations)")
+    vol.add_argument("--harness", default=None,
+                     help="Harness name for per-harness auto-inject settings (e.g. claude, codex, hermes)")
+    vol.add_argument("--dir", default=None,
+                     help="Project directory for repo-level .tortoise-settings.json evaluation (default: cwd)")
     vol.add_argument("--no-why", action="store_true",
                      help="Skip the why-block assembly (pointers only)")
     vol.add_argument("--json", action="store_true",
                      help="Print the full response contract as JSON (default: "
                           "print only the injected block text, hook-ready)")
+    # tortoise inject — local automatic memory injection preferences (#15816).
+    inj = sp.add_parser(
+        "inject",
+        help="Configure automatic memory injection on THIS machine (decoupled from tortoise record)")
+    inj_sp = inj.add_subparsers(dest="inject_cmd", required=True)
+    inj_status = inj_sp.add_parser(
+        "status", help="Show effective automatic memory injection settings")
+    inj_status.add_argument("--harness", default=None,
+                            help="Inspect settings for a specific harness")
+    inj_status.add_argument("--dir", default=None,
+                            help="Project directory to inspect for .tortoise-settings.json")
+    inj_status.add_argument("--json", action="store_true",
+                            help="Emit machine-readable JSON")
+    inj_on = inj_sp.add_parser(
+        "on", help="Enable automatic memory injection (globally or for --harness)")
+    inj_on.add_argument("--harness", default=None,
+                        help="Target harness (omit for user default)")
+    inj_on.add_argument("--mode", choices=["both", "per-turn", "session-start"],
+                        default="both", help="Injection mode (default: both)")
+    inj_off = inj_sp.add_parser(
+        "off", help="Disable automatic memory injection (globally or for --harness)")
+    inj_off.add_argument("--harness", default=None,
+                         help="Target harness (omit for user default)")
+    inj_set = inj_sp.add_parser(
+        "set", help="Set mode, sensitivity, thresholds, or visibility")
+    inj_set.add_argument("--harness", default=None,
+                         help="Target harness (omit for user default)")
+    inj_set.add_argument("--mode", choices=["off", "session-start", "per-turn", "both"],
+                         default=None, help="Injection cadence")
+    inj_set.add_argument("--sensitivity", choices=["quiet", "balanced"],
+                         default=None, help="Sensitivity preset (quiet=0.85/1, balanced=0.70/3)")
+    inj_set.add_argument("--min-confidence", type=float, default=None,
+                         help="Raw minimum confidence threshold (0.0-1.0)")
+    inj_set.add_argument("--max-pointers", type=int, default=None,
+                         help="Raw maximum pointers per turn (1-5)")
+    inj_set.add_argument("--visibility", choices=["silent", "marker"],
+                         default=None, help="Injection visibility (silent|marker)")
+    inj_set.add_argument("--reset", action="store_true", default=False,
+                         help="Reset overrides at this scope back to defaults")
+    inj_set.add_argument("--dir", default=None,
+                         help="Project directory for effective status output")
+    inj_set.add_argument("--json", action="store_true",
+                         help="Emit machine-readable JSON")
     # tortoise list-sources
     ls = sp.add_parser("list-sources", help="List all Sources with point counts")  # noqa: F841
     # tortoise decide --input <json|yaml>
@@ -20535,6 +20878,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_record(args)
     elif args.cmd == "hooks":
         return _cmd_hooks(args)
+    elif args.cmd == "inject":
+        return _cmd_inject(args)
     elif args.cmd == "volunteer":
         return _cmd_volunteer(args)
     elif args.cmd == "list-sources":

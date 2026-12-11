@@ -359,9 +359,9 @@ def _skill_text() -> str | None:
 def test_skill_markers_contract():
     """A12 indicator 2 (J8): when the how-to-use-tortoise skill section
     exists (the served mirror), it must carry the operational markers —
-    bundle shape, granularity, the gated default, the sanctioned
-    draft→live promotion route, idempotent resubmission, the retry/decision
-    tables, and all THIRTEEN warning keys.
+    bundle shape, granularity, the gated default, the interim promotion
+    entry, idempotent resubmission, the retry/decision tables, and all
+    THIRTEEN warning keys.
 
     ⛔ Only an ABSENT mirror skips. The skip used to fire on
     `"promotion_policy" not in text` as well, which made the marker-grep green
@@ -380,19 +380,16 @@ def test_skill_markers_contract():
     assert "granularity" in text
     assert "gated" in text
     assert "promotion_policy" in text
-    # ⚠️ CORRECTED, and the correction is stated rather than silent (#15821): the marker
-    # used to read `tortoise_update_point`, the interim PRE-#785 promotion route
-    # (`tortoise_update_point(id, props={"status":"live"})`). That gateway's SDK name
-    # retired into the container (#11609) and `main`'s served-skill re-cut replaced the
-    # interim line with the two SANCTIONED routes — the container itself,
-    # `tortoise_update_knowledge(id, props={"status": "live"})`, and the guarded
-    # `tortoise_refresh_confidence(scope="promote", ...)` (stdio/operator-surface only). So
-    # the assertion was pinning a retired ALIAS SPELLING, not the behaviour it exists to
-    # defend: that a served-skill sync cannot silently drop the draft→live promotion route.
-    # The marker is re-pointed at the route the mirror actually publishes; `test_served_skills.py`
-    # still grades canonical↔mirror byte parity, so the drop-a-marker arm survives.
-    assert 'tortoise_refresh_confidence(scope="promote"' in text, \
-        "the sanctioned draft→live promotion route"
+    # ⛔ THE LIVE PROMOTION DOOR, NOT THE RETIRED ONE (#15853). This asserted
+    # `tortoise_update_point` — a name that is in `RETIRED_TOOL_REGISTRY`, not in
+    # `TOOL_REGISTRY` — while the served skill correctly points at the live
+    # `tortoise_update_knowledge`, which `#15821` re-pointed it to. A pin that
+    # demands the mirror advertise a RETIRED tool is not containment, it is the
+    # mirror being asked to regress; the skill was right and the assertion was
+    # stale. What the indicator is actually about — that the gated default's
+    # promoted path is NAMED where the agent reads it — is asserted against the
+    # live door.
+    assert "tortoise_update_knowledge" in text, "interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"

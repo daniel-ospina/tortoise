@@ -3885,6 +3885,14 @@ surfaces:
   # `_recover_org_batches`), so an api-only diff must run the state machine too.
   - test_14219_batch_ingest.py
   - test_14219_batches_api.py
+  # #14718 review F3: DUAL-REGISTERED with `core` because this suite drives
+  # `hosted_api._batch_item_runner`, and `tortoise/hosted_api.py` is an exact
+  # `api` SOURCE_PATTERNS match that replaces the `core` fallback.
+  - test_14718_doc_parser_and_bulk_ingest.py
+  # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
+  # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
+  # `api` (not `core`).
+  - test_15761_tabular_ingest.py
   # #3540 ruling B: the consolidated source-management tool's handlers live in
   # `tortoise/mcp_server.py` + `tortoise/hosted_api.py`; the guard must run on
   # the surface change it guards.
@@ -3980,6 +3988,26 @@ surfaces:
   # would leave every assertion here asleep. Dual-registered with `core` (the
   # selection half: a diff touching only this FILE takes the `core` fallback).
   - test_mcp_surface_eval.py
+  # #15816: the split-plane automatic-memory-injection ceiling. Its whole subject
+  # set says `api` — `--changed-files` on each of `tortoise/hosted_api.py`,
+  # `tortoise/selfhost_api.py` and `tortoise/supabase_control.py` returns
+  # `surfaces: ["api"]` — because the assertions are the Org-OFF > Graph-ON
+  # ceiling on `GET`/`POST /v1/context` (and the schema-drift degrade ladder that
+  # decides it), which no other surface runs. Unlisted, `--integrity` redded the
+  # REQUIRED `manifest-integrity` leg AND the suite ran in no shard at all
+  # (#1262/#1349). Hermetic: FastAPI `TestClient` over a MagicMock control
+  # plane — no DB, no graph, no docker, no network.
+  - test_auto_inject_policy.py
+  # #15816: the local settings plane's CLI seam (`tortoise inject status|on|off|set`,
+  # `--auto`/`--harness`/`--dir` on `context`/`volunteer`, the unified
+  # `_write_global_credentials`, and the #10796 git-tracked-vault refusal). Its
+  # subjects are in `tortoise/__main__.py`, which resolves to `api` ALONE —
+  # measured: `--changed-files tortoise/__main__.py` -> `surfaces: ["api"]`.
+  # DUAL-REGISTERED with `core` (see the `#15816` entry there), because its other
+  # subject `tortoise/inject_settings.py` resolves to `core` alone; the two rows
+  # together are what keep the suite awake on either diff class. Hermetic: no DB,
+  # no graph, no docker, no network, `Path.home`/`chdir` monkeypatched.
+  - test_inject_settings.py
   battery:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   - test_battery_arms.py
@@ -6321,6 +6349,10 @@ surfaces:
   - test_11609_sources_containers.py
   # #15761 Slice 1: `tortoise_ingest_knowledge` / `sdk.ingest_knowledge` (row 16)
   - test_15761_ingest_knowledge.py
+  # #15761 Slice 3: the tabular arm of the same door (`content_base64=`+`filename=`
+  # for .csv/.tsv/.xlsx, plus inline CSV via `text=`+`filename=`). DUAL-REGISTERED
+  # with `api` above because it also exercises `tortoise/mcp_auth.py`'s wire cap.
+  - test_15761_tabular_ingest.py
   # #9206 (§17.1 write-lane DECLARATION, the APPLY-FIRST lane): the SDK doors
   # whose cache write IS the commit point, driven on a REAL ARMED handle, plus
   # the census-driven record-completeness pins. REGISTERED on `core` alone, for
@@ -9226,6 +9258,15 @@ surfaces:
   - test_idempotency.py
   - test_index_cli.py
   - test_index_directory.py
+  # #14718: the parse layer + the bulk route that now files PDF/DOCX/HTML.
+  # `core` because every subject it drives is `core`-selecting: the per-file
+  # unit (`tortoise/sdk.py::_index_process_unit`), the bounded walker
+  # (`tortoise/index_walk.py` — its INDEXABLE_SUFFIXES is what makes a `.pdf`
+  # reach the parser at all) and the batch route's own runner
+  # (`hosted_api._batch_item_runner`). `tortoise/doc_parser.py` is a NEW module
+  # that matches no SOURCE_PATTERN, so without this row a diff touching only the
+  # parser selects nothing and proves nothing — the #3261/#1349 silent-drop class.
+  - test_14718_doc_parser_and_bulk_ingest.py
   - test_index_docs_api.py
   - test_index_restore.py
   - test_index_surfacing.py
@@ -11772,6 +11813,22 @@ surfaces:
   # `TEST_NO_REDIRECT_STEMS` entry is owed), the FTS legs are stubbed, and there
   # is no model call and no provider key.
   - test_15456_structural_prior_leg.py
+  # #15816: record/inject DECOUPLING — `tortoise record off` must not remove or
+  # disable memory injection, and `tortoise inject off` / `TORTOISE_INJECT=0`
+  # must not stop session capture. Its subjects are `tortoise/capture_install.py`,
+  # `tortoise/hook_install.py` and `tortoise/inject_settings.py`, all three of
+  # which resolve to `core`, on the same convention as the sibling seam suites
+  # (`test_record_verb.py`, `test_4314_inert_hooks.py`). Unlisted, `--integrity`
+  # redded the REQUIRED `manifest-integrity` leg and no shard ran the suite at
+  # all (#1262/#1349). Hermetic: it drives the installed shell/Pi/OpenClaw hooks
+  # out of a temp HOME with no graph and no network.
+  - test_inject_capture_decoupling.py
+  # #15816: the local settings plane (precedence ladder, restrict-only
+  # repo settings, atomic `0600` global settings) plus the CLI seam it feeds.
+  # `tortoise/inject_settings.py` resolves to `core` ALONE (no `SOURCE_PATTERNS`
+  # entry names it); its other subject `tortoise/__main__.py` resolves to `api`,
+  # which is why this row is DUAL-REGISTERED there. Hermetic.
+  - test_inject_settings.py
   ep:
   - test_15147_ep_scenario.py
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
@@ -14941,6 +14998,8 @@ durations:
   test_11609_p12_query_destination.py: 0.3  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
   test_5058_provider_silent_cost.py: 0.4  # new in #5058 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
   test_15138_graph_topology.py: 0.1  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
+  test_14718_doc_parser_and_bulk_ingest.py: 2.0  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file.
+  test_15761_tabular_ingest.py: 2.0  # new in #15853 (#15761 Slice 3); flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered on `api` + `core` and listed in `ROWED_BY_THIS_FOLD`.
   test_14721_superseded_never_outranks.py: 3.9  # new in #14721 (PR #14737); The row must EXIST, not merely default ("a default is not a reading"): the `ep` registration above is what puts the file in `fast_pool()`, and `--integrity` is a 0.90 RATIO check that stays green over an absent row, so only this row records the weight. Hermetic: it imports `tortoise.ranking` only — no DB, no graph, no docker, no network, no model call. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) Runtime grew with #15076's pins (a 20 000-page differential plus three 30 000-row pages); no local seconds figure is written here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it from the junit sweep — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_14853_search_door.py: 14.8  # new in #14853 (this PR, the #14721 remainder); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green over an absent row, so only this row records the weight; `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers: the supersede order on the served page of the search door (both rival pairs), the label's survival through the reorder, TWO premise controls that read the same door with the constraint monkeypatched to identity (so an ordering test cannot pass vacuously), the untouched current read, the `GraphRanker` return, the gaps door's `query=` arm and the `order_by="confidence"` inversion, and the page-edge control. It is `embedded_only` — it opens an in-process FalkorDB (no docker, no network, no model call, no provider key), which is why it is not on the hermetic-only surfaces. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
   test_relation_orientation_14304.py: 2.4  # new in #14304 (PR #14790); The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way (the coverage check is a 0.90 RATIO with headroom), so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because that ENTRY-RULE pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no network, no model call — every case is a pure function of `(relations, entity_index, declared)` plus a recording fake writer): the ORIENTATION leg's verdict (BOTH premises: the exact declared pair asked in REVERSE — `reversed_orientation` with `evidence="declared-pair"`, pinned by `test_a_KIND_only_declared_pair_reversed_carries_the_DECLARED_PAIR_evidence`, and the THREE landing arms each declare it — including the hierarchy arm, pinned by `test_the_HIERARCHY_arm_declares_the_correction_it_applied` (whose absence let `orientation=orientation` be deleted from that arm with the suite still green, found by this PR's mutation-attribution pass) — and `reversed_orientation` when the label-spelled end — `Subject`, the label-spelled end and NOT "the owner": it is a PLACEMENT, not an ownership claim, and on `packs/venture`'s `holds` (`venture:investment -> Subject`, `<-`) the `:Subject` is the OWNED end — is on the SOURCE side, `as_asked` when it is already where the declaration spells it, and ABSTENTION only where NEITHER premise answers: a declared pair asked for different kinds with no label end, an undeclared predicate, an unresolved endpoint (`None` kind), both ends the labelled class, and an unreadable declaration set), the plan and write path (the declared orientation is what `link_entities` is handed, a correct statement is planned unchanged, the correction is DECLARED on the receipt row and on `warnings` and counted in `reoriented`, two statements of one fact become ONE edge, and no record PROSE can reach the payload), and the pin that `managedBy`/`authoredBy` abstain until a pack declares them rather than being hard-coded. ⛔ The CASE COUNT is deliberately not quoted: it moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.3
