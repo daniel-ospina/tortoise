@@ -253,12 +253,15 @@ INGEST_DOC_SKILLS = (
 )
 
 #: The door AS THE AGENTS IN SCOPE ARE TAUGHT TO CALL IT: the name followed by its
-#: `text=` arm, which may wrap onto the next line (how-to-use-tortoise's
-#: "One document at a time" section does exactly that). ⛔ The ARM is half the
-#: property, not decoration: `text=` is a common token in these files (11
-#: occurrences in how-to-use-tortoise, 5 of them on lines that never mention the
-#: door), so asserting the two separately passes on a skill that names the door
-#: and shows only `conversation=`/`items=` — the #15852 defect in a new spelling.
+#: `text=` arm. ⛔ The ARM is half the property, not decoration: `text=` is a common
+#: token in these files and mostly NOT near the door, so asserting the two
+#: separately passes on a skill that names the door and shows only
+#: `conversation=`/`items=` — the #15852 defect in a new spelling.
+#: ⚠️ MEASURED, and stated so this does not claim more than it enforces: at this
+#: head the arm sits on the door's OWN line in all three files (the `\s*`
+#: between `(` and `text` matches nothing there). It is TOLERANCE for a wrap —
+#: how-to-use-tortoise wraps its later arguments, not this arm — so a re-derived
+#: mirror that wraps the arm keeps passing rather than red-ing on layout.
 INGEST_DOC_CALL = re.compile(r"tortoise_ingest_knowledge\(\s*text\s*=")
 
 
@@ -276,6 +279,18 @@ def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
             f"{os.path.relpath(path, REPO_ROOT)} must name the document ingest "
             "door `tortoise_ingest_knowledge(text=...)` — agents file documents "
             "by hand otherwise")
+
+
+#: The CALL in any spelling an author may type: `relation` is matched as an
+#: argument NAME with optional spaces and either quote style, because the byte
+#: string `relation="extractedFrom"` is one spelling of the defect and
+#: `relation='extractedFrom'` / `relation = "extractedFrom"` are the same
+#: instruction to the model that reads it (the `#15852` review measured both
+#: passing the byte-string matcher). Every LIVE occurrence today is the
+#: double-quoted, unspaced form, so this widens what is REJECTED without moving
+#: what is exempted.
+EXTRACTED_FROM_CALL = re.compile(
+    r"tortoise_link_entities\(\s*relation\s*=\s*[\"']extractedFrom[\"']")
 
 
 def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
@@ -307,7 +322,7 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     for name in _served_skill_dirs():
         path = os.path.join(SERVED, name, "SKILL.md")
         for lineno, line in enumerate(_read(path).splitlines(), 1):
-            if 'tortoise_link_entities(relation="extractedFrom"' not in line:
+            if not EXTRACTED_FROM_CALL.search(line):
                 continue
             if "REFUSED" in line:
                 continue
