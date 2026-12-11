@@ -142,9 +142,11 @@ carry a `## Satisfies` checklist and 1 declares ≥2 row headings, so a green st
 
 ⚠️ **A WARNING ON A MERGED PR IS READ BY NOBODY, so the third arm has a WRITER half** (#13946,
 proposal 3). `tools/partial_close_guard.py` is mounted on its own workflow
-(`.github/workflows/partial-close-guard.yml`, trigger `issues: closed`) and is the only workflow that
-reaches a CLOSED issue with `issues: write` — the read-only PR path grants none (`closes-coherence.yml`
-stays `contents/pull-requests/issues: read`), which is the claim its header makes. It:
+(`.github/workflows/partial-close-guard.yml`, trigger `issues: closed`). It is the only workflow that
+**reopens** a closed issue, and it lives outside the read-only PR path — `closes-coherence.yml` stays
+`contents/pull-requests/issues: read`, which is the claim its header makes. ⛔ The narrower claim is the
+true one: `issues: write` is not unique to it (a dozen workflows hold it, and several of the older ones
+CLOSE issues from a script), so what is unique is the reopen, not the grant.
 
 1. finds the PRs GitHub recorded as closing the issue, and keeps only the one whose **merge time
    is at most ten minutes BEFORE `closedAt`** — the window is one-sided on purpose: a merge that
@@ -180,6 +182,8 @@ uv run python tools/issue_process_lint.py --sweep-issues --label P0-blocker   # 
 uv run python tools/issue_process_lint.py --body-file /tmp/body.md            # a PR body, offline
 uv run python tools/issue_process_lint.py --issue-body-file /tmp/i.md --wip   # an issue, offline
 uv run python tools/partial_close_guard.py --issue 13036 --dry-run            # what would it reopen?
+# ⚠️ a LOCAL run posts its marker as YOUR account, and `MARKER_AUTHORS` only honours the bot's — so a
+# local reopen is ONE-SHOT: the guard will not recognise it as "already raised" on a later close.
 ```
 
 ⚠️ `--label` filters the **issue** population (`--sweep-issues`); `--sweep` reads PRs and has no

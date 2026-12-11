@@ -72,6 +72,16 @@ An automatic reopen is only safe while it stays subordinate to a human decision.
   while a further DISTINCT partial close is noted once in turn — silence there would be a guard
   declining to say what it saw. A guard that reopens a second time is a guard arguing with a human.
 
+⛔ **THE ONE-SHOT STATE LIVES IN A MARKER THE MOUNTED PATH MINTS, AND ONLY THAT PATH.** Markers are
+author-scoped (:data:`MARKER_AUTHORS` — the account `github.token` posts as) because the marker string
+is printed here and in the workflow header, so a comment QUOTING the guard would otherwise count as the
+guard's own history and disable its only effect. The consequence, stated rather than implied: a
+`--issue …` run from a workstation posts its comment as a HUMAN account, so **that** marker is never
+recognised again — a first-aid run is one-shot only, and a later partial close will be reopened once
+more before the guard stands down. The mounted workflow is the path with the guarantee; a local run is
+a repair, not a state change the guard can see. (Carrying the state in a place that survives any
+poster — a label or a hidden body marker — is a deliberate decision this file has not taken.)
+
 Outcomes are counted and printed, one line each, because the interesting verdict here is usually
 **not** "flagged": a closing PR on an issue that declares no rows is UNANSWERABLE (the arm cannot
 compare what the issue never declared), and a silent close is indistinguishable from a complete one.
@@ -586,11 +596,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=None, help="owner/name (default: resolved from gh)")
     ap.add_argument("--dry-run", action="store_true",
                     help="decide and print, write nothing — the mode to review the wording with")
-    ap.add_argument("--json", action="store_true", help="emit one JSON document")
-    ap.add_argument("--annotate", action="store_true",
-                    help="also emit the GitHub Actions notice for a mutation (the workflow step's "
-                         "surface) — the OUTCOME-SPECIFIC line lives here, so the notice cannot "
-                         "describe a reopen on a stand-down")
+    # ⛔ `--json` AND `--annotate` ARE MUTUALLY EXCLUSIVE, NOT STACKABLE (review P3, #15887 round 5).
+    # Both write to STDOUT, and the runner consumes `::notice` from stdout — so a caller that passed
+    # both got "one JSON document" followed by an annotation, and `json.loads` on that stream fails
+    # (`Extra data: line 23 column 1`). The notice cannot move to stderr without stopping being a
+    # notice, so the pair is refused rather than resolved in silence: the same doctrine the reader
+    # applies to its own `--json`/`--annotate`. Nothing in-tree passes both.
+    out = ap.add_mutually_exclusive_group()
+    out.add_argument("--json", action="store_true", help="emit one JSON document")
+    out.add_argument("--annotate", action="store_true",
+                     help="emit the GitHub Actions notice for a mutation (the workflow step's "
+                          "surface) — the OUTCOME-SPECIFIC line lives here, so the notice cannot "
+                          "describe a reopen on a stand-down. Refused together with --json: both "
+                          "write stdout and only one of them is machine-parseable.")
     args = ap.parse_args(argv)
 
     try:

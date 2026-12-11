@@ -415,6 +415,21 @@ def test_dry_run_decides_but_writes_nothing(seam, capsys):
     assert "dry-run: nothing written" in out and "V1, V3, V4, V5, V6" in out
 
 
+def test_json_and_annotate_are_refused_together(seam, capsys):
+    """⛔ TWO STDOUT SURFACES, ONE STREAM (review P3, #15887 round 5).
+
+    `--json` documents "one JSON document"; the runner consumes `::notice` from stdout. Passing both
+    therefore produced a stream that is not JSON (`Extra data: line 23 column 1`) — a contract defect
+    the tests could not see because they never combined the flags. The notice cannot move to stderr
+    without stopping being a notice, so the pair is REFUSED rather than resolved in silence.
+    """
+    seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    with pytest.raises(SystemExit) as refused:
+        _run(argv=("--json", "--annotate"))
+    assert refused.value.code == 2                      # argparse's usage error
+    assert "not allowed with" in capsys.readouterr().err
+
+
 def test_json_reports_the_outcome_and_the_rows(seam, capsys):
     """One JSON document, so a caller can act on the verdict without parsing prose."""
     seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
