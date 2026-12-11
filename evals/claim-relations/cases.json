@@ -507,7 +507,7 @@
    "constraint": "none",
    "a": "The lease now says the rent is 1200.",
    "b": "The lease says the rent is 1000.",
-   "why": "#14198: the update cue sits on A (`the lease NOW says`) while the shipped question reads the direction as B updating A — so a replacement here marks the FRESH value superseded. Retained as `nothing` because that is a reversed-order update whose direction question is open (`#15835`), and measured as an INTERMITTENT false alarm rather than a label the retired state leg forced"
+   "why": "#14198: the update cue sits on A (`the lease NOW says`) while the shipped question reads the direction as B updating A — so a replacement here marks the FRESH value superseded. Retained as `nothing` because that is a reversed-order update whose direction question is open (`#15835`), and measured as a false alarm in BOTH shipped-wording runs — not labelled intermittent, which is reserved for the class that fired in one of the two (`polarity-001`)"
   },
   {
    "id": "report-022",
