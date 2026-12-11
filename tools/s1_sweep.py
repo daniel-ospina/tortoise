@@ -27,9 +27,17 @@ result.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/s1_sweep.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/s1_sweep.py`"
+    )
+
 import argparse
 import json
-import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent

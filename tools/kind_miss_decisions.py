@@ -19,6 +19,15 @@ disagreement, NOT an extraction loss.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/kind_miss_decisions.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/kind_miss_decisions.py`"
+    )
+
 import argparse
 import json
 import re
