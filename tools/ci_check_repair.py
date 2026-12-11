@@ -205,8 +205,8 @@ QUEUED_STATUSES = frozenset({"queued", "waiting", "requested", "pending"})
 #: on every insert that expanded a section above §6 — the re-pin treadmill the owner ruling of
 #: 2026-12-03 and #14948/#15350 deleted the pin family for. A span also fails at its own job: an
 #: unmaintained one does not merely go stale, it sends a reader to the wrong section — the span
-#: this one replaced landed on a SECTION HEADING, not on the derivation, and §5's own kill table
-#: sits further down, under "A timeout kill is one fact and no diagnosis". The sentence quoted
+#: this one replaced landed on a SECTION HEADING, not on the derivation; §5's own kill table,
+#: ABOVE §6, sits under "A timeout kill is one fact and no diagnosis". The sentence quoted
 #: above is VERBATIM, which is what makes §6 findable BY NAME at any head.
 #:
 #: ⛔ CITE EACH PLACE FOR WHAT IT SAYS. §6 OPENS with *"**It does not bound queue
