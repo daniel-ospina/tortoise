@@ -256,14 +256,15 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **906.1 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
+this merge head, worst shard **906.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
-the control is the same call on this tree, which returns 12 shards / 906.1 s / every row 31 m —
+the control is the same call on this tree, which returns 12 shards / 906.3 s / every row 31 m —
 identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
 delta against it is **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
-tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool** and `8173eef975ce` **906.1 s on 1396**
-(the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), so BOTH sides read `906.1 s`
+tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce` **906.1 s on 1396**
+(the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added) and `7703849e6ea` **906.3 s on
+1397** (the +1 is `#15838`'s landings), so BOTH sides read `906.3 s`
 here because both are now `main`'s document. ⛔ This head's OWN pre-rebase manifest packed **905.8 s
 on a 1394 pool** — it was missing `test_13722_health_capacity.py` and `test_ci_storage_retention.py`
 relative to the new base, and the rebase replaced its maps with `main`'s rather than merging them
