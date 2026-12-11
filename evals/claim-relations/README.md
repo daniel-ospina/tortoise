@@ -169,8 +169,12 @@ approved fixture update, which moved from `nothing` to `replace`; false alarms `
 not contain (`polarity-001`, past-belief cue over a COMPATIBLE pair — the direction the
 eval's `failure_means` calls expensive). ⛔ **The false-alarm cause is NOT isolated, and
 this paragraph does not pretend to know it** — a provider snapshot, a re-cut prompt, or
-the approval's with/without protocol would each move it — so it is named, with its
-follow-up on `#15834`, rather than explained away.
+the approval's with/without protocol would each move it — so it is NAMED rather than
+explained away, and it has no issue of its own: `#15834` is the jev rung's missing Stage-2
+confirm and `#15835` is the supersession direction, neither of which is this delta. Filing
+one would be the right follow-up; pointing at the wrong one makes the reader chase a rung
+that produced none of these alarms (every false alarm here is `rung=escalated`, which IS
+confirmed).
 
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
 "report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between
@@ -433,7 +437,7 @@ compared the two answers as SETS, so the reversal was invisible and the pair was
 it as true is how the deleted band gets re-added: Guard 1 is ORDERED now, so a model-less
 run HOLDs the pair (writes nothing, and is scored a MISS), and an armed run puts the
 four-way question to it —
-`tests/test_14198_hybrid_seam.py::test_an_opposite_comparative_REACHES_the_model` is the
+`tests/test_14198_hybrid_seam.py::TestTheIdentityGuardIsOrdered::test_an_opposite_comparative_REACHES_the_model` is the
 pin.
 
 ⛔ **The corpus GAINED a case (#14978 review round 4, finding 4), so figures are
@@ -460,7 +464,8 @@ missing capability — but the CURRENT no-model row in the table above is the on
   asked under any mechanism. ⛔ AT THIS HEAD it is not: Guard 1 is ORDERED, so a
   model-less run HOLDs the pair (`--mechanism none` measures `got=held`, a MISS) and an
   armed run asks the four-way question
-  (`test_an_opposite_comparative_REACHES_the_model` is the pin).
+  (`TestTheIdentityGuardIsOrdered::test_an_opposite_comparative_REACHES_the_model` is the
+  pin).
 - ⛔ **RETIRED — describes `#15646`'s matcher; decides NOTHING at this head.** The
   attribution leg USED TO decide the hedge/report class, with no model and before any
   rung. It types each claim — a hedge asserts nothing; a statement whose
