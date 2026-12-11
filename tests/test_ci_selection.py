@@ -19535,7 +19535,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # ⛔ KEEP SEPARATE (one owner per contract, no second copy):
     # `tests/test_ci_last_failed.py` owns #6142's PR-ONLY contract on the
     # last-failed step (`pull_request`-gated, `continue-on-error`); THIS arm owns
-    # the workflow-wide cancel-guard CENSUS — every job, every cache writer, one
+    # the workflow-wide cancel-guard CENSUS — every job's own steps, every cache writer, one
     # question each: can a cancelled run start it? Restating either contract in
     # the other file is how the two drift apart.
     #
@@ -19550,12 +19550,14 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     def _cancel_guarded(gate: str) -> bool:
         """Does this step's `if:` refuse to run on an already-CANCELLED job?
 
-        True for `!cancelled()`, `!cancelled() && …`, `!(cancelled())` and an
-        omitted `if:` (default `success()`, strictly narrower). False for bare
-        `cancelled()`, `failure() || cancelled()`, every spelling whose effective
-        polarity is an EVEN negation count (`!!cancelled()`, `!(!cancelled())`),
-        and ANY gate containing `||` — a disjunction is true on a cancelled run
-        whenever another term is, so it cannot be certified term by term.
+        True for `!cancelled()`, `!cancelled() && …`, `!(cancelled())`, an `if:`
+        that names no status check function at all (implicit `success()`, strictly
+        narrower) and an omitted `if:`. False for bare `cancelled()`,
+        `failure() || cancelled()`, `!success()`, bare `failure()`, every spelling
+        whose effective polarity is an EVEN negation count (`!!cancelled()`,
+        `!(!cancelled())`), and ANY gate containing `||` — a disjunction is true on
+        a cancelled run whenever another term is, so it cannot be certified term
+        by term.
 
         `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
         census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
@@ -19575,13 +19577,25 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         # and no gate carries one.
         if "||" in gate:
             return False
+        # A gate naming NO `cancelled()` term can only be safe through GitHub's
+        # implicit `success()` default, and that default applies ONLY when the
+        # `if:` names no status check function at all. `!success()` names one and
+        # is TRUE on a cancelled run; so is bare `failure()` on a run whose earlier
+        # step failed before the cancellation arrived — the superseded-PR shape
+        # (#15865 review cycle 3, P2, measured GREEN before this branch). A plain
+        # expression (`startsWith(…)`, `github.event_name == …`) keeps the default
+        # and is certified.
+        calls = list(re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE))
+        if not calls:
+            return not re.search(r"\b(?:success|failure)\s*\(", gate,
+                                 re.IGNORECASE)
         # Polarity is counted ACROSS parentheses, never by adjacency. A juxtaposed
         # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
         # `cancelled()` (a FAIL-OPEN), and `!(cancelled())` as unnegated when it is
         # the safe negation (a false red) — both measured on this arm (#15865
         # review, P3). Walk backwards from each `cancelled(` over whitespace and
         # parens and count the `!`s.
-        for call in re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE):
+        for call in calls:
             negations = 0
             i = call.start() - 1
             while i >= 0:
@@ -19607,14 +19621,20 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             is_prune = any("uv cache prune" in ln for ln in _code_lines(st))
             if is_save or is_prune:
                 cancel_writers.append((job_id, st))
+    # SCOPE, stated rather than implied (#15865 review cycle 3, P3): the population
+    # is every job's OWN `steps`, which is where all cache writes live today. A
+    # write reached through a local composite action (`uses: ./.github/actions/x`)
+    # is NOT expanded here — the `test`-job arms above do expand composites, and
+    # this census does not, so a future cache write hidden inside one is invisible
+    # to both. Extend this loop with the same expansion before adding one.
     # Non-vacuous: a scan that matches nothing certifies nothing, and this
     # workflow ships two `actions/cache/save@v4` steps plus the uv prune.
     assert len(cancel_writers) >= 3, (
-        f"the cancel-guard census found {len(cancel_writers)} cache writer(s) across "
-        "every job; `python-ci.yml` carries two `actions/cache/save@v4` steps and one "
-        "`uv cache prune`. A scan that finds fewer is INERT — it would certify a "
-        "workflow it cannot see (#15856, and the `_CACHE_WRITING_ACTIONS` lesson: "
-        "a table that stops matching silently stops enforcing).")
+        f"the cancel-guard census found {len(cancel_writers)} cache writer(s) in the "
+        "jobs' own steps; `python-ci.yml` carries two `actions/cache/save@v4` steps "
+        "and one `uv cache prune`. A scan that finds fewer is INERT — it would "
+        "certify a workflow it cannot see (#15856, and the `_CACHE_WRITING_ACTIONS` "
+        "lesson: a table that stops matching silently stops enforcing).")
     for job_id, st in cancel_writers:
         gate = str(st.get("if") or "").strip()
         if "||" in gate:
@@ -19623,8 +19643,9 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                 "term by term: `!cancelled() || <other>` is TRUE on a cancelled run "
                 "whenever `<other>` is — and a superseded PR push cancels the run "
                 "exactly when an earlier step has already failed, which is the "
-                "state `failure()` is true in. `!cancelled()` must be a CONJUNCT "
-                "(`&&`).")
+                "state `failure()` is true in. `!cancelled()` must be a CONJUNCT: "
+                "hoist the alternatives into separate steps, or flatten the "
+                "expression into `&&` terms.")
         elif re.search(r"\balways\s*\(", gate, re.IGNORECASE):
             # ⛔ DO NOT ASSERT A FALSE CONDITION (#15865 review, P3). `always() &&
             # !cancelled()` CANNOT start on a cancelled run — refusing it is a
@@ -19639,6 +19660,15 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                 "positive this audit exists to survive, and a later edit that "
                 "drops the `!cancelled()` term would re-introduce the defect with "
                 "nothing left to catch it.")
+        elif not re.search(r"\bcancelled\s*\(", gate, re.IGNORECASE):
+            why = (
+                "it names no `cancelled()` term AND names a status check function "
+                "(`success()`/`failure()`), which disables GitHub's implicit "
+                "`success()` default. `!success()` is TRUE on a cancelled run, and "
+                "so is bare `failure()` on a run whose earlier step had already "
+                "failed when the cancellation arrived — the superseded-PR shape. "
+                "Rely on the implicit default (naming a status function is what "
+                "removes it) or write `!cancelled() && …`.")
         else:
             # ⛔ Worded about the TERM, not the step (#15865 cycle 2, P3): for a
             # self-contradictory `!cancelled() && cancelled()` the step can never
