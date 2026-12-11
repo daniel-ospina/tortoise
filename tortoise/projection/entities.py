@@ -1541,6 +1541,250 @@ def stated_json_record_prop(payload, key: str) -> tuple[str, object]:
     return "skip", None
 
 
+#: `#15707` slice 2 — the `:Subject` layer's analogue of
+#: `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is a list of
+#: RECORDS and whose GRAPH form is ONE compact JSON scalar.
+#:
+#: Today's single member is ``externalIds``: the owner ruling of 2026-12-09 (4C)
+#: adds it so one `Subject` can be reconciled against the IAM layers that name
+#: the same actor (Entra Agent ID, Okta AI Agent Identity, an OIDC ``iss``+``sub``
+#: pair, a GitHub/Slack handle, or an ephemeral per-session agent) without
+#: changing ``Subject.id`` — the identity stays opaque, the external handles are
+#: DATA on it.
+#:
+#: **Why it cannot be stored as the payload's list.** FalkorDB silently drops an
+#: array of maps: the driver degrades the value to ``null`` before dispatch
+#: (#7369), and the projection's own `_persist_extra_props` refuses it outright
+#: (`_is_persistable_prop_value`). Measured on this tree for ``tags``/``mentions``
+#: alike, so the shape is the defect, not the driver version: a ``list[dict]``
+#: property is never the right answer here.
+#:
+#: The encode is a pure function of the payload (sorted keys, no spaces, no ASCII
+#: escaping) so a rebuild replaying the same record re-derives byte-identical
+#: bytes — the #330 parity condition, the same one `encode_json_record_props`
+#: states for ``mentions``.
+_SUBJECT_JSON_RECORD_PROPS: frozenset = frozenset({"externalIds"})
+
+#: One `externalIds` entry's bound set (#15707). Bounded because every entry
+#: rides the node, the journal line and the record row: an unbounded caller list
+#: is a tenancy-wide payload, not a fact. The cap is generous next to a real
+#: actor (a person has a handful of handles), and refusing past it beats
+#: silently truncating the mapping — a dropped handle is an identity that can
+#: never be reconciled again.
+EXTERNAL_ID_MAX_ENTRIES = 32
+EXTERNAL_ID_MAX_CHARS = 512
+
+#: The `permanence` vocabulary the ruling names. It answers "can this handle be
+#: re-minted under the same subject?" — a durable directory id (Entra object id,
+#: GitHub login) versus one that dies with a session (an ephemeral agent id).
+EXTERNAL_ID_PERMANENCE: frozenset = frozenset({"permanent", "temporary"})
+
+
+def validate_external_ids(value: object, *, door: str = "create_entity") -> None:
+    """Refuse a malformed ``externalIds`` payload with a 3-part AX message.
+
+    The door-level gate (`docs/ax/ax-principles.md`, #10183): *what is wrong*,
+    *why it matters*, *what to do*. It runs at the SDK write doors ONLY — the
+    replay fold is lenient by design (`normalize_external_ids`), because a
+    journal line is already-written history and a rebuild must not fail on one
+    entry the door of the day accepted differently.
+
+    ``provider`` and ``id`` are REQUIRED: without them the entry names no
+    external handle, so storing it would be storing a claim with no referent.
+    ``permanence`` is OPTIONAL and is never defaulted — an absent value means
+    "the caller did not say", and coercing it to ``permanent`` would assert a
+    durability the caller never claimed (the AX rule's "never silently guess
+    meaning").
+    """
+    if value is None:
+        return
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"externalIds must be a list of records, got {type(value).__name__}. "
+            "Each record is {\"provider\": str, \"id\": str, "
+            "\"permanence\": \"permanent\" | \"temporary\" (optional)}. "
+            "Pass one record per external directory that names this Subject; "
+            "the Subject's own id stays opaque and unchanged."
+        )
+    if len(value) > EXTERNAL_ID_MAX_ENTRIES:
+        raise ValueError(
+            f"externalIds carries {len(value)} entries; the bound is "
+            f"{EXTERNAL_ID_MAX_ENTRIES}. A mapping that large is not an "
+            "identity map — split it across the Subjects it actually describes. "
+            f"Send at most {EXTERNAL_ID_MAX_ENTRIES} handles for this Subject."
+        )
+    for index, entry in enumerate(value):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"externalIds[{index}] must be a record, got "
+                f"{type(entry).__name__}. "
+                'Each record is {"provider": str, "id": str, "permanence": '
+                '"permanent" | "temporary" (optional)}. '
+                f"Fix entry {index} or drop it."
+            )
+        for field in ("provider", "id"):
+            raw = entry.get(field)
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError(
+                    f"externalIds[{index}].{field} is required and must be a "
+                    f"non-empty string, got {raw!r}. "
+                    "The pair (provider, id) is what makes the entry findable "
+                    "when an IAM layer later resolves this actor — without it "
+                    "the record names nothing. "
+                    f'Supply e.g. {{"provider": "entra", "id": "<object-id>"}}.'
+                )
+            if len(raw) > EXTERNAL_ID_MAX_CHARS:
+                raise ValueError(
+                    f"externalIds[{index}].{field} is {len(raw)} characters; "
+                    f"the bound is {EXTERNAL_ID_MAX_CHARS}. "
+                    "A directory identifier is short and opaque — an oversized "
+                    "value is a payload, not an id. "
+                    f"Truncate or re-derive entry {index}'s {field}."
+                )
+        permanence = entry.get("permanence")
+        if permanence is not None \
+                and (not isinstance(permanence, str)
+                     or permanence.strip().lower() not in EXTERNAL_ID_PERMANENCE):
+            raise ValueError(
+                f"externalIds[{index}].permanence is {permanence!r}; the "
+                f"vocabulary is {sorted(EXTERNAL_ID_PERMANENCE)}. "
+                "It records whether the handle can be re-minted under this "
+                "subject (a durable directory id) or dies with a session (an "
+                "ephemeral agent id); a third value would make that question "
+                "unanswerable. "
+                "Omit the field when you do not know, or use one of the two "
+                "words."
+            )
+
+
+def normalize_external_ids(value: object) -> list[dict] | None:
+    """The canonical RECORD form of an ``externalIds`` payload, or ``None``.
+
+    ``None`` means "nothing storable": absent, empty, not a list, or a list whose
+    every entry was unusable. A partial result keeps the entries that carry a
+    usable ``(provider, id)`` pair — this is the REPLAY-side normaliser, and
+    dropping one malformed historical entry must not take a whole node's
+    identity map (or the rebuild) down with it.
+
+    Already-canonical input (a compact JSON string, the graph/record spelling)
+    is parsed rather than re-encoded, so the function is idempotent on its own
+    output — the property the doors rely on when a create forwards its props to
+    an update.
+    """
+    import json
+
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = value.decode("utf-8", "replace")
+        except Exception:
+            return None
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    if not isinstance(value, (list, tuple)):
+        return None
+    records: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        provider = entry.get("provider")
+        ext = entry.get("id")
+        if not isinstance(provider, str) or not provider.strip():
+            continue
+        if not isinstance(ext, str) or not ext.strip():
+            continue
+        provider = provider.strip()[:EXTERNAL_ID_MAX_CHARS]
+        ext = ext.strip()[:EXTERNAL_ID_MAX_CHARS]
+        # The pair is the entry's identity: a second copy of one handle states
+        # nothing new, and keeping it would make the stored bytes a function of
+        # the payload's ORDER rather than of its content (#330).
+        if (provider, ext) in seen:
+            continue
+        seen.add((provider, ext))
+        record: dict = {"id": ext, "provider": provider}
+        permanence = entry.get("permanence")
+        if isinstance(permanence, str) \
+                and permanence.strip().lower() in EXTERNAL_ID_PERMANENCE:
+            record["permanence"] = permanence.strip().lower()
+        records.append(record)
+        if len(records) >= EXTERNAL_ID_MAX_ENTRIES:
+            break
+    if not records:
+        return None
+    records.sort(key=lambda r: (r["provider"], r["id"]))
+    return records
+
+
+def encode_subject_json_record_props(props: dict) -> None:
+    """`_SUBJECT_JSON_RECORD_PROPS` — THE ONE HOME of the Subject list→JSON encode.
+
+    Same contract as `encode_json_record_props`, one layer over: turns the
+    payload's list of records into ONE compact JSON scalar so FalkorDB stores it
+    (#7369), and leaves an already-canonical string untouched (so the SDK doors,
+    the dedup fold and the replay fold can all call it without re-encoding).
+
+    An empty/blank list POPS the key — the ``or None`` convention
+    `flatten_search_keys_prop` uses, so a blank list never clears a stored value
+    with an empty array. A non-list is popped rather than persisted: the store
+    cannot hold it, and the door has already refused it loudly
+    (`validate_external_ids`), so by here it is a non-canonical record and the
+    honest disposition is "store nothing".
+    """
+    import json
+
+    for key in _SUBJECT_JSON_RECORD_PROPS:
+        value = props.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            # Already canonical, or a malformed scalar the door refused. Leave a
+            # canonical string alone; a malformed one is not ours to invent.
+            if normalize_external_ids(value) is not None:
+                continue
+            props.pop(key, None)
+            continue
+        records = normalize_external_ids(value)
+        if records is None:
+            props.pop(key, None)
+            continue
+        props[key] = json.dumps(
+            records, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False)
+
+
+def decode_subject_json_record_props(props: dict) -> dict:
+    """Return ``props`` with every `_SUBJECT_JSON_RECORD_PROPS` key back in RECORD form.
+
+    The read half of the encode: a graph read hands back the compact JSON scalar,
+    and a consumer asked for ``externalIds`` means the list of
+    ``{provider, id, permanence?}`` records, not a string it has to know how to
+    parse. Non-mutating — the caller keeps its own bag — and a value that will
+    not parse is left EXACTLY as stored rather than dropped, because a reader
+    that silently discards a malformed identity map is the silent-drop class this
+    slice exists to end.
+    """
+    if not props:
+        return props
+    out = None
+    for key in _SUBJECT_JSON_RECORD_PROPS:
+        if key not in props:
+            continue
+        parsed = normalize_external_ids(props.get(key))
+        if parsed is None:
+            continue
+        if out is None:
+            out = dict(props)
+        out[key] = parsed
+    return props if out is None else out
+
+
 def flatten_search_keys_prop(props: dict) -> None:
     """R2 (#1541) D3 — THE ONE HOME of the flatten rule for
     ``_POINT_FLATTEN_LIST_PROPS`` keys (today: ``search_keys`` and, since
@@ -5247,6 +5491,18 @@ class _EntityHandlers:
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
         # caller's props land on exactly one entity.
+        #
+        # #15707 slice 2: `externalIds` is a list of identity RECORDS on the
+        # payload and ONE compact JSON scalar on the node. This is the REPLAY
+        # door for a `SubjectAdded` line — and it is load-bearing for a LIVE
+        # door too, exactly as `_upsert_point_props`'s is for
+        # `EventAPI.add_point`: a producer that journals the payload's LIST
+        # spelling and calls no encoder of its own would otherwise hand
+        # `_persist_extra_props` an array of maps, which it DENIES silently
+        # (`_is_persistable_prop_value`) — the #7369 drop, not a refusal. For a
+        # journal the SDK door wrote the value is already a canonical string and
+        # the helper is a no-op, so live and replay converge on one spelling.
+        encode_subject_json_record_props(ev)
         self._persist_extra_props(
             "MATCH (n:Subject {id: $id})",
             {"id": sid},

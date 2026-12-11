@@ -52,6 +52,7 @@ __all__ = [
     "current_recording_context",
     "from_env",
     "from_headers",
+    "from_oauth_client",
     "parse_recorded_by",
     "resolve",
     "use_recording_context",
@@ -278,6 +279,53 @@ def from_env(environ: Mapping[str, str] | None = None,
         return None
     ctx = RecordingContext(**{k: v for k, v in captured.items() if k in FIELDS})
     return ctx if ctx.to_dict().keys() - {"transport"} else None
+
+
+def from_oauth_client(client_id: object,
+                      *, transport: str = "mcp-http",
+                      ) -> RecordingContext | None:
+    """The CREDENTIAL-attested half of the capture (`#8218`, `#15707` slice 3).
+
+    Every other input this module reads is caller text: ``TORTOISE_*`` env vars
+    and ``X-Tortoise-*`` headers are whatever the client chose to say. An OAuth
+    access token is different in exactly one way that matters here — the
+    authorization server minted its ``client_id`` and bound the token to it, so
+    the id is an ATTESTED fact about which registered client is acting, not a
+    claim. That is why it is recorded, and why ``client_attestation`` names
+    ``"oauth-client"``: it tells a reader of the audit trail WHAT backs the
+    value.
+
+    ⛔ The human-readable NAME is a different question and it is ``#8218``'s:
+    ``POST /register {"client_name": "Claude"}`` produces a client that is not
+    Claude, so a self-declared name is never rendered and never recorded as a
+    name. It is promoted here ONLY from the operator's own allowlist
+    (`TORTOISE_OAUTH_ATTESTED_CLIENTS`, `client_identity.attested_clients`) —
+    the one source that asserts "this client_id IS the named party". With
+    nothing behind it, no ``client`` is recorded at all: a recorded name is a
+    provenance claim, and this module's whole job is to record only what is
+    true.
+
+    Returns ``None`` for a credential that carries no client identity (an API
+    key), which is the additivity contract: nothing to attest, nothing recorded.
+    """
+    cid = _clean(client_id)
+    if cid is None:
+        return None
+    captured: dict[str, object] = {
+        "transport": transport,
+        "client_id": cid,
+        "client_attestation": "oauth-client",
+    }
+    # The allowlist read is fail-closed and cheap (an env parse); a broken or
+    # absent allowlist yields no name rather than an unattested one.
+    try:
+        from tortoise.client_identity import attested_clients
+        name = attested_clients().get(cid)
+    except Exception:  # pragma: no cover - a broken allowlist is not a write path
+        name = None
+    if name:
+        captured["client"] = name
+    return RecordingContext(**captured)
 
 
 def resolve(actor_user_id: str | None = None) -> RecordingContext | None:

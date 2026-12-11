@@ -1950,9 +1950,26 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # `resolve()` returns that context and every write of a request that
         # declared neither header DOES carry `recorded_by`. The environment is
         # a declaration too — just not this request's.
-        from tortoise.recording_context import from_headers, use_recording_context
-        recording_scope = use_recording_context(
-            from_headers(request.headers, transport="mcp-http"))
+        #
+        # #15707 slice 3 — the CREDENTIAL-attested half. `org` carries
+        # `client_id` for an OAuth access token and for nothing else
+        # (`tortoise.oauth.resolve_oauth_access_token` stamps it from the
+        # token's own row), so an API-key request resolves no client identity and
+        # records none. Precedence: the request's own declarations (`X-Tortoise-*`,
+        # `Mcp-Session-Id`) are the narrower fact and win; the credential fills the
+        # slots they left empty. `merge` is existing-slot-wins, so composing them
+        # adds no second rule.
+        from tortoise.recording_context import (
+            from_headers,
+            from_oauth_client,
+            use_recording_context,
+        )
+        _recording = from_headers(request.headers, transport="mcp-http")
+        _oauth_recording = from_oauth_client(org.get("client_id"))
+        if _oauth_recording is not None:
+            _recording = _oauth_recording.merge(
+                **(_recording.to_dict() if _recording is not None else {}))
+        recording_scope = use_recording_context(_recording)
         with tenant_scope, recording_scope:
             return await call_next(request)
 

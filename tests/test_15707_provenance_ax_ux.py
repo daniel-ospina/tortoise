@@ -262,3 +262,139 @@ def test_the_legacy_object_lane_reports_a_kind_that_moved_to_subject(caplog):
     assert "agents" not in legacy._ENTITY_CONV_SYS, (
         "the conversation prompt still lists `agents` among the OBJECT entities "
         "to extract — the lane cannot carry that kind any more")
+
+
+# ── 6. the credential-attested half of the capture (#8218, slice 3) ────────
+
+def test_an_oauth_token_names_its_client_and_only_promotes_a_backed_name(monkeypatch):
+    """`client_id` comes from the TOKEN; the display NAME only when backed.
+
+    `#8218` measured that a self-declared `client_name`/`clientInfo` is
+    unverifiable — ``POST /register {"client_name": "Claude"}`` produced a
+    client that is not Claude — so the audit trail records the one handle the
+    authorization server itself minted (``client_id``, which the access token is
+    bound to) and states what backs it. The human-readable name is promoted ONLY
+    when the operator's allowlist attests that this client IS the named party;
+    with nothing behind it no name is recorded, because a recorded name is a
+    provenance claim.
+    """
+    from tortoise.client_identity import ATTESTED_CLIENTS_ENV
+
+    # Nothing attests a name: the id is recorded, the name is not invented.
+    monkeypatch.setenv(ATTESTED_CLIENTS_ENV, "{}")
+    recorded = rc.from_oauth_client("client-abc").to_dict()
+    assert recorded["client_id"] == "client-abc"
+    assert recorded["client_attestation"] == "oauth-client", (
+        "the audit trail must say WHAT backs the id — an OAuth client_id is "
+        "attested by the token binding, which is why it is recorded at all")
+    assert "client" not in recorded, (
+        "an unattested client name was recorded — the name is the phishing "
+        "payload #8218 withholds, and recording it is the same claim one layer "
+        "down")
+
+    # An operator allowlist entry DOES back a name, and it becomes the client.
+    monkeypatch.setenv(ATTESTED_CLIENTS_ENV,
+                       json.dumps({"client-abc": "Claude"}))
+    backed = rc.from_oauth_client("client-abc").to_dict()
+    assert backed["client"] == "Claude"
+    assert backed["client_id"] == "client-abc"
+
+    # A credential with no client identity (an API key) records none, and the
+    # request's own declarations still win over the credential's where they
+    # overlap — `merge` is existing-slot-wins, so the composition needs no
+    # second rule.
+    assert rc.from_oauth_client(None) is None
+    assert rc.from_oauth_client("") is None
+    merged = rc.from_oauth_client("client-abc").merge(
+        **rc.from_headers({"X-Tortoise-Harness": "pi"},
+                          transport="mcp-http").to_dict())
+    assert merged.to_dict()["harness"] == "pi"
+    assert merged.to_dict()["client_id"] == "client-abc"
+
+
+# ── 7. `Subject.externalIds` — one identity map, FalkorDB-safe (slice 2) ───
+
+def test_a_subject_external_identity_map_is_one_scalar_and_survives_rebuild(sdk):
+    """`externalIds` is a list of records on the payload, ONE scalar on the node.
+
+    FalkorDB silently drops an array of maps (#7369), so the payload's spelling
+    can never be the stored one: a caller would get a successful create and an
+    identity map that simply is not there. The behaviour asserted here is
+    end-to-end — create, read back in RECORD form, and the same bytes after a
+    journal rebuild — because the encode and the replay fold disagreeing is the
+    live≠replay class this slice exists to close.
+    """
+    records = [
+        {"provider": "entra", "id": "a1b2", "permanence": "permanent"},
+        {"provider": "github", "id": "daniel"},
+    ]
+    r = sdk.create_entity("subject", "Daniel", subjectKind="naturalPerson",
+                          externalIds=records)
+    sid = r["node"]["id"]
+
+    stored = sdk._get_proj().g.query(
+        "MATCH (n:Subject {id:$i}) RETURN n.externalIds",
+        params={"i": sid}).result_set[0][0]
+    assert isinstance(stored, str), (
+        "the identity map reached the node as an array of records — FalkorDB "
+        f"degrades that to null (#7369); got {stored!r}")
+    assert json.loads(stored) == [
+        {"id": "a1b2", "permanence": "permanent", "provider": "entra"},
+        {"id": "daniel", "provider": "github"},
+    ], "the stored scalar must be the canonical (sorted, deduped) form"
+
+    read_back = sdk._get_entity(sid)["externalIds"]
+    assert read_back == [
+        {"id": "a1b2", "provider": "entra", "permanence": "permanent"},
+        {"id": "daniel", "provider": "github"},
+    ], "a reader asked for an identity map must not get a JSON string to parse"
+
+    sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent),
+                               confirm_destructive=True)
+    after = sdk._get_proj().g.query(
+        "MATCH (n:Subject {id:$i}) RETURN n.externalIds",
+        params={"i": sid}).result_set[0][0]
+    assert after == stored, (
+        "the journal replay stored a different spelling than the live write — "
+        f"live={stored!r} replay={after!r}")
+
+    # The UPDATE door carries the map too (the generic tenant surface), and it
+    # replaces the whole map rather than merging into it: an external handle
+    # that was revoked must be removable.
+    sdk.update_knowledge(sid, externalIds=[{"provider": "okta", "id": "ok-1"}])
+    assert sdk._get_entity(sid)["externalIds"] == [
+        {"id": "ok-1", "provider": "okta"}]
+
+
+def test_a_malformed_external_identity_map_is_refused_before_anything_is_written(sdk):
+    """The shape is refused loudly, and a refusal leaves NO node behind.
+
+    The AX rule (`docs/ax/ax-principles.md`, #10183): say what is wrong, why it
+    matters, and what to do. What must not happen is the silent alternative —
+    the map degrading to nothing while the create reports success, which is the
+    #7369 drop class.
+    """
+    for bad, needle in (
+        ("not-a-list", "must be a list"),
+        ([{"provider": "entra"}], "id is required"),
+        ([{"id": "x"}], "provider is required"),
+        ([{"provider": "entra", "id": "x", "permanence": "forever"}],
+         "vocabulary"),
+        ([{"provider": "entra", "id": "x" * 600}], "the bound is"),
+    ):
+        with pytest.raises(ValueError) as excinfo:
+            sdk.create_entity("subject", "Nobody", externalIds=bad)
+        message = str(excinfo.value)
+        assert needle in message, (needle, message)
+        assert "externalIds" in message, (
+            "a refusal must name the field, or the caller cannot act on it")
+    assert sdk._get_proj().g.query(
+        "MATCH (n:Subject {name:'Nobody'}) RETURN count(n)").result_set[0][0] == 0
+
+    # `permanence` is OPTIONAL and is never defaulted: an absent value means the
+    # caller did not say, and coercing it to `permanent` would assert a
+    # durability nobody claimed (the AX "never silently guess meaning" rule).
+    r = sdk.create_entity("subject", "Anonymous", externalIds=[
+        {"provider": "oidc", "id": "iss|sub"}])
+    assert sdk._get_entity(r["node"]["id"])["externalIds"] == [
+        {"id": "iss|sub", "provider": "oidc"}]
