@@ -1071,6 +1071,68 @@ class TestPackageRetention:
         with pytest.raises(P.Unmeasured):
             P.prune_packages("o/r", token="t", packages=["img"], apply=True)
 
+    def test_an_unreadable_package_does_not_erase_an_earlier_packages_refusals(
+        self, gateway, monkeypatch
+    ):
+        """⛔ `failures` is accumulated in a LOCAL list and only folded into `report` after
+        the whole package loop, so the report carried by `Unmeasured` said
+        `failure_count: 0` beside a per-package entry saying `failed(n)`. `main` derives the
+        exit code from that counter, so a LATER unreadable package downgraded exit 1 (a
+        refused delete — red) to exit 3 (unmeasured — a warning), turning a real mutation
+        failure into a green-on-a-warning in `mirror-images.yml`, which prunes
+        `falkordb-server` and then `actionlint`.
+        """
+        gateway(
+            {
+                ("GET", "/packages/container/img_ok/versions"): (
+                    200,
+                    [
+                        {
+                            "id": 1,
+                            "created_at": "2026-12-10T00:00:00Z",
+                            "metadata": {"container": {"tags": ["latest"]}},
+                        },
+                        {
+                            "id": 2,
+                            "created_at": "2026-12-09T00:00:00Z",
+                            "metadata": {"container": {"tags": []}},
+                        },
+                        {
+                            "id": 3,
+                            "created_at": "2026-12-08T00:00:00Z",
+                            "metadata": {"container": {"tags": []}},
+                        },
+                    ],
+                ),
+                ("DELETE", "/versions/2"): (409, {"message": "conflict"}),
+                ("DELETE", "/versions/3"): (409, {"message": "conflict"}),
+                ("GET", "/packages/container/img_bad/versions"): (404, {"message": "Not Found"}),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(
+            [
+                "--repo",
+                "o/r",
+                "--scope",
+                "packages",
+                "--package",
+                "img_ok",
+                "--package",
+                "img_bad",
+                "--apply",
+                "--json",
+                # `--package-keep` defaults to 5, which would keep all three versions and
+                # delete nothing; force the floor down so ids 2 and 3 are attempted.
+                "--package-keep",
+                "1",
+            ]
+        )
+        assert rc == 1, (
+            "two refused deletes happened before the unreadable package; exit 3 (unmeasured) "
+            "downgrades them to a warning"
+        )
+
     def test_versions_are_PAGINATED_so_the_count_is_the_population(self, monkeypatch):
         """A single `per_page=100` page reports ITS OWN LENGTH as the package's population.
         A package past 100 versions would then be pruned from page 1 only while the report
@@ -1274,6 +1336,12 @@ class TestExitCodes:
             ("--package-keep", "-1"),
             ("--cache-keep-min", "-1"),
             ("--cache-keep-minutes", "-1"),
+            # `0` is one value from the negative case and is the natural typo for `1`, so it
+            # must be covered too: `--cache-keep-min 0` makes `max_evict == total` (the whole
+            # population evictable) and `--cache-keep-minutes 0` marks every cache older than
+            # a second stale, including one a live job is restoring.
+            ("--cache-keep-min", "0"),
+            ("--cache-keep-minutes", "0"),
         ],
     )
     def test_a_degenerate_bound_is_a_usage_error_not_a_silent_no_op(self, flag, value, monkeypatch):
