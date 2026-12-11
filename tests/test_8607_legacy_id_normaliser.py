@@ -545,7 +545,12 @@ def test_a_co_label_cannot_suppress_a_missing_in_scope_key_in_either_order():
 
 def test_an_ambiguous_multi_label_identity_is_refused():
     dump = _dump()
-    dump["nodes"].append(_node(10_004, ["Point", "Event"], id="p-0000999", eventId="EV-2026-9999"))
+    # Two in-scope labels with DISTINCT contract keys (`Point.id` vs `Source.url`).
+    # `Point` + `Event` no longer exercises this: #15734 moved `:Event` onto the
+    # canonical `id`, so a node carrying both labels claims ONE key property and
+    # is unambiguous by construction — the old fixture would pass without the
+    # refusal it names being reachable at all.
+    dump["nodes"].append(_node(10_004, ["Point", "Source"], id="p-0000999", url="https://example.test/9999"))
     dump["node_count"] = len(dump["nodes"])
     with pytest.raises(LegacyIdError) as exc:
         build_plan(dump)
