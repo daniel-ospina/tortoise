@@ -189,6 +189,9 @@ class _Graph:
             return [(self.meta_last_seq,)]
         if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq), min(m.first_seq)" in sql:
             return [(self.meta_last_seq, self.meta_first_seq)]
+        if "RETURN m.first_seq" in sql:
+            # `poll_events`' expired-cursor guard reads the watermark directly.
+            return [(self.meta_first_seq,)]
         if "RETURN max(e.seq), min(e.seq)" in sql:
             seqs = [e["seq"] for e in self.events]
             return [(max(seqs) if seqs else None, min(seqs) if seqs else None)]
@@ -532,9 +535,17 @@ def test_retention_purges_cannot_410_a_subscriber_on_the_record_home(store):
 
     before = proj.g.meta_first_seq
     assert event_store.purge_expired(proj, retention_days=30) == 0
+    # ⛔ THE FLOOR MOVES TO THE RECORD'S MINIMUM (review P1). A purge deletes
+    # nothing on this rung, but it is the only production caller that would ever
+    # re-derive the floor, so it now does — from the RECORD (5), never from the
+    # emptied label (`last_seq + 1` = 4, the false-410 derivation).
+    assert proj.g.meta_first_seq == 5, (
+        "the purge arm must re-derive the floor from the record's minimum, not "
+        "leave a stale graph floor and not derive one from an empty label")
+    proj.g.meta_first_seq = before
     assert event_store.purge_overflow(proj, max_events=1) == 0
-    assert proj.g.meta_first_seq == before, (
-        "a purge on the record home must not touch the graph's floor")
+    assert proj.g.meta_first_seq == 5, (
+        "the size-cap purge arm must converge on the same record floor")
 
     # …and the floor the RECORD implies is the record's own minimum (5), so a
     # subscriber parked below the head is served rather than expired. ⛔ The
@@ -546,6 +557,42 @@ def test_retention_purges_cannot_410_a_subscriber_on_the_record_home(store):
         "the record rung must derive the floor from the record span's minimum")
     assert store.rows[("org-13094", "graph-13094")], "the feed is intact"
     assert [r["event_id"] for r in event_store.read_after(proj, 0)] == ["ev-1", "ev-2"]
+
+
+# ── 3b. the 410 check follows the READ home ────────────────────────────────
+def test_poll_events_does_not_410_a_cursor_the_record_still_serves(store):
+    """P0 hazard 1 at the ENFORCEMENT point, not at the floor write (review P1).
+
+    `poll_events` raised "cursor expired" off `:GraphEventMeta.first_seq`. On a
+    record-reading rung the page comes from the append-only record, which nothing
+    truncates — so a floor raised by an EARLIER graph-rung retention (the shape a
+    box that flips modes actually has) 410'd a cursor whose events the record still
+    held, for as long as nobody re-derived the node.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    proj = _proj(_Graph(meta_last_seq=99, meta_first_seq=100))
+    _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
+    _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
+
+    stub = SimpleNamespace(_get_proj=lambda: proj,
+                           _decode_cursor=lambda cursor: 1,
+                           _encode_cursor=lambda seq: str(seq),
+                           _maybe_purge_events=lambda _p: None)
+
+    served = TortoiseSDK.poll_events(stub, after="1")
+    assert [e["event_id"] for e in served["events"]] == ["ev-2"], (
+        "a cursor below the GRAPH floor was expired even though the record — the "
+        "home this rung reads — still serves it")
+
+    # …and the guard still fires on the rung where the graph IS the read home
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_GRAPH)
+    try:
+        with pytest.raises(ValueError, match="cursor expired"):
+            TortoiseSDK.poll_events(stub, after="1")
+    finally:
+        monkeypatch.undo()
 
 
 # ── 4. falsifier (c): a rebuild leaves the shape EMPTY, watermark carried ───

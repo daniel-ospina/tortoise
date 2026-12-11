@@ -17242,15 +17242,28 @@ class TortoiseSDK:
         # sentinel (after=None) — it never expires, it just returns all
         # retained events.
         if after_seq != 0:
-            # Watermark: first_seq on GraphEventMeta (maintained by purges) —
-            # a cursor below it was purged/compacted → expired (410). Works
-            # even when the graph is empty after a full purge.
-            rows = proj.g.query(
-                "MATCH (m:GraphEventMeta) RETURN m.first_seq"
-            ).result_set
-            first_seq = rows[0][0] if rows and rows[0][0] is not None else None
-            if first_seq is not None and after_seq < int(first_seq):
-                raise ValueError("cursor expired — replay from tail")
+            # ⛔ THE FLOOR FOLLOWS THE READ HOME (#13094 P0 hazard 1, review P1).
+            # On `record_read`/`record_only` the page below comes from
+            # `public.graph_event`, which NOTHING truncates (a record-side cap is
+            # #13084/#9025's decision), so there is no truncation to report and
+            # the graph's `:GraphEventMeta.first_seq` describes a copy the answer
+            # does not use. Enforcing it there 410'd cursors whose events the
+            # record still held — e.g. a box that ran graph-rung retention before
+            # flipping: its floor sat at the oldest SURVIVING graph seq while the
+            # append-only record still spanned from seq 1. The watermark remains
+            # the right answer on the rungs where the graph IS the read home.
+            from . import event_record as _event_record
+
+            if not _event_record.reads_from_record():
+                # Watermark: first_seq on GraphEventMeta (maintained by purges) —
+                # a cursor below it was purged/compacted → expired (410). Works
+                # even when the graph is empty after a full purge.
+                rows = proj.g.query(
+                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                ).result_set
+                first_seq = rows[0][0] if rows and rows[0][0] is not None else None
+                if first_seq is not None and after_seq < int(first_seq):
+                    raise ValueError("cursor expired — replay from tail")
         evs = read_after(proj, after_seq, types=types, limit=limit)
         last = evs[-1]["seq"] if evs else after_seq
         result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}

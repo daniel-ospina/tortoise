@@ -5128,6 +5128,41 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
     from tortoise.security import redact_error
 
     _log = logging.getLogger("tortoise.api")
+
+    # ⛔ THE GATE NEEDS THE SAME TENANT AS THE DISPATCH (review P2). The
+    # synthesized default row carries the literal "default" sentinel, which
+    # `record_tenant_for` refuses, so this read passed `None` — and when the
+    # `:GraphEventMeta` counter is absent or untrustworthy (a reachable shape on
+    # every record-reading rung) the head reaches `_record_head_seq(None)`, which
+    # RAISES: the per-graph handler below logs it and SKIPS, so the org's DEFAULT
+    # graph was never a sweep target at all — its idle subscribers starved with
+    # only a per-pass warning. Resolved the way every default-graph lane resolves
+    # it (`default_graph_id_for`), once per org per pass, and FAIL-SOFT: an
+    # unnameable default leaves `None`, so the ambient answer stands rather than a
+    # guessed tenant.
+    default_row_tenants: dict[str, tuple[str, str] | None] = {}
+
+    def _default_row_tenant(org_id: str) -> tuple[str, str] | None:
+        if org_id in default_row_tenants:
+            return default_row_tenants[org_id]
+        resolved: tuple[str, str] | None = None
+        try:
+            from tortoise.supabase_control import (
+                default_graph_id_for,
+                get_control_plane,
+                is_supabase_enabled,
+            )
+            if is_supabase_enabled():
+                gid = default_graph_id_for(get_control_plane(), org_id)
+                if gid:
+                    resolved = (org_id, gid)
+        except Exception as e:
+            _log.warning(
+                "webhook retry sweep: could not name the default graph's record "
+                "tenant for %s: %s", org_id, redact_error(e))
+        default_row_tenants[org_id] = resolved
+        return resolved
+
     data_sdk, db = _data_plane_db()
     try:
         try:
@@ -5167,15 +5202,19 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                     continue
                 try:
                     # #13094 PR 1: `tenant` is the record fallback's pair when the
-                    # `:GraphEventMeta` counter is not trustworthy. The sweep has
-                    # the row's `graph_id`; the literal "default" sentinel is
-                    # refused by `record_tenant_for`, so `None` lets the ambient
-                    # answer stand rather than filing a guess.
+                    # `:GraphEventMeta` counter is not trustworthy. A CUSTOM row
+                    # carries its own id; the synthesized default row carries the
+                    # sentinel, which is an explicit "the org's default" and is
+                    # resolved rather than dropped (see `_default_row_tenant`).
                     gid = row.get("graph_id") or None
+                    if gid and gid != "default":
+                        tenant = (org_id, gid)
+                    elif gid == "default":
+                        tenant = _default_row_tenant(org_id)
+                    else:
+                        tenant = None
                     due = _webhook_delivery.due_subscription_count(
-                        db.select_graph(gname),
-                        tenant=((org_id, gid)
-                                if gid and gid != "default" else None))
+                        db.select_graph(gname), tenant=tenant)
                 except Exception as e:
                     _log.warning(
                         "webhook retry sweep: due read failed for %s: %s",
@@ -11355,10 +11394,18 @@ def _bind_dispatch_record_tenant(sdk: TortoiseSDK, org_id: str,
             # did not open — the silent cross-tenant shape #9192 refuses. With no
             # tenant bound, a record-reading rung refuses per subscription and
             # logs, which is the fail-closed direction.
-            _logger.warning(
-                "webhook dispatch for %s opened graph %s by name and carries no "
-                "record graph id — not binding a record tenant rather than "
-                "guessing the org default (#13094)", org_id, graph_id)
+            # ⚠️ THE WARNING IS CONDITIONAL (review P2): on the graph-reading rungs
+            # there is no consequence at all, and this arm is otherwise reached by
+            # every custom-graph dream dispatch on a self-host lane (whose tenant
+            # resolution is `None` BY CONSTRUCTION) — a hazard report that is false
+            # on the box it fires on, which is how a real one gets ignored.
+            from . import event_record as _event_record
+
+            if _event_record.reads_from_record():
+                _logger.warning(
+                    "webhook dispatch for %s opened graph %s by name and carries "
+                    "no record graph id — not binding a record tenant rather than "
+                    "guessing the org default (#13094)", org_id, graph_id)
             return
         _bind_default_graph_record_tenant(sdk, org_id)
     except Exception:

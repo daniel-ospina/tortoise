@@ -1418,6 +1418,15 @@ def purge_expired(proj, retention_days: int = 30) -> int:
     from . import event_record
 
     if event_record.is_record_only():
+        # ⛔ THE METADATA STILL CONVERGES (review P1). Returning 0 here is the
+        # P0 guard, but it also left the record-derived floor arm below with NO
+        # production caller on this rung, so a box that had raised the floor under
+        # graph-rung retention kept that stale floor forever. `poll_events` no
+        # longer enforces a graph watermark on a record-reading rung (the record is
+        # append-only), and this refresh keeps the node truthful for every other
+        # reader of it. It cannot storm: the record arm derives the floor from the
+        # record's own minimum, never from an empty label.
+        _refresh_first_seq(proj)
         return 0
     from datetime import timedelta
 
@@ -1451,6 +1460,9 @@ def purge_overflow(proj, max_events: int) -> int:
     from . import event_record
 
     if event_record.is_record_only():
+        # The same convergence as `purge_expired`'s arm (review P1): the graph has
+        # no rows to cap, but the floor must still follow the record's minimum.
+        _refresh_first_seq(proj)
         return 0
     rows = proj.g.query("MATCH (n:GraphEvent) RETURN count(n)").result_set
     total = int(rows[0][0]) if rows and rows[0][0] is not None else 0

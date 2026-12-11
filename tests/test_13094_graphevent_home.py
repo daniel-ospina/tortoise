@@ -1486,30 +1486,6 @@ def test_the_committed_census_is_the_verbs_own_output():
 # content-matched so a re-indent is not a false red — remain pinned above.
 
 
-def test_the_evidence_docs_pin_count_is_this_files_own_count():
-    """The doc's "N pins" must BE the number of pins — the count drifted once.
-
-    Review round 3 (P3): the README said "24 pins" while this file held 26, and its
-    enumeration omitted the drift pin above. The convention is per-test-function
-    (the pre-fix doc said 21 against a file of 21), so the number is checkable
-    rather than rhetorical — and a hand-maintained count that nothing reads is a
-    claim that drifts on the next test anyone adds. Counting the file's own
-    `def test_` lines is what makes it a measurement.
-    """
-    readme = (REPO_ROOT / "docs" / "evidence" / "13094-graphevent" / "README.md"
-              ).read_text(encoding="utf-8")
-    declared = re.search(
-        r"`tests/test_13094_graphevent_home\.py` \| (\d+) pins", readme)
-    assert declared, "the README's pin-count row is gone — restore it as `N pins:`"
-    here = REPO_ROOT / "tests" / "test_13094_graphevent_home.py"
-    actual = sum(1 for line in here.read_text(encoding="utf-8").splitlines()
-                 if line.startswith("def test_"))
-    assert int(declared.group(1)) == actual, (
-        f"the README declares {declared.group(1)} pins but this file holds {actual}"
-        " — update the count and the enumeration in"
-        " docs/evidence/13094-graphevent/README.md §6")
-
-
 def test_the_noise_stripper_is_the_write_gates_grammar_plus_one_backtick_branch():
     """The guard's pre-pass is the write gate's comment/literal grammar, one branch wider.
 

@@ -328,6 +328,40 @@ def test_a_tenant_that_is_behind_is_still_a_sweep_target(sdk_factory,
          "graph_id": "default"}]
 
 
+def test_the_gate_asks_the_default_graphs_record_tenant(sdk_factory, monkeypatch):
+    """#13094 review P2: the GATE needs the tenant the DISPATCH gets.
+
+    The synthesized default row carries the literal ``"default"`` sentinel, which
+    ``record_tenant_for`` refuses. Passing ``None`` for it left the gate unable to
+    name a tenant, so on a record-reading rung with an absent or untrustworthy
+    ``:GraphEventMeta`` counter ``_record_head_seq`` RAISED, the per-graph handler
+    skipped, and the org's DEFAULT graph was never a sweep target — its idle
+    subscribers starved with only a per-pass warning (the dispatch leg bound the
+    tenant correctly, but nothing ever asked it to).
+    """
+    sdk = sdk_factory(ensure_schema=True)
+    proj = sdk._get_proj()
+    db = _Db({"g_default"}, {"g_default": 1})
+    _patch_enumeration(monkeypatch, db)
+    monkeypatch.setattr(db, "select_graph", lambda _name: proj.g)
+
+    import tortoise.supabase_control as sc
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "default_graph_id_for", lambda _cp, _org: "gid-default")
+
+    asked: list[tuple | None] = []
+    monkeypatch.setattr(wd, "due_subscription_count",
+                        lambda _g, *, tenant=None: asked.append(tenant) or 1)
+
+    assert ha._webhook_retry_targets() == [
+        {"org_id": "t1", "graph_name": "g_default", "graph_id": "default"}]
+    assert asked == [("t1", "gid-default")], (
+        "the gate was asked for the default graph's head with no tenant — on a "
+        "record-reading rung that raises and the graph is skipped forever")
+
+
 def test_the_head_read_does_not_starve_a_graph_written_without_the_counter(
         sdk_factory):
     """``event_head_seq`` must read 0 only when there is genuinely nothing.
