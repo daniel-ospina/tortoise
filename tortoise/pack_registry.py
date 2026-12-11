@@ -672,7 +672,9 @@ SEMANTICS_DIRECTIONS: dict[str, str] = {
     # retrieval AND in belief propagation. `serves` is the one edge to write;
     # the consumer's dependency is IMPLIED and never written (enforced in
     # `relation_write.plan_relation_edges`, which refuses a stated `dependsOn`
-    # that is the inverse spelling of a stated `serves` over the same pair).
+    # that is the inverse spelling of a `serves` PLANNED for the same pair —
+    # planned, not merely stated: a `serves` that planning refuses takes no
+    # inverse with it).
     "realises": "->",
     "serves": "->",
     "access": "->",
@@ -699,6 +701,21 @@ RELATION_QUALIFIER_VALUES: frozenset[str] = frozenset({
 #: `realises` and `serves` name their own relation completely, so a qualifier on
 #: them carries no information and is refused rather than stored as decoration.
 RELATION_QUALIFIER_REQUIRED: frozenset[str] = frozenset({"access"})
+
+
+#: Case-folded views of the two closed sets, built ONCE so that every leg
+#: asking :func:`qualifier_subject` folds IDENTICALLY. The extractor's own
+#: predicate gate already treats a case variant as the same word ("a case
+#: variant is the same word to every other stage") and the model is the author
+#: of ``semantics:``, so `Access` must not answer a different question than
+#: `access` — that made the record arm strip a qualifier the plan then demanded,
+#: and false-blocked a correct pack declaration (#15737 review P1).
+_QUALIFIER_REQUIRED_FOLDED: dict[str, str] = {
+    word.casefold(): word for word in RELATION_QUALIFIER_REQUIRED
+}
+_SEMANTICS_VALUES_FOLDED: dict[str, str] = {
+    word.casefold(): word for word in SEMANTICS_VALUES
+}
 
 
 def validate_relation_qualifier(
@@ -752,6 +769,99 @@ def validate_relation_qualifier(
             f"qualifier for {', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}"
         )
     return value, None
+
+
+def qualifier_subject(declared_meaning: object, predicate: object) -> str:
+    """The NAME the qualifier rule is asked about — the MEANING when the record
+    declares a recognised one, else the stated VERB (#15737 review P2).
+
+    ``RELATION_QUALIFIER_REQUIRED`` is by its own declaration *"the meanings a
+    qualifier is REQUIRED for"* (``access``), and a relation carries TWO layers
+    that DIVERGE in the shipped declarations — ``semantics`` (what it MEANS) and
+    ``predicate`` (the specific verb), e.g. ``predicate: decomposesInto`` /
+    ``semantics: hasPart`` (``packs/dev/manifest.yaml``). Asking the rule about
+    the verb answered the wrong question in BOTH directions: a correct
+    ``predicate: reads, semantics: access, qualifier: read`` was refused as
+    "takes no qualifier", while ``semantics: access`` with NO qualifier loaded
+    clean — the "declared and inert" shape the load-time check exists to close.
+
+    ⛔ Only the legs that can see BOTH layers use this (the pack-declaration
+    validator, the relation writer and the extractor's record arm). A generic
+    DOOR has only the verb it was handed, and keeps
+    :func:`bare_edge_refusal`, whose subject IS that verb.
+
+    ⛔ DIVERGENCE IS CONSERVATIVE — a qualifier is REQUIRED when **either**
+    layer requires it (#15737 review P2). Answering with the meaning alone let
+    ``predicate: access`` (which REQUIRES one) be excused by a stated
+    ``semantics: hasPart`` (which takes none), so ONE ``semantics:`` line
+    un-armed the load-time gate ONTOLOGY §8 counts on. The two mistakes are not
+    symmetric: refusing a declaration that was in fact valid is a false block a
+    reader can see and argue with, while accepting a bare ``access`` is the
+    ruling violation this whole rule exists to prevent — so the tie goes to
+    REFUSE.
+    """
+    meaning = _canonical_meaning(declared_meaning, caller="qualifier_subject")
+    if isinstance(meaning, str):
+        meaning = meaning.strip() or None
+    verb = str(predicate or "").strip()
+    # ⛔ FOLDED HERE, in the rule's ONE home — never in a caller. The model
+    # authors `semantics:`, so a case variant (`Access`, `ACCESS`) or stray
+    # padding reaches these legs as written; an exact-spelling membership test
+    # answered "declares nothing" and fell back to the verb, which made the
+    # record arm strip a qualifier the plan then demanded and false-blocked a
+    # correct pack declaration (#15737 review P1). Canonicalising the ANSWER
+    # also means every leg names the SAME word in its refusal, so two warnings
+    # about one declaration cannot appear to contradict each other — the
+    # refusal names the CANONICAL spelling (`access`), never the spelling the
+    # record happened to use.
+    for layer in (verb, meaning):
+        if not layer:
+            continue
+        canonical = _QUALIFIER_REQUIRED_FOLDED.get(layer.casefold())
+        if canonical is not None:
+            return canonical
+    if meaning:
+        canonical_meaning = _SEMANTICS_VALUES_FOLDED.get(meaning.casefold())
+        if canonical_meaning is not None:
+            return canonical_meaning
+    return verb
+
+
+def bare_edge_refusal(predicate: object) -> str | None:
+    """Why a GENERIC structural door may not write ``predicate`` BARE, or None.
+
+    ONE rule for every door that has no qualifier parameter (#14936 review
+    P1-C). ``access`` is the only member, and the reason is structural rather
+    than stylistic: the structural mint takes NO property parameter (§9.6,
+    pinned by ``tests/test_references_boundary_5213.py``), so a door that
+    cannot supply ``read``/``write``/``read-write`` can only write an
+    UNQUALIFIED ``access`` — which says no more than ``dependsOn``/``uses``
+    under another name (ONTOLOGY §8). It is refused, never written with a
+    default.
+
+    ⛔ SO WHERE DOES A QUALIFIED ``access`` LAND? The RELATION RECORD — the
+    extraction/narrative channel, whose ``qualifier`` is validated by
+    :func:`validate_relation_qualifier` BEFORE the edge is planned
+    (``relation_write.plan_relation_edges``) and on pack declarations below.
+    That leg writes through the private ``TortoiseSDK._create_edge`` for
+    exactly this reason: the public verb is the generic door this function
+    refuses. Carrying the qualifier ON the edge is a separate, still-open
+    question (it needs an SDK surface change — #15642 residual 2), so today
+    the qualifier lives on the relation record and the graph edge says only
+    that the doer uses the thing.
+    """
+    name = str(predicate or "").strip()
+    if name not in RELATION_QUALIFIER_REQUIRED:
+        return None
+    return (
+        f"'{name}' carries a QUALIFIER and this door has no qualifier "
+        f"parameter, so it must not write it bare: say HOW the doer uses the "
+        f"thing ({', '.join(sorted(RELATION_QUALIFIER_VALUES))}) on the "
+        f"relation RECORD (the extraction/narrative channel — a relation with "
+        f"`src`/`dst`/`predicate='{name}'`/`qualifier`), which validates it "
+        f"and then mints the edge. An unqualified '{name}' is not a weaker "
+        f"fact, it is a different one (#15642, ONTOLOGY §8)"
+    )
 
 
 # ── The ruled DIRECTION of the #15642 relations, as the fact each word states ─
@@ -2626,6 +2736,29 @@ class PackRegistry:
                 pred = rel.get("predicate", "")
                 if not pred or not pred[0].islower():
                     errors.append(f"relation predicate '{pred}' must be camelCase")
+
+                # #14936 review P1-C — THE QUALIFIER IS VALIDATED AT LOAD, by the
+                # same one rule every write leg uses. `validate_relation_qualifier`
+                # named a "pack-declaration validator" among its consumers and
+                # NOTHING called it, so a pack could declare `access` with no
+                # qualifier (or a decoration on `serves`) and still load clean —
+                # and an unqualified `access` declaration is unwritable by design,
+                # so the declaration would look shipped and do nothing. A REFUSAL,
+                # not a warning: unlike an out-of-vocabulary `semantics` (whose
+                # closed set is a target packs are still aligning to, #7852), the
+                # qualifier is REQUIRED for the meaning — silently loading a
+                # relation the runtime must drop is the "declared and inert"
+                # failure the write-path verdict exists to prevent (#12067).
+                # #15737 review P2 — the SUBJECT is the declared MEANING, not
+                # the verb: the rule is declared over meanings, the two layers
+                # diverge in the shipped packs, and keying on the verb both
+                # refused correct declarations and let an unqualified
+                # `semantics: access` through. See `qualifier_subject`.
+                _qualifier, _qualifier_refusal = validate_relation_qualifier(
+                    qualifier_subject(rel.get("semantics"), pred),
+                    rel.get("qualifier"))
+                if _qualifier_refusal is not None:
+                    errors.append(f"relation '{pred}': {_qualifier_refusal}")
 
                 # New format: fromKind/toKind (specific pack kinds)
                 if "fromKind" in rel or "toKind" in rel:

@@ -47321,6 +47321,16 @@ class _OrgSeedSurface:
         return self._sdk._create_subject(name, **props)
 
     def create_edge(self, relation, from_id, to_id):
+        # ⛔ #15737 review P2-2 — this door has no qualifier parameter either, so
+        # it refuses a bare `access` for the same reason `link_entities` does
+        # (`pack_registry.bare_edge_refusal`). The seed itself only writes
+        # `memberOf`, but the door accepts ANY predicate: without this it is a
+        # generic door outside "every generic door", reached through the private
+        # mint that the qualified channel is supposed to be alone in using.
+        from tortoise.pack_registry import bare_edge_refusal
+        _bare_refusal = bare_edge_refusal(relation)
+        if _bare_refusal is not None:
+            raise ValueError(f"_OrgSeedSurface.create_edge: {_bare_refusal}")
         return self._sdk._create_edge(relation, from_id, to_id)
 
 
@@ -57828,7 +57838,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 216 tracked files (506 distinct
+# ABSOLUTE line number from 215 tracked files (505 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

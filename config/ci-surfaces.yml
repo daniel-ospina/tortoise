@@ -11361,11 +11361,11 @@ surfaces:
   # `701c209bd7`: `manifest drift: ['test_15691_props_door_marks_dirty.py']`).
   # Registered here (`core`) because its subject is the write path every engine pin
   # rides — the `ep_dirty`/`ep_version` mark on a content CORRECTION — beside the
-  # `core` write-door pins with the same failure mode. Folded in by #15007 because
+  # The row itself lives above, beside its #9649 sibling (the duplicate a
+  # textual auto-merge produced); #15007 folded it in because
   # it blocked that PR's REQUIRED `manifest-integrity` check on the merge tree; the
   # same remedy the `test_10015_organisation_account.py` row records for the
   # identical shape.
-  - test_15691_props_door_marks_dirty.py
   # #15638: the mitigation becomes a MODULATOR (up or down, neutral exactly 1.0). Lives
   # beside the relation file because both are #14936 ontology changes, but its subject is
   # the weights band, not the vocabulary: the ladder (`MITIGATION_MODULATOR_LADDER`), the
