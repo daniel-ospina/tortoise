@@ -9634,12 +9634,19 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
     # Safe now: an int that survived the guard has |v| ≤ 1 (exact), and a float
     # cannot overflow a float conversion.
     value = float(strength)
+    # ⛔ EVERY refusal below echoes the caller's value through
+    # `_safe_strength_repr`, never through a raw `!r`: this guard runs AFTER the
+    # type gate, so `strength` can be an `int`/`float` SUBCLASS, and a subclass
+    # that overrides `__repr__` to raise would otherwise make the refusal itself
+    # throw — the one shape a refusal path must never have (`EvilFloat(1.5)`,
+    # `EvilFloat(-0.5)`, `EvilFloat(nan)` all measured raising before this).
     if not math.isfinite(value):
         raise _StrengthAliasRefusal(
-            f"'strength' must be a finite number in [0, 1], got {strength!r}.")
+            "'strength' must be a finite number in [0, 1], got "
+            f"{_safe_strength_repr(strength)}.")
     if value < 0:
         raise _StrengthAliasRefusal(
-            f"'strength' {strength!r} is NEGATIVE, which is not a legacy "
+            f"'strength' {_safe_strength_repr(strength)} is NEGATIVE, which is not a legacy "
             "reading: `strength` is a DAMPENING AMOUNT, non-negative on "
             "[0.10, 0.50] (`w_eff = w x (1 - strength)`), so this deprecated "
             "alias only ever LOWERS relevance. ⛔ A boost is a new "
@@ -9647,7 +9654,8 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
             "moderate/strong).")
     if value > 1.0:
         raise _StrengthAliasRefusal(
-            f"'strength' {strength!r} is outside the documented range [0, 1]: "
+            "'strength' "
+            f"{_safe_strength_repr(strength)} is outside the documented range [0, 1]: "
             "its magnitude IS the band, so 1.0 is the top of the scale. Pass "
             "magnitude=/charge= for anything else.")
     return "decrease", legacy_strength_grade(value)

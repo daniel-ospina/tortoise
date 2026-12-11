@@ -447,6 +447,33 @@ def test_a_huge_int_in_the_BOTH_spellings_shape_is_also_refused_not_stringified(
     assert "bits" in got["error"], got["error"]
 
 
+def test_a_subclass_whose_repr_RAISES_cannot_make_the_refusal_raise():
+    """A refusal is a PRODUCT PROMISE: typed error, never a traceback.
+
+    The row above closes this class for an over-large `int`; this one closes it for
+    the branch the type gate ADMITS. `strength` is accepted as any `int`/`float`
+    subclass, and a subclass may override `__repr__` to raise. The range guard then
+    builds its message from that value, so before this fix the door raised
+    `ValueError('repr boom')` out of `adjust_relationship` for each of the three
+    out-of-range shapes below — the caller got a crash instead of `ERR_INVALID`.
+
+    What is defended: "an out-of-range `strength` is REFUSED, tellably". What is
+    NOT defended: the exact text inside the message (asserted only for the
+    type-name token the helper emits), which is an incidental shape.
+    """
+    class EvilFloat(float):
+        def __repr__(self):
+            raise ValueError("repr boom")
+
+    for value in (EvilFloat(1.5), EvilFloat(-0.5), EvilFloat(math.nan)):
+        got = mcp_server.tortoise_adjust_relationship(
+            "op1", reason="refused", strength=value)
+        assert isinstance(got, dict) and got.get("code") == mcp_server.ERR_INVALID, (
+            float.__repr__(value), got)
+        # The helper reports the TYPE when it cannot render the value.
+        assert "<EvilFloat>" in got["error"], (float.__repr__(value), got["error"])
+
+
 # ── 7. the compat path keeps the door's OTHER rules ────────────────────────
 
 def test_strength_alone_still_requires_a_reason(mitigate):
