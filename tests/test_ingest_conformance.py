@@ -394,9 +394,15 @@ def test_skill_markers_contract():
     # reds. The section must therefore exist AND teach the door inside it. ⛔ The mutant is named by
     # CONTENT, not by line number: those numbers moved once already (#15872), and a citation that
     # rots hands the next reader a range that no longer holds the bullet.
+    # ⛔ AND IT IS THE SECTION, NOT THE REST OF THE FILE (#15867 review, P2). `routes[1]` is the
+    # heading to END-OF-FILE, so a later paragraph naming the door anywhere below it restored the
+    # hole: MEASURED by deleting the bullet AND adding `Migration note: \`tortoise_update_knowledge\`
+    # is the compatible door.` under a DIFFERENT heading, which left the arm at `1 passed`. Cut at
+    # the next `## ` heading so only this section can satisfy the marker.
     routes = text.split("The sanctioned promotion routes:", 1)
     assert len(routes) == 2, "the skill must carry a promotion-routes section"
-    assert "tortoise_update_knowledge" in routes[1], "the interim promotion entry"
+    section = routes[1].split("\n## ", 1)[0]
+    assert "tortoise_update_knowledge" in section, "the interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"
