@@ -128,8 +128,13 @@ CLUSTER_RELATE = [
             "CREDENTIAL reaches. The most confusable pair on the surface by name."},
     {"queries": ["what connections do you think we are missing in the pricing area", "suggest links we have not made yet"], "tool": "tortoise_review_link_candidates", "args": {"kind": "connections"},
      "why": "the un-made suggestions, READ-ONLY; `link_entities` would make the edge."},
-    {"queries": ["that link is weaker than we assumed, halve its influence", "damp that connection down to half strength"], "tool": "tortoise_adjust_relationship", "args": {"id": "@", "strength": 0.5, "reason": "@"},
-     "why": "strength IS this door's job (a graded dampener); annotating dimensions is `update_knowledge`."},
+    {"queries": ["that link is weaker than we assumed, halve its influence", "damp that connection down to half strength"], "tool": "tortoise_adjust_relationship", "args": {"id": "@", "charge": "decrease", "magnitude": "strong", "reason": "@"},
+     # ⛔ This reference answer used to be `{"strength": 0.5}`. That number is still
+     # a HALVING under the deprecated alias (a legacy `strength` is a dampening
+     # amount, so 0.5 → `decrease` x `strong` = x0.50), but the reference answer
+     # belongs on the spelling the door TEACHES: the closed pair says "half"
+     # directly, and it is the one an agent should reach for.
+     "why": "the closed pair IS this door's job (`charge='decrease'` x `magnitude='strong'` = x0.50, half the influence); the deprecated numeric `strength=` is a dampening amount (it lowers relevance, never boosts) and is not how this is declared. Annotating the four dimensions is the other arm."},
     {"queries": ["what does this API key have access to", "which graphs and scopes does that credential reach"], "tool": "tortoise_check_connection", "args": {"key_id": "@"},
      "why": "credential reach; the graph-walk is `explore_connections`. Same word, different noun."},
 ]
@@ -274,8 +279,10 @@ CLUSTER_DESC = {
             "  op=explore_connections — walk the EXISTING edges outward from a node (node_id=, "
             "hops=); this is the graph-path read.\n"
             "  op=review_link_candidates — connections found but NOT made, read-only (kind=).\n"
-            "  op=adjust_relationship — damp an existing edge's strength (strength=, reason=) or "
-            "annotate it.\n"
+            "  op=adjust_relationship — damp (or boost) an existing edge: reason= with "
+            "charge='decrease'|'increase' and magnitude='slight'|'moderate'|'strong'|'decisive' "
+            "— or the DEPRECATED numeric strength= (a 0-1 dampening amount: it LOWERS "
+            "relevance and never boosts); or annotate it.\n"
             "  op=check_connection — what a CREDENTIAL reaches (key_id=): graph, scopes, "
             "delegation. Not a graph walk.\n"
             "  op=approve_merge — act on a dedup/temporal candidate (candidate_id=, "

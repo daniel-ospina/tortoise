@@ -32032,8 +32032,15 @@ class TortoiseSDK:
         2026-12-09: a mitigation is a signed MODULATOR of the link's RELEVANCE,
         neutral exactly 1.0 — not a one-way dampener).
 
-        ``charge``/``magnitude`` (the preferred spelling, and the only one the
-        MCP door accepts) declare the effect directly on the geometric ladder:
+        ``charge``/``magnitude`` (the preferred spelling, and the only
+        DECLARATION SPELLING the container `tortoise_adjust_relationship`
+        forwards to this method — it forwards ``credibility`` too, as its own
+        parameter, so this sentence claims the modulation spelling and nothing
+        else. The deprecated `strength` alias resolves to this pair before the
+        write; the retired `tortoise_mitigate_operator` and
+        `tortoise_operator_action` doors still forward a numeric `strength`, which
+        is the arm `INGEST_CONTRACT` §3.2 key 6 depends on) declare the effect
+        directly on the geometric ladder:
         ``decrease`` ×0.80/0.625/0.50/0.10 or ``increase`` ×1.25/1.60/2.00 for
         ``slight``/``moderate``/``strong``/``decisive``. ``increase × decisive``
         is REFUSED here (``ValueError``), not silently evaluated: that pair has

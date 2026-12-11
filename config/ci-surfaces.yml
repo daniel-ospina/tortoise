@@ -4347,6 +4347,7 @@ surfaces:
   # typed, so no DB and no network are touched.
   - test_15629_armed_capture_probe.py
   - test_15643_component_interface.py
+  - test_15750_strength_compat.py
   - test_capstone_census_credential_scrub.py
   - test_core_state_decls_11927.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows

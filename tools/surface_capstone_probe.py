@@ -625,9 +625,20 @@ def _tool_request(approved: str, door: str, s: dict):
                        f"no supersede receipt: {_shape_of(p)}"),
         ),
         "adjust_relationship": (
-            {"id": s["operator"], "strength": 0.25,
+            # ⛔ This row used to drive the pre-#14936 `strength=` spelling, which
+            # the live door no longer accepts as a free number: on main it answered
+            # an UNEXPECTED-KEYWORD VALIDATION ERROR and the row was red (`TypeError`
+            # is what a direct Python caller sees; this instrument speaks JSON-RPC
+            # `tools/call`, so pydantic rejects the keyword first). The DEPRECATED
+            # alias that answers it again is a DAMPENING amount, and a probe payload
+            # whose reason says "weakens" should say that in the vocabulary the door
+            # TEACHES and assert the stored PAIR — not a derived number that could
+            # never pass again. Drive the SHIPPED spelling.
+            {"id": s["operator"], "charge": "decrease", "magnitude": "moderate",
              "reason": "capstone probe weakens the seeded edge"},
-            lambda p: (isinstance(p, dict) and p.get("mitigation_strength") == 0.25,
+            lambda p: (isinstance(p, dict)
+                       and p.get("mitigation_charge") == "decrease"
+                       and p.get("mitigation_magnitude") == "moderate",
                        f"no mitigation receipt: {_shape_of(p)}"),
         ),
         "refresh_confidence": ({}, None),

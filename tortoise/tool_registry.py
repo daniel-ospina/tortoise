@@ -1872,16 +1872,17 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         id="surface.adjust_relationship",
         description="Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: "
                     "reason=/magnitude=/charge=/credibility= → MODULATE how much the "
-                    "connection bears on the matter (relevance, signed: decrease "
+                    "connection bears (relevance, signed: decrease "
                     "x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00, neutral exactly "
-                    "1.0; no numeric magnitude); bias/precision/consistency/directness "
-                    "→ annotate its four epistemic dimensions; action=mitigate|annotate "
-                    "keeps the legacy spelling. Annotating a link is `update_knowledge` "
-                    "on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only "
-                    "for a CURRENT mitigation; once it has been withdrawn "
-                    "(retracted/superseded/outdated/archived) a re-assertion mints a NEW "
-                    "mitigation Point and returns its id — so a refused retry does NOT "
-                    "converge by repeating the call.",
+                    "1.0; `strength` = deprecated dampening alias: 0-1, lowers only; "
+                    "boosts need `charge`); bias/precision/consistency/"
+                    "directness → annotate its four epistemic dimensions; "
+                    "action=mitigate|annotate keeps the legacy spelling. Annotating a "
+                    "link is `update_knowledge` on it — this verb is the one for "
+                    "RELEVANCE. ⛔ Mitigation is idempotent only while CURRENT; once "
+                    "withdrawn (retracted/superseded/outdated/archived) a re-assertion "
+                    "mints a NEW mitigation Point — a refused retry does NOT converge "
+                    "by repeating the call.",
         risk="destructive",
         http_policy=True,
         # #4282 Phase 2, SPLIT (disclosed): the container ships now, its SDK `def` does

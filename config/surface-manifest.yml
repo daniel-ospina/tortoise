@@ -2079,8 +2079,8 @@ rows:
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
 - name: tortoise_adjust_relationship
-  served_from: tortoise/mcp_server.py:59b2a290de3ef3d4
-  served_attributes: d2b6e0030e52e638
+  served_from: tortoise/mcp_server.py:8b94b44ca7ef8858
+  served_attributes: 416aa350fe5cccc1
   family: graph
   family_rank: 2
   served: http
@@ -2091,12 +2091,12 @@ rows:
   cluster: null
   canonical: null
   job: 'Adjust an existing epistemic link. Dispatches on the ADJUSTMENT: reason=/magnitude=/charge=/credibility=
-    → MODULATE how much the connection bears on the matter (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase
-    x1.25/1.60/2.00, neutral exactly 1.0; no numeric magnitude); bias/precision/consistency/directness → annotate
-    its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link is `update_knowledge`
-    on it — this verb is the one for RELEVANCE. ⛔ The mitigation arm is idempotent only for a CURRENT mitigation;
-    once it has been withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point
-    and returns its id — so a refused retry does NOT converge by repeating the call.'
+    → MODULATE how much the connection bears (relevance, signed: decrease x0.80/0.625/0.50/0.10, increase x1.25/1.60/2.00,
+    neutral exactly 1.0; `strength` = deprecated dampening alias: 0-1, lowers only; boosts need `charge`); bias/precision/consistency/directness
+    → annotate its four epistemic dimensions; action=mitigate|annotate keeps the legacy spelling. Annotating a link
+    is `update_knowledge` on it — this verb is the one for RELEVANCE. ⛔ Mitigation is idempotent only while CURRENT;
+    once withdrawn (retracted/superseded/outdated/archived) a re-assertion mints a NEW mitigation Point — a refused
+    retry does NOT converge by repeating the call.'
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, tooling, skill-docs, docs
