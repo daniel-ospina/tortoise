@@ -19692,7 +19692,9 @@ class TortoiseSDK:
                     if _apply_word:
                         self._set_point_baseline(
                             pid, _base_a + AUTHOR_ASSERTION_WEAK_PC,
-                            _base_b, source=BASELINE_SOURCE_SET_BY_AUTHOR)
+                            _base_b, source=BASELINE_SOURCE_SET_BY_AUTHOR,
+                            _stamp_credibility=_word_label,
+                            _stamp_system_default=(True if _record_default else None))
                         # #7951: the word LABEL and the #2199 birth marker are
                         # written through the server-owned internal route, NOT
                         # the generic props bag — `_sanitize_props` rejects a
@@ -32331,9 +32333,12 @@ class TortoiseSDK:
             # documented first-run EP). Heal it with the system default so a
             # legacy mitigation becomes rankable on the next re-mitigation.
             if author_prior is not None:
+                _mit_label = canonical_tier(credibility)
                 self._set_point_baseline(
                     mid, author_prior[0], author_prior[1],
-                    source=BASELINE_SOURCE_SET_BY_AUTHOR)
+                    source=BASELINE_SOURCE_SET_BY_AUTHOR,
+                    _stamp_credibility=_mit_label,
+                    _stamp_system_default=True)
                 # #6151 review P2: persist the word LABEL and the recorded
                 # #2199 birth marker. Without the label the recompute guard
                 # (`_apply_source_inheritance`) skips this point forever, so a
@@ -32342,18 +32347,15 @@ class TortoiseSDK:
                 # mitigation's base ALWAYS includes the #2199 default
                 # (author_prior is the default Beta(3,1) + the weak body), so
                 # the marker is accurate.
-                # (#6151 review P3) This is an EXISTING point, so unlike the
-                # CREATE path below there is no PointAdded snapshot to carry
-                # the two props — see `_stamp_authored_word`'s JOURNAL note:
-                # they are lost on rebuild_all. Recorded, not silently widened.
                 self._stamp_authored_word(
-                    mid, label=canonical_tier(credibility),
+                    mid, label=_mit_label,
                     system_default=True)
             elif not self._get_point(mid).get("baseline_set"):
                 alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
                 self._set_point_baseline(
                     mid, alpha, beta,
-                    source=BASELINE_SOURCE_SYSTEM_DEFAULT)
+                    source=BASELINE_SOURCE_SYSTEM_DEFAULT,
+                    _stamp_system_default=True)
                 # The healed legacy mitigation carries the recorded #2199
                 # default too (same birth fact `create_point` records).
                 self._stamp_authored_word(mid, system_default=True)
@@ -32442,7 +32444,8 @@ class TortoiseSDK:
         else:
             alpha, beta = credibility_prior(DECIDE_DEFAULT_CREDIBILITY)
             source = BASELINE_SOURCE_SYSTEM_DEFAULT
-        self._set_point_baseline(mid, alpha, beta, source=source)
+        self._set_point_baseline(
+            mid, alpha, beta, source=source, _emit_journal=False)
         # #6151 review P2/P3: persist BOTH the word LABEL (so a later real
         # source displaces the weak body through the recompute instead of the
         # mitigation freezing) and the recorded #2199 birth marker (so the
@@ -45842,7 +45845,10 @@ class TortoiseSDK:
         )
 
     def _set_point_baseline(self, claim_id: str, alpha: float, beta: float, *,
-                           source: str = BASELINE_SOURCE_SET_BY_AUTHOR) -> dict:
+                           source: str = BASELINE_SOURCE_SET_BY_AUTHOR,
+                           _emit_journal: bool = True,
+                           _stamp_credibility: str | None = None,
+                           _stamp_system_default: bool | None = None) -> dict:
         """Set Beta prior evidence for a claim. Persists to graph immediately.
 
         ``source`` records the baseline's provenance (``baseline_source`` graph
@@ -46173,7 +46179,7 @@ class TortoiseSDK:
         # this family — carries the SAME live≠rebuild gap on the
         # existing-point paths; its docstring records the mechanism, the
         # measured symptom, and why closing it is not a small change.
-        if self._event_log_path:
+        if self._event_log_path and _emit_journal:
             # #11702: the SAME value the statement committed — `None` for a
             # degenerate pair, so replay leaves the row absent exactly as the
             # live graph does (see the `c` param above). Computed by
@@ -46232,15 +46238,15 @@ class TortoiseSDK:
                 "baseline_beta": beta if _author_set else None,
             }
             if source != BASELINE_SOURCE_INHERITED:
-                # The two SERVER-OWNED markers this same statement clears. Both
-                # are COMPARED by `consistency`, so leaving either out makes the
-                # journal's last word disagree with the graph it just wrote — a
-                # FAITHFUL graph reddened on `baseline_system_default` the moment
-                # this writer started claiming to journal its own outcome
-                # (measured in review on the born-live decide part). The
-                # `null`s are the documented clear for both folds.
-                _revision["credibility"] = None
-                _revision["baseline_system_default"] = None
+                # The two SERVER-OWNED markers this same statement clears,
+                # unless an internal caller immediately re-stamps them via
+                # `_stamp_authored_word` (dedup-hit / re-mitigation paths).
+                # Both are COMPARED by `consistency`, so recording the final
+                # outcome keeps live, rebuild_all, and public.point aligned.
+                _revision["credibility"] = _stamp_credibility
+                _revision["baseline_system_default"] = (
+                    True if _stamp_system_default else None
+                )
             for row in written:
                 self._emit_event(
                     "ConfidenceChanged", id=row[0], confidence=_mirror,

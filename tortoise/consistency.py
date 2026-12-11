@@ -830,19 +830,16 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
             if k in _POINT_HANDLED or k in _NOT_COMPARED:
                 continue
             if v is None:
-                # #13207: a journaled CLEAR of the prior pair is a STATEMENT
-                # ("this point has no author-set prior any more"), not a
-                # carriage loss. Classifying it as uncarried SKIPPED the pair on
-                # BOTH sides for exactly the points whose last transition was a
-                # clear — and a graph-only value there then read as clean
-                # (measured: an `inherited-from-source` point plus
-                # `SET n.baseline_alpha = 99.0` came back `ok=True`). That is
-                # the false PASS this issue exists to prevent, one shape over
-                # from the one `test_an_out_of_band_author_prior_write_is_
-                # reported` pins. `_canonical_point_fields` drops a `None` on
-                # both sides anyway, so the pair still compares as ABSENT-vs-
-                # PRESENT and the write is reported.
-                if k not in _AUTHOR_BASELINE_PROPS:
+                # #13207: a journaled CLEAR of the prior pair or of the two
+                # server-owned markers cleared beside it (`credibility`,
+                # `baseline_system_default`) is a STATEMENT ("this property was
+                # explicitly removed"), not a carriage loss. Classifying it as
+                # uncarried SKIPPED those keys on BOTH sides for every point
+                # whose last transition cleared them — letting out-of-band graph
+                # mutations read as clean (`ok=True`). `_canonical_point_fields`
+                # drops `None` on both sides anyway, so the key compares as
+                # ABSENT-vs-PRESENT and tampering is reported.
+                if k not in (*_AUTHOR_BASELINE_PROPS, "credibility", "baseline_system_default"):
                     found[k] = _UNCARRIED_NULL
                 continue
             if k in _POINT_FLATTEN_LIST_PROPS:

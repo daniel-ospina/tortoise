@@ -499,3 +499,63 @@ def test_a_promotion_does_not_launder_a_superseded_prior(armed):
 
     result = check_consistency(str(log.path), sdk._get_proj())
     assert result["ok"], result.get("divergent_points")
+
+
+def test_mitigation_create_and_remitigation_preserve_birth_markers_across_rebuild(armed):
+    """New and re-mitigated mitigations keep baseline_system_default & credibility
+    aligned across live graph, check_consistency, and rebuild_all (#13207 review).
+    """
+    sdk, log = armed
+    p1 = sdk._create_point("statement", "cause claim", status="live")
+    p2 = sdk._create_point("statement", "effect claim", status="live")
+    op = sdk._create_operator("IMPL", p1["id"], [p2["id"]])
+
+    # 1. Fresh mitigation creation must NOT emit a pre-PointAdded PointRevised clear
+    mit = sdk._mitigate_operator(op["id"], "initial mitigation", strength=0.6, credibility="T2")
+    mid = mit["id"]
+    assert mit["baseline_system_default"] is True
+    assert mit["credibility"] == "T2"
+    assert check_consistency(str(log.path), sdk._get_proj())["ok"]
+
+    sdk._get_proj().rebuild_all(str(log.path.parent), confirm_destructive=True)
+    rebuilt = sdk._get_point(mid)
+    assert rebuilt["baseline_system_default"] is True
+    assert rebuilt["credibility"] == "T2"
+    assert check_consistency(str(log.path), sdk._get_proj())["ok"]
+
+    # 2. Idempotent re-mitigation must journal the re-stamped markers, not a false clear
+    mit2 = sdk._mitigate_operator(op["id"], "updated mitigation", strength=0.8, credibility="T1")
+    assert mit2["id"] == mid
+    assert mit2["baseline_system_default"] is True
+    assert mit2["credibility"] == "T1"
+    res2 = check_consistency(str(log.path), sdk._get_proj())
+    assert res2["ok"], res2.get("divergent_points")
+
+    sdk._get_proj().rebuild_all(str(log.path.parent), confirm_destructive=True)
+    rebuilt2 = sdk._get_point(mid)
+    assert rebuilt2["baseline_system_default"] is True
+    assert rebuilt2["credibility"] == "T1"
+
+
+def test_out_of_band_credibility_and_default_marker_tampering_detected_after_clear(armed):
+    """Journaled clears of credibility and baseline_system_default are compared,
+    not silently skipped as _UNCARRIED_NULL (#13207 review P2).
+    """
+    sdk, log = armed
+    point = sdk._create_point("decision", "ship feature", credibility="T2")
+    pid = point["id"]
+    sdk._set_point_baseline(pid, 0.7, 0.3)
+
+    clean = check_consistency(str(log.path), sdk._get_proj())
+    assert clean["ok"], clean.get("divergent_points")
+    uncarried_for_pid = clean.get("uncarried_fields", {}).get(pid, {})
+    assert "credibility" not in uncarried_for_pid
+    assert "baseline_system_default" not in uncarried_for_pid
+
+    # Out-of-band graph tampering on both cleared markers must fail consistency
+    sdk._get_proj().g._query(
+        "MATCH (n:Point {id:$id}) SET n.credibility = 'T1', n.baseline_system_default = true",
+        params={"id": pid},
+    )
+    tampered = check_consistency(str(log.path), sdk._get_proj())
+    assert not tampered["ok"], "out-of-band tampering on cleared markers went undetected"
