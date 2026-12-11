@@ -230,6 +230,20 @@ def test_an_unread_state_or_reason_is_unmeasured(seam, capsys, kwargs):
     assert "UNMEASURED" in capsys.readouterr().err
 
 
+def test_an_unreadable_merge_time_is_unmeasured_not_a_human_close(seam, capsys):
+    """`mergedAt` present but unparseable is NOT "never merged" — it is a non-measurement.
+
+    `_parse_ts` returns `None` for two different facts: this PR has no merge (a legitimate `null` from
+    `gh`) and the merge time could not be parsed. Folding the second into the first drops the ref, so
+    the run reaches `no-closing-pr` and asserts "it was a HUMAN close" — the same class of fail-open
+    the `closedAt` / `state` / `stateReason` refusals closed.
+    """
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, "not-a-timestamp")})
+    assert _run() == G.RC_UNMEASURED
+    assert fake.writes == []
+    assert "UNMEASURED" in capsys.readouterr().err
+
+
 def test_a_complete_claim_is_never_reopened(seam):
     """The control pair for every reopen: a PR that claims all six rows must be left alone.
 
@@ -357,8 +371,10 @@ def test_a_failed_ROWS_read_is_rc2_and_never_reads_as_clean(monkeypatch, capsys)
     abort a sweep — and `classify_partial_close` then counts `unread` and reports NO finding. The
     writer discarded both, so a rate-limited SECOND read (the state read succeeded, the rows read did
     not) fell into the `not flagged` arm: rc 0, GREEN in the workflow, and a detail sentence claiming
-    a comparison against "the issue's own artifacts" that never happened. Two arms now stop it: the
-    scope dict, and the reader's own `unread` counter.
+    a comparison against "the issue's own artifacts" that never happened. ONE arm stops it — the
+    `scope.get(issue)` refusal in `evaluate`, which is the same condition the reader's `unread`
+    counter is derived from. A second guard over that counter was removed (@e93c5ec632): it had no
+    mutant that could redden it alone, so `stats` is deliberately discarded.
     """
     fake = FakeGh(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
     real = fake.__call__

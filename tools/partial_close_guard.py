@@ -65,8 +65,10 @@ An automatic reopen is only safe while it stays subordinate to a human decision.
 * a re-delivery of the same `issues: closed` event (a re-run, a redelivered webhook) finds its own
   marker and does **nothing** — the run is idempotent, not a second reopen;
 * a DIFFERENT claim closing the issue again means someone acted after reading the comment. The
-  guard stands down with one note saying so, and **that is the end of it** — a `stood-down` marker
-  suppresses any further note. A guard that reopens a second time is a guard arguing with a human.
+  guard stands down with one note saying so. The suppression is **per close, not global**: a
+  `stood-down` marker whose `pr=`/`claim=` match a repeat of the SAME close keeps the run silent,
+  while a further DISTINCT partial close is noted once in turn — silence there would be a guard
+  declining to say what it saw. A guard that reopens a second time is a guard arguing with a human.
 
 Outcomes are counted and printed, one line each, because the interesting verdict here is usually
 **not** "flagged": a closing PR on an issue that declares no rows is UNANSWERABLE (the arm cannot
@@ -244,8 +246,18 @@ def read_closing_prs(numbers: list[int], repo: str | None) -> list[ClosingPR]:
         if repo:
             args += ["--repo", repo]
         data = json.loads(lint._gh(args))
-        out.append(ClosingPR(number=number, body=data.get("body") or "",
-                             merged_at=_parse_ts(data.get("mergedAt"))))
+        raw_merged = data.get("mergedAt")
+        merged_at = _parse_ts(raw_merged)
+        if raw_merged and merged_at is None:
+            # ⛔ AN UNREADABLE `mergedAt` IS NOT "NEVER MERGED" (review P2, #15887). `_parse_ts`
+            # returns `None` for TWO facts — this PR has no merge (a legitimate `null`) and the merge
+            # time could not be parsed — and folding the second into the first makes `closers_of`
+            # drop the ref, so the run reaches `no-closing-pr` and asserts "it was a HUMAN close".
+            # Same class as the `closedAt` / `state` / `stateReason` refusals: abstain, never assume.
+            raise lint.Unmeasurable(
+                f"PR #{number} is a closing ref and its `mergedAt` is {raw_merged!r} — whether this "
+                f"merge caused the close is UNKNOWN")
+        out.append(ClosingPR(number=number, body=data.get("body") or "", merged_at=merged_at))
     return out
 
 
