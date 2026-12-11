@@ -835,6 +835,27 @@ def make_live_graph_storage_meter(
             return _graph_storage_mb(org_id)
         if sdk is None or not org_id:
             return _graph_storage_mb(org_id)
+        # ⛔ THE ATTACH IS LAZY AND LIVES HERE, NOT IN THE DOOR (review cycle 5,
+        # P2). `measure_org_live_storage` may only read a projection this
+        # process ALREADY opened (opening one there would run DDL and mint a
+        # graph), while the write doors hand the gate a COLD SDK — so SOMETHING
+        # must open it. Doing that eagerly in `quota._graph_storage_write_seams`
+        # opened a projection on the REFUSAL path too, where the points count (the
+        # thing that would open it anyway) never runs: measured and forbidden at
+        # `hosted_api` ("a gate that RETURNS before counting must not build a
+        # graph handle to prove it"). Here it runs only when a reading is
+        # actually taken, so a gate that refuses without consulting this
+        # dimension opens nothing.
+        if getattr(sdk, "_proj", None) is None:
+            attach = getattr(sdk, "_get_proj", None)
+            if callable(attach):
+                try:
+                    attach()
+                except Exception:
+                    _logger.warning(
+                        "live graph-storage meter: could not open the "
+                        "projection, so this gate reads the durable ledger — "
+                        "team=%s", org_id, exc_info=True)
         try:
             from .graph_storage import (
                 LIVE_STORAGE_CACHE_TTL_S,
@@ -907,8 +928,15 @@ def make_cached_graph_storage_meter() -> Callable[[str], MeterReading | None]:
     disagreement the notice exists to make impossible).
     """
     def _meter(org_id: str) -> MeterReading | None:
-        if not meter_is_live() or not org_id:
+        if not org_id:
             return None
+        if not meter_is_live():
+            # ⛔ MIRROR THE GATE (review cycle 5, P1): with the live meter OFF the
+            # gate refuses on the durable ledger, so the notice must read the
+            # SAME instrument — the flag's own contract is "restore the
+            # pre-#15822 behaviour exactly", and pre-#15822 the notice read the
+            # ledger and sent. ``None`` here is reserved for LIVE-but-COLD.
+            return _graph_storage_mb(org_id)
         try:
             from .graph_storage import peek_org_live_storage
 
