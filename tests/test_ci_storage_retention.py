@@ -345,13 +345,14 @@ def gateway(monkeypatch):
     return install
 
 
-def _run(run_id: int, status: str, created_at: str) -> dict:
+def _run(run_id: int, status: str, created_at: str, head_sha: str | None = None) -> dict:
     return {
         "id": run_id,
         "status": status,
         "created_at": created_at,
         "name": "Python CI",
         "head_branch": "main",
+        **({"head_sha": head_sha} if head_sha else {}),
     }
 
 
@@ -423,6 +424,29 @@ class TestRunsDrain:
         gateway({("GET", "/actions/runs"): (200, {"total_count": 2500})})
         with pytest.raises(P.Unmeasured):
             P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+
+    def test_the_wall_clock_bound_returns_a_report_instead_of_being_killed(self, gateway):
+        """The attempt cap bounds the COUNT, not the CLOCK. A counted attempt is 1 request
+        plus 1 s pace only for the non-retried refusal class; for a rate-limit 403 it is 3
+        requests and its backoff, so 400 attempts can exceed the job's `timeout-minutes: 30`
+        — and a pass KILLED at the timeout writes no report, losing every counter. A pass
+        that hits the clock must RETURn its report with the truncation flag set."""
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
+                        ]
+                    },
+                )
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_seconds=0)
+        assert report["truncated"] is True
+        assert report["deleted"] == 0
+        assert gw.deletes() == [], "the clock must stop the pass before it mutates anything"
 
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
@@ -592,10 +616,15 @@ class TestRunsDrain:
             if method == "DELETE":
                 return 204, {}
             if "/pulls" in path:  # the open-PR exemption reads this first
-                return 200, []
+                return 200, [{"head": {"sha": "live"}}]
             state["page"] += 1
             if state["page"] == 1:
-                return 200, {"workflow_runs": [_run(1, "completed", "2026-01-01T00:00:00Z")]}
+                return 200, {
+                    "workflow_runs": [
+                        _run(1, "completed", "2026-01-01T00:00:00Z", head_sha="live"),
+                        _run(2, "completed", "2026-01-01T00:00:00Z"),
+                    ]
+                }
             return 403, {"message": "You have exceeded a secondary rate limit"}
 
         monkeypatch = pytest.MonkeyPatch()
@@ -615,6 +644,13 @@ class TestRunsDrain:
         report = _json.loads(buffer.getvalue())
         assert report["runs"]["deleted"] == 1 and report["runs"].get("unmeasured"), (
             "the deletion that DID happen must survive into the report"
+        )
+        # ⛔ The refusal path must carry EVERY counter it accumulated, not just `deleted`:
+        # `skipped_open_pr` was dropped here once and nothing noticed, which is how it was
+        # found. Nothing reads the field today, so an absent/dropped value is silent.
+        assert report["runs"]["skipped_open_pr"] >= 1, (
+            "a pass that had already exempted a live-PR run reported 0 for it — the "
+            "refusal path dropped a counter it had accumulated"
         )
 
     def test_an_unreadable_listing_is_unmeasured_not_clean(self, gateway):
