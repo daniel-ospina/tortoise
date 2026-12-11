@@ -118,6 +118,15 @@ verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 ```
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
+⛔ **THE DOOR ROWS ARE RE-DERIVED AT THIS HEAD; THE VERB ROW IS NOT.** The verb pair
+(`2,522 / 163`) is THAT cut's dated reading and is deliberately not re-cut on every fold — this
+section's own standing convention, recorded with `#15658` — so it does NOT describe this tree: at
+the head `#15822` re-cut the door rows on, `uv run python tools/cypher_inventory.py --json` reads
+`lines_match_or_merge` **2,544** over **165** files and the `rg -io` half measures **2,530 / 164**
+over the same 339 files. The 14-occurrence, one-file gap the paragraph below derives is UNCHANGED
+by that move, which is the check that the two halves are still the same instrument. ⛔ Re-run the
+verb pair rather than quoting it, and do not read a stale verb figure as a drift this document
+failed to catch: it is not one of the 25 pins, and no gate grades it.
 The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (339 files; the tool
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:

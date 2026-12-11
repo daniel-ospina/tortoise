@@ -6140,21 +6140,28 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
 def _eviction_write_scope(reason: str = "make_room"):
     """Declare the enclosed writes a sanctioned EVICTION pass (#15822).
 
-    Same primitive as `_live_write_scope` (`_cache_write_authorized`, i.e. the
-    one `_CACHE_WRITE_AUTHORIZED` ContextVar the `#9124` handle guard reads),
-    under the lane prefix `eviction:`. Two obligations, both the executor's and
-    neither this scope's: every node it removes must be record-served
-    (`cache_evictor`'s mandatory `record_probe`), and the pass is bounded
-    (`make_room`'s batch/pass/wall-time bounds). The scope only says WHO is
-    writing — it never widens WHAT may be written, and the lane is a member of
-    `_HANDLE_ONLY_WRITE_LANES` precisely so the PUBLIC raw-query lane stays
-    closed for its width (review P3: an unlisted lane opened it, which is the
-    hidden-door class `#9391` closes).
+    Same primitive as `_replay_write_scope`: `_handle_only_write_scope`, which
+    carries the lane reason in the one `_CACHE_WRITE_AUTHORIZED` ContextVar the
+    `#9124` handle guard reads AND the raw-query closure beside it in
+    `_RAW_QUERY_CLOSED_DEPTH`. Two obligations, both the executor's and neither
+    this scope's: every node it removes must be record-served (`cache_evictor`'s
+    mandatory `record_probe`), and the pass is bounded (`make_room`'s
+    batch/pass/wall-time bounds).
+
+    ⛔ THE DEPTH IS THE HALF THAT MATTERS (review P3). The lane is a member of
+    `_HANDLE_ONLY_WRITE_LANES`, so the PUBLIC raw-query lane is closed while
+    eviction is the innermost reason — but a lane NESTED inside the pass
+    (`_graph_metadata_write_scope("schema-ddl")`, any restore leg) SHADOWS the
+    reason in that one ContextVar, and the set-based test alone would then
+    re-open the door. `_RAW_QUERY_CLOSED_DEPTH` is inherited by nested scopes and
+    cannot be cleared by them, which is the same hole `#9391` closed for the
+    replay window. So the scope only says WHO is writing — it never widens WHAT
+    may be written, at ANY depth.
 
     The reason is stable and greppable so a test can read it back at the write
     handle, exactly as the other lanes' reasons are (`#9079`).
     """
-    return _cache_write_authorized(f"{_EVICTION_WRITE_LANE}: {reason}")
+    return _handle_only_write_scope(f"{_EVICTION_WRITE_LANE}: {reason}")
 
 
 #: The non-Cypher commands that DESTROY the graph they address — or every graph
