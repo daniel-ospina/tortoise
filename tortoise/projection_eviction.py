@@ -1698,15 +1698,20 @@ def _run_production_pass(
             "them)", org_id, exc_info=True)
         return False
     if pins.keys:
-        # ⛔ THE WINDOW IS THE EXECUTOR'S OWN (`TORTOISE_CACHE_MAX_NODES`), so the
-        # budget is checked against the bound this sweep actually enforces rather
-        # than a second spelling of it. ⛔ AND WHEN NO WINDOW IS CONFIGURED THERE IS
-        # NO BOUND TO VIOLATE — the executor is unbounded by entries, so an
-        # over-budget claim has nothing to be over — and `PinBudget.resolve()`
-        # RAISES in that state. Refusing there would make every sweep on such a
-        # deployment inert, which is the defect class this whole change exists to
-        # remove; so the arm is applied exactly where it is meaningful and its
-        # absence is stated rather than assumed.
+        # ⛔ THE WINDOW IS `TORTOISE_CACHE_MAX_NODES` — the SAME knob the cache-
+        # eviction EXECUTOR bounds the fast layer with (`tortoise/cache_evictor.py`
+        # says so in its own words), read here rather than re-spelled, so a
+        # deployment cannot have two entry bounds that disagree. ⛔ THIS PASS DOES
+        # NOT ITSELF APPLY AN ENTRY CAP (review cycle 17, P3 — an earlier cut said
+        # it "actually enforces" the bound): it is BYTE-targeted (`target_mb`) and
+        # stops on `batch` / `max_passes` / the time budget, and `evict_selected`
+        # takes no policy. ⛔ AND WHEN NO WINDOW IS CONFIGURED THERE IS NO BOUND TO
+        # VIOLATE — the executor is unbounded by entries, so an over-budget claim
+        # has nothing to be over — and `PinBudget.resolve()` RAISES in that state.
+        # Refusing there would make every sweep on such a deployment inert, which
+        # is the defect class this whole change exists to remove; so the arm is
+        # applied exactly where it is meaningful and its absence is stated rather
+        # than assumed.
         window = None
         unusable_bound = None
         try:
