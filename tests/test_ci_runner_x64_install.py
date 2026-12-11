@@ -4447,7 +4447,7 @@ _REFUSAL_ANCHOR = "Cost when GitHub-hosted is healthy"
 #: detect.
 #: ⚠ No LIVE line number is restated in this note on purpose — that is exactly the rot this register
 #: replaces (three attempts to keep a live number in `_REFUSAL_CITATION_SITES`' own note went stale on
-#: the next merge). The `4234-4244` above is quoted as HISTORY, not as a claim: it is there to explain
+#: the next merge). The `4228-4243` above is quoted as HISTORY, not as a claim: it is there to explain
 #: why the number could not stay, and it is graded by nothing. What is graded is the pointer below.
 _DE_NUMBERED_CITE_MARKERS: tuple[tuple[str, str, str], ...] = (
     (".github/workflows/ci.yml", "#11057 review P2", "fetch-depth: 0"),
