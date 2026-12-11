@@ -1201,8 +1201,8 @@ jobs:
         # a required check, so it never blocks a merge; it exists to answer "is the
         # deployed requirements.txt vulnerable TODAY", and that answer CHANGES WITHOUT THIS
         # FILE CHANGING — which is the whole reason the job exists. At this head it is GREEN:
-        # the deployed file pins `fastmcp==4.2.6`, and `pip-audit -r requirements.txt --no-deps`
-        # reports `No known vulnerabilities found`. Before that the same command reported one
+        # the deployed file pins `fastmcp==4.2.7`, and `pip-audit -r requirements.txt --no-deps`
+        # reports `No known vulnerabilities found` (measured on this head, 2026-12-11). Before that the same command reported one
         # advisory — `fastmcp 3.4.6` (GHSA-7xgj-8392-5q4r), fixed in 3.4.10 / 4.1.2 — which the
         # `3.4.6` -> `3.4.10` bump cleared (`3.4.10` is a fix version; measured clean on
         # `7dfb54b0f83e`), so the red this job was written against is real and was here, not

@@ -23,16 +23,14 @@ from __future__ import annotations
 
 import sys
 
-# #5128: refuse a <3.12 interpreter before the imports below — a module-level 3.11+-only import would
-# fail first (D9 shape). Must be the FIRST statement after the docstring and `__future__`, and
-# `tests/test_entry_point_python_guard.py` derives its corpus from `tools/*.py`, so a new tool
-# without this guard reds a test in `main` the moment it is staged. This tool landed (#14936/#15666)
-# without it and has been reddening `test (b)` since.
+# #5128: refuse a <3.12 interpreter before the imports below — this repo pins 3.12, and a
+# 3.11+/3.12-only construct reached through them would fail first with an UNATTRIBUTED
+# error, which reads as "this tool is broken" (D9 shape).
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/kind_oracle.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/kind_oracle.py`"
+        f"`uv run python tools/kind_oracle.py --help`"
     )
 
 import argparse

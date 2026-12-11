@@ -1071,28 +1071,30 @@ doing the wrong one is a silent, org-wide or machine-local surprise:
 | stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
 
 - **`tortoise record off --harness <harness>`** is the local act (#14907 stage
-  5). It removes the recorder this repo installed for that harness — the hook
-  scripts and their registration entries for `claude`, the HOME-scoped
-  `hooks.json` entries for `codex` / `cursor`, or the `tortoise-capture.ts`
-  extension for `pi` — and it is the MERGE-INVERSE of `tortoise install
-  <harness>`: a foreign hook in the same event, a file that does not look like
-  ours, and the MCP config are all left untouched. It is idempotent (a
-  second run reports there was nothing to stop) and it never removes the
-  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
-  separate capability installed by its own verb.
-  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
-  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
-  install contract (#2122 grades the pair as one generation) and the claude
-  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
-  keep filing sessions. The CLI says so in its last line, and `tortoise install
-  <harness>` puts both halves back. Tell the user that, rather than claiming only
-  recording changed.
-- **`tortoise record on --harness <harness>`** is its inverse: the same
-  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
-  path) — it does **not** install the per-turn read hook, which is a separate
-  capability (`tortoise install pi` installs both). On
-  `claude`, `codex` and `cursor` it prints one more line, because the recorder
-  is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
+  5, decoupled from memory injection in #15816). It stops session capture for
+  that harness — removing capture-only hook scripts and registrations for
+  `claude` / `codex` / `cursor` / `antigravity`, removing `tortoise-capture.ts`
+  for `pi`, and setting `capture.harnesses.<harness> = false` in
+  `~/.tortoise/settings.json` for `claude`, `hermes`, and `openclaw` — and it is
+  the MERGE-INVERSE of capture installation: foreign hooks, unrelated files, the
+  MCP config, AND automatic memory injection hooks (`session-start.sh`,
+  `volunteer-turn.sh`, `tortoise-session-start.sh`, `tortoise-volunteer.ts`, and
+  the Hermes/OpenClaw plugins) are all left untouched. It is idempotent (a
+  second run reports there was nothing to stop).
+- **Automatic memory injection is wired and ON by default (#15816)** across
+  `tortoise install <harness>`, `tortoise onboard --harness <harness>`, and the
+  Claude Code plugin (`plugins/tortoise/`). Manage it independently of session
+  recording via `tortoise inject status|on|off|set --harness <harness>`, a
+  restrict-only `<repo>/.tortoise-settings.json`, or `export TORTOISE_INJECT=0`
+  for a single session. Organization owners/admins can also enforce a server-side
+  Organization → Graph ceiling in Settings → Memory sources and the Graphs tab
+  (Org-OFF overrides Graph-ON; manual CLI/API reads and MCP tools stay
+  available).
+- **`tortoise record on --harness <harness>`** is its inverse: installs the
+  capture seam (idempotent; a re-run is the upgrade path) and re-arms
+  `capture.harnesses.<harness>` when previously disabled. On `claude`, `codex`,
+  `cursor`, and `antigravity` it prints one more line, because the recorder is
+  not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
   (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
   further gates it. `codex` also prints the TRUST requirement (Codex will not
   RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
