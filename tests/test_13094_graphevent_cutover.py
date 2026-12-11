@@ -194,6 +194,16 @@ class _Graph:
         self.meta_first_seq = meta_first_seq
         self.events = list(events)
         self.created_graph_events = 0
+        self.name = None
+        #: A VENDOR-SHAPED client, because `event_store.coverage_store_key`'s raw
+        #: arm derives the store identity from `graph.client` through
+        #: `cypher_guard._client_store_key` (the repo's ONE raw-handle derivation).
+        #: A double without one is UNCACHEABLE by design (measured: the first cut
+        #: read `graph.connection`, which no real handle has), so leaving it out
+        #: would make the O(1) cache test pass over the wrong path.
+        self.client = SimpleNamespace(
+            connection=SimpleNamespace(connection_pool=SimpleNamespace(
+                connection_kwargs={"host": "127.0.0.1", "port": 6379, "db": 0})))
 
     def _rows(self, sql: str, params: dict | None = None):
         if "RETURN properties(e) ORDER BY e.seq ASC LIMIT $limit" in sql:
@@ -283,6 +293,14 @@ class _Graph:
             return [(self.meta_last_seq,)]
         return []
 
+    #: ⛔ A HOOK, NOT A `monkeypatch.setattr(graph, "query", …)` IN A TEST. The
+    #: privatisation ratchet (`tools/sdk_privatise.py --check`) reds on any ADDED
+    #: untyped `.query(`/string-`"query"` receiver, and a test double cannot be
+    #: typed — so the double exposes the WINDOW as a seam a subclass overrides
+    #: instead, which patches nothing and reads no attribute.
+    def before_delete(self) -> None:
+        """Called immediately before the strip's first delete statement."""
+
     def query(self, cypher, params=None, timeout=None):
         self.queries.append(cypher)
         if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
@@ -292,9 +310,16 @@ class _Graph:
                                 "payload": params["payload"]})
             return _Rows([])
         if "DETACH DELETE e RETURN count(*)" in cypher:
-            # the strip's batch delete. `:GraphEventMeta` is a different label and
-            # is NOT in `events`, so "never touched" is a property of the double
-            # too, not only of the statement.
+            self.before_delete()
+            # the strip's delete. `:GraphEventMeta` is a different label and is NOT
+            # in `events`, so "never touched" is a property of the double too, not
+            # only of the statement.
+            if "event_id IN $ids" in cypher:
+                wanted = set(params["ids"])
+                keep = [e for e in self.events if e["event_id"] not in wanted]
+                removed = len(self.events) - len(keep)
+                self.events = keep
+                return _Rows([(removed,)])
             batch = int(params["batch"])
             taken, self.events = self.events[:batch], self.events[batch:]
             return _Rows([(len(taken),)])
@@ -305,6 +330,7 @@ class _Graph:
 
 def _proj(graph: _Graph | None = None, name: str = "cutover-graph"):
     fake = graph or _Graph()
+    fake.name = name
     proj = SimpleNamespace(graph_name=name, _path=f"/tmp/{name}.db", _host=None,
                            db=None, g=fake, _record_tenant=("org-13094", "graph-13094"))
     setattr(proj, event_store._SCHEMA_ATTR, True)
@@ -1135,6 +1161,24 @@ def test_coverage_cache_is_o1_after_verification_and_invalidates_on_mirror_refus
         "records is served through for the life of the process")
     er.clear_deficits()
 
+    # ⛔ AN UNCACHEABLE HANDLE IS MEASURED, NEVER CACHED (#15857 review, P2).
+    # `coverage_store_key` answers `None` for a handle that cannot name its STORE,
+    # and `None` must mean "do not cache" — the earlier cut fell back to
+    # `id(graph)`, which both MISSED on every fresh `select_graph(...)` handle (the
+    # webhook door builds one per call, so a verified tenant paid a full two-store
+    # census every pass) and could be REUSED by CPython after a GC, the direction
+    # that certifies a store nobody measured. Asserted as BEHAVIOUR — two censuses
+    # for two calls — so a fallback to any per-handle id reds it.
+    er.reset_coverage_cache()
+    graph.client = None
+    graph.queries.clear()
+    er.require_record_coverage(proj)
+    er.require_record_coverage(proj)
+    assert len([q for q in graph.queries if "RETURN count(e)" in q]) == 2, (
+        "an unnameable store must be re-measured on every call: a cached verdict "
+        "keyed on the handle cannot be shared safely, because one `id()` may be "
+        "reused by a different store after a GC")
+
 
 # ── 4. /health reports the gate's state without leaking a tenant name ──────
 def test_health_reports_mirror_deficits_and_coverage_refusals_without_leaking_graph_names(
@@ -1168,6 +1212,20 @@ def test_health_reports_mirror_deficits_and_coverage_refusals_without_leaking_gr
         "condition look permanent")
     assert "secret-tenant-graph" not in json.dumps(health), (
         "/health is unauthenticated — a tenant graph name must not reach it")
+    # ⛔ EVERY RETURN CARRIES THE THREE KEYS (#15857 review, P2): the latch read
+    # happens AFTER them, so the error path cannot `KeyError` a monitor indexing
+    # `coverage_refusals` on exactly the degraded path it is reading.
+    from tortoise import event_store as _es
+    real = _es.degraded_graphs
+    monkeypatch.setattr(_es, "degraded_graphs",
+                        lambda: (_ for _ in ()).throw(RuntimeError("store down")))
+    try:
+        broken = hosted_api._change_feed_health()
+    finally:
+        monkeypatch.setattr(_es, "degraded_graphs", real)
+    assert set(broken) == set(health), (
+        f"the error return drops {sorted(set(health) - set(broken))} — a monitor "
+        "reading a documented key gets a `KeyError` on the degraded path")
     er.clear_deficits()
 
 
@@ -1291,3 +1349,153 @@ def test_graphevent_cutover_cli_refuses_short_strip_and_completes_backfill_then_
         "`:GraphEventMeta` must NEVER be touched (#12894): the allocator's "
         "last_seq/first_seq are not part of the feed, and deleting them would "
         "re-mint `seq`s existing subscribers hold as cursors")
+
+
+# ── 6. review-cycle findings: the retry, the type arm, the two write guards ─
+def test_the_live_write_race_is_retried_once_and_a_mid_feed_gap_is_not(store, monkeypatch):
+    """The tail-only retry, EXECUTED (`#15857` review, non-blocking note).
+
+    `append_event` writes the graph row and mirrors it immediately after, so a
+    census taken between the two sees the graph one row ahead. That gap is at the
+    TAIL and arrives; a gap ANYWHERE lower is a real hole and is never retried
+    into a pass.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2), _payload_triple(3)],
+          [_payload_triple(1), _payload_triple(2)])
+    real = er.record_coverage_rows
+    calls: list[int] = []
+
+    def racing(conn, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            # the mirror write lands between the two attempts
+            store.rows[(ORG, GRAPH_ID)].append(
+                {"seq": 3, "ts": TS, "type": "PointAdded", "event_id": "ev-3",
+                 "payload": {}})
+        return real(conn, **kw)
+
+    monkeypatch.setattr(er, "record_coverage_rows", racing)
+    verdict = er.require_record_coverage(proj)
+    assert verdict.verified and len(calls) == 2, (
+        f"the tail-only race must be retried and then pass; got {verdict} "
+        f"after {len(calls)} attempt(s)")
+
+    # a gap in the MIDDLE is not a race: ONE attempt, then refused. The gap has to
+    # be BELOW `graph_max - 1` to be outside the tail tolerance at all.
+    er.reset_coverage_cache()
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2),
+                         _payload_triple(3), _payload_triple(4),
+                         _payload_triple(5)],
+          [_payload_triple(1), _payload_triple(2), _payload_triple(4),
+           _payload_triple(5)])
+    calls.clear()
+    monkeypatch.setattr(
+        er, "record_coverage_rows",
+        lambda conn, **kw: (calls.append(1) or real(conn, **kw)))
+    with pytest.raises(event_store.RecordCoverageRefused):
+        er.require_record_coverage(proj)
+    assert len(calls) == 1, (
+        "a mid-feed gap must NOT be retried: a shortfall that is not at the tail is "
+        "a hole, and retrying it would only delay the refusal")
+
+
+def test_the_retention_arm_refuses_a_record_row_carrying_a_DIFFERENT_type(
+        store, monkeypatch):
+    """`short + record_only_reading` is not enough on its own (#15857 review, F4).
+
+    `compare()` checks that the graph's types are each PRESENT in the record; it
+    never checks that one `event_id` carries the SAME type in both populations. So
+    without this conjunct a record row re-typed in place passes the gate, and a
+    type-filtered read (`read_after(types=…)`) then serves the WRONG row while
+    `latest_for_node(<that type>)` answers "never changed".
+
+    ⛔ AND THE SAME HOLES ON THE `covered` ARM (#15857 review, P1): a population
+    whose two rows SWAPPED types has equal counts, equal per-type counts, equal
+    `event_id`s and equal `seq`s — so `compare()` says `covered` and a literal
+    `verdict == covered` check certifies it. Both arms are asserted here because
+    they are one behaviour ("the record may not re-type an event") reached through
+    two verdicts, and the second is the one the earlier cut missed.
+    """
+    graph = _Graph()
+    proj = _proj(graph)
+    # (a) the retention arm: a re-typed row beside a record-only extra
+    _seed(store, graph, [(1, "ev-1", "PointAdded"), (2, "ev-2", "PointAdded")],
+          [(1, "ev-1", "PointAdded"), (2, "ev-2", "OperatorAdded"),
+           (3, "ev-3", "OperatorAdded")])
+    with pytest.raises(event_store.RecordCoverageRefused) as refused:
+        er.require_record_coverage(proj)
+    assert "DIFFERENT `type`" in str(refused.value)
+
+    # (b) the `covered` arm: a same-size population whose two types are SWAPPED
+    er.reset_coverage_cache()
+    _seed(store, graph, [(1, "ev-1", "PointAdded"), (2, "ev-2", "OperatorAdded")],
+          [(1, "ev-1", "OperatorAdded"), (2, "ev-2", "PointAdded")])
+    with pytest.raises(event_store.RecordCoverageRefused) as swapped:
+        er.require_record_coverage(proj)
+    assert "DIFFERENT `type`" in str(swapped.value)
+
+
+def test_graphevent_cutover_refuses_a_fractional_seq_and_deletes_only_the_plans_ids(
+        store, monkeypatch, tmp_path):
+    """The two write guards the review found missing (#15857 review, F5 + F6).
+
+    `event_record._write_event` FLOORS `int(seq)`, so a fractional graph `seq`
+    copied by `backfill` would land at a coordinate the graph does not have —
+    permanently, since the record is append-only with `ON CONFLICT DO NOTHING`.
+    And a strip that deletes by LABEL deletes whatever the label holds when the
+    loop runs, including a row written after the plan was approved.
+    """
+    inject = {"seq": 9, "event_id": "ev-intruder", "type": "PointAdded", "ts": TS,
+              "payload": "{}"}
+
+    class _IntruderGraph(_Graph):
+        """`_Graph` that lands a row between the digest check and the first delete."""
+
+        def before_delete(self) -> None:
+            if inject not in self.events:
+                self.events.append(inject)
+
+    graph = _IntruderGraph()
+    _proj(graph)
+    cutover = _cutover_module(monkeypatch, store, graph)
+    common = ["--graph-uri", "redis://127.0.0.1:6379", "--graph", "cutover-graph",
+              "--record-dsn", "postgresql://u:p@127.0.0.1:5432/record",
+              "--org-id", ORG, "--graph-id", GRAPH_ID]
+
+    # (F5) a fractional `seq` refuses the WHOLE backfill, before any write
+    graph.events = [
+        {"seq": 1, "event_id": "ev-1", "type": "PointAdded", "ts": TS,
+         "payload": "{}"},
+        {"seq": 3.5, "event_id": "ev-x", "type": "PointAdded", "ts": TS,
+         "payload": "{}"},
+    ]
+    store.rows[(ORG, GRAPH_ID)] = [
+        {"seq": 1, "ts": TS, "type": "PointAdded", "event_id": "ev-1",
+         "payload": {}}]
+    er.reset_coverage_cache()
+    store.statements.clear()
+    assert cutover.main(["backfill", "--execute", *common]) == 2
+    assert not [s for s in store.statements if s[0].lstrip().upper().startswith(
+        "INSERT INTO PUBLIC.GRAPH_EVENT")], (
+        "a refused backfill must write NOTHING — a half-backfilled tenant is worse "
+        "than an un-backfilled one")
+    assert len(store.rows[(ORG, GRAPH_ID)]) == 1
+
+    # (F6) the strip deletes the PLAN's ids, so a row written in the window survives
+    _seed(store, graph, [_payload_triple(1), _payload_triple(2)],
+          [_payload_triple(1), _payload_triple(2)])
+    plan_path = str(tmp_path / "plan.json")
+    assert cutover.main(["strip", "--plan", plan_path, *common]) == 0
+    digest = json.loads(Path(plan_path).read_text())["digest"]
+    #: A concurrent writer lands a row between the digest check and the first batch —
+    #: the window a label-wide delete would swallow. It arrives through the DOUBLE'S
+    #: OWN hook, never by patching the handle: the privatisation ratchet reds on an
+    #: added untyped `"query"` receiver, and `monkeypatch.setattr(graph, "query", …)`
+    #: is exactly that.
+    assert cutover.main(["strip", "--execute", "--plan", plan_path,
+                         "--confirm-plan-digest", digest, *common]) == 0
+    assert [e["event_id"] for e in graph.events] == ["ev-intruder"], (
+        "a row that was NOT in the reviewed plan must survive the strip — deleting "
+        "by label would have taken the graph's only copy of an unmirrored event")

@@ -8715,19 +8715,25 @@ def _change_feed_health() -> dict:
     deploy's liveness/readiness over a single tenant's graph and (worse)
     restart-loop the worker that holds the only acknowledgement path.
 
-    It carries NO graph names or store identities, only counts per stage. This
-    endpoint is unauthenticated; tenant graph names are not ours to publish, and
-    the operator who needs the name gets it from the authenticated 503 detail,
-    from `event_store.degraded_graphs()` inside the worker, or from the boot
-    logs. Never raises: a health path must always answer.
+    ⛔ EVERY RETURN CARRIES THE SAME KEYS (#15857 review, P2). The three
+    `#15857` fields are computed BEFORE the latch read, because all three helpers
+    swallow their own exceptions and cannot raise: an error return that omitted
+    them would `KeyError` a monitor indexing `change_feed["coverage_refusals"]` on
+    exactly the degraded path where it is looking for an answer — the defect this
+    module names for another block at `_capacity_block`'s sibling rule.
     """
+    mode = _change_feed_mode()
+    mirror_deficits = _mirror_deficit_count()
+    coverage_refusals = _coverage_refusal_report()
     try:
         from tortoise.event_store import degraded_graphs
 
         rows = degraded_graphs()
     except Exception as exc:  # liveness must answer, always
         return {"degraded": False, "feeds": 0, "stages": [],
-                "error": str(exc)[:200]}
+                "error": str(exc)[:200],
+                "mode": mode, "mirror_deficits": mirror_deficits,
+                "coverage_refusals": coverage_refusals}
     stages: dict[str, int] = {}
     for row in rows:
         stages[row["stage"]] = stages.get(row["stage"], 0) + 1
@@ -8742,11 +8748,11 @@ def _change_feed_health() -> dict:
         # refusal is a REMEASURABLE verdict that clears itself within
         # `event_record.COVERAGE_TTL_SECONDS` of the record catching up. Publishing
         # only the first would make a backfill look like it had not worked.
-        "mode": _change_feed_mode(),
+        "mode": mode,
         # Counts, never names — same rule as `stages` (this route is
         # unauthenticated, and tenant graph names are not ours to publish).
-        "mirror_deficits": _mirror_deficit_count(),
-        "coverage_refusals": _coverage_refusal_report(),
+        "mirror_deficits": mirror_deficits,
+        "coverage_refusals": coverage_refusals,
     }
 
 
@@ -8768,16 +8774,20 @@ def _change_feed_mode() -> str | None:
 
 
 def _mirror_deficit_count() -> int:
-    """This process's refused-mirror-write count (`#15857`), or 0.
+    """How many mirror writes this process has seen REFUSED (`#15857`).
 
-    The process-local half of the mirror-hole detector: a peer worker's deficit is
-    invisible here (the same stated limit `event_record.deficits` carries), and
+    ⛔ THE COUNT IS REFUSED WRITES, not `(graph, stage)` PAIRS (#15857 review,
+    non-blocking note): `deficits()` returns one row per pair, so
+    ``len(deficits())`` answered "how many distinct kinds of failure" while
+    `.env.example` and this block call it a refused-write count — a number that
+    reads as data loss and is not. The process-local limit is the same one
+    `event_record.deficits` states: a peer worker's deficit is invisible here, and
     the census — not this count — is the authority on coverage.
     """
     try:
         from tortoise.event_record import deficits
 
-        return len(deficits())
+        return sum(int(row.get("lost") or 0) for row in deficits())
     except Exception:  # noqa: BLE001, RUF100 — health must answer
         return 0
 

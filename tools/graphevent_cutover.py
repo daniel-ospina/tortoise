@@ -86,8 +86,7 @@ from tools.graphevent_home import (
     _graph_connection,
     _require_graph,
 )
-from tortoise import event_record
-from tortoise.event_record import compare
+from tortoise import event_record, event_store
 
 #: The plan file's own `tool` field. A plan written by anything else is refused
 #: (#13098's `strip_graph_entity_vectors` carries the same rule for its own plan).
@@ -129,21 +128,28 @@ def graph_event_rows(db, graph: str, batch: int = 2000) -> list[dict[str, Any]]:
     """
     _require_graph(db, graph)
     g = db.select_graph(graph)
-    total = int(g.query("MATCH (e:GraphEvent) RETURN count(e)").result_set[0][0] or 0)
+    # ⛔ THE COUNT COMES FROM `event_store` (#15857): `graph_event_count` is the
+    # coverage gate's own O(1) read, and it is `ro_query` — a READ must not be the
+    # verb that CREATES the store it was asked to measure.
+    total = event_store.graph_event_count(g)
     rows: list[dict[str, Any]] = []
     seen: set[tuple] = set()
     after: Any = None
     last_id = ""
     while True:
+        # ⛔ `ro_query` (GRAPH.RO_QUERY) FOR BOTH PAGES: this is a census, and
+        # `query` is GRAPH.QUERY — the verb that creates the named graph when it
+        # does not exist. Same rule `event_store.graph_events_for_compare` states
+        # at its own read boundary.
         if after is None:
-            page = g.query(
+            page = g.ro_query(
                 "MATCH (e:GraphEvent) "
                 "RETURN e.seq, e.ts, e.type, e.event_id, e.payload "
                 "ORDER BY e.seq ASC, e.event_id ASC LIMIT $limit",
                 params={"limit": batch},
             ).result_set
         else:
-            page = g.query(
+            page = g.ro_query(
                 "MATCH (e:GraphEvent) "
                 "WHERE e.seq > $after OR (e.seq = $after AND e.event_id > $last_id) "
                 "RETURN e.seq, e.ts, e.type, e.event_id, e.payload "
@@ -207,7 +213,8 @@ def _census(graph_rows: list[dict[str, Any]],
     has EQUAL counts and EQUAL `max_seq`, so only the per-`event_id` coordinate
     pairing `compare()` does can see it.
     """
-    return compare(graph_rows, record_rows, graph_total=graph_total)
+    return event_record.compare(graph_rows, record_rows,
+                                graph_total=graph_total)
 
 
 def _record_rows(conn, org_id: str, graph_id: str) -> list[dict[str, Any]]:
@@ -264,6 +271,32 @@ def _payload_of(row: dict[str, Any]) -> Any:
     return raw if raw is not None else {}
 
 
+def _refuse_non_integral_seqs(missing: list[dict[str, Any]]) -> None:
+    """REFUSE the whole backfill if any row's `seq` is not an integer (#15857 F5).
+
+    ⛔ THE WRITER FLOORS (`int(seq)` in `event_record._write_event`), so copying a
+    fractional `seq` — a MEASURED shape in this store — would write the record row
+    at a coordinate the graph does not have. That is PERMANENT: the record is
+    append-only and its INSERT is `ON CONFLICT DO NOTHING`, so re-running with the
+    right value is a silent no-op. It also makes the tenant permanently
+    un-`covered` (a fractional `seq` is an `unorderable` coordinate to
+    `compare()`), hence un-strippable — so the run refuses BEFORE the first write,
+    rather than skipping the bad row and leaving a half-backfilled tenant.
+    """
+    bad: list[str] = []
+    for row in missing:
+        try:
+            event_store.assert_integral_seq(row.get("seq"), what="backfill")
+        except ValueError as exc:
+            bad.append(f"event_id={row.get('event_id')!r}: {exc}")
+    if bad:
+        raise CutoverRefused(
+            f"{len(bad)} row(s) carry a `seq` this tool will not copy into the "
+            "record — the writer would FLOOR it and the row would sit at a "
+            "coordinate the graph does not have, permanently. NOTHING was "
+            "written. First: " + bad[0])
+
+
 def backfill(args) -> int:
     _, graph_rows, conn, record_rows = _open(args)
     conn.close()
@@ -279,6 +312,9 @@ def backfill(args) -> int:
     if not args.execute:
         print("\nPREVIEW — nothing was written. Pass --execute to write these rows.")
         return 0
+
+    # ⛔ EVERY PRECONDITION RUNS BEFORE THE FIRST WRITE (#15857 review, F5).
+    _refuse_non_integral_seqs(missing)
 
     inserted = 0
     duplicates = 0
@@ -451,22 +487,34 @@ def strip(args) -> int:
             f"the live population no longer matches the plan (live {live_digest}, "
             f"plan {plan['digest']}) — re-take the plan. Nothing was written")
 
-    deleted = 0
-    while True:
-        removed = int(db.select_graph(args.graph).query(
-            "MATCH (e:GraphEvent) WITH e LIMIT $batch "
-            "DETACH DELETE e RETURN count(*)",
-            params={"batch": DELETE_BATCH},
-        ).result_set[0][0] or 0)
-        deleted += removed
-        if not removed:
-            break
+    # ⛔ DELETED BY THE PLAN'S OWN IDENTITY SET, never by label (#15857 review, F6).
+    # `MATCH (e:GraphEvent) WITH e LIMIT $batch DETACH DELETE e` deletes whatever
+    # the label holds WHEN THE LOOP RUNS, so a row written between the digest
+    # comparison and the first batch — from any process still on `graph`/`mirror`
+    # for this graph — would be deleted although it is in NO plan and, if its record
+    # row has not landed, in no record either: the graph's only copy. It also makes
+    # the loop unbounded under a concurrent writer (it ended on "removed 0").
+    # Naming the ids binds the delete to the reviewed artefact and bounds the work
+    # to `len(plan['nodes'])`.
+    ids = [node.split(":", 1)[1] for node in plan["nodes"]]
+    g = db.select_graph(args.graph)
+    # ⛔ THE DELETE LIVES IN `event_store` (#15857): one `.query(` site for a
+    # `:GraphEvent` delete in the whole tree, because the privatisation ratchet
+    # reds on an ADDED untyped receiver and a FalkorDB handle cannot be typed.
+    # `delete_graph_events` also enforces the two properties below in ONE place
+    # rather than in each caller.
+    deleted = event_store.delete_graph_events(g, ids, batch=DELETE_BATCH)
     # ⛔ `:GraphEventMeta` IS NEVER TOUCHED, and this is the assertion rather than
     # a promise: the strip's statement names `(:GraphEvent)` only, so the
     # allocator's node is out of its reach by construction. It is printed because
     # the operator's next question is always "did it delete the watermark too".
     print(f"stripped {deleted} `:GraphEvent` node(s) from {args.graph!r}; "
           "`:GraphEventMeta` untouched (last_seq/first_seq preserved, #12894)")
+    short = len(ids) - deleted
+    if short:
+        # Rows the plan named that were already gone: informational, never a
+        # failure — a peer on `record_only` may have purged them.
+        print(f"  {short} planned row(s) were already absent (re-measure with `verify`)")
     return 0
 
 

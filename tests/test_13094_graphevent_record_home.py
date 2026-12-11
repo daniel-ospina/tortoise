@@ -1439,6 +1439,11 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "graph_min_seq", "record_max_seq", "missing_types", "missing_event_ids",
         "extra_event_ids", "reason", "reordered_event_ids", "graph_by_type",
         "record_by_type", "record_only_reading", "unorderable_seqs",
+        # `#15857`: the MACHINE-READABLE half of the retention reading, set on the
+        # SAME branch as the text key. Declared deliberately: the text key is the
+        # operator-facing instruction and stays pinned to ONE spelling, so the
+        # coverage gate reads this count instead of spelling the key a second time.
+        "record_only_rows",
     }
     # ⛔ …AND THE CARRIER LIST WAS STILL ONE SHORT — THREE TIMES (round-36 review, P2). The
     # collection above read `verdict` by NAME, from four statement shapes, and returned

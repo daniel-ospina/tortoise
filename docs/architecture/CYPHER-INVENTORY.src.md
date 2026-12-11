@@ -1224,20 +1224,22 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 **The cut this PR (#13094, PR 1 of 2 — the runtime cutover) makes, taken on the MERGED tree (`origin/main` `ac4b519d53` into the branch): ONE new Cypher statement in `tortoise/event_store.py` and TWO non-Cypher door calls; `main`'s own eight-pin drift above was already re-cut by `#15658`'s paragraph, so it is NOT this branch's to claim.** Re-derived by RUNNING `uv run python tools/cypher_inventory.py --json` at the merged tree, never by arithmetic on the markers: `sites` 1374→**1375**, `shape_plain` 902→**903** (write 287→**288**, read **615** unchanged), `non_cypher_door_calls` 277→**279** and `ast_door_calls` 1651→**1654** (= 1375 + 279), while `candidates` **615** (a write is not a migration candidate), `partial` **343**, `adjacency` **312** (read **211**), `files` **109**, `files_scanned` **339**, `unresolved` **105**, `ep` **32** (21/11), `ddl` **18**, `traversal` **3** and `fulltext` **2** all HOLD. The statement is `_refresh_first_seq`'s `record_only` arm, which derives the ``:GraphEventMeta`` floor from the change feed's RECORD instead of an empty ``:GraphEvent`` label — one `plain`/`write`; the two door calls are the new record read helpers (`record_latest_for_node`, `record_journal_rows`, `record_recent_events` — three Postgres `execute` calls, one of them absorbing a pre-existing counted site). ⛔ The pins are the MERGED tree's, so the two populations are not conflated: a reader re-deriving at `origin/main` `ac4b519d53` reads the base's **1374 / 902 / 277 / 1651** (`25 pinned counts match` there), and this branch's delta is the whole `+1 / +1 / +2 / +3`. Appendix A gains no row for `tortoise/event_record.py`'s new SQL (it lists CYPHER sites), and every `tortoise/event_store.py` row below its edited region is re-derived from this run rather than carried.
 
-<!-- cypher-inventory:sites = 1378 -->
+**The cut this PR (`#15857`, PR 2 of 2 — the coverage gate and the cutover instrument) makes: `sites` 1378→**1377**, `shape_plain` 906→**904** (write 288→**286**, read **618** unchanged), `unresolved` 105→**106** (`shape_unresolved` and `shape_unresolved_unresolved` with it) and `ast_door_calls` 1658→**1657** (= 1377 + the unchanged **280** non-Cypher calls), while `files` **109**, `files_scanned` **339**, `candidates` **618**, `partial` **343**, `adjacency` **312** (211/101), `ep` **32** (21/11), `ddl` **18**, `traversal` **3** and `fulltext` **2** all HOLD.** Re-derived by RUNNING `uv run python tools/cypher_inventory.py --json` at this head, never by arithmetic on the markers: `--check` printed DRIFT for exactly those seven keys before this re-cut and prints `25 pinned counts match` after it. ⛔ THE MOVEMENT IS ONE REFACTOR, and it is ENUMERATED rather than differenced: `tortoise/event_store.py`'s three ``:GraphEvent`` deletes (`purge_expired`'s retention purge, `purge_overflow`'s size cap, and the new `delete_graph_events` the cutover strip uses) now share ONE door, `_delete_graph_events`, so the two purges stop carrying their own in-line statement — `plain`/`write` **−2** — while the shared door hands its door a STATEMENT PARAMETER, which no static reader can fold, so it lands in the `unresolved` bucket — `unresolved` **+1** — and the site total is **−1**. The one-for-three exchange is not a coincidence of counting: it is forced by `tools/sdk_privatise.py --check`, whose RATCHET reds on any ADDED untyped `.query(` receiver and cannot type a FalKorDB handle, so a second copy of the delete statement in a tool would be a gate failure with no honest remedy — which is why the census reads the delete as `unresolved` (fail-closed: "not provably resolvable is unresolved") instead of as a `plain` write. ⛔ `candidates` **618** and `shape_plain_read` **618** HOLD: a write is not a migration candidate and no read moved, so §0's migration metric is untouched. §0's table and finding, §3's shape table and narrative and §4's three size cells are re-cut to the same run; every DATED reading elsewhere in this document is left beside the tree it was taken on.
+
+<!-- cypher-inventory:sites = 1377 -->
 <!-- cypher-inventory:files = 109 -->
 <!-- cypher-inventory:files_scanned = 339 -->
-<!-- cypher-inventory:unresolved = 105 -->
+<!-- cypher-inventory:unresolved = 106 -->
 <!-- cypher-inventory:candidates = 618 -->
 <!-- cypher-inventory:shape_adjacency = 312 -->
 <!-- cypher-inventory:shape_ddl = 18 -->
 <!-- cypher-inventory:shape_ep = 32 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
-<!-- cypher-inventory:shape_plain = 906 -->
+<!-- cypher-inventory:shape_plain = 904 -->
 <!-- cypher-inventory:shape_traversal = 3 -->
-<!-- cypher-inventory:shape_unresolved = 105 -->
+<!-- cypher-inventory:shape_unresolved = 106 -->
 <!-- cypher-inventory:shape_plain_read = 618 -->
-<!-- cypher-inventory:shape_plain_write = 288 -->
+<!-- cypher-inventory:shape_plain_write = 286 -->
 <!-- cypher-inventory:shape_adjacency_read = 211 -->
 <!-- cypher-inventory:shape_adjacency_write = 101 -->
 <!-- cypher-inventory:shape_ep_read = 21 -->
@@ -1245,9 +1247,9 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 <!-- cypher-inventory:shape_ddl_ddl = 18 -->
 <!-- cypher-inventory:shape_traversal_read = 3 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
-<!-- cypher-inventory:shape_unresolved_unresolved = 105 -->
+<!-- cypher-inventory:shape_unresolved_unresolved = 106 -->
 <!-- cypher-inventory:non_cypher_door_calls = 280 -->
-<!-- cypher-inventory:ast_door_calls = 1658 -->
+<!-- cypher-inventory:ast_door_calls = 1657 -->
 <!-- cypher-inventory:partial = 343 -->
 
 **The cut this PR (`#15857`, `#13094` PR 2 — the runtime coverage gate and the cutover instrument) makes: TWO new `plain` READS in `tortoise/event_store.py` and ONE new non-Cypher door call, so SIX pins move and no shape other than `plain` moves.** Re-derived by RUNNING `uv run python tools/cypher_inventory.py --json` at this head, never by arithmetic on the markers: `sites` 1376→**1378**, `shape_plain` 904→**906** (read 616→**618**, write **288** unchanged), `candidates` 616→**618**, `non_cypher_door_calls` 279→**280** and `ast_door_calls` 1655→**1658** (= 1378 + 280), while `files` **109**, `files_scanned` **339**, `unresolved` **105**, `partial` **343**, `adjacency` **312** (211/101), `ep` **32** (21/11), `ddl` **18**, `traversal` **3** and `fulltext` **2** all HOLD. The two statements are the coverage census the record-reading rungs are now gated on: `graph_event_count`'s `MATCH (e:GraphEvent) RETURN count(e)` (an aggregate — the O(1) `graph_empty` fast path) and `graph_events_for_compare`'s composite `(seq, event_id)` keyset walk, both `plain` READS and both `candidate:SQL-shaped`; the door call is `event_record.record_coverage_rows`' Postgres `execute`, the record half of the same census. ⛔ **NONE of the cutover instrument's own Cypher is in this population**: `tools/` is outside the product surface, which is why the tool adds no pin. ⛔ **AND THE TWO CENSUS STATEMENTS ARE SPELLED `graph.ro_query(...)` DIRECTLY, for this census's sake** — an earlier cut passed them through a local alias (`door("MATCH …")`), which matches no door predicate, so the two new `:GraphEvent` readers were INVISIBLE to the instrument that sequences the Cypher→Postgres migration (`#13082`/`#13098`). §0's table and finding, §1's deck, §3's shape table and §4's two `plain`-read cells are re-cut to that same run; the tool-surface table is unaffected because the tool issues no product Cypher. §1's reconciliation deck is re-cut with the door predicate it measures (`1,714`→**1,721** occurrences, `−59`→**−63** on non-call lines, closing at **1,658** = 1,378 + 280) and the whole-text verb pair (`2,546`→**2,548** against `rg`'s `2,532`→**2,534**, the 14-occurrence gap unchanged, which is the check that the deck was re-measured and not carried).
