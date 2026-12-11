@@ -56,9 +56,7 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
 
 - `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly six jobs in the default tree name
   one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` —
-  departure 5 below — and `partial-close-guard.yml`'s `guard`, departure 6 below), and nothing else
-  in the tree is class-sensitive today.
+  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below — and `partial-close-guard.yml`'s `guard` — departure 6 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any

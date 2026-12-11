@@ -233,6 +233,8 @@ class ClosingPR:
     number: int
     body: str
     merged_at: datetime.datetime | None
+    #: The ref's OWN repository (`owner/name`), when the API named one; `None` = read from the target.
+    repo: str | None = None
 
 
 # --- reads ----------------------------------------------------------------------------------
@@ -253,7 +255,7 @@ def _parse_ts(raw: str | None) -> datetime.datetime | None:
         return None
 
 
-def read_closing_prs(numbers: list[int], repo: str | None) -> list[ClosingPR]:
+def read_closing_prs(refs: list[tuple[str | None, int]], repo: str | None) -> list[ClosingPR]:
     """Each closing ref's BODY and MERGE TIME — one `gh pr view` each, and only for that ref.
 
     The merge time is not decoration: it is the only datum that separates the PR that just closed the
@@ -261,10 +263,13 @@ def read_closing_prs(numbers: list[int], repo: str | None) -> list[ClosingPR]:
     measurement). Reading the body in the same call keeps it one round trip per ref.
     """
     out: list[ClosingPR] = []
-    for number in numbers:
+    for ref_repo, number in refs:
         args = ["pr", "view", str(number), "--json", "body,mergedAt"]
-        if repo:
-            args += ["--repo", repo]
+        # Each ref is read from ITS OWN repository: a cross-repo `Closes OWNER/REPO#N` is a real
+        # closing channel, and resolving its number against the target repo reads a different PR.
+        target = ref_repo or repo
+        if target:
+            args += ["--repo", target]
         data = json.loads(lint._gh(args))
         raw_merged = data.get("mergedAt")
         merged_at = _parse_ts(raw_merged)
@@ -277,7 +282,8 @@ def read_closing_prs(numbers: list[int], repo: str | None) -> list[ClosingPR]:
             raise lint.Unmeasurable(
                 f"PR #{number} is a closing ref and its `mergedAt` is {raw_merged!r} — whether this "
                 f"merge caused the close is UNKNOWN")
-        out.append(ClosingPR(number=number, body=data.get("body") or "", merged_at=merged_at))
+        out.append(ClosingPR(number=number, body=data.get("body") or "", merged_at=merged_at,
+                             repo=ref_repo))
     return out
 
 
@@ -452,8 +458,22 @@ def evaluate(issue: int, repo: str | None) -> Decision:
         # Reopening it would be bureaucracy pointed at a deliberate close.
         return Decision(issue, NOT_PLANNED,
                         detail=f"issue #{issue} was closed as {reason}, not COMPLETED")
-    prs = sorted({r.get("number") for r in (data.get("closedByPullRequestsReferences") or [])
-                  if isinstance(r.get("number"), int)})
+    # ⛔ A CLOSING REF CARRIES ITS OWN REPOSITORY, AND A FOREIGN ONE IS A DIFFERENT PR (review P3,
+    # #15887). GitHub documents cross-repo closing (`Closes OWNER/REPO#N` from a PR in ANOTHER repo),
+    # and each ref is `{number, repository: {name, owner: {login}}}`. Keeping only the NUMBER read a
+    # foreign ref as this repo's same-numbered PR — whose body/merge time then decided the close.
+    # The tuple is `(owner/name or None, number)`; `None` means "the ref did not say", which is what
+    # an older API shape would return and is read against the target repo as before.
+    refs: list[tuple[str | None, int]] = []
+    for r in (data.get("closedByPullRequestsReferences") or []):
+        if not isinstance(r.get("number"), int):
+            continue
+        repository = r.get("repository") or {}
+        owner = ((repository.get("owner") or {}).get("login") or "").strip()
+        name = (repository.get("name") or "").strip()
+        refs.append((f"{owner}/{name}" if owner and name else None, r["number"]))
+    refs.sort(key=lambda ref: (ref[0] or "", ref[1]))
+    prs = [number for _repo, number in refs]
     if not prs:
         # ⛔ "NO LINKED PR" IS NOT "CLOSED BY HAND" (review P2, #15887). GitHub documents a THIRD
         # closing channel: a closing keyword in a COMMIT MESSAGE closes the issue on merge but does
@@ -486,7 +506,7 @@ def evaluate(issue: int, repo: str | None) -> Decision:
             f"issue #{issue} is CLOSED and names {len(prs)} closing ref(s), but its `closedAt` is "
             f"{data.get('closedAt')!r} — no merge can be attributed to the close, so whether the "
             f"claim was measured is UNKNOWN")
-    closing = closers_of(closed_at, read_closing_prs(prs, repo))
+    closing = closers_of(closed_at, read_closing_prs(refs, repo))
     if not closing:
         return Decision(issue, NO_CLOSING_PR, closing_prs=prs, markers=decision.markers,
                         detail=(f"issue #{issue} was closed with no merge coinciding with its "

@@ -137,7 +137,8 @@ every PR under that same `continue-on-error: true` pin, so it warns and never re
 the mount is safe — the default runs BOTH PR-side arms, and `pr-unclaimed-issue`'s measured
 false-positive population is the reason it was never put on an every-PR surface. ⛔ **And the arm's
 dominant verdict is `UNANSWERABLE`**: measured at `#13946`'s head, 0 of the 30 newest open issues
-carry a `## Satisfies` checklist and 1 declares ≥2 row headings, so a green step is never read as
+carry a `## Satisfies` checklist and **0** declare ≥2 row headings (re-measured at #15887's head;
+neither reading ever made a green step readable as "every close was checked"), so a green step is never read as
 "every close was checked" — the `::notice` line carries the counts.
 
 ⚠️ **A WARNING ON A MERGED PR IS READ BY NOBODY, so the third arm has a WRITER half** (#13946,

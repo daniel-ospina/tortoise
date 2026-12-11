@@ -49,8 +49,11 @@ CAPSTONE_BODY = "\n".join([
     "### V6 · Docs and the declaration cannot drift from the code",
 ])
 
-#: PR #13886's actual first line — the claim this whole module exists for.
-PARTIAL_PR_BODY = "Closes #13036 (row V2 only).\n"
+#: PR #13886's body VERBATIM (128 lines, `gh pr view 13886 --json body`). The whole body, not its
+#: first line: this arm scans past the keyword, and the real body carries the `| V1 |`…`| V6 |` table
+#: that would trip a mention-vs-claim regression the first line alone cannot see.
+PARTIAL_PR_BODY = (Path(__file__).parent / "fixtures"
+                   / "issue-13946-pr-13886-body.txt").read_text()
 
 #: The two merge timestamps MEASURED on #13036 (2026-12-11): #13886 merged 2026-11-20T06:36:49Z and
 #: #15434 merged 2026-12-06T21:32:16Z, one second before the close that counts. The guard's whole
@@ -71,6 +74,21 @@ LATER_CLOSE = "2026-12-06T21:32:17Z"
 MARKER_LOGIN = "github-actions"
 #: The REST spelling, exercised separately so the two surfaces can never silently diverge again.
 MARKER_LOGIN_REST = "github-actions[bot]"
+
+
+def _ref_dict(ref):
+    """One `closedByPullRequestsReferences` entry, in the shape `gh issue view` returns.
+
+    A bare int means "a PR in the target repo" — the ordinary case. A `(number, "owner/name")` tuple
+    reproduces GitHub's cross-repo closing (`Closes OWNER/REPO#N`), which is a real channel and the
+    only way to witness that the ref is read from ITS OWN repository.
+    """
+    if isinstance(ref, tuple):
+        number, full = ref
+        owner, name = full.split("/", 1)
+        return {"number": number,
+                "repository": {"name": name, "owner": {"login": owner}}}
+    return {"number": ref}
 
 
 class FakeGh:
@@ -106,7 +124,7 @@ class FakeGh:
                                "closedAt": self.closed_at,
                                "comments": self._comment_dicts(),
                                "closedByPullRequestsReferences":
-                                   [{"number": n} for n in self.refs],
+                                   [_ref_dict(r) for r in self.refs],
                                "url": "https://example.invalid/issue"})
         if args[:2] == ["pr", "view"]:
             number = int(args[2])
@@ -177,6 +195,20 @@ LATER_PR_BODY = (Path(__file__).parent / "fixtures"
                  / "issue-13946-pr-15434-body.txt").read_text()
 
 
+def test_a_cross_repo_closing_ref_is_read_from_its_own_repository(seam):
+    """GitHub closes cross-repo (`Closes OWNER/REPO#N`), and the ref carries its repository.
+
+    Keeping only the NUMBER resolved a foreign ref against the target repo, i.e. a DIFFERENT PR whose
+    body and merge time then decided the close. Each ref must be read from the repository it names.
+    """
+    fake = seam(refs=[(77, "someone/elsewhere")],
+                prs={77: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)})
+    assert _run() == G.RC_PARTIAL
+    reads = [c for c in fake.calls if c[:2] == ["pr", "view"]]
+    assert reads, fake.calls
+    assert "--repo" in reads[0] and reads[0][reads[0].index("--repo") + 1] == "someone/elsewhere", reads
+
+
 def test_a_stale_closing_ref_is_not_the_closer(seam):
     """MEASURED HAZARD (#13036 today): two closing refs, sixteen days apart. Only the recent one counts.
 
@@ -185,9 +217,9 @@ def test_a_stale_closing_ref_is_not_the_closer(seam):
     the partial-claim PR, merged sixteen days earlier. A guard that read the ref list as "the closer"
     would reopen a correctly-closed issue on a stale ref, which is worse than not firing at all.
 
-    Fidelity, stated exactly: #13886's body IS its real first line, both merge times ARE the measured
-    ones, and the control's body is #15434's body VERBATIM (`LATER_PR_BODY`, 131 lines) — not an
-    excerpt, because this arm scans the whole body past the closing keyword.
+    Fidelity, stated exactly: BOTH bodies are the real artifacts, verbatim, in `tests/fixtures/`
+    (#13886: 128 lines; #15434: 131), and both merge times ARE the measured ones. Not excerpts:
+    this arm scans the whole body past the closing keyword.
     """
     fake = seam(refs=[13886, 15434],
                 prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE),

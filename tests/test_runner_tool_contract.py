@@ -118,7 +118,9 @@ GH_JOBS = {
     # The job has a checkout and carries the `Ensure gh` contract step, so this is coverage, not a
     # declared gap — and the guard MUST fail closed there: a guard that cannot reach `gh` has not
     # verified the close, and must not read as one that found nothing. Read-only PR workflows are
-    # what `closes-coherence.yml` grants; the `issues: write` grant lives here and nowhere else.
+    # what `closes-coherence.yml` grants. The `issues: write` grant is NOT unique to this workflow
+    # (21 workflow files declare it at this head); what is unique is that it REOPENS a closed issue.
+    # The narrow claim, because "lives here and nowhere else" was measurably false.
     "partial-close-guard.yml": ["guard"],
     "release-artifact-canary.yml": ["report"],
     # The alert legs (`published-artifact-alert.sh` → `auto-file-issue.sh`) are the only
