@@ -19547,17 +19547,24 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # `always()` is refused as a HOUSE RULE, not as a hazard claim: bare `always()`
     # does run on a cancelled run, while `always() && !cancelled()` is safe but
     # re-arms the `grep 'always()'` false positive this fix has to survive.
-    def _cancel_guarded(gate: str) -> bool:
-        """Does this step's `if:` refuse to run on an already-CANCELLED job?
+    def _cancel_guarded(gate: str) -> str | None:
+        """None when this step's `if:` refuses to run on an already-CANCELLED job.
 
-        True for `!cancelled()`, `!cancelled() && …`, `!(cancelled())`, an `if:`
-        that names no status check function at all (implicit `success()`, strictly
-        narrower) and an omitted `if:`. False for bare `cancelled()`,
-        `failure() || cancelled()`, `!success()`, bare `failure()`, every spelling
-        whose effective polarity is an EVEN negation count (`!!cancelled()`,
-        `!(!cancelled())`), and ANY gate containing `||` — a disjunction is true on
-        a cancelled run whenever another term is, so it cannot be certified term
-        by term.
+        Otherwise it returns WHY it cannot certify the gate. The reason is part of the
+        contract, not decoration: telling the author of `!(cancelled() && X)` that "the
+        term is not negated" sends them to the wrong repair, and a red that lies about
+        the risk is the #12069 class (#15865 cycle 6, P3).
+
+        CERTIFIED: `!cancelled()`, `!cancelled() && …`, `!(cancelled())`,
+        `!((cancelled()))`, an `if:` naming no status check function at all (implicit
+        `success()`, strictly narrower), and an omitted `if:`.
+
+        REFUSED: bare `cancelled()`; `failure() || cancelled()`; `!success()`; bare
+        `failure()`; an EVEN negation count (`!!cancelled()`, `!(!cancelled())`); ANY
+        `||`; ANY `!` that scopes over more than the call (`!(cancelled() && X)` is
+        `!cancelled() || !X`); and ANY COMPARISON applied to the call
+        (`!cancelled() == false` is `false == false` — TRUE exactly when the run IS
+        cancelled). Every one of those is a measured fail-open, not a precaution.
 
         `always() && !cancelled()` is cancellation-SAFE and is refused anyway: the
         census keeps ONE spelling so the `grep 'always()'` audit stays clean and a
@@ -19566,7 +19573,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         gate can start on a cancelled run.
         """
         if re.search(r"\balways\s*\(", gate, re.IGNORECASE):
-            return False
+            return "always()"
         # ⛔ `||` IS REFUSED AS AN EXPRESSION, not term by term (#15865 review
         # cycle 2, P2 — measured: `${{ !cancelled() || failure() }}` certified
         # GREEN while it is TRUE on a failed-then-cancelled run, which is exactly
@@ -19576,7 +19583,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         # refused too — over-blocking, the safe direction for a cancellation guard,
         # and no gate carries one.
         if "||" in gate:
-            return False
+            return "||"
         # A gate naming NO `cancelled()` term can only be safe through GitHub's
         # implicit `success()` default, and that default applies ONLY when the
         # `if:` names no status check function at all. `!success()` names one and
@@ -19587,8 +19594,9 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         # and is certified.
         calls = list(re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE))
         if not calls:
-            return not re.search(r"\b(?:success|failure)\s*\(", gate,
-                                 re.IGNORECASE)
+            if re.search(r"\b(?:success|failure)\s*\(", gate, re.IGNORECASE):
+                return "no-cancelled-term"
+            return None
         # Polarity is counted ACROSS parentheses, NEVER by adjacency. A juxtaposed
         # `!!` collapse reads `!(!cancelled())` as NEGATED when it is the bare
         # `cancelled()` (a FAIL-OPEN), and `!(cancelled())` as unnegated when it is
@@ -19599,16 +19607,20 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         # ⛔ BUT A BACKWARD `!` COUNT ALONE IS STILL A FAIL-OPEN, because the `!`
         # may scope over MORE than the call (#15865 review cycle 5, P1, measured).
         # `!(cancelled() && X)` is `!cancelled() || !X` — TRUE on a cancelled run
-        # whenever `X` is false — and `!(cancelled() == false)` is the bare
-        # `cancelled()`. Both read as "one negation" to a pure counter, and both
-        # were certified GREEN: a `save-only/index.js` starting inside the
-        # cancellation grace window is the entire defect this census exists to
-        # prevent. So every `(` the walk consumes must be closed by a `)`
-        # IMMEDIATELY after the call's own closing paren. That is what makes the
+        # whenever `X` is false. So every `(` the walk consumes must be closed by a
+        # `)` IMMEDIATELY after the call's own closing paren. That is what makes the
         # negation's SCOPE provably just the call — `!(cancelled())` and
-        # `!((cancelled()))` pass, `!(cancelled() && X)` and
-        # `!(cancelled() == false)` fail closed. An unbalanced or unparseable term
-        # also fails closed: this guard's unsafe direction is GREEN.
+        # `!((cancelled()))` pass, `!(cancelled() && X)` fails closed.
+        #
+        # ⛔ AND THE RIGHT-HAND SIDE MUST BE INSPECTED TOO (#15865 cycle 6, P2,
+        # measured GREEN). A comparison applied to the negated call never enters the
+        # backward walk: `!cancelled() == false` is `(!cancelled()) == false`, which
+        # is TRUE on a cancelled run, and `!cancelled() != true` likewise. So the
+        # forward cursor must not continue into `==`/`!=` either. This is the house
+        # rule the old comment claimed existed but never implemented.
+        #
+        # An unbalanced or unparseable term fails closed too: this guard's unsafe
+        # direction is GREEN.
         for call in calls:
             open_idx = gate.find("(", call.start())
             close_idx = None
@@ -19622,7 +19634,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                         close_idx = j
                         break
             if close_idx is None:
-                return False            # unbalanced call — cannot certify
+                return "unbalanced"
             negations = 0
             closes = close_idx + 1
             i = call.start() - 1
@@ -19639,7 +19651,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                     if closes >= len(gate) or gate[closes] != ")":
                         # The `!` wraps more than `cancelled(...)` — the count
                         # below would be a lie about the truth value.
-                        return False
+                        return "scope"
                     closes += 1
                     i -= 1
                 else:
@@ -19647,8 +19659,42 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
             if negations % 2 == 0:
                 # Bare `cancelled()` — `failure() || cancelled()` included — or an
                 # even negation count, which is the same truth value.
-                return False
-        return True
+                return "not-negated"
+            # The negation's scope ends at `closes`; a comparison starting there
+            # binds to the negated call and can invert the answer.
+            tail = closes
+            while tail < len(gate) and gate[tail] in " \t\r\n":
+                tail += 1
+            if gate[tail:tail + 2] in ("==", "!="):
+                return "comparison"
+        return None
+
+    # The refusal texts, keyed by the token `_cancel_guarded` returns. Each one names the
+    # ACTUAL cause of that refusal, so the reader is sent to the right repair (#15865
+    # cycle 6, P3). The `always()`/`||`/implicit-default branches keep their own wording
+    # at the call site because they are house-style and implicit-`success()` rules, not
+    # polarity findings.
+    _REFUSAL = {
+        "unbalanced": (
+            "its `cancelled()` call has unbalanced parentheses, so this census cannot "
+            "evaluate it. Write `!cancelled() && …`."),
+        "scope": (
+            "its `!` scopes over MORE than `cancelled()` — the negation wraps a "
+            "conjunction, so the gate is TRUE on a cancelled run whenever the other "
+            "term is false (`!(cancelled() && X)` is `!cancelled() || !X`). This is a "
+            "FAIL-OPEN, not a style choice. Negate the term alone: `!cancelled() && …`."),
+        "comparison": (
+            "a COMPARISON is applied to the `cancelled()` call, which makes the gate "
+            "TRUE exactly when the run IS cancelled: `!` binds tighter than `==`, so "
+            "`!cancelled() == false` is `false == false`, and `cancelled() != true` is "
+            "true. This is a FAIL-OPEN. Use `!cancelled() && …` with no comparison."),
+        "not-negated": (
+            "its `cancelled()` term is not negated with `!` — or is negated an even "
+            "number of times (`!!cancelled()`, `!(!cancelled())`), the same truth "
+            "value — so this arm cannot certify that the gate excludes an "
+            "already-cancelled run. Only `!cancelled()` and `!(cancelled())` are "
+            "accepted."),
+    }
 
     cancel_writers = []
     for job_id, job_def in wf["jobs"].items():
@@ -19718,18 +19764,19 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                 "Rely on the implicit default (naming a status function is what "
                 "removes it) or write `!cancelled() && …`.")
         else:
-            # ⛔ Worded about the TERM, not the step (#15865 cycle 2, P3): for a
-            # self-contradictory `!cancelled() && cancelled()` the step can never
-            # run, so "the step RUNS on a cancelled run" would itself be false.
-            # Only the `!` spellings are certified; a `cancelled() == false`
-            # comparison is refused by house rule (no gate uses it).
-            why = (
-                "its `cancelled()` term is not negated with `!` — or is negated an "
-                "even number of times (`!!cancelled()`, `!(!cancelled())`), the "
-                "same truth value — so this arm cannot certify that the gate "
-                "excludes an already-cancelled run. Only `!cancelled()` and "
-                "`!(cancelled())` are accepted.")
-        assert _cancel_guarded(gate), (
+            # ⛔ The REASON comes from the arm itself (#15865 cycle 6, P3). The old text
+            # asserted "its `cancelled()` term is not negated with `!`" for EVERY
+            # refusal that reached here — false for `!(cancelled() && X)`, whose term
+            # IS negated, an odd number of times, and whose real fault is the `!`
+            # scoping over a conjunction. It also promised a "house rule" about
+            # `cancelled() == false` that no code implemented (it is a real fail-open,
+            # now refused by the comparison arm). The wording now names whichever of
+            # scope / comparison / polarity actually failed.
+            why = None
+        reason = _cancel_guarded(gate)
+        assert reason is None, (
+            f"`{job_id}`'s cache write {st.get('name')!r} is not "
+            f"`!cancelled()`-gated: `if: {gate}` — {why or _REFUSAL[reason]} "
             f"`{job_id}`'s cache write {st.get('name')!r} is not "
             f"`!cancelled()`-gated: `if: {gate}` — {why} "
             "#15856: a cache save started after cancellation is doomed — "
