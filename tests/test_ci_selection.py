@@ -184,14 +184,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "and a docs-only edit runs only tier1; without this pin a re-staled "
         "`found`-omission claim merges green (#4309 class)"
     )
-    assert "test_fly_secret_drift.py" in tier1, (
-        "#8614: the runbook's secret-drift guards read docs/infra-runbook.md "
-        "(`docs/` is in NON_PYTHON_PREFIXES and the runbook matches no "
-        "SOURCE_PATTERNS entry), so a runbook-only diff runs tier1 only — "
-        "without this registration a re-introduced `—` in a `gh-secret:` row "
-        "or a `fly secrets set NAME=$(openssl rand …)` recipe merges green "
-        "(#4309 class)"
-    )
     assert "test_cross_subdomain_cookie_sync.py" in tier1, (
         "#8701 review (P1): the key-routing adapter registry-completeness gate "
         "must be in tier1 — it scans for a new adapter copy, but a new file "
@@ -550,33 +542,6 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
     )
 
 
-def test_fly_secret_drift_gate_runs_on_a_runbook_only_diff():
-    """#8614 review (P2): the runbook's own guards must run on the runbook.
-
-    `tests/test_fly_secret_drift.py` binds prose claims in
-    `docs/infra-runbook.md` (the Secrets Matrix GitHub column, §1/§2 never
-    giving a `gh-secret:` name a value minted on Fly, and §2's account of which
-    `workflow` names the deploy re-stages — the set grows with the file, so this
-    names the binding rather than counting it). `docs/` is in
-    NON_PYTHON_PREFIXES and `docs/infra-runbook.md` matches no SOURCE_PATTERNS
-    entry, so a runbook-only diff filtered to `changed == []` and took the
-    docs-only early return — tier1 ONLY. Registered in `core` but not in
-    `tier1`, the guards were therefore asleep on the only change that can break
-    them: the pre-#8614 state (`—` in the FASTAPI_INTERNAL_KEY /
-    TORTOISE_SECRET_PEPPER rows) would have merged green and only reddened
-    `main` post-merge. Dropping the tier1 entry re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/infra-runbook.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == []
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "a docs/infra-runbook.md-only diff must select the guards that bind its "
-        "prose (`test_fly_secret_drift.py`) — otherwise a docs-only edit that "
-        "re-breaks a claim it pins merges green (#8614 review, #4309 class)"
-    )
-
-
 def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
     """#9548 review (P1): the arming section's pins must run on the runbook.
 
@@ -605,13 +570,6 @@ def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
         "docs-only edit that restores the 9090/metrics recipe or the absolute "
         "`record_write_failures == 0` bar merges green (#9548 review, #4309 "
         "class)"
-    )
-    # ... and the pre-existing runbook owner must stay selected alongside it:
-    # the two files pin DIFFERENT halves of the same doc (Secrets Matrix +
-    # rotation recipes vs. the arming section), so neither substitutes.
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "the #8614 runbook owner must stay in tier1 — #9548 adds a second "
-        "runbook reader, it does not replace the first"
     )
 
 
@@ -711,7 +669,6 @@ def test_the_record_schema_placement_pins_run_on_a_doc_only_diff():
         "test_13192_consent_bookkeeping.py",
         "test_deploy_workflow.py",
         "test_durability_posture.py",
-        "test_fly_secret_drift.py",
         "test_record_backup.py",
         "test_record_schema_placement.py",
         "test_retention_promise.py",
@@ -901,7 +858,8 @@ def test_the_end_customer_credential_design_guard_runs_on_its_doc_only_diff():
     Asserted as `surfaces == []` on purpose, not just "the guard is present": the
     docs-only early return is the whole reason this registration is needed, and a
     Python path creeping into the selection would mask the loss of the tier1
-    entry (`test_fly_secret_drift_gate_runs_on_a_runbook_only_diff` shape above).
+    entry (`test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff` shape
+    above).
     """
     root = Path(__file__).resolve().parents[1]
     changed = "docs/scoping/2026-10-19-8693-end-customer-credential-design.md"

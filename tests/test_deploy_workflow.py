@@ -3948,15 +3948,15 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
     * `::test_probe_block_and_manifest_gh_secret_names_are_in_lockstep` —
       `probed == declared_gh` and every probe env-bound to its own secret;
     * `::test_shipped_manifest_matches_the_real_workflow_and_recorded_debt` — the
-      gate's own state machine over the real artifacts (`STALE` / `UNDECLARED`);
-    * `::test_secrets_matrix_github_column_agrees_with_the_manifest` — the ✅ cell.
+      gate's own state machine over the real artifacts (`STALE` / `UNDECLARED`).
 
     They are kept here because the failure they name is cheap to read next to the
     workflow, not because they are its only pin — and the closing block asserts
     those owners still exist under those names, so this note cannot rot into a
     pointer at a renamed test. What this test ALONE owns is the matrix **row's
-    existence**: the derived matrix guard only inspects rows that exist, so a
-    `gh-secret:` declaration landing with no row is unpinned there.
+    existence**: a `gh-secret:` declaration landing with no row is unpinned
+    anywhere else (#14948 retired the derived matrix-column guard, which was a
+    runbook-prose pin).
     """
     gate = _steps()[_PROVENANCE_STEP]
     payload = _steps()[_SET_STEP]
@@ -4007,7 +4007,7 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
         "while the manifest declares it `gh-secret:` — the Fly-only rotation recipe "
         "looks correct for a name the next deploy overwrites"
     )
-    # The belt-and-braces note in the docstring names four owners; assert they
+    # The belt-and-braces note in the docstring names three owners; assert they
     # still exist under those names, so a rename or a deletion reds HERE rather
     # than leaving this test's pointer aimed at nothing (#9585 review P2).
     owners = (_REPO_ROOT / "tests" / "test_fly_secret_drift.py").read_text(
@@ -4017,7 +4017,6 @@ def test_record_arming_secret_is_staged_from_its_own_github_secret():
         "test_gh_secret_declarations_are_bound_from_their_own_github_secret",
         "test_probe_block_and_manifest_gh_secret_names_are_in_lockstep",
         "test_shipped_manifest_matches_the_real_workflow_and_recorded_debt",
-        "test_secrets_matrix_github_column_agrees_with_the_manifest",
     ):
         assert f"def {owner}(" in owners, (
             f"tests/test_fly_secret_drift.py no longer defines {owner!r} — that is "
