@@ -109,6 +109,17 @@ def main(argv=None) -> int:
         spelling = clean(row["kind"])
         return not spelling or spelling in kind_oracle.UNRATED_KINDS
 
+    # A RETIRED kind is a third case beside "declared" and "never existed": the
+    # registry keeps the old spelling readable (`LEGACY_KIND_ALIASES`), so calling it
+    # "no declared kind — out of vocabulary" tells the reader the model invented a
+    # kind, one namespace over from the same misreport this fixes for document kinds.
+    from tortoise.pack_registry import LEGACY_KIND_ALIASES
+
+    retired: dict[str, str] = {}
+    for new_kind, old_kinds in LEGACY_KIND_ALIASES.items():
+        for old_kind in old_kinds:
+            retired.setdefault(clean(old_kind), new_kind)
+
     def definition(spelling: str, key: str | None, how: str | None) -> str:
         """The declared definition for a resolution, or WHY there is none."""
         if key and key in kinds:
@@ -116,6 +127,12 @@ def main(argv=None) -> int:
         if kind_oracle.resolve_kind(spelling, doc_kinds, doc_index)[0]:
             return ("*(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it "
                     "out of the claim menu. Not a vocabulary gap.)*")
+        successor = retired.get(clean(spelling)) or (retired.get(clean(key)) if key else None)
+        if successor:
+            return (f"*(RETIRED since this run — its declared successor is `{successor}`"
+                    + (f": {kinds[successor]}" if successor in kinds else "")
+                    + ". The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a "
+                      "roster change, not an invented kind.)*")
         return _unresolved(how)
 
     misses = [m for m in data["misses"] if m["gold_kind"]]
@@ -149,8 +166,8 @@ def main(argv=None) -> int:
     n_in_vocab = len(census["misses"]) if census is not None else len(misses)
     if counts is not None:
         exclusion = (
-            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}. "
-            "Also excluded, and named so the reasons stay apart: "
+            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}. Counted apart from those, "
+            "so every reason stays named: "
             f"{counts['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
             "vocabulary question, not a model one), "
             f"{counts.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
@@ -171,19 +188,22 @@ def main(argv=None) -> int:
         "# Kind misfiles — one block per miss, for a ruling (#14936)",
         "",
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
-        f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
-        f"extraction loss.** {exclusion}",
+        f"{data.get('menu_size', '?')}-kind menu and every definition. A block whose gold kind is a declared",
+        "kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is",
+        f"an UNRATED row — a recall question, listed here because it has no kind to rule on. {exclusion}",
         "",
         "**On the similarity numbers:** they are low in absolute terms because a kind definition is one",
-        "line — read the ORDER, not the value. A rival at 0.09 out of a 48-kind menu is the near one.",
+        f"line — read the ORDER, not the value. A rival at 0.09 out of a {data.get('menu_size', '?')}-kind "
+        "menu is the near one.",
         "",
         # the run's menu and the vocabulary the definitions come from are two
         # different things once the roster moves: the JSON records the menu it was
         # SCORED against, while the blocks below resolve against today's kinds.
         f"**Definitions and confusion sets are resolved against the CURRENT vocabulary "
         f"({len(kinds)} claim kinds); this run was scored against the {data.get('menu_size', '?')}-kind menu "
-        f"it records.** A kind retired since then resolves to nothing and says so, rather than "
-        f"borrowing a definition from a different kind.",
+        f"it records.** A kind retired since then names its declared successor (the old spelling stays "
+        f"readable through `LEGACY_KIND_ALIASES`), and a spelling no kind ever declared says that instead "
+        f"— neither borrows a definition from a different kind.",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",

@@ -1,13 +1,14 @@
 # Kind misfiles — one block per miss, for a ruling (#14936)
 
 **Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the
-48-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an
-extraction loss.** 14 in-vocabulary misses. Also excluded, and named so the reasons stay apart: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
+48-kind menu and every definition. A block whose gold kind is a declared
+kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is
+an UNRATED row — a recall question, listed here because it has no kind to rule on. 14 in-vocabulary misses. Counted apart from those, so every reason stays named: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
 
 **On the similarity numbers:** they are low in absolute terms because a kind definition is one
 line — read the ORDER, not the value. A rival at 0.09 out of a 48-kind menu is the near one.
 
-**Definitions and confusion sets are resolved against the CURRENT vocabulary (78 claim kinds); this run was scored against the 48-kind menu it records.** A kind retired since then resolves to nothing and says so, rather than borrowing a definition from a different kind.
+**Definitions and confusion sets are resolved against the CURRENT vocabulary (78 claim kinds); this run was scored against the 48-kind menu it records.** A kind retired since then names its declared successor (the old spelling stays readable through `LEGACY_KIND_ALIASES`), and a spelling no kind ever declared says that instead — neither borrows a definition from a different kind.
 
 **How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is
 missing*. A run of "both defensible" on the same pair is a **merge or disambiguate** signal.
@@ -18,13 +19,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The bridge is split three ways: SlackRouter (@mention routing and channel posting), HealthMonitor (process health, sole writer of session state) and Coordinator (reads GitHub and `/status`, escalates, never spawns).
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -33,13 +34,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The Coordinator never spawns an agent; it posts a Slack message and each agent's own trigger spawns it on the @mention, which is what keeps every non-coordinator agent trigger-based.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -48,13 +49,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Coordinator state lives in one JSON file written atomically (temp file → rename) by the coordinator alone, and agents never write to it.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -63,13 +64,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Failures are isolated per service: with GitHub down the Slack checks still run; with `/status` down stuck detection and reassignment are skipped entirely while agents keep working.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -78,13 +79,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Routing is rule-based rather than LLM-based, chosen for determinism and to avoid the coordination-failure category.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `core:decision`
   - *definition:* A commitment event — a choice made with reasons that resolves confidence
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `venture:actionItemCompleted` (sim 0.10) — The dated completion of an action item. An Event: it records when the commitment closed and carries no state. The action item Object holds open / in-progress / done.
+  - `venture:actionItem` (sim 0.09) — An owned, dated commitment produced by a meeting or a review — the "next steps" list. Lifecycle: open → in-progress → done. Completion is recorded as the dated `actionItemCompleted` event.
+  - `core:review` (sim 0.08) — A review event — a review of work, code, plan, or content
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -108,13 +109,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Roles are templates rather than named agents: one CMO template is instantiated per team and only team config (channel, project, humans) differs.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -138,13 +139,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Health checks poll the agent PID with `kill(pid, 0)` every 5 s, and three consecutive failures mark the agent crashed.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
+  - `portfolio:allocationTarget` (sim 0.06) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -153,13 +154,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Localhost-only auth is a Phase-1 decision justified by same-host deployment adding no new attack surface.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `core:decision`
   - *definition:* A commitment event — a choice made with reasons that resolves confidence
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
   - `venture:actionItemCompleted` (sim 0.10) — The dated completion of an action item. An Event: it records when the commitment closed and carries no state. The action item Object holds open / in-progress / done.
+  - `venture:actionItem` (sim 0.09) — An owned, dated commitment produced by a meeting or a review — the "next steps" list. Lifecycle: open → in-progress → done. Completion is recorded as the dated `actionItemCompleted` event.
+  - `core:review` (sim 0.08) — A review event — a review of work, code, plan, or content
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -363,13 +364,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The component topology drawn as an ASCII box diagram.
 - **classified as** — `architecture`
-  - *definition:* *(no declared kind — out of vocabulary)*
+  - *definition:* *(RETIRED since this run — its declared successor is `component`. The old spelling stays readable via `LEGACY_KIND_ALIASES`, so this is a roster change, not an invented kind.)*
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `core:other` (sim 0.12) — No fitting kind - the explicit uncertain bucket
-  - `product-strategy:workflow` (sim 0.10) — A reusable procedural sequence (core kind; chain step 4)
-  - `portfolio:allocationTarget` (sim 0.04) — The weight the portfolio is steered toward for one asset class, sector or geography — and the benchmark weight it is measured against. This is the object that gives "is this within mandate?" a shape: the target carries a declared percent value, so an over/under-weight is a comparison rather than a sentence. Lifecycle: proposed → adopted → retired. A target is not a holding: the holdings are `venture:investment`. The mention boundary for a benchmark: this kind takes a benchmark WEIGHT (a reference weight the target is stated against); a bare benchmark LABEL with no weight is not this kind, and is kept as prose rather than minted into a kind with a `targetPct` the utterance never stated.
+  - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
+  - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
+  - `product-strategy:interface` (sim 0.06) — A part of a component that exposes the component's services to consumers, carrying its own owner, type and specification. This is the access-point sense of "interface" — not a contract/type and not a reified connection. Identity is (owning component, published specification), so a changed specification is a new interface. `api` is a type word for this kind, never a second kind; its protocol styles are openapi, asyncapi, graphql and grpc.
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
