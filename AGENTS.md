@@ -457,8 +457,49 @@ Public repository that houses:
 | Reviewing a PR | `skills/code-review/SKILL.md` | Unreviewed code in production |
 | Finding bugs | `skills/find-bugs/SKILL.md` | Missed regressions |
 | Any non-trivial research | `skills/research/SKILL.md` | Shallow analysis, costly rework |
+| Writing a company strategy, competitor, GTM/SEO, finance/investor or other commercial document | This file → **Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`** (and `CONTRIBUTING.md` → "May this be committed to a public repo?") | The document is PUBLISHED the moment it is committed, and stays readable in the history after a later deletion — #15919 retired 22 such files from `main` |
 | Dispatching work on any issue (worktree, branch, sub-agent, parallel workstream) | `uv run python tools/collision_preflight.py <N> --repo .` — must exit 0 before dispatch | A second agent duplicates live work; overlapping PRs and a wasted dispatch cycle (#3061) |
 | Starting a lane that must **land** work — run it **before the first hour**, not at the push step (by then the work is already undeliverable) | `uv run python tools/gh_write_preflight.py` — must exit 0 | The 17-lanes/0-landings shape: a read-only token exported **as** `GH_TOKEN` shadowed the write-capable credential in `hosts.yml` (`GH_TOKEN` takes precedence over stored credentials), so every lane resolved the read-only one, did the work, could not deliver, and honestly reported "built, parked". The probe pushes a throwaway ref, confirms it with `ls-remote` and deletes it, so a PASS is evidence about **`origin`'s push URL** and the credential a push there uses — not about `remote.pushDefault` / `branch.<b>.pushRemote`, which the probe does not resolve (#11053 item 1), so in a triangular workflow a PASS is about a destination the lane's own `git push` may not use. **Read the reason, not just the exit code** — `REASONS` is a CLOSED set and its members name different classes: `push-unknown` and `internal-error` are **NO VERDICT** (the push did not complete / the probe itself failed) — re-run, never read either as a read-only credential; `delete-failed` is **litter** on a shared remote, not incapability, because the push already succeeded. Exit **2** is argparse's own usage error, never a verdict. ⚠️ It measures ONE thing — that the credential can write repository **contents** here: it does not measure `pull requests: write`, and a token missing the `workflow` scope is classified `push-refused` (git's own message is the only signal, so it is indistinguishable from branch protection) — hence a lane whose HEAD touches `.github/workflows/*` must read git's text itself (#9141, #9589). Its stated residuals (a `SIGTERM`-killed probe can leave the ref behind; a branch-creation ruleset can invert the verdict) are in the tool's docstring, not hidden here. ⛔ **And a push target that consults NO credential is UNMEASURED, not a PASS**: for a checkout whose push target is a local path, a `file://` remote or a `url.<local>.insteadOf` mirror, the probe writes over the filesystem with no credential in the loop and still prints `GH-WRITE-OK` (measured — `/tmp/lp-probe` reproduction in #11053 item 5), so on that shape it proves nothing about delivery; do not read it as a credential verdict, and do not run this gate as evidence there until #11053 item 5 lands. |
+
+### ⛔ HARD RULE: Company Strategy, Competitors, GTM and Unit Economics Go to `premise-labs`
+
+**This repository is PUBLIC. Write private company material into the private repo (`premise-labs`)
+from the start — do not write it here and plan to move it.** The rule it applies is
+`CONTRIBUTING.md` → *"May this be committed to a public repo?"*; read it before you create a
+document rather than after.
+
+**Goes to `premise-labs`, never here:** company strategy and sequencing · competitive
+intelligence (profiles, moats, weakness analysis, attack plans) · GTM, sales and SEO playbooks ·
+unit economics, cost basis, margins, per-tier COGS · investor, board and legal/counterparty
+documents. That is source routing (Layer 3), and it is the layer that PREVENTS the mistake — the
+guard below only catches what slipped.
+
+**Stays here:** the published offer (what a customer pays: `product/pricing.json`) · how the
+product behaves · measurements of the product's own behaviour · mechanism-named technical
+comparisons of other systems (`docs/research/2026-09-09-competitor-memory-architecture.md`,
+`docs/benchmarks/comparison-systems.md`). The difference is the **audience**, not the topic: "is
+this a mechanism we would explain to a customer, or is it what we think about a rival?"
+
+**Why the directory is the whole problem:** a public repo is a publication. A file committed here
+is published in that moment, and it **stays readable in the git history after a later commit
+deletes it** — so "I will move it next week" is not a plan, and a `git revert` is not an undo. That
+is why #15919 retired 22 such files from `main` rather than reorganising them.
+
+**The guard (Layers 1 + 1.5), and what to do when it refuses you:**
+
+```bash
+uv run python tools/public_repo_hygiene.py --all          # CI: the whole tracked tree
+uv run python tools/public_repo_hygiene.py --staged       # .husky/pre-commit (also a .pre-commit hook)
+uv run python tools/public_repo_hygiene.py --diff origin/main --semantic   # .husky/pre-push
+```
+
+A refusal prints **why** (the rule), **where the content belongs** (`premise-labs/<path>`), and
+**how to override** it. The override is deliberate and takes one of two forms, in the file itself:
+`audience: public` in YAML frontmatter, or a `# public-repo-ok: <reason>` line among the first 20.
+⛔ Both LOSE to an `audience: private` / `confidential: true` in the same file, and neither is a
+substitute for asking whether the document should be public at all. `--semantic` (Layer 1.5) asks
+the `jev` model the question a path rule cannot answer; it runs **locally only** and **fails open**
+(a missing key, an offline laptop or a timeout prints one warning and never blocks a push).
 
 ### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
 
