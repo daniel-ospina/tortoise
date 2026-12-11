@@ -118,11 +118,11 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    the instance's transforms and ``create_http_app()`` attaches ``_HTTPToolFilter``
    to the shared module-level ``mcp`` (``mcp_server.py``, registered once),
    executed at import by ``tortoise/hosted_api.py`` — which the test lane pulls
-   in. Measured under pytest on fastmcp 4.2.6: ``list_tools()`` and
-   ``list_tools(run_middleware=False)`` BOTH return 24 of 27 names, missing
+   in. Measured under pytest on fastmcp 4.2.7: ``list_tools()`` and
+   ``list_tools(run_middleware=False)`` BOTH return 26 of 29 names, missing
    exactly the 3 ``http_policy=False`` entries, while ``_list_tools()`` returns
-   27. In a BARE interpreter the filter is not yet attached and both calls return
-   27 — so the public swap would be green locally and red in the lane that runs
+   29. In a BARE interpreter the filter is not yet attached and both calls return
+   29 — so the public swap would be green locally and red in the lane that runs
    it, the worst kind of coupling: a guard whose subject changes with the
    process. The issue's "no transform is attached to the global mcp" premise is
    stale for this tree.
