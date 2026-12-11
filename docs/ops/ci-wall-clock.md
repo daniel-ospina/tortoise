@@ -392,7 +392,7 @@ same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 
 trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
 **2.0 m**). ⛔ **`27` and `58.64` DO describe the same map — under THAT map's pre-phase term, not this
 one's.** `58.64 = wd + base + 8`, and the base is the sum of the five fixed terms EXCLUDING the
-watchdog: **23.64 m** on every head that carried the 10 m pre-phase (`10 + 6 + 3.03 + 4.23 + 0.38` — pre-phase, embedder, the measured startup term, the uncapped pre-suite setup and the last-failed save),
+watchdog: **23.64 m** on every head that carried the 10 m pre-phase (`10 + 6 + 3.03 + 4.23 + 0.38` — pre-phase, embedder, `Set up job`, the uncapped pre-suite steps and the last-failed save; the middle TWO are the **~7.3 m** of MEASURED startup this section names at the row above, 3.03 + 4.23 = 7.27, not the 3.03 alone),
 **18.64 m** on this one, where the pre-phase was cut 10 m → 5 m (the sentence above records the cut).
 So `27 + 23.64 + 8 = 58.64` exactly, and that same 23.64 base reproduces the recorded ladder —
 `29 m → 60.64`, `28 m → 59.64`, `32 m → 63.64` — which `18.64` cannot (`18.64 + 29 + 8 = 55.64`, not
@@ -407,8 +407,7 @@ Every copy of that arithmetic in the tree is a DATED SNAPSHOT of its OWN head �
 `config/ci-surfaces.yml`'s header block carries the **2026-11-30** sweep at **27 m** (the same map as
 this paragraph, hence the same 58.64 m trio), the
 `test_demo_session_read_exclusion_8290.py` row carries the **2026-12-07** sweep head at **32 m**, and
-`.github/workflows/python-ci.yml` carries it **twice** more, both on that same 32 m map — the arm-2
-block (`SUM 58.64, x 1.5 = 87.96`) and the cache-split note (`SUM 50.64 -> 58.64, x 1.5 = 87.96`). ⛔
+`.github/workflows/python-ci.yml` carries it **twice** more — the arm-2 block (`SUM 58.64, x 1.5 = 87.96`), and the cache-split note (`SUM 50.64 -> 58.64, x 1.5 = 87.96`). ⛔ The NUMBER cannot date either copy: the sub-total is era-invariant (`10 + 27 = 5 + 32 = 37` — the 10 m → 5 m pre-phase cut and the 27 m → 32 m worst-shard reading offset exactly, which is why this number survives the re-pack), so `git blame` is what dates them — and it puts the cache-split note (`:2038`) on the **2026-11-30** sweep, the same commit as the header block above, not on the 32 m map. ⛔
 None is a second reading of the shipped tree, which emits **31 m** (`config/ci-surfaces.yml` says of
 itself: *a PER-TREE MEASUREMENT … re-measured on the tree this block MERGES INTO*), so reconciling
 any of them against this tree means re-deriving it, not editing its number. ⛔ THE S=11 FIGURES ARE
@@ -442,7 +441,9 @@ comparable with the `58.64 m / 2.04 m` pair, and neither are the copies that car
 comparable with each other: each is a DATED SNAPSHOT of its OWN head — the `config/ci-surfaces.yml`
 S=12 header block's is the **2026-11-30** sweep at **27 m**, the
 `test_demo_session_read_exclusion_8290.py` row's is the **2026-12-07** sweep head at **32 m**, and
-`.github/workflows/python-ci.yml`'s two restatements are on that same 32 m map — and
+`.github/workflows/python-ci.yml`'s two restatements date to different sweeps for that same
+reason — `git blame` puts the cache-split note on **2026-11-30** and the arm-2 block's 32 m figure on
+**2026-12-07** — and
 `10.36 m` is a different quantity again: the room under the `SUM <= 60` bound on the shipped 31 m
 map, where `2.04 m` is arm 2's headroom above 90 m on those snapshots. A number from one is not
 evidence about any other; re-derive each on the head it names.)
