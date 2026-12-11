@@ -182,8 +182,10 @@ def _token() -> str:
             return value
     raise SystemExit(
         "ci_storage_prune: no credential. Set GH_TOKEN (or GITHUB_TOKEN) to a token "
-        "with 'repo' + 'workflow' for --scope runs/caches, and 'read:packages' "
-        "('packages: write' to delete) for --scope packages."
+        "with 'repo' (or 'public_repo') for --scope runs/caches — reading and deleting "
+        "workflow RUNS needs Actions write, NOT the 'workflow' scope, which GitHub "
+        "documents as \"the ability to add and update GitHub Actions workflow files\" — "
+        "and 'read:packages' ('packages: write' to delete) for --scope packages."
     )
 
 
@@ -553,6 +555,13 @@ def prune_caches(
         "failure_count": 0,
         "total_caches": total,
         "candidates": 0,
+        # ⛔ Set on BOTH paths. The over-target path overwrites it at the end of the
+        # eviction loop; leaving it absent on the UNDER-TARGET return printed
+        # `cache usage=… after=None evicted=0` in the workflow summary — and under target
+        # is the steady state the drain exists to reach, so that `None` would have been
+        # the operator's readout every 30 minutes forever, indistinguishable from
+        # "the field did not report".
+        "projected_bytes": usage,
     }
     if usage <= target_bytes:
         return report
