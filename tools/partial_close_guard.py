@@ -247,8 +247,13 @@ def closers_of(closed_at: datetime.datetime | None,
 
     An empty result is a HUMAN close (or a commit with no PR) and is the correct reason to do
     nothing: a deliberate close is not a defect, and reopening one is the false positive this
-    predicate exists to make impossible. `closed_at` missing is treated the same way rather than
-    guessed at — an unreadable timestamp cannot confirm a merge caused the close.
+    predicate exists to make impossible.
+
+    `closed_at` is required to have been READ: `evaluate` raises `Unmeasurable` when a CLOSED issue's
+    `closedAt` is missing or unparseable, because an unread timestamp cannot confirm that a merge
+    caused the close — so the `None` branch below is unreachable from the caller and is kept only as
+    a total-function fallback. It does NOT mean "a human close"; that is what a READABLE timestamp
+    with no coinciding merge means.
     """
     if closed_at is None:
         return []
@@ -407,11 +412,22 @@ def evaluate(issue: int, repo: str | None) -> Decision:
     # alone would reopen a correctly-closed issue on a stale ref, so the closer is restricted to the
     # merges that coincide with `closedAt` — and a close no merge coincides with is a HUMAN close,
     # which this guard never reverses.
-    closing = closers_of(_parse_ts(data.get("closedAt")), read_closing_prs(prs, repo))
+    closed_at = _parse_ts(data.get("closedAt"))
+    if closed_at is None:
+        # ⛔ AN UNREADABLE `closedAt` IS UNMEASURED, NOT A HUMAN CLOSE (review P2, #15887). The whole
+        # predicate below is "which merge coincides with the close"; without the timestamp it cannot
+        # be answered at all. `closers_of`'s empty result means "a readable close that no merge
+        # coincides with", and folding the unreadable case into it asserts a measurement the guard
+        # never made — on the one path that can silently skip a real partial close.
+        raise lint.Unmeasurable(
+            f"issue #{issue} is CLOSED and names {len(prs)} closing ref(s), but its `closedAt` is "
+            f"{data.get('closedAt')!r} — no merge can be attributed to the close, so whether the "
+            f"claim was measured is UNKNOWN")
+    closing = closers_of(closed_at, read_closing_prs(prs, repo))
     if not closing:
         return Decision(issue, NO_CLOSING_PR, closing_prs=prs, markers=decision.markers,
                         detail=(f"issue #{issue} was closed with no merge coinciding with its "
-                                f"`closedAt` ({data.get('closedAt') or 'unreadable'}), so it was "
+                                f"`closedAt` ({closed_at.isoformat()}), so it was "
                                 f"a HUMAN close and is left alone (the {len(prs)} closing "
                                 f"ref(s) are older merges)"))
 

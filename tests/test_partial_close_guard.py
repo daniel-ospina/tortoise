@@ -185,6 +185,22 @@ def test_a_hand_close_is_left_alone(seam):
     assert fake.writes == []
 
 
+@pytest.mark.parametrize("closed_at", [None, "", "not-a-timestamp"])
+def test_an_unreadable_close_time_is_unmeasured_not_a_human_close(seam, capsys, closed_at):
+    """A CLOSED issue with closing refs but no READABLE `closedAt` cannot be attributed to a merge.
+
+    `no-closing-pr` means "a readable close that no merge coincides with" — a genuine human close,
+    and the arm that keeps this guard off deliberate closures. Folding the unreadable case into it
+    reports a verdict the guard did not reach, on the one path that can silently skip a real partial
+    close. So it is rc 2, nothing written, and the job red.
+    """
+    fake = seam(refs=[13886], prs={13886: _pr(PARTIAL_PR_BODY, PARTIAL_MERGE)},
+                closed_at=closed_at)
+    assert _run() == G.RC_UNMEASURED
+    assert fake.writes == []
+    assert "UNMEASURED" in capsys.readouterr().err
+
+
 def test_a_complete_claim_is_never_reopened(seam):
     """The control pair for every reopen: a PR that claims all six rows must be left alone.
 
