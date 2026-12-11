@@ -90,10 +90,11 @@ def test_the_pinned_base_still_derives_the_whole_batch():
 
     A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
     applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
-    off-surface methods") and what the PR body quotes. The
-    pin is 67 today because #15842 retired `mine_knowledge_from_session` from the declaration
-    AFTER the base was cut, so that still-public `def` now derives as off-surface (#15860) — the
-    count moved, the batch did not.
+    off-surface methods") and what the PR body quotes. It reads 66 again because #15860's
+    reconciliation kept the FIRST-landed mechanism (both halves of the map read at `SWEEP_BASE`,
+    #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin written for a
+    working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds the vacuity
+    guard `--check` enforces. See the pin's own comment.
     """
     if not _base_is_readable(privatise.SWEEP_BASE):
         pytest.skip(
@@ -105,10 +106,17 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     entries = privatise.rename_map(rev=privatise.SWEEP_BASE)
     assert [e.name for e in entries], "the pinned base derived an EMPTY map — `--check` is vacuous"
     assert len(entries) == privatise.SWEEP_NAMES
-    assert privatise.SWEEP_NAMES == 67, (
+    assert privatise.SWEEP_NAMES == 66, (
         "SWEEP_NAMES is the non-vacuity floor; changing it is a deliberate re-pin, not drift — "
-        "66 → 67 is #15842's declaration retirement, recorded in the pin's own comment")
+        "66 is what a map whose two halves are BOTH read at SWEEP_BASE derives (#15860)")
     assert len({e.private for e in entries}) == len(entries), "two names share a private spelling"
+    # #15860: `rename_map(rev=SWEEP_BASE)` must pair `SWEEP_BASE`'s sdk.py with
+    # `SWEEP_BASE`'s `tortoise/__all__.py` — a later surface rename on `main`
+    # (like #15842 replacing `mine_knowledge_from_session` with `ingest_knowledge`)
+    # must never retroactively inject an approved historical method into the 66-entry
+    # sweep map.
+    assert "mine_knowledge_from_session" in privatise.approved_methods(rev=privatise.SWEEP_BASE)
+    assert "mine_knowledge_from_session" not in {e.name for e in entries}
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
@@ -132,6 +140,156 @@ def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
     assert "__all__" not in vars(tortoise), (
         "reading the declaration left `__all__` on the `tortoise` package — a dotted import is "
         "back, and `from tortoise import *` now raises TypeError for the rest of the process")
+
+
+def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_rest():
+    """#15860: the historical-declaration reader must agree with the module it stands for.
+
+    `approved_methods(rev=…)` reads a past `tortoise/__all__.py` WITHOUT executing it, so
+    the one thing that can silently go wrong is that it answers a DIFFERENT surface than
+    `exec` would. Measured against `exec` on each shape this asserts, rather than against a
+    transcribed expectation — so the arm survives the declaration being legitimately edited.
+    A declaration it cannot replay must be REFUSED with this tool's `SystemExit` shape, never
+    answered with a stale binding and never left as a bare `ValueError` traceback: the caller
+    is the required `surface-guard` step, which can only report what the tool tells it.
+    """
+
+    def _exec_names(src: str) -> set[str]:
+        namespace: dict[str, object] = {}
+        exec(compile(src, "<assert>", "exec"), namespace)
+        return set(namespace["__all__"]) - {"Tortoise"}
+
+    replayable = [
+        '__all__ = ["a", "b"]',
+        '__all__ = ["a", "b"]\n__all__ = ["c"]',  # last binding wins, exactly as exec does
+        '__all__ = ["a"]\n__all__ += ["b"]',
+        '__all__ = ["Tortoise", "a"]',  # the class entry point is never a method
+        # an annotation alone binds no value, so `exec` keeps the LATER assignment —
+        # refusing this was a false RED on the required `surface-guard` job
+        '__all__: list[str]\n__all__ = ["a", "b"]',
+        '__all__ = ["a"]\n__all__: list[str]',
+    ]
+    for src in replayable:
+        assert privatise._declaration_names_from_source(src, origin="<assert>") == _exec_names(src), (
+            f"the replay disagrees with exec on {src!r} — the reader would answer a surface the "
+            "declaration does not hold"
+        )
+
+    unreadable = [
+        # a computed value
+        '_BASE = ["a"]\n__all__ = _BASE + ["b"]',
+        # mutations: item assignment, remove, pop, insert, del, setitem, and the
+        # method forms — including the COUNT-PRESERVING ones, which the
+        # `SWEEP_NAMES == 66` floor is blind to, so a stale answer would be a
+        # false PASS rather than a loud re-pin red.
+        '__all__ = ["a"]\n__all__[0] = "z"',
+        '__all__ = ["a", "b"]\n__all__[1] = "c"',
+        '__all__ = ["a", "b"]\n__all__.remove("b")',
+        '__all__ = ["a", "b"]\n__all__.pop()',
+        '__all__ = ["a", "b"]\n__all__.insert(0, "c")',
+        '__all__ = ["a", "b"]\ndel __all__[0]',
+        '__all__ = ["a"]\n__all__.append("b")',
+        '__all__ = ["a"]\n__all__.extend(["b"])',
+        # a binding this reader never sees at top level
+        '__all__ = ["a"]\nif True:\n    __all__ = ["a", "b"]',
+        '__all__ = ["a"]\ntry:\n    __all__ += ["b"]\nexcept Exception:\n    pass',
+        '__all__ = ["a"]\nfor _n in ["b"]:\n    __all__.append(_n)',
+        '__all__ = ["a"]\ndef _f():\n    __all__.append("b")\n_f()',
+        # a read
+        '__all__ = ["a"]\n__all__ = __all__ + ["b"]',
+        # bindings that produce NO `ast.Name` node at all — the round-2 allow-list matched
+        # only Name references, so every one of these was silently answered from the stale
+        # binding, count-preservingly
+        '__all__ = ["a", "b"]\nfrom _surface import __all__',
+        '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
+        '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
+        '__all__ = ["a"]\ndef __all__():\n    pass',
+        '__all__ = ["a"]\nclass __all__:\n    pass',
+        # ⛔ NOT a stale-binding row: a star import is refused because WHICH names it binds is
+        # undecidable here (only this file is parsed) — CPython binds the target's `__all__`
+        # name only when the target exports `"__all__"`, so on a target that does not, the
+        # replay's own answer is the correct one. The refusal is about indeterminacy.
+        '__all__ = ["a"]\nfrom _surface import *',
+        '__all__ = ["a"]\ndef _f():\n    global __all__\n    __all__ = ["a", "b"]',
+        # the dynamic family: the exact string literal is refused wholesale
+        '__all__ = ["a", "b"]\nglobals()["__all__"] = ["a", "c"]',
+        '__all__ = ["a", "b"]\nsetattr(None, "__all__", ["a", "c"])',
+        '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
+        '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
+        '__all__ = ["a", "b"]\ngetattr(None, "__all__")[1] = "c"',
+        # the ONLY case where `getattr`'s membership in `_DYNAMIC_NAMES` is load-bearing: its
+        # name argument is ASSEMBLED, so it is not an exact-string Constant and no other arm
+        # catches it. Without this row, deleting `getattr` from `_DYNAMIC_NAMES` leaves the
+        # whole suite green (#15860 round-6 review).
+        '__all__ = ["a", "b"]\ngetattr(None, "__al" + "l__").append("z")',
+        # one hop of aliasing around the dynamic family — an `ast.alias` or a Name is the same
+        # escape as the direct callee, and each was measured answering a stale set that is
+        # count-preserving against the right one
+        '__all__ = ["a", "b"]\n_e = exec',
+        '__all__ = ["a", "b"]\nfrom builtins import exec as _e',
+        '__all__ = ["a", "b"]\nimport builtins\n_f = builtins.exec',
+        # the family reached through a plainly-spelled SUBSCRIPT key — decidable, and it was
+        # measured answering a stale, count-preserving set; only a runtime-COMPUTED key
+        # (`["e" + "xec"]`) is the residual no static reader can close
+        '__all__ = ["a"]\nimport builtins\n_e = builtins.__dict__["exec"]',
+        '__all__ = ["a"]\n_e = __builtins__["exec"]',
+        # ⛔ THESE TWO ARMS ARE LOAD-BEARING and had NO row before this one: delete either and the
+        # shape below is ACCEPTED (answering the stale `['a']`) while the whole suite stays green.
+        # Found by mutation attribution, not by a failing test.
+        #
+        # Do NOT read this as "the walk is now fully pinned". It is NOT: measured at the same
+        # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms also have
+        # no row (low value — each needs a shape a declaration would never contain), and
+        # `ast.Attribute` had none until the third row below, which is the one that mattered:
+        # `sys.modules[__name__].__all__ = […]` is the direct sibling of the `__setattr__`
+        # spelling and was silently answered from a stale binding. Remaining ungraded arms:
+        # #15881.
+        '__all__ = ["a"]\n_d = {}\n_d["__all__"] = ["z"]',
+        '__all__ = ["a"]\nimport sys\nsys.modules[__name__].__setattr__("__all__", ["z"])',
+        '__all__ = ["a"]\nimport sys\nsys.modules[__name__].__all__ = ["z"]',
+        # a chained assignment leaves a SECOND handle on the same list, which this reader
+        # cannot follow: `_alias[0] = "z"` gives exec `{"z"}` where the replay answers `{"a"}`
+        '__all__ = _alias = ["a"]',
+    ]
+    for src in unreadable:
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<assert>")
+        message = str(excinfo.value)
+        assert "__all__" in message and "<assert>" in message, excinfo.value
+
+
+def test_the_refusal_names_what_the_offending_line_actually_holds():
+    """⛔ THE DIAGNOSTIC IS THE PRODUCT on the required `surface-guard` step: it is all the
+    operator gets, and a wrong noun sends them to the wrong line.
+
+    One noun ("a binding") was reported for every arm, which is false for the shapes this
+    reader exists to refuse: a star import binds nothing this file can name, the dynamic family
+    is refused at a CALLEE or a READ, and a bare `__all__` STRING is not a binding either.
+    MEASURED before the fix: `exec("x")` and `print(exec)` each reported "line 2 holds a
+    binding". The assertions are on the noun, not on the wording around it (#15860 review).
+    """
+    for src, expected in (
+        ('__all__ = ["a"]\nfrom _surface import *', "a star import"),
+        ('__all__ = ["a"]\nfrom _surface import __all__', "an import alias"),
+        ('__all__ = ["a"]\nprint(exec)', "a call to or read of the dynamic builtin `exec`"),
+        # ⛔ THE TWO ARM-KIND ROWS: the walk refuses these through an `ast.Attribute` and an
+        # `ast.Constant`, so a noun derived from the NODE TYPE alone named `__all__` on a line that
+        # contains only `exec` — the wrong token in the wrong place, which is the whole defect
+        # this arm exists to prevent (#15860 review).
+        ('__all__ = ["a"]\n_f = builtins.exec', "a reference to the dynamic builtin `exec`"),
+        (
+            '__all__ = ["a"]\n_e = builtins.__dict__["exec"]',
+            "the string literal `exec` naming a dynamic builtin",
+        ),
+        ('__all__ = ["a"]\n_y = m.__all__', "an attribute read of `__all__`"),
+        ('__all__ = ["a"]\nf(__all__=1)', "a keyword argument named `__all__`"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<noun>")
+        message = str(excinfo.value)
+        assert expected in message, (src, message)
+        assert "holds a binding" not in message, (
+            "the one-noun message is back: these lines do not bind `__all__`", src, message)
 
 
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
@@ -2667,7 +2825,7 @@ def test_a_tool_only_diff_selects_this_suite(tmp_path):
     list is illustrative rather than exhaustive. ⛔ `--check` covers only PART of the floor:
     it compares the DERIVED map's size against `SWEEP_NAMES` (`VACUOUS CHECK`, exit 2, on every
     PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays green
-    there. The literal `SWEEP_NAMES == 67` assertion, and the map/private-spelling assertions of
+    there. The literal `SWEEP_NAMES == 66` assertion, and the map/private-spelling assertions of
     `test_the_pinned_base_still_derives_the_whole_batch`, are NOT recovered by this row — that
     arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it SKIPS on the `fetch-depth: 1`
     `test` job the row selects, and those assertions run only at depth 0.
@@ -3820,7 +3978,13 @@ def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
     assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
         "the base's own approval list names `old_name`, so nothing was privatised there — a "
         "map entry here is the phantom name that reds every `--check`")
-    assert "old_name" in privatise.off_surface_names(base_sdk, rev=None), (
+    assert "old_name" in privatise.off_surface_names(rev=None), (
         "this is the pre-fix shape: the base CLASS against today's approval list invents "
         "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
         "two derivations apart")
+    # ⛔ THE MIXED DERIVATION IS NOT SPELLABLE AS ARGUMENTS ANY MORE, and that is the fix: the
+    # signature takes `rev` alone, so `off_surface_names(src=<base>, rev=None)` — the call this
+    # arm used to make — is a TypeError rather than a silent two-era comparison. The shape remains
+    # REACHABLE only through the working-tree path (`rev=None`), which is what the assert above
+    # drives: the patched `_sdk_source` is the base class while `approved_methods()` executes the
+    # patched `DECLARATION`, exactly the two-era input that produced row 67 on `main` (#15886).

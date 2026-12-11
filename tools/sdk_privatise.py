@@ -90,6 +90,7 @@ import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -109,45 +110,35 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
 #:
-#: ⛔ RE-PINNED 66 → 67 DELIBERATELY (#15860 / #15877), because the map's two halves come from two
-#: eras and the APPROVED half moved. `rename_map(rev=SWEEP_BASE)` reads `tortoise/sdk.py` at the
-#: pinned rev but `approved_methods()` reads `tortoise/__all__.py` from the WORKING TREE, so a
-#: name RETIRED from the declaration after the base was cut enters the map without any new
-#: off-surface method existing at the base. That is #15842 (`de5de0f83f39d`), which widened row 16
-#: from `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`: the method
-#: still exists as a public `def` at `28ca66878d7c`, so it now derives as off-surface — 67.
-#: This is NOT a weakened check: the extra row is a real public spelling the declaration no
-#: longer approves, and the typed-reference arm catches every call site written as an ATTRIBUTE
-#: ACCESS or a `getattr`-family literal (it does not see `operator.attrgetter`, a non-literal
-#: `getattr`, or a direct `__getattribute__`/dunder call — the untyped-receiver ratchet is what
-#: covers the receivers it cannot type). The five evidence scripts that reached the name were
-#: re-pointed to `ingest_knowledge` in the same commit.
-#: ⛔ **AND THEN THE COMPETING FIX LANDED, WHICH IS WHY THIS IS 66 AGAIN** (`#15886`, whose own
-#: docstring on `approved_methods` records it): `approved_methods()` now reads
-#: `tortoise/__all__.py` at the REV too, so the two halves come from ONE tree, the base is compared
-#: with ITSELF, and the map derives **66** on `main` as much as on any branch. ⛔ The pin was left at
-#: 67 by that landing, so `--check` exited 2 on EVERY tree — a red gate on `main`, not on the branch
-#: that noticed it (measured here: `git diff --stat origin/main -- tools/sdk_privatise.py
-#: tortoise/__all__.py` is EMPTY and `--check` still reports `holds 66 name(s), expected exactly 67`).
-#: Re-pinned to 66 deliberately, which is the resolution this comment block's own paragraph already
-#: prescribed ("keeping 67 on top of a rev-reading `approved_methods()` re-reds the vacuity guard at
-#: 66") — the LATER of the two fixes wins, and it is the rev-reading one. ⛔ This does NOT retract the
-#: 67-row finding: the typed-reference arm and the five re-pointed evidence scripts are unchanged,
-#: and `mine_knowledge_from_session` is still a public spelling the declaration no longer approves —
-#: it is simply not counted here any more, because the count now describes a base compared with its
-#: OWN declaration. ⛔ #15862 and #15840 carried the code half of this repair independently; with the
-#: code already on `main`, what either of them would still add is this one pin, so whichever lands
-#: first wins and the others drop it rather than hand-resolving.
-#: ⛔ THE OLD 67th ROW'S PRIVATE SPELLING WAS NOMINAL, unlike the other 66. `rename_map` derives a
-#: target mechanically as `_<name>`, and `_mine_knowledge_from_session` exists nowhere: the door was
-#: retired FORWARD into `ingest_knowledge` (the registry shim names it), with the body at
-#: `_capture_session`. So `--apply` was never the remedy for this row — the remedy was re-pointing the
-#: call site at `ingest_knowledge`, which is what the same commit did for the five EVIDENCE scripts.
-#: (The sixth site, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
-#: `operator.attrgetter` rather than re-pointed: re-pointing it would delete the assertion that the
-#: retired spelling is gone.)
-#: The alternative — deriving the declaration at `SWEEP_BASE` in `rename_map` only — would leave the
-#: two halves on two trees again; it is the rev-reading `approved_methods()` that makes them one.
+#: ⛔ TWO FIXES FOR #15860 LANDED, AND THIS CONSTANT IS WHERE THEY COLLIDED. Both say: whichever
+#: lands SECOND **DROPS its copy**, because keeping both halves re-reds this vacuity guard. The
+#: map's two halves are `public methods on TortoiseSDK` and `the approved declaration`, and there
+#: are two ways to make them agree with each other:
+#:
+#:   1. read BOTH at `SWEEP_BASE` ("a rename is not a privatisation") — the map is then purely
+#:      historical and holds the 66 that base defines. Landed FIRST, in `35e7eddebf30` (#15886).
+#:   2. read the declaration from the WORKING TREE and re-pin this floor to 67, so a name RETIRED
+#:      from the declaration after the base was cut (that is #15842, `de5de0f83f39d`, widening row
+#:      16 from `mine_knowledge_from_session` to `ingest_knowledge`) still derives as off-surface.
+#:      Landed SECOND, in `aa31e7de365b` (#15869) — and it kept its copy on top of (1).
+#:
+#: (2) on top of (1) is measured RED on `main`: with `approved_methods(rev)` reading the
+#: declaration at the rev too, the derived map holds 66, so `--check` exits 2 with
+#: `VACUOUS CHECK ... holds 66 name(s), expected exactly 67` — the `surface-guard` outage #15860
+#: exists to end, re-created by the reconciliation. So (2)'s copy is dropped here, per (2)'s own
+#: instruction, and this floor returns to the 66 the landed mechanism derives.
+#:
+#: ⛔ WHAT DROPPING THIS COSTS, STATED RATHER THAN CLAIMED AWAY: the map is now historical, so a
+#: name retired from the declaration AFTER `SWEEP_BASE` stops being the sweep's business. The
+#: post-base fallout #15842 left behind is repaired by the commits that landed with (2) and is NOT
+#: recovered by this count: the five EVIDENCE scripts that reached the name were re-pointed to
+#: `ingest_knowledge` (`docs/evidence/*/run_ingest.py|run_tiers.py`), and the sixth site,
+#: `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
+#: `operator.attrgetter` rather than re-pointed — re-pointing it would delete the assertion that
+#: the retired spelling is gone. `_mine_knowledge_from_session` exists in no tree (the door was
+#: retired FORWARD into `ingest_knowledge`, body at `_capture_session`), which is why `--apply` was
+#: never the remedy for that row; a follow-up that restores the post-base arm must do it by
+#: deriving both halves from the SAME era deliberately, not by re-pinning this count.
 SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
@@ -2469,38 +2460,301 @@ _SDKISH = re.compile(r"(?i)(?:^|_)sdk\d*(?:_|$)")
 DECLARATION = ROOT / "tortoise" / "__all__.py"
 
 
+#: The dynamic-execution and attribute-write builtins. A hand-maintained declaration has no
+#: business calling any of them, and a static reader cannot follow what they do to `__all__`:
+#: `exec("__all__ = [...]")` carries the whole statement inside a string, so no literal-value
+#: check on the argument can see it. Refused WHOLESALE rather than analysed (#15860).
+_DYNAMIC_NAMES = frozenset(
+    {
+        "exec",
+        "eval",
+        "setattr",
+        "delattr",
+        "getattr",
+        "globals",
+        "locals",
+        "vars",
+        "__import__",
+    }
+)
+
+
+def _mention_kind(node: ast.AST) -> str:
+    """Name what the offending line actually HOLDS, so the refusal is true of that line.
+
+    ⛔ ONE NOUN FOR EVERY ARM WAS A FALSE STATEMENT, not a style problem: the arms are not all
+    bindings. A star import binds nothing this file can name (only the target module knows), the
+    dynamic family is refused at a CALLEE or a READ, an `ast.keyword` / `ast.arg` is a parameter
+    rather than a binding of `__all__`, and a bare string literal is not a binding either.
+    MEASURED before this helper existed: `exec("__all__ = [...]")` and `print(exec)` each
+    reported "line 2 holds a binding", which is not what those lines do (#15860 review).
+
+    ⛔ AND THE NOUN MUST COME FROM THE ARM THAT MATCHED, NOT FROM THE NODE TYPE alone: the
+    dynamic family is refused through `ast.Attribute` / `ast.Constant` / `ast.Name` nodes too, so
+    a type-only answer named the wrong token on the wrong line — `_f = builtins.exec` reported "an
+    attribute read of `__all__`" and `_e = builtins.__dict__["exec"]` reported "the bare string
+    literal `__all__`", neither line containing the name. Those arms are answered first, by the
+    member that matched, and only a node whose spelling IS `__all__` gets the `__all__` noun.
+    """
+    if isinstance(node, ast.Name) and node.id in _DYNAMIC_NAMES:
+        return f"a call to or read of the dynamic builtin `{node.id}`"
+    if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_NAMES:
+        return f"a reference to the dynamic builtin `{node.attr}`"
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+        node.value in _DYNAMIC_NAMES
+    ):
+        return f"the string literal `{node.value}` naming a dynamic builtin"
+    if isinstance(node, ast.alias):
+        if node.name in _DYNAMIC_NAMES or node.asname in _DYNAMIC_NAMES:
+            return "an import alias of a dynamic builtin"
+        return "a star import" if node.name == "*" else "an import alias"
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+        return "an except/match capture"
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return "a def/class named `__all__`"
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return "a global/nonlocal declaration"
+    if isinstance(node, ast.arg):
+        return "a parameter named `__all__`"
+    if isinstance(node, ast.keyword):
+        return "a keyword argument named `__all__`"
+    if isinstance(node, ast.Attribute):
+        return "an attribute read of `__all__`"
+    if isinstance(node, ast.Constant):
+        return "the bare string literal `__all__`"
+    if isinstance(node, ast.Name):
+        return "a reference to `__all__`"
+    return "a construct"
+
+
+def _refuse_mention(origin: str, lineno: int, kind: str) -> NoReturn:
+    """The one refusal every unreplayable mention of ``__all__`` funnels through.
+
+    ⛔ THE MESSAGE DOES NOT CLAIM THE TOKEN IS ON THAT LINE, because for several arms it is
+    not: a star import produces no `__all__` node at all (the hazard is that only the target
+    module knows what it binds), and the dynamic family is refused at the CALLEE — `_a = exec`
+    — and at a READ of the name. Reporting "`__all__` appears … as a binding" there names the
+    wrong token as the wrong kind, on the required `surface-guard` step, where the message is
+    the only thing the reader gets. It says what the line HOLDS instead, and keeps the name
+    under suspicion in the text so a grep for it still finds the refusal (#15860 review).
+    """
+    raise SystemExit(
+        f"`__all__` cannot be read statically from {origin}: line {lineno} holds {kind} this "
+        "reader cannot replay (item or slice assignment, a method that mutates it, a nested or "
+        "loop binding, an import alias or a star import, an except/match capture, a def/class, a "
+        "global/nonlocal, an attribute or a read of it, or the bare string literal the dynamic "
+        "forms use). Declare it as a sequence of top-level literal assignments — answering from "
+        "a stale binding would report an approved surface the declaration does not hold (#15860)."
+    )
+
+
+def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
+    """The top-level ``__all__`` value, read WITHOUT executing the declaration.
+
+    The bindings are REPLAYED in source order so the answer is the one ``exec`` would
+    produce — a rebind takes the LAST value and ``__all__ += ...`` extends — rather than
+    whichever binding happens to come first.
+
+    ⛔ THE REFUSAL IS AN ALLOW-LIST OVER EVERY WAY THE NAME CAN APPEAR IN THE AST, NOT just
+    over `ast.Name` references and not a list of forbidden mutation forms. Two earlier rounds
+    of this fix each closed one axis and left the other open:
+
+      * enumerating forbidden METHODS (`.append`/`.extend`) missed `__all__[1] = …`,
+        `.remove`, `.pop`, `.insert`, `del`, and every nested/loop/conditional binding;
+      * matching only `ast.Name` references missed every binding that produces NO `Name`
+        node at all — `from _surface import __all__` (an `ast.alias`), an `except X as
+        __all__` target, a `match` capture, a `def`/`class` named `__all__`, a
+        `global`/`nonlocal` re-declaration, and the exact string literal
+        `globals()["__all__"] = …` / `setattr(m, "__all__", …)` / `exec("__all__ = …")`.
+
+    All of those were SILENTLY answered from a stale binding, and because such a divergence
+    can be COUNT-PRESERVING the `SWEEP_NAMES == 66` floor cannot see it: `--check` would
+    demand the sweep of a name that IS approved and stay silent about a public name that is
+    not — a false PASS, not a re-pin red. Fail closed on the shape, not on a list.
+
+    A star import is the other shape that can rebind the global WITHOUT naming it here:
+    `from _surface import *` binds whatever names the target module's `__all__` supplies —
+    which MAY include `"__all__"` itself — and produces no `__all__` node at all. ⛔ THE HAZARD
+    IS INDETERMINACY, NOT AN UNCONDITIONAL REBIND: CPython binds the target's `__all__` NAME
+    only when the target lists `"__all__"` among the names it exports (measured on 3.12: a
+    target exporting `["b"]` leaves the importer's own binding intact, `["b", "__all__"]`
+    replaces it with `['b', '__all__']`). `tortoise/__all__.py` is the ONLY file this reader
+    parses, so which of the two happens is not statically determinable HERE — and a reader
+    that cannot decide must refuse rather than answer from the binding it happens to hold.
+    (`del` of an imported name is refused by the `ast.Name` arm above, not by this one.)
+
+    ⛔ WHAT THIS REFUSES IS A CLOSED SET; WHAT IT CANNOT CLOSE IS NOT ENUMERATED HERE.
+    Refused: every non-`ast.Name` binding of the name; every mutation of it; any chained assignment
+    or annotation-only handling it cannot replay; the exact string literal `"__all__"`; and every
+    member of `_DYNAMIC_NAMES` reached by name or through one hop of aliasing, whatever computed
+    name is handed to it. ⛔ NOT EVERY ARM HAS A ROW, and this paragraph is not a coverage claim:
+    the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms are reached only by a
+    shape a declaration would never contain, and they are UNGRADED — deleting all five leaves the
+    suite green (measured by mutation attribution), which is why they are tracked in #15881 rather
+    than asserted here.
+
+    ⛔ Deliberately NOT a list of the escape shapes. Three successive spellings of this paragraph
+    were each falsified by a shape the previous one had not imagined — `__builtins__["exec"](…)`,
+    then `object.__setattr__(m, k, …)`, then `setattr(m, k, …)` which is REFUSED because `setattr`
+    is a recognised name while `object.__setattr__` is not — because an adversary's option set is
+    unbounded and prose that enumerates it is always one shape behind. The rule, in one line: a
+    computed identifier escapes only where the statement spells NO recognised name. Do not grow
+    this paragraph; add a refusal arm, and a row to the test, instead.
+
+    That is not a live exposure, and the reason is #4282 rather than the reader: `tortoise/__all__.py`
+    is the TRUSTED input by design — hand-maintained on purpose — so anyone who can obfuscate a
+    name in it can equally edit the list, which no reader grades (#15860).
+
+    ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
+    others) on a computed value, and that must surface as this tool's own ``SystemExit``
+    refusal — a bare ``ValueError`` traceback carries no ``origin``, no revision and no
+    "cannot answer" framing, and the caller that reads it is the REQUIRED `surface-guard`
+    step.
+    """
+
+    def _literal(node: ast.expr, what: str) -> list[str]:
+        try:
+            value = ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+            raise SystemExit(
+                f"cannot read the top-level `__all__` in {origin} without executing it: "
+                f"{what} is not a literal ({exc.__class__.__name__}: {exc}). Keep the "
+                "declaration statically readable — see #15860."
+            ) from exc
+        if not isinstance(value, (tuple, list, set, frozenset)) or not all(
+            isinstance(x, str) for x in value
+        ):
+            raise SystemExit(f"unexpected __all__ value in {origin}")
+        return list(value)
+
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as exc:
+        raise SystemExit(
+            f"cannot read the top-level `__all__` in {origin}: the declaration does not "
+            f"parse ({exc.__class__.__name__}: {exc})"
+        ) from exc
+
+    names: list[str] | None = None
+    # The `__all__` Name nodes THIS replay accounts for, by identity. Anything else that
+    # mentions the name anywhere in the tree is a shape the replay does not model.
+    replayed: list[ast.Name] = []
+
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            bound = [t for t in targets if isinstance(t, ast.Name) and t.id == "__all__"]
+            if bound and len(targets) != 1:
+                # `__all__ = _alias = [...]` leaves a SECOND handle on the same list object, and
+                # a later `_alias[0] = ...` is invisible to this reader — measured: exec gives
+                # `{'z'}` where the replay answered `{'a'}`, one name either way, so the
+                # `SWEEP_NAMES == 66` floor cannot see it. One target only (#15860 review).
+                raise SystemExit(
+                    f"`__all__` is assigned in {origin} at line {node.lineno} together with "
+                    "other targets; a chained assignment leaves a second handle on the same "
+                    "list that this static reader cannot follow — see #15860."
+                )
+            if node.value is not None and bound:
+                names = _literal(node.value, "the assigned value")
+                replayed.extend(bound)
+            elif bound and isinstance(node, ast.AnnAssign):
+                # `__all__: list[str]` alone binds NO value, so `exec` keeps whatever a later
+                # assignment sets — replaying it as a no-op is the faithful reading. Refusing
+                # it instead was a FALSE RED on the required `surface-guard` job for an
+                # ordinary annotation-then-assign idiom, i.e. the blast radius of #15860 in
+                # the opposite direction.
+                replayed.extend(bound)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and (
+            node.target.id == "__all__"
+        ):
+            if names is None or not isinstance(node.op, ast.Add):
+                raise SystemExit(
+                    f"`__all__` is updated in {origin} by a form this static reader cannot "
+                    "replay; read it as a sequence of literal assignments — see #15860."
+                )
+            names = names + _literal(node.value, "the `+=` operand")
+            replayed.append(node.target)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "__all__":
+            if any(node is seen for seen in replayed):
+                continue
+            _refuse_mention(origin, node.lineno, "a reference")
+        elif (
+            (isinstance(node, ast.alias) and (node.asname or node.name) == "__all__")
+            # A star import can bind `__all__` without naming it here, and WHICH names it binds
+            # depends on a module this reader does not parse — an undecidable answer is refused
+            # rather than guessed from the binding in hand (#15860 review).
+            or (isinstance(node, ast.alias) and node.name == "*")
+            or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
+            or (isinstance(node, ast.MatchAs) and node.name == "__all__")
+            or (isinstance(node, ast.MatchStar) and node.name == "__all__")
+            or (isinstance(node, ast.MatchMapping) and node.rest == "__all__")
+            or (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == "__all__"
+            )
+            or (isinstance(node, (ast.Global, ast.Nonlocal)) and "__all__" in node.names)
+            or (isinstance(node, ast.arg) and node.arg == "__all__")
+            or (isinstance(node, ast.keyword) and node.arg == "__all__")
+            or (isinstance(node, ast.Attribute) and node.attr == "__all__")
+            or (isinstance(node, ast.Constant) and node.value == "__all__")
+            # A member of the dynamic family REFUSED WHEREVER IT APPEARS, not only as the
+            # direct callee of a Call: `_e = exec` / `from builtins import exec as _e` then
+            # `_e('__all__ = [...]')` is the same escape with one hop of aliasing added, and
+            # it was measured answering `{'a','b'}` where exec yields `{'a','c'}` — a
+            # count-preserving false PASS (#15860 review).
+            or (isinstance(node, ast.Name) and node.id in _DYNAMIC_NAMES)
+            or (isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_NAMES)
+            # ...and refused at the IMPORT site too: `from builtins import exec as _e` produces
+            # only an `ast.alias`, so the Name arm above never sees the escaped spelling.
+            or (isinstance(node, ast.alias) and node.name in _DYNAMIC_NAMES)
+            # ...and at a plainly-spelled SUBSCRIPT key, which is how the family is reached
+            # without naming it: `builtins.__dict__["exec"]` / `__builtins__["exec"]`. The
+            # key is an ordinary Constant, so it is decidable — measured, the reader answered
+            # `{'a'}` where exec yields `{'a','c'}` (count-preserving). Implicit concatenation
+            # (`["ex" "ec"]`) folds at COMPILE time, so it is caught here too; what remains
+            # is a key computed at runtime, which no static reader can close (#15860 review).
+            or (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in _DYNAMIC_NAMES
+            )
+        ):
+            _refuse_mention(origin, getattr(node, "lineno", 0), _mention_kind(node))
+
+    if names is None:
+        raise SystemExit(f"no top-level `__all__` in {origin}")
+    return set(names) - {"Tortoise"}
+
+
 def approved_methods(rev: str | None = None) -> set[str]:
     """The owner-approved set, read from the declaration — never re-typed here.
 
-    ``rev`` reads `tortoise/__all__.py` at that revision instead of the working tree.
+    When `rev` is given (#15860), reads `tortoise/__all__.py` at THAT revision so
+    `rename_map(rev=SWEEP_BASE)` compares `sdk.py` and `__all__.py` from the SAME
+    commit rather than mixing `SWEEP_BASE`'s class with the live working tree's
+    declaration (which breaks whenever a later PR renames an approved method).
 
     ⛔ THE TWO SIDES OF `off_surface_names` MUST COME FROM THE SAME TREE (#15886). The
     subtraction is `public methods on TortoiseSDK at SWEEP_BASE` minus `approved names`, and
     reading the second side from the WORKING TREE made a surface RENAME look like a new
-    off-surface method: PR #15842 renamed the approved row `mine_knowledge_from_session` ->
-    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, and no longer on
-    today's approval list) appeared in the map as a 67th name — and the non-vacuity guard below
-    then failed EVERY `--check`, on `main` as much as on a PR, with exit 2. MEASURED: the
-    `surface-guard` required check is `failure` on `main` at `32e88853cb9a` (run 48698650768,
-    job 149729040051), step "The privatisation sweep's check reports no typed reference left".
-    A rename is not a privatisation, and the sweep's rewrite would have pointed callers at a
-    private spelling (`_mine_knowledge_from_session`) that no tree has ever defined.
-
-    So: a base-rev derivation compares the base with ITSELF, and the working-tree path (the
-    default, and what `--plan`/`--apply`/`--report` use) is unchanged.
+    off-surface method — PR #15842 renamed the approved row `mine_knowledge_from_session` ->
+    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, no longer on
+    today's approval list) entered the map as a 67th name, and the non-vacuity guard then
+    failed EVERY `--check`, on `main` as much as on a PR, with exit 2. A rename is not a
+    privatisation, and the sweep's rewrite would have pointed callers at a private spelling
+    (`_mine_knowledge_from_session`) that no tree has ever defined. The invariant now lives in
+    `off_surface_names`' SIGNATURE rather than in a caller's discipline: it takes `rev` alone.
     """
     if rev is not None:
-        # ⛔ PARSED, NOT EXECUTED: a tree you are only READING must never run in this process.
-        # The defaults path below executes the working-tree module for compatibility with the
-        # tests that import it by path; a historical revision has no such reason.
-        tree = ast.parse(_declaration_source(rev))
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
-                return set(ast.literal_eval(node.value)) - {"Tortoise"}
-        raise SystemExit(
-            f"no top-level `__all__` literal in tortoise/__all__.py at {rev!r} — the approved "
-            "surface cannot be read from that tree.")
+        # ⛔ ONE `git show` FOR THE BLOB, IN `_declaration_source` (#15886, #15862): a caller that
+        # needs to drive this arm — `test_a_forward_rename_is_not_a_privatisation` does — patches
+        # ONE seam. A second inline read here would leave that test green over a derivation it no
+        # longer controlled, which is worse than red.
+        return _declaration_names_from_source(
+            _declaration_source(rev), origin=f"{rev}:tortoise/__all__.py")
+
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_sweep_approved_declaration", DECLARATION)
@@ -2568,18 +2822,18 @@ def class_bindings(src: str | None = None) -> dict[str, str]:
     return out
 
 
-def off_surface_names(src: str | None = None, rev: str | None = None) -> list[str]:
+def off_surface_names(rev: str | None = None) -> list[str]:
     """Public methods on `TortoiseSDK` that are NOT on the approved surface.
 
-    ⛔ `rev` and `src` MUST DESCRIBE THE SAME TREE — a class read from a revision is
-    subtracted from THAT revision's approval list, never from the working tree's (#15886,
-    see `approved_methods`). Mixing the two turns every surface rename into a phantom
-    off-surface name, and the sweep then offers to privatise a spelling nothing defines.
+    ⛔ THE SIDES ARE DERIVED FROM THE SAME `rev` BY CONSTRUCTION (#15860). This used to take
+    `src` AND `rev` as independent parameters, which is precisely how the defect arose: a
+    caller passing a PINNED `rev` with the LIVE working tree's source compared two times. The
+    invariant now lives in the signature instead of in a caller's discipline.
     """
-    approved = approved_methods(rev)
+    approved = approved_methods(rev=rev)
     public = {
         n.name
-        for n in class_body(src).body
+        for n in class_body(_sdk_source(rev)).body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")
     }
     return sorted(public - approved)
@@ -2606,7 +2860,7 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     src = _sdk_source(rev)
     bindings = class_bindings(src)
     out = []
-    for name in off_surface_names(src, rev=rev):
+    for name in off_surface_names(rev=rev):
         plain = "_" + name
         if plain in bindings:
             out.append(Entry(name, plain + COLLISION_SUFFIX, True))
