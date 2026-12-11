@@ -294,7 +294,7 @@ class Gateway:
         self.calls: list[tuple[str, str]] = []
         self.gone: set[int] = set()
 
-    def __call__(self, method, path, *, token=None, timeout=60.0, retries=2):
+    def __call__(self, method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
         self.calls.append((method, path))
         # Paginated reads: these fixtures describe ONE page, so a deeper page is empty.
         # Without this the fake would hand the same rows back forever, which is not a
@@ -371,7 +371,7 @@ class TestRunsDrain:
         incident."""
         pages = {"n": 0}
 
-        def always_a_full_page(method, path, *, token=None, timeout=60.0, retries=2):
+        def always_a_full_page(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
             if "/pulls" in path:
                 pages["n"] += 1
                 # A faithful shape: the repo has MORE than 10 pages of open PRs, so the
@@ -430,7 +430,7 @@ class TestRunsDrain:
         plus 1 s pace only for the non-retried refusal class; for a rate-limit 403 it is 3
         requests and its backoff, so 400 attempts can exceed the job's `timeout-minutes: 30`
         — and a pass KILLED at the timeout writes no report, losing every counter. A pass
-        that hits the clock must RETURn its report with the truncation flag set."""
+        that hits the clock must RETURN its report with the truncation flag set."""
         gw = gateway(
             {
                 ("GET", "/actions/runs"): (
@@ -447,6 +447,42 @@ class TestRunsDrain:
         assert report["truncated"] is True
         assert report["deleted"] == 0
         assert gw.deletes() == [], "the clock must stop the pass before it mutates anything"
+
+    def test_the_clock_bounds_a_page_not_just_the_pages(self, gateway, monkeypatch):
+        """⛔ The check must be INSIDE the row loop. Consulted only between pages, one page
+        of 100 paced/throttled DELETEs outran a 1200 s bound by 10x (measured) — and a pass
+        killed at the job timeout writes NO report. A fake clock advances 100 s per
+        mutation, so a per-page-only check would let all 100 through."""
+        clock = {"t": 1000.0}
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
+                        ]
+                    },
+                )
+            }
+        )
+        monkeypatch.setattr(P, "_now", lambda: clock["t"])
+
+        def slow_delete(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            if method == "DELETE":
+                clock["t"] += 100.0  # one throttled, retried DELETE
+            return gw(method, path, token=token, timeout=timeout, retries=retries,
+                      deadline=deadline)
+
+        monkeypatch.setattr(P, "_request", slow_delete)
+        report = P.prune_runs(
+            "o/r", token="t", keep_days=7, apply=True, max_deletes=400, max_seconds=250
+        )
+        assert report["truncated"] is True
+        assert len(gw.deletes()) <= 3, (
+            f"{len(gw.deletes())} deletions for a 250 s bound at 100 s each — the clock is "
+            "being consulted between pages instead of between rows"
+        )
 
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
@@ -556,7 +592,7 @@ class TestRunsDrain:
         BEFORE the report was written and the verdict step never ran."""
         pages = {"n": 0}
 
-        def every_delete_refused(method, path, *, token=None, timeout=60.0, retries=2):
+        def every_delete_refused(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
             if method == "DELETE":
                 return 500, {"message": "server error"}
             if "/actions/runs" in path:
@@ -612,7 +648,7 @@ class TestRunsDrain:
         artifacts were already gone."""
         state = {"page": 0}
 
-        def scripted(method, path, *, token=None, timeout=60.0, retries=2):
+        def scripted(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
             if method == "DELETE":
                 return 204, {}
             if "/pulls" in path:  # the open-PR exemption reads this first

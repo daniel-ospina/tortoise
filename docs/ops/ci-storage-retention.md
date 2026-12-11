@@ -108,7 +108,11 @@ Contract, because a cleanup that can cancel CI is worse than the bill:
   set by **`GITHUB_TOKEN`'s 1,000 requests/hour per repository** — *not* the 5,000/hour a
   PAT gets, and this job deliberately runs on the repo token. 400 × 2 ticks ≈ 800
   requests/hour ≈ 80 % of the bucket, which leaves the rest for every other job in the repo
-  that draws on `github.token`. The backlog arithmetic, measured 2026-12-11: the run
+  that draws on `github.token`. ⛔ That 800 counts RUN deletions only — a tick also issues
+  the cache arm's paced `DELETE`s (ceiling `total − keep_min`, 207 on the measured tree)
+  plus ~40 listing reads, so the pass CEILING is ~650 requests/tick ≈ 1,300/hour. It is not
+  reachable in the measured state (`would evict=1`), and `--max-seconds` bounds a tick under
+  the job timeout, but this is a run-deletion budget, not the pass's whole cost. The backlog arithmetic, measured 2026-12-11: the run
   listing's `total_count` caps at **2,500 per window**, and every window tried (a day, a
   month, three months) returns exactly 2,500 — so ≥2,500 runs/day for ≥90 days, i.e.
   **≥225,000 runs** older than 7 days, each carrying its artifacts and logs. At ~19k
