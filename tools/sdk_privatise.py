@@ -2520,10 +2520,19 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     included, and produces no `__all__` node at all — so it is refused too (#15860 review).
 
     ⛔ WHAT THIS REFUSES IS A CLOSED SET; WHAT IT CANNOT CLOSE IS NOT ENUMERATED HERE.
-    Refused (each pinned by a row in `tests/test_sdk_privatise_sweep.py`): every non-`ast.Name`
-    binding of the name; every mutation of it; any chained assignment or annotation-only handling
-    it cannot replay; the exact string literal `"__all__"`; and every member of `_DYNAMIC_NAMES`
-    reached by name or through one hop of aliasing, whatever computed name is handed to it.
+    Refused: every non-`ast.Name` binding of the name; every mutation of it; any chained
+    assignment or annotation-only handling it cannot replay; the exact string literal
+    `"__all__"`; and every member of `_DYNAMIC_NAMES` reached by name or through one hop of
+    aliasing, whatever computed name is handed to it.
+
+    ⛔ MEASURED, SO THE CLAIM IS NO WIDER THAN THE TESTS: of `_DYNAMIC_NAMES`' nine members only
+    `exec` and `getattr` are graded by their own removal — taking either out of the set reds
+    `tests/test_sdk_privatise_sweep.py`. Removing any of the other seven reds NOTHING, and
+    `eval`, `delattr`, `globals`, `locals`, `vars` and `__import__` appear in no row at all:
+    the exact-`"__all__"`-literal arm already refuses the spellings that reach them, so those
+    seven are REDUNDANT there rather than ungraded behaviour. The ungraded arms are named in
+    that test's own comment (`MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword`, and
+    those seven) — track them in #15881, not by re-reading this paragraph.
 
     ⛔ Deliberately NOT a list of the escape shapes. Three successive spellings of this paragraph
     were each falsified by a shape the previous one had not imagined — `__builtins__["exec"](…)`,

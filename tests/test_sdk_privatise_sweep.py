@@ -285,8 +285,13 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         #
         # Do NOT read this as "the walk is now fully pinned". It is NOT: measured at the same
         # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms also have
-        # no row (low value — each needs a shape a declaration would never contain), and
-        # `ast.Attribute` had none until the third row below, which is the one that mattered:
+        # no row (low value — each needs a shape a declaration would never contain), and SEVEN of
+        # `_DYNAMIC_NAMES`' nine members have none either: `eval`, `setattr`, `delattr`,
+        # `globals`, `locals`, `vars`, `__import__` — dropping any of them from the set reds
+        # NOTHING (measured), because the exact-`"__all__"`-literal arm already refuses every
+        # spelling that reaches them. `exec` and `getattr` are the two members that are
+        # load-bearing, and each has a row here. `ast.Attribute` had none until the third row
+        # below, which is the one that mattered:
         # `sys.modules[__name__].__all__ = […]` is the direct sibling of the `__setattr__`
         # spelling and was silently answered from a stale binding. Remaining ungraded arms:
         # #15881.
