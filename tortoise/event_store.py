@@ -1607,8 +1607,9 @@ def _refresh_first_seq(proj) -> None:
             # a diagnosis an operator needs.
             logger.warning(
                 "event_store: cannot re-derive :GraphEventMeta.first_seq in "
-                "record_only mode — no (org_id, graph_id) tenant or no record "
-                "DSN is resolvable, so the floor is left unchanged (#13094)")
+                "%s mode — no (org_id, graph_id) tenant or no record "
+                "DSN is resolvable, so the floor is left unchanged (#13094)",
+                event_record.event_store_mode())
             return
         try:
             with _graph_metadata_write_scope("event-store-purge"):

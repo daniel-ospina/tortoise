@@ -156,9 +156,14 @@ MIRROR_ENV = "TORTOISE_RECORD_GRAPH_EVENT_MIRROR"
 #:                     The pre-cutover dual-write, and the rung
 #:                     ``TORTOISE_RECORD_GRAPH_EVENT_MIRROR=1`` selects on its
 #:                     own for backwards compatibility.
-#:   ``record_read`` — write BOTH, read the RECORD. The graph keeps its rows, so
-#:                     flipping back to ``mirror``/``graph`` is a flag change
-#:                     and loses nothing — the rollback rung.
+#:   ``record_read`` — write BOTH, read the RECORD. The graph keeps the rows
+#:                     RETENTION HAS NOT EXPIRED, so flipping back to
+#:                     ``mirror``/``graph`` is a flag change — but it is not a
+#:                     time machine: the purges still run on this rung (they are
+#:                     neutralised only on ``record_only``), so a rollback after
+#:                     events aged out loses them and cursors below the risen
+#:                     floor answer the truthful 410. The rollback rung, not a
+#:                     backup.
 #:   ``record_only`` — write the RECORD only, read the RECORD. This is the shape
 #:                     the strip leaves behind (steps 3–5): zero ``:GraphEvent``
 #:                     nodes, ``:GraphEventMeta`` still the seq allocator.
@@ -1056,6 +1061,15 @@ def record_journal_rows(conn: Any, *, org_id: str, graph_id: str,
     wanted = list(types)
     if not wanted:
         return []
+    # ⛔ A PAGE IS A BATCH SIZE, AND AN OUT-OF-DOMAIN ONE IS REFUSED BY NAME
+    # (review P3). `page=0` renders `LIMIT 0`, whose empty batch this function
+    # reads as "the population ended" — so `choice_sets.read_journal` would fold
+    # an EMPTY journal and report every choice set as empty. Its two sibling
+    # doors (`record_rows`, `read_after`) refuse the same shape for the same
+    # reason; this was the one page door without the guard.
+    if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= MAX_PAGE:
+        raise ValueError(
+            f"page must be a whole number in 1..{MAX_PAGE}, got {page!r}")
     out: list[dict[str, Any]] = []
     last_seq = -1
     last_id = ""

@@ -5208,12 +5208,15 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                     # resolved rather than dropped (see `_default_row_tenant`).
                     # ⛔ A CUSTOM ROW'S ID IS NOT ALWAYS A RECORD TENANT (review
                     # P2). On the REGISTRY lane `_sweep_graph_list` fills
-                    # `graph_id` with the Falkor `:Graph` node id, which
-                    # `record_tenant_for` refuses by name (registry graphs are
-                    # never inserted into `public.graphs`) — and a pair the record
-                    # cannot have rows under makes the head answer 0, which
-                    # STARVES every subscription instead of raising. So the custom
-                    # arm asks the ONE declaration the dispatch uses, exactly as
+                    # `graph_id` with the Falkor `:Graph` node id, which is not a
+                    # `public.graphs.id` — and `record_tenant_for` accepts it as a
+                    # well-formed string, so the refusal is not lexical: it
+                    # comes from `control_plane_ids=is_supabase_enabled()` being
+                    # False on that lane (registry graphs are never inserted into
+                    # `public.graphs`). A pair the record cannot have rows under
+                    # makes the head answer 0, which STARVES every subscription
+                    # instead of raising. So the custom arm asks the ONE
+                    # declaration the dispatch uses, exactly as
                     # `_bind_dispatch_record_tenant` does.
                     gid = row.get("graph_id") or None
                     if gid and gid != "default":
@@ -5231,8 +5234,19 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                         gname, redact_error(e))
                     continue
                 if due:
+                    # ⛔ THE TENANT THE GATE USED IS THE TENANT THE DISPATCH GETS
+                    # (review P2). Both used to resolve the org's default
+                    # SEPARATELY (`_default_row_tenant` here,
+                    # `_bind_dispatch_record_tenant` again at dispatch time), so a
+                    # `promote_default_graph` committing between the two made the
+                    # gate read the demoted graph's subscriptions while the
+                    # dispatch served the promoted graph's events and advanced the
+                    # wrong cursors — the carrier bug this PR already fixed for
+                    # the dream drain (`_DREAM_RECORD_TENANTS`). Carried by value,
+                    # one pass has one answer.
                     targets.append({"org_id": org_id, "graph_name": gname,
-                                    "graph_id": gid or "default"})
+                                    "graph_id": gid or "default",
+                                    "record_tenant": tenant})
         return targets
     finally:
         with suppress(Exception):
@@ -5297,7 +5311,8 @@ async def _webhook_retry_sweep_pass() -> dict:
         try:
             return await _run_off_loop(executor, _dispatch_webhooks_sync,
                                        target["org_id"], None, gname,
-                                       target.get("graph_id"))
+                                       target.get("graph_id"),
+                                       target.get("record_tenant"))
         except asyncio.CancelledError:
             raise
         except Exception as e:

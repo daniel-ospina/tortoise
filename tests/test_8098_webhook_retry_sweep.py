@@ -325,7 +325,7 @@ def test_a_tenant_that_is_behind_is_still_a_sweep_target(sdk_factory,
     _seed_events(sdk, n=1)  # one new event → the cursor is behind again
     assert ha._webhook_retry_targets() == [
         {"org_id": "t1", "graph_name": "g_default",
-         "graph_id": "default"}]
+         "graph_id": "default", "record_tenant": None}]
 
 
 def test_the_gate_asks_the_default_graphs_record_tenant(sdk_factory, monkeypatch):
@@ -356,7 +356,10 @@ def test_the_gate_asks_the_default_graphs_record_tenant(sdk_factory, monkeypatch
                         lambda _g, *, tenant=None: asked.append(tenant) or 1)
 
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_default", "graph_id": "default"}]
+        {"org_id": "t1", "graph_name": "g_default", "graph_id": "default",
+         # ⛔ THE CARRY (review P2): the gate and the dispatch get ONE answer, so a
+         # `promote_default_graph` between them cannot mix two graphs in a pass.
+         "record_tenant": ("t1", "gid-default")}]
     assert asked == [("t1", "gid-default")], (
         "the gate was asked for the default graph's head with no tenant — on a "
         "record-reading rung that raises and the graph is skipped forever")
@@ -570,7 +573,7 @@ def test_the_default_graph_is_swept_even_without_a_graph_node(monkeypatch):
 
     assert ha._webhook_retry_targets() == [
         {"org_id": "t1", "graph_name": "g_default",
-         "graph_id": "default"}]
+         "graph_id": "default", "record_tenant": None}]
     assert db.selected == ["g_default"], db.selected
 
 
@@ -591,7 +594,7 @@ def test_a_graph_that_does_not_exist_is_never_selected_or_read(monkeypatch):
 
     assert ha._webhook_retry_targets() == [
         {"org_id": "t1", "graph_name": "g_default",
-         "graph_id": "default"}]
+         "graph_id": "default", "record_tenant": None}]
     assert "g_ghost" not in db.selected, (
         "an absent graph was selected — a read against it materializes it")
     assert "g_invalid" not in db.selected
@@ -616,7 +619,8 @@ def test_an_unreadable_graph_costs_only_that_graph(monkeypatch):
     ]})
 
     assert ha._webhook_retry_targets() == [
-        {"org_id": "t1", "graph_name": "g_b", "graph_id": "g_b"}]
+        {"org_id": "t1", "graph_name": "g_b", "graph_id": "g_b",
+         "record_tenant": None}]
 
 
 def test_a_failed_org_enumeration_skips_the_pass(monkeypatch):

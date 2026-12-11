@@ -428,8 +428,16 @@ def test_the_record_floor_holds_on_the_record_READ_rung_too(store, monkeypatch):
     _emit(proj, 1, "PointAdded", {"id": "p-1"}, "ev-1")
     _emit(proj, 2, "PointAdded", {"id": "p-2"}, "ev-2")
 
-    # the purges DO run on this rung (the graph copy is still trimmed)
+    # the purges DO run on this rung (the graph copy is still trimmed) — the
+    # contrast with `record_only`, whose purge arms return 0.
     assert event_store.purge_expired(proj, retention_days=30) == 0
+    # …and here is the purge that emptied the label, which is the hazard's shape:
+    # the record is append-only, so its rows survive a graph retention sweep.
+    # ⛔ THE LABEL MUST BE EMPTY FOR THIS PIN TO DISCRIMINATE (mutation M3): with
+    # rows still in the graph the graph arm derives the same floor by accident,
+    # so reverting the gate to `is_record_only()` left this test GREEN. Empty,
+    # the graph arm can only answer `last_seq + 1` (3) while the record answers 1.
+    proj.g.events.clear()
     event_store._refresh_first_seq(proj)
     assert proj.g.meta_first_seq == 1, (
         "the floor must land on the RECORD's own minimum, not on the emptied "
