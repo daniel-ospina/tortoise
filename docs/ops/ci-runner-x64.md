@@ -62,7 +62,7 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2169` is "Do NOT change it back to `ubuntu-latest`, and
+  header in `.github/workflows/python-ci.yml:2180` is "Do NOT change it back to `ubuntu-latest`, and
   never to `self-hosted`", and the reason is recorded at `:2124-2154` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
@@ -236,9 +236,9 @@ side.** Three consequences a reader must not miss:
 If the owner takes the recorded recommendation instead, the pool revert is
 `CI_RUNNER_OS_LABEL=off` plus `--repair-labels` — still one command.
 
-⛔ **The mitigation is label-WIDE, and NINE of the ten legs it now makes servable are pinned for
+⛔ **The mitigation is label-WIDE, and TEN of the eleven legs it now makes servable are pinned for
 reasons that are NOT speed.** A label cannot be scoped to "the legs it starves": the moment the pool
-carries `ubuntu-24.04`, all **ten** `runs-on: ubuntu-24.04` jobs become eligible for it. Eight of
+carries `ubuntu-24.04`, all **eleven** `runs-on: ubuntu-24.04` jobs become eligible for it. Eight of
 those pins exist to keep the job OFF the fleet, and none is about the watchdog — `test-slow` is the
 only leg whose pin is about speed, and the mitigation buys it nothing (above):
 
@@ -308,7 +308,7 @@ only leg whose pin is about speed, and the mitigation buys it nothing (above):
   ORIGIN check, and nothing self-heals — the box stays red until repaired. The trap exists because the job is
   POOL-ELIGIBLE: a leftover sources file changes apt resolution for every later job on the box.
 
-These are **accepted costs of the temporary mitigation, stated as costs**, and all nine revert with
+These are **accepted costs of the temporary mitigation, stated as costs**, and all ten revert with
 it. If the mitigation becomes permanent, the scoping fix is to put the starved required legs on a
 label the pool answers and leave `mirror-images` / `workflow-lint` / the four observers /
 `finding-provenance` / `test-record-postgres` on one only hosted answers.
@@ -1105,7 +1105,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2169` and above forbids.
+`python-ci.yml:2180` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:
