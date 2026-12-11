@@ -706,7 +706,7 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 |--------|-----------------|
 | Object | Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome |
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
-| Subject | organization, team, role, legalPerson, naturalPerson, agent, other |
+| Subject | organization, team, role, legalPerson, naturalPerson, agent |
 
 > No Object subclass has its own metadata table — they inherit Object fields verbatim. A document's fields are a source's fields, and they are in **§4.6**.
 
