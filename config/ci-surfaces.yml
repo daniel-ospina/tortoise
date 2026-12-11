@@ -11479,7 +11479,7 @@ surfaces:
   # folded it in because it blocked that PR's REQUIRED `manifest-integrity` check on
   # the merge tree; the same remedy the `test_10015_organisation_account.py` row
   # records for the identical shape.
-  # ⛔ **NO ROW HERE (`#15745`).** Two `main`-side commits registered the same file and
+  # ⛔ **NO ROW HERE (`#15745` explains the absence).** Two `main`-side commits registered the same file and
   # the second made `--integrity` red on `main`: `67518b2a4e94f` (`#15817`) added the row
   # this block explains, then `e74c5ffa14be0` (`#15795`, the `#15007` path-filter) folded
   # in a SECOND row at this site — `--integrity` reads
