@@ -16876,6 +16876,21 @@ class TortoiseSDK:
                     EmbeddingModel.start_warm_up()
             except Exception:  # noqa: BLE001, RUF100 — warm-up is never fatal
                 pass
+        # #13094 (PR 1): the record tenant rides the PROJECTION too, not only this
+        # SDK. Every `proj`-taking reader in `event_store` / `choice_sets` /
+        # `webhook_delivery` resolves it through
+        # `event_record.resolve_tenant_for_proj(proj)`, and those readers run BELOW
+        # the door where the SDK handle is not in scope — a tenant bound only on
+        # `self` is invisible exactly where the cutover's read half needs it. The
+        # `proj` a caller holds is the same object, but `webhook_delivery`'s
+        # dispatcher receives one from `hosted_api` and `choice_sets` folds with
+        # one from anywhere.
+        #
+        # ⚠️ A PLAIN ATTRIBUTE COPY, and it stays `None` on an unbound SDK
+        # (`FalkorProjection` defines no `_record_tenant`), so the ambient-scope /
+        # env-pair answer still applies wherever nothing carried a value — the
+        # #9188 fail-closed direction, not a widened one.
+        self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
     def _get_event_log(self):
@@ -17233,15 +17248,28 @@ class TortoiseSDK:
         # sentinel (after=None) — it never expires, it just returns all
         # retained events.
         if after_seq != 0:
-            # Watermark: first_seq on GraphEventMeta (maintained by purges) —
-            # a cursor below it was purged/compacted → expired (410). Works
-            # even when the graph is empty after a full purge.
-            rows = proj.g.query(
-                "MATCH (m:GraphEventMeta) RETURN m.first_seq"
-            ).result_set
-            first_seq = rows[0][0] if rows and rows[0][0] is not None else None
-            if first_seq is not None and after_seq < int(first_seq):
-                raise ValueError("cursor expired — replay from tail")
+            # ⛔ THE FLOOR FOLLOWS THE READ HOME (#13094 P0 hazard 1, review P1).
+            # On `record_read`/`record_only` the page below comes from
+            # `public.graph_event`, which NOTHING truncates (a record-side cap is
+            # #13084/#9025's decision), so there is no truncation to report and
+            # the graph's `:GraphEventMeta.first_seq` describes a copy the answer
+            # does not use. Enforcing it there 410'd cursors whose events the
+            # record still held — e.g. a box that ran graph-rung retention before
+            # flipping: its floor sat at the oldest SURVIVING graph seq while the
+            # append-only record still spanned from seq 1. The watermark remains
+            # the right answer on the rungs where the graph IS the read home.
+            from . import event_record as _event_record
+
+            if not _event_record.reads_from_record():
+                # Watermark: first_seq on GraphEventMeta (maintained by purges) —
+                # a cursor below it was purged/compacted → expired (410). Works
+                # even when the graph is empty after a full purge.
+                rows = proj.g.query(
+                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                ).result_set
+                first_seq = rows[0][0] if rows and rows[0][0] is not None else None
+                if first_seq is not None and after_seq < int(first_seq):
+                    raise ValueError("cursor expired — replay from tail")
         evs = read_after(proj, after_seq, types=types, limit=limit)
         last = evs[-1]["seq"] if evs else after_seq
         result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
@@ -17945,6 +17973,13 @@ class TortoiseSDK:
                 f"(got {org_id!r}, {graph_id!r})"
             )
         self._record_tenant = (org_id, graph_id)
+        # #13094 (PR 1): the projection carries it too, so `proj`-taking readers
+        # resolve the same tenant this bind just named (`_get_proj` sets it on
+        # creation; a projection that already existed when this is called — the
+        # hosted lane builds the SDK, binds, THEN writes — is updated here).
+        # Guarded because a bind may run before any projection exists.
+        if getattr(self, "_proj", None) is not None:
+            self._proj._record_tenant = self._record_tenant
         # #12943 (reopened): the tenant and the CACHE graph are two answers, and
         # until this line nothing compared them. The hosted REST lane takes both
         # from one credential, so they cannot drift THERE — but this method is
