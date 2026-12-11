@@ -142,6 +142,45 @@ def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
         "back, and `from tortoise import *` now raises TypeError for the rest of the process")
 
 
+def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_rest():
+    """#15860: the historical-declaration reader must agree with the module it stands for.
+
+    `approved_methods(rev=…)` reads a past `tortoise/__all__.py` WITHOUT executing it, so
+    the one thing that can silently go wrong is that it answers a DIFFERENT surface than
+    `exec` would. Measured against `exec` on each shape this asserts, rather than against a
+    transcribed expectation — so the arm survives the declaration being legitimately edited.
+    A declaration it cannot replay must be REFUSED with this tool's `SystemExit` shape, never
+    answered with a stale binding and never left as a bare `ValueError` traceback: the caller
+    is the required `surface-guard` step, which can only report what the tool tells it.
+    """
+
+    def _exec_names(src: str) -> set[str]:
+        namespace: dict[str, object] = {}
+        exec(compile(src, "<assert>", "exec"), namespace)
+        return set(namespace["__all__"]) - {"Tortoise"}
+
+    replayable = [
+        '__all__ = ["a", "b"]',
+        '__all__ = ["a", "b"]\n__all__ = ["c"]',  # last binding wins, exactly as exec does
+        '__all__ = ["a"]\n__all__ += ["b"]',
+        '__all__ = ["Tortoise", "a"]',  # the class entry point is never a method
+    ]
+    for src in replayable:
+        assert privatise._declaration_names_from_source(src, origin="<assert>") == _exec_names(src), (
+            f"the replay disagrees with exec on {src!r} — the reader would answer a surface the "
+            "declaration does not hold"
+        )
+
+    unreadable = [
+        "_BASE = [\"a\"]\n__all__ = _BASE + [\"b\"]",  # a computed value
+        '__all__ = ["a"]\n__all__.extend(["b"])',  # a mutation this reader cannot replay
+    ]
+    for src in unreadable:
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<assert>")
+        assert "__all__" in str(excinfo.value), excinfo.value
+
+
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
     """⛔ THE F3 REGRESSION ARM: an empty map is a RED (exit 2), never a passing zero.
 
