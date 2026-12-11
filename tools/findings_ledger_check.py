@@ -82,8 +82,8 @@ assertion in that file unavailable in the job that actually runs it, or worse,
 red it. `check_document()` is therefore the history-free half (and what
 `--self-test` drives), and `check_all()` adds the one arm that needs a full
 clone. Copy the sibling precedent rather than inventing one: `tools/problem_map_check.py`
-reports ancestry as UNVERIFIED in a shallow clone, and `tests/test_substrate_map.py`
-skips only its ancestry assertion for the same reason (#10406).
+reports ancestry as UNVERIFIED in a shallow clone, and this ledger's own
+suite skips only its ancestry assertion for the same reason (#10406).
 
 What that split does NOT license, and the trap to avoid: the `docs` job runs **no
 pytest at all**, so a test that skips in a depth-1 clone is not "covered in the
