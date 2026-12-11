@@ -125,11 +125,17 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: ⛔ THE COMPETING FIX, NAMED: #15862 (`fix/15860-sdk-privatise-rev`) makes
 #: `approved_methods()` read `tortoise/__all__.py` at the rev too, so its map stays at 66 and its
 #: test asserts this name must NOT be in the map; #15840 carries a second copy of that same fix.
-#: Only one may land. THIS one wins, because it also repairs the five call sites #15871 records as
-#: reaching a door that now raises `AttributeError` at runtime — the historical map leaves them
+#: Only one may land. THIS one wins, because it also repairs the call sites #15871 records as
+#: reaching a door that now raises `AttributeError` at runtime — five evidence scripts plus that
+#: issue's sixth entry, this tree's retirement assertion — where the historical map leaves them
 #: broken and silent. Whichever lands second DROPS its copy rather than hand-resolving: keeping 67
 #: on top of a rev-reading `approved_methods()` re-reds the vacuity guard at 66, and keeping 66 on
 #: top of this map re-reds it at 67.
+#: ⛔ THE 67th ROW'S PRIVATE SPELLING IS NOMINAL, unlike the other 66. `rename_map` derives a
+#: target mechanically as `_<name>`, and `_mine_knowledge_from_session` exists nowhere: the door was
+#: retired FORWARD into `ingest_knowledge` (the registry shim names it), with the body at
+#: `_capture_session`. So `--apply` is never the remedy for this row — the remedy is re-pointing the
+#: call site at `ingest_knowledge`, which is what the same commit does for the six above.
 #: The alternative — deriving the declaration at `SWEEP_BASE` too — would make the map purely
 #: historical and would silently stop catching exactly this class of post-base retirement.
 SWEEP_NAMES = 67
