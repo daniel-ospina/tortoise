@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import sys
 
-# #5128: this repo's floor is 3.12, so an older interpreter must refuse here
-# with an ATTRIBUTED message instead of dying on an import (D9 shape).
+# #5128: this repo's floor is 3.12 — an older interpreter must refuse here with
+# an ATTRIBUTED message (D9 shape), not fail obscurely on first use.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/kind_ontology_audit.py requires Python >= 3.12 (got "
