@@ -1313,9 +1313,14 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ``held``, writes nothing.
 
     It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
-    stays OPT-IN: a Jev credential is not guaranteed on a customer box, this rung
-    needs only the box's ordinary chat model, and Jev buys nothing over it on the
-    eval corpus (both 16/17 caught, both 2 false alarms). Arming the decider must
+    stays OPT-IN: a Jev credential is not guaranteed on a customer box, and this rung
+    needs only the box's ordinary chat model. ⛔ An earlier cut of this paragraph also
+    argued "Jev buys nothing over it: both 16/17 caught, both 2 false alarms" — those
+    are the RETIRED matcher's rows (``evals/claim-relations/README.md`` banners them),
+    so they are not evidence about the jev rung at this seam, which has NO precision
+    measurement at all. The still-valid reasons are the credential one above and the
+    fact that the capture-path decider would skip the Stage-2 confirm (``#15834``: the
+    confirm question is an open owner decision for that rung). Arming the decider must
     never happen as a side effect of arming this slot.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks
@@ -1324,28 +1329,73 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ALONE that is EVERY ambiguous pair, not only the ones a closed-choice rung
     declined** — ``connection_dispatch._ask`` calls ``escalate`` whenever it is
     supplied, and in this configuration no decider exists to decline first. So
-    escalate-only is the MAXIMUM-network shape: one paid call per ambiguous pair.
+    escalate-only is the MAXIMUM-network shape: one paid TRIAGE call per ambiguous pair,
+    plus the one confirm call a proposed write then pays.
     (With ``TORTOISE_S3_DISPATCH_JEV=1`` as well it does become the rung the
     decider declines to.) An earlier cut of this sentence said "the pairs the
     cheap checks cannot settle AND the closed-choice rung declines", which read as
     though escalate-only were the rarer shape; it is the opposite.
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
-    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus:
-    **15–16 of 17 disagreements caught, 10 of 10 replacements, 2 false alarms of 56,
-    $0.00049 for 24 calls, ~19 s** — the same catch rate as the Jev decider at a
-    third of the ``llm`` row's cost, and BOTH false alarms are the aesthetic pairs
-    (``subjective-003/004``), which the ``#14924`` ruling says ARE correctly
-    recorded as disagreements. The two catch figures are two runs of the same
-    command (``15/17`` at this head, ``16/17`` on the authoring lane), not a range
-    invented to cover a miss: the slot asks ONCE per pair, so a non-answer falls
-    closed to ``held``. ⚠️ An earlier cut of this docstring quoted stale figures for
-    this rung ("8–9 of 11 caught with 3 false alarms", "29 calls,
-    $0.00060"); those were measured on the 41-case corpus, a DIFFERENT population,
-    and they are replaced here rather than carried. The row is ±1 case between runs
-    because the slot asks ONCE per pair and the provider is not deterministic — a
-    missing answer falls closed to ``held``, so it can never turn into a wrong
-    write.
+    rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
+    ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
+    — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
+    11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
+    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
+    the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
+    carry. On the unlabelled shape this slot really receives, the same command measures
+    ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
+    ``15-16/17`` above is this slot given source identity, and it is NOT the capture's recall
+    until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
+    RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
+    runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
+    single run produced.
+    ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
+    cross-source provenance sentence used to order ``contradiction`` for EVERY
+    ``author: different`` pair, including the report-vs-world class the ``#14924``
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
+    false-alarm list and moved recall to ``15-16/17``. ⛔ THE CALL AND COST FIGURES
+    ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
+    point: the matcher pre-filtered pairs with a declared word list before any model was
+    asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
+    then confirms every proposed write (``116-120 calls``). Quoting the old row for this
+    slot understated the shipped default's cost ~18x.
+
+    The false alarms, BY CLASS (the README carries the table; ids from the run's own
+    ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
+    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
+    and **NO LONGER FIRES on the `labelled` shape — it STILL FIRES on `production`**, which
+    is the shape this slot really receives (see the shape note above): it is carried because
+    it is the measurement that
+    SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
+    intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
+    paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
+    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
+    update cue is on A, but the label is positional, so a ``replacement`` there names the
+    FRESH value superseded (⛔ NOT tagged intermittent: it fired in BOTH shipped-wording
+    runs, and the README's own definition of "intermittent" is "fired in one of the two");
+    and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
+    a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
+    to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
+    current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
+    paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
+    on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
+    the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
+    list. ``report-021`` is a measured residual: nothing downstream can see a reversed
+    answer (both points share one session window), and a direction check in the confirm leg
+    is an open product question filed as ``#15835``.
+
+    The catch figures are runs of one command, not a range invented to cover a miss: the
+    slot's TRIAGE asks ONCE per pair, so a non-answer falls closed to ``held``. ⚠️ Earlier
+    cuts of this docstring quoted three superseded measurements for this rung
+    ("8-9 of 11 caught with 3 false alarms", "29 calls, $0.00060", then "10 of 10
+    replacements, 2 false alarms of 56, $0.00049 for 24 calls"); each was correct for its
+    own mechanism and none describes this one, so they are replaced here rather than
+    carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
+    per pair and the provider is not deterministic - a missing answer falls closed to
+    ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
+    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` measured for
+    the shipped wording; ``6`` was the pre-fix hint's high end).
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes

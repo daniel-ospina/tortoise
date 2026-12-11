@@ -148,6 +148,10 @@ _POINT_FLATTEN_LIST_PROPS: frozenset = entities._POINT_FLATTEN_LIST_PROPS
 # record shape (a list of dicts vs a JSON string would otherwise be a FALSE
 # content divergence on every faithfully replayed claim that made a mention).
 _POINT_JSON_RECORD_PROPS: frozenset = entities._POINT_JSON_RECORD_PROPS
+# #13207: the AUTHOR-SET prior pair, read from the writer's own declaration
+# for the same reason as the three sets above — `_uncarried` must not call a
+# journaled CLEAR a carriage loss (see the `v is None` arm).
+_AUTHOR_BASELINE_PROPS: tuple = entities.AUTHOR_BASELINE_PROPS
 
 
 # ── #5011: the projection's declared content schema ───────────────────────
@@ -208,6 +212,18 @@ _EXCLUSION_REASONS: dict[str, str] = {
     # here because the journal's last word is not their current value either way.
     "ep_dirty": "EP operational flag — rewritten live by ep.py/dream.py, no journal event (#5166)",
     "ep_dirty_at": "EP operational timestamp — rewritten live by ep.py/dream.py (#5166)",
+    # #13207: `baseline_source` keeps its exclusion — the PointAdded PASSTHROUGH
+    # drops the token (a caller-supplied one in a create payload is a forgery
+    # surface), so a point whose only journal witness is its creation has a
+    # graph token the journal view cannot have. But the reason is NOT the generic
+    # deny one: since #13207 the writer's own `PointRevised` DOES state the token
+    # for every later transition, and both replay arms fold it. Stated here so
+    # the reported `excluded_fields` reason does not claim a record does not
+    # exist when it does.
+    "baseline_source": (
+        "#13207 — the token is journaled by every `set_point_baseline` write and "
+        "folded by both replay arms, but the PointAdded PASSTHROUGH still drops "
+        "it, so the journal view lacks it for a create-only point"),
     # Compared SEPARATELY, not skipped: `provenance` is translated to the flat
     # `provenanceSource`; `embedding` is compared at the store's float width.
     "provenance": "translated — nested source_id → the graph's flat provenanceSource",
@@ -246,8 +262,13 @@ _EXCLUSION_REASONS["created_at"] = (
 #                     PointInvalidated replay fold (entities.py `SET n.outdated`,
 #                     `n.expiredAt`), which `_fold_journal` mirrors
 # What remains is genuinely never-restorable: EP runtime state written only by
-# ep.py/dream.py (`ep_alpha`, `ep_beta`, `c_cal`, `baseline_*`, `inherited_at`)
-# plus the recomputed/never-written keys.
+# ep.py/dream.py (`ep_alpha`, `ep_beta`, `c_cal`, `baseline_set`, `inherited_at`)
+# plus the recomputed/never-written keys. ⚠️ `baseline_source` is the ONE entry
+# that has moved since this paragraph was written: #13207 makes the revision
+# record carry it, so it is NOT "never restorable" any more — but the PointAdded
+# PASSTHROUGH still drops it, so the journal view can lack a token the graph
+# holds and it stays excluded. It gets its own reason below rather than this
+# one, which would be false.
 _JOURNAL_RESTORABLE_DENY: frozenset[str] = frozenset({
     "embedding", "posterior_alpha", "posterior_beta", "lastDreamedAt",
     "expiredAt", "outdated",
@@ -297,6 +318,36 @@ _ONE_SIDED_REASONS: dict[str, str] = {
 
 # Statically excluded + separately handled.
 _NOT_COMPARED: frozenset[str] = frozenset(_EXCLUSION_REASONS)
+
+#: #13207: the AUTHOR-SET prior's pair (`baseline_alpha`/`baseline_beta`) is
+#: JOURNALED on every write that moves it — at CREATE the `PointAdded` snapshot
+#: carries it (`_baseline_create_fields`), and every later transition (the
+#: explicit `tortoise_set_point_baseline` tool, the idempotent re-mitigation, a
+#: dedup hit, and the inherited recompute's CLEAR) appends a `PointRevised` from
+#: `_set_point_baseline` itself carrying the statement's OUTCOME, with `None` for
+#: the clear.
+#:
+#: ⛔ IT IS THEREFORE COMPARED UNCONDITIONALLY, and that is the whole point of
+#: the record: this pair is the record's PRIMARY `baseline` triple's numeric
+#: half (#13207 exists to keep `public.point` and this graph in lockstep), so an
+#: exclusion here is a blind spot on the one value the issue protects. The
+#: earlier per-point, journal-gated skip (a `_CONDITIONAL_EXCLUSION_REASONS` /
+#: `_baseline_pair_skip` pair, since DELETED with the record that made it
+#: unnecessary) was a symptom of the missing record, and it answered
+#: the wrong way round: it disabled the comparison on the majority class of
+#: points, so a graph-only `SET n.baseline_alpha = 99.0` read as clean (measured
+#: in review). Journaling the write removes the reason for the exclusion instead
+#: of narrowing it.
+#:
+#: What the record does NOT state: `ep_alpha`, `ep_beta` and `baseline_set`
+#: are still `_POINT_DENY` and no record carries them. `baseline_source` IS
+#: carried by the revision record and folded by both replay arms, but it is
+#: still dropped by the PointAdded PASSTHROUGH (a caller-supplied token in a
+#: create payload is a forgery surface), so a JOURNAL rebuild of a point whose
+#: only snapshot is its creation restores the pair without its token, where it
+#: is inert. A RECORD-sourced rebuild does not read any of it off the journal at
+#: all: it hydrates from `public.point`'s PRIMARY triple
+#: (`projection._hydrate_rebuilt_point_baselines`), whose clear IS recorded.
 
 # #5256: `sourceVersionTransit` (the `extractedFrom` read-version carrier —
 # the EDGE scalar `sourceVersion` is the model; this node prop is the replay
@@ -793,8 +844,19 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
             if k in _POINT_HANDLED or k in _NOT_COMPARED:
                 continue
             if v is None:
-                found[k] = _UNCARRIED_NULL
-            elif k in _POINT_FLATTEN_LIST_PROPS:
+                # #13207: a journaled CLEAR of the prior pair or of the two
+                # server-owned markers cleared beside it (`credibility`,
+                # `baseline_system_default`) is a STATEMENT ("this property was
+                # explicitly removed"), not a carriage loss. Classifying it as
+                # uncarried SKIPPED those keys on BOTH sides for every point
+                # whose last transition cleared them — letting out-of-band graph
+                # mutations read as clean (`ok=True`). `_canonical_point_fields`
+                # drops `None` on both sides anyway, so the key compares as
+                # ABSENT-vs-PRESENT and tampering is reported.
+                if k not in (*_AUTHOR_BASELINE_PROPS, "credibility", "baseline_system_default"):
+                    found[k] = _UNCARRIED_NULL
+                continue
+            if k in _POINT_FLATTEN_LIST_PROPS:
                 # Carried in canonical form — not uncarried, whatever its
                 # payload type (a list flattens, a str is already canonical).
                 continue
@@ -910,6 +972,11 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in set(jprops) | set(gprops):
             if k in _EXCLUSION_REASONS:
                 excluded_seen.setdefault(k, _EXCLUSION_REASONS[k])
+        # #13207: the author-set pair is NOT excluded here — `set_point_baseline`
+        # journals every write that moves it, so a graph-only value is a real
+        # divergence and must be reported as one. The only skip left is
+        # `_uncarried`'s, which no longer covers the pair (see its `v is None`
+        # arm).
         skip = frozenset(uncarried.get(pid, {}))
         # Both sides are the SAME canonical view now (the #8933 alias is
         # stripped symmetrically — see `_canonical_point_fields`), so neither
@@ -1135,6 +1202,9 @@ def _graph_fingerprint(graph_view: dict,
             continue
         skip = set(_ONE_SIDED_REASONS) | set(_GRAPH_DEFAULTED_PROPS)
         skip |= set(uncarried.get(nid, {}))
+        # #13207: the author-set pair is in the digest too, for the same reason
+        # it is in the comparison — the producer journals every write that moves
+        # it, so a digest that moves is a write the journal did NOT record.
         view = _canonical_point_fields(props, frozenset(skip),
                                        retracted.get(nid))
         if props.get("is_operator"):
@@ -1232,7 +1302,19 @@ _PROJECTION_STATE_SUFFIX = ".projection-state.json"
 # v1 → v2 (`tags`), v2 → v3 (the `(label, id)` re-key) and v3 → v4 (identifier
 # aliases): append the format, so a v4 sidecar is a KNOWN predecessor that
 # migrates on the next healthy recording run.
-_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5)
+# v5 → v6 (#13207): the author-set prior pair (`baseline_alpha`/
+# `baseline_beta`) LEFT the static digest skip. `_set_point_baseline` now
+# journals every write that moves it, so the pair is comparable on both sides —
+# and the digest is where an UNRECORDED write has to show. Widening the digest
+# moves `db_hash`/`projection_hash_sha256` for every existing baseline whose
+# graph holds an author-set pair, which is what `tags` did at v1 → v2; without
+# the bump the first post-upgrade run reads a healthy graph as
+# `journal_moved=False, graph_moved=True` — an `unrecorded-mutation` whose
+# action sends the operator hunting an unjournalled writer that does not exist.
+# Same consequence and same answer as every bump above: append the format, so a
+# v5 sidecar is a KNOWN predecessor that migrates on the next healthy recording
+# run.
+_PROJECTION_STATE_FORMAT_HISTORY: tuple[int, ...] = (1, 2, 3, 4, 5, 6)
 _PROJECTION_STATE_FORMAT: int = _PROJECTION_STATE_FORMAT_HISTORY[-1]
 _PROJECTION_STATE_SUPERSEDED_FORMATS: frozenset[int] = frozenset(
     _PROJECTION_STATE_FORMAT_HISTORY[:-1])

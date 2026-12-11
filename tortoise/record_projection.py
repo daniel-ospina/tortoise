@@ -147,6 +147,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
@@ -3834,6 +3835,211 @@ DERIVED_COLUMNS: dict[str, frozenset[str]] = {
 }
 
 
+# ── #13207: the point baseline TRIPLE, normalized ATOMICALLY ──────────────────
+#
+# `public.point` carries TWO paired CHECKs, and the producer used to satisfy
+# neither:
+#
+#   chk_point_baseline_author_set  CHECK (baseline_source IS NULL
+#                                        OR baseline_source = 'set-by-author')
+#   chk_point_baseline_complete    CHECK ((baseline_source IS NULL)
+#                                              = (baseline_alpha IS NULL)
+#                                          AND (baseline_source IS NULL)
+#                                              = (baseline_beta IS NULL))
+#
+# The narrowed exception is DELIBERATE (#7955 correction to §17.5; the
+# migration header and `docs/epics/2026-10-10-7879-postgres-record/03-schema.md`
+# §3.1 both state it): `baseline_source='set-by-author'` with the
+# `(baseline_alpha, baseline_beta)` it names is a NON-RECONSTRUCTIBLE input and
+# therefore PRIMARY, while `system-default` / `inherited-from-source` are
+# RECOMPUTABLE — the same class as `ep_alpha`/`ep_beta`/`baseline_set` — and are
+# storable nowhere. This module must NOT widen either CHECK; it must stop
+# emitting a shape they refuse.
+#
+# The three keys are ONE value: a source with no pair breaks the completeness
+# CHECK, a pair with no source breaks it in the other direction, and a
+# recomputable token breaks the author-set CHECK. So the split's per-key loop is
+# the wrong grain — a lone `baseline_alpha` would be written while its siblings
+# were dropped. `_normalize_point_baseline` decides the triple ONCE, before the
+# loop, and either binds all three or none.
+#
+# WHY OMIT RATHER THAN RAISE (#11783 / #14746): a malformed or incomplete
+# triple is one node's defect, and raising would roll back the WHOLE batch —
+# the `record_runner` `REFUSED … ROLLED BACK` shape that costs every unrelated
+# record in the batch. So the rule is "store what can be stored, declare what
+# could not": WARN, omit the triple, land the rest of the row.
+#
+# ⛔ ALL THREE ARE OMITTED TOGETHER, never partially. On an UPSERT the absent
+# columns are simply not in the `SET` list, so an existing author-set row keeps
+# the prior it already holds instead of being half-cleared. On a PATCH the same
+# absence means "do not touch", which is the same rule from the other side.
+
+#: The ONE `baseline_source` token the record can hold (§3.1's narrowed
+#: exception). Anything else in this column is a CHECK violation by definition.
+_AUTHOR_BASELINE_SOURCE = "set-by-author"
+
+#: Tokens the record RECOMPUTES — never authority, never storable
+#: (`DERIVED_COLUMNS`' rule, spelled for the column that used to carry them).
+_RECOMPUTABLE_BASELINE_SOURCES = frozenset({
+    "system-default",
+    "inherited-from-source",
+})
+
+#: The three columns that are ONE atomic triple (#13207).
+_BASELINE_TRIPLE_COLUMNS = frozenset({
+    "baseline_source", "baseline_alpha", "baseline_beta",
+})
+
+
+def _baseline_number(value: Any) -> float | None:
+    """A Beta operand the `double precision` column holds EXACTLY, else None.
+
+    A Boolean is not a count (`True` is `1` to `float()` and would silently
+    become a prior — the #11702 cycle-21 refusal), a string is a parse rather
+    than a number, and NaN/±inf are storable-but-unreadable: every reader then
+    reports the prior ABSENT while the row claims one. All four are `None` here
+    so the caller's warning names the triple instead of the store raising.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):  # pragma: no cover — guarded above
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _normalize_point_baseline(props: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``props`` with the `public.point` baseline triple made ATOMIC.
+
+    Three outcomes, and no fourth:
+
+      * **`set-by-author` with a usable pair** → all three keys bound, the pair
+        as `float`. The pair is read from `baseline_alpha`/`baseline_beta` and
+        falls back to the FalkorDB-shaped `ep_alpha`/`ep_beta` — the spelling
+        every journal written before this fix carries (the producer wrote the
+        author's prior under the names the record REFUSES). That fallback is
+        what lets a historical journal be replayed: without it, every point
+        ever created with a `credibility` would still be omitted, and a backfill
+        could never land those rows.
+      * **a recomputable token** (`system-default`, `inherited-from-source`) →
+        the triple is bound as ``(None, None, None)`` and NO warning is logged.
+        These are the normal, expected tokens on most points (every decide part
+        is born `system-default`), so warning here would bury the genuine
+        defects in a per-point wall of noise. ⛔ The explicit NULLs are
+        load-bearing, not tidiness: an OMITTED column is one an `UPDATE` /
+        `ON CONFLICT DO UPDATE` never touches, so a snapshot that carried the
+        token would leave a stale author triple in the record for ever and a
+        record-sourced rebuild would hydrate the author's discarded prior back
+        onto the graph — all-NULL is a legal row under both CHECKs.
+        ⛔ **SCOPE OF THAT GUARD:** the cleared arm fires when a payload carries
+        the recomputable token, and since #13207 the producer that moves an
+        author-set point to `inherited-from-source` DOES journal it —
+        `_apply_source_inheritance` calls `_set_point_baseline`, which appends a
+        `PointRevised` carrying the statement's outcome (token + pair cleared),
+        so this normalisation CLEARS the row on the transition instead of
+        leaving a stale triple for a record-sourced rebuild to hydrate back.
+        (`ep_alpha`/`ep_beta`/`baseline_set` stay in `_POINT_DENY` and no record
+        carries them; that residual is the writer's, not this normalisation's.)
+      * **anything else** — a missing/unknown source, an orphaned pair, a
+        non-finite or non-numeric operand, an incomplete author-set triple →
+        the triple is OMITTED (not cleared) and ONE warning names what was in
+        hand. Omitting keeps whatever the row already holds: a malformed
+        payload is a payload defect, and clearing a good prior because a
+        snapshot arrived mangled would lose the author's input.
+
+    The key spelling is normalized through :func:`snake` so `baselineAlpha` and
+    `baseline_alpha` are the same column, exactly as `_split_properties`
+    resolves them. ⛔ COLLISION PRECEDENCE IS CANONICAL-FIRST AND ORDER-STABLE:
+    when a payload carries two spellings of one column the snake spelling wins,
+    and within one spelling the FIRST key in the payload wins (dict insertion =
+    the journal line's own key order). Iterating a SET here made the winner
+    Python's string-hash order, so one journal line replayed to different rows
+    under different `PYTHONHASHSEED` values — a broken record fidelity no reader
+    could reproduce.
+    """
+    carried = {k for k in props if snake(k) in _BASELINE_TRIPLE_COLUMNS}
+    if not carried:
+        return dict(props)
+    # ORDER-STABLE precedence, never set iteration (see the docstring): the
+    # canonical spelling is consulted first, then the payload's own key order.
+    by_column: dict[str, Any] = {}
+    for canonical in ("baseline_source", "baseline_alpha", "baseline_beta"):
+        if canonical in props:
+            by_column[canonical] = props[canonical]
+    for key, value in props.items():
+        if key in carried and snake(key) not in by_column:
+            by_column[snake(key)] = value
+    remainder = {k: v for k, v in props.items() if k not in carried}
+    source = by_column.get("baseline_source")
+    # ⛔ `isinstance(source, str)` IS LOAD-BEARING, not defensive typing: a
+    # non-STR token (a list, a dict, a number) would make the set-membership
+    # test below raise `TypeError: unhashable type` out of the SPECIFIC
+    # `RecordProjectionError` taxonomy, and an uncaught TypeError refuses the
+    # WHOLE batch — the `REFUSED … ROLLED BACK` class this function exists to
+    # end (#11783/#14746). `EventAPI.add_point` journals caller `fields`
+    # verbatim (it never reaches `_sanitize_props`), so a list-valued token is
+    # reachable from a hand-authored journal replay. A non-str token is an
+    # UNKNOWN source and takes the warn-and-omit arm below, like any other.
+    if isinstance(source, str) and source in _RECOMPUTABLE_BASELINE_SOURCES:
+        # ⛔ CANONICAL ORDER, never the frozenset: `_BASELINE_TRIPLE_COLUMNS`
+        # is a SET, and iterating it here made the emitted column order depend
+        # on Python's string-hash seed (measured: three distinct orders across
+        # `PYTHONHASHSEED=0..5` for one `system-default` payload). The values
+        # are identical, but the ordered SQL text `_upsert_statement` builds
+        # varies per process, which flakes any statement-digest comparison —
+        # and this is the MOST COMMON shape (every decide part is born
+        # `system-default`).
+        cleared = dict(remainder)
+        for column in ("baseline_source", "baseline_alpha", "baseline_beta"):
+            cleared[column] = None
+        return cleared
+    alpha = _baseline_number(by_column.get("baseline_alpha"))
+    beta = _baseline_number(by_column.get("baseline_beta"))
+    if source == _AUTHOR_BASELINE_SOURCE:
+        # ⛔ BOTH OR NEITHER, never per-operand, and gated on PRESENCE rather
+        # than on resolution: the fallback exists for a HISTORICAL journal, where
+        # the producer wrote the prior ONLY under the graph's `ep_*` spelling and
+        # no canonical column is present. Two ways to get it wrong, both
+        # measured: a per-operand fallback assembles a pair the graph never held
+        # (`{baseline_alpha: 1.1, ep_beta: 9.9}` binds `(1.1, 9.9)`, and
+        # `{baseline_alpha: 1.1, baseline_beta: NaN, ep_beta: 7.0}` binds
+        # `(1.1, 7.0)`), and a RESOLUTION test falls back when the canonical pair
+        # is present but unusable (`{baseline_alpha: NaN, baseline_beta: NaN,
+        # ep_alpha: 1.1, ep_beta: 1.0}` bound `(1.1, 1.0)` — a DERIVED value in
+        # the PRIMARY column, in the shape arm 3 promises to omit). Either way a
+        # rebuild is handed a prior the live graph never used (§17.5). A
+        # half-canonical or canonical-but-unusable triple is an incomplete
+        # author-set triple and takes the warn-and-omit arm below.
+        if "baseline_alpha" not in by_column and "baseline_beta" not in by_column:
+            alpha = _baseline_number(props.get("ep_alpha"))
+            beta = _baseline_number(props.get("ep_beta"))
+        if alpha is not None and beta is not None:
+            out = dict(remainder)
+            out["baseline_source"] = _AUTHOR_BASELINE_SOURCE
+            out["baseline_alpha"] = alpha
+            out["baseline_beta"] = beta
+            return out
+        _LOGGER.warning(
+            "record projection: omitting an INCOMPLETE author-set baseline "
+            "(%r with alpha=%r beta=%r) — `chk_point_baseline_complete` "
+            "requires the pair, so the row lands WITHOUT a prior rather than "
+            "taking the batch down (#13207, #11783)",
+            source, by_column.get("baseline_alpha"),
+            by_column.get("baseline_beta"))
+        return remainder
+    if any(by_column.get(column) is not None
+           for column in _BASELINE_TRIPLE_COLUMNS):
+        _LOGGER.warning(
+            "record projection: omitting a baseline triple the record cannot "
+            "hold — baseline_source=%r (the column accepts only %r) with "
+            "alpha=%r beta=%r. A lone pair is stored nowhere either: "
+            "`chk_point_baseline_complete` pairs the columns (#13207)",
+            source, _AUTHOR_BASELINE_SOURCE, by_column.get("baseline_alpha"),
+            by_column.get("baseline_beta"))
+    return remainder
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -3882,6 +4088,12 @@ def _split_properties(
     node keeps; the other five declare their keys (`from_payload` / `renames` /
     `literals`) and none of them is a flatten column.
     """
+    if table == "point":
+        # #13207 — the baseline triple is ONE value, so it is decided BEFORE the
+        # per-key loop. Splitting it per key would write a lone `baseline_alpha`
+        # beside a dropped `baseline_source` and violate
+        # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
+        props = _normalize_point_baseline(props)
     cols = columns[table]
     refused_here = refused.get(table, frozenset())
     # ⚠️ PER-TABLE, because §17.5 places `actor_user_id` as a PRIMARY property of

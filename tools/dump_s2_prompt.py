@@ -25,11 +25,14 @@ from __future__ import annotations
 
 import sys
 
+# #5128: refuse a <3.12 interpreter before the imports below — this repo pins 3.12, and a
+# 3.11+/3.12-only construct reached through them would fail first with an UNATTRIBUTED
+# error, which reads as "this tool is broken" (D9 shape).
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/dump_s2_prompt.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/dump_s2_prompt.py`"
+        f"`uv run python tools/dump_s2_prompt.py --help`"
     )
 
 import argparse
