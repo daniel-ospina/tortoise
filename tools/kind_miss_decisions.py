@@ -63,23 +63,40 @@ def main(argv=None) -> int:
     import s1_survival as S
 
     import tortoise.extractor_v2 as v2
+    from tools import kind_oracle
 
     master = v2.build_master_list()
-    kinds: dict[str, str] = {}
-    for grp in ("points", "pack_kinds"):
-        for k, d in (master.get(grp) or {}).items():
-            if isinstance(d, str):
-                kinds[k] = d
+    # ONE definition of the menu: the oracle's own construction, so a kind this
+    # tool cannot name a definition for is a kind the oracle never offered.
+    kinds = kind_oracle.kind_menu(master)
 
-    rows = {r["id"]: r for r in S.parse_ladder(args.ladder) if r["doc"] == args.only_doc}
+    ladder = S.parse_ladder(args.ladder)
+    # `--only-doc ALL` is the oracle's whole-ladder mode; the oracle's `misses`
+    # then carry ids from every document, so filtering to one here would KeyError
+    # on the first id outside it (an `ALL` run used to be unreadable by its
+    # documented consumer, #15894).
+    scoped = ladder if args.only_doc == "ALL" else [
+        r for r in ladder if r["doc"] == args.only_doc]
+    rows = {r["id"]: r for r in scoped}
     data = json.loads(args.oracle.read_text())
     misses = [m for m in data["misses"] if m["gold_kind"]]
+    # A scope mismatch (an `ALL` oracle read with `--only-doc S1`, or vice versa)
+    # used to surface as `KeyError: 47` on a raw id, which names neither the flag
+    # nor the file. Refuse with the reason instead.
+    unreadable = [m["id"] for m in misses if m["id"] not in rows]
+    if unreadable:
+        raise SystemExit(
+            f"kind_miss_decisions: the oracle JSON covers rows outside --only-doc "
+            f"{args.only_doc!r} (first id {unreadable[0]}; {len(unreadable)} of "
+            f"{len(misses)} misses). Score and read the same scope: re-run the oracle "
+            f"with --only-doc {args.only_doc!r}, or pass --only-doc ALL if it scored "
+            f"every document.")
 
     out = [
         "# Kind misfiles — one block per miss, for a ruling (#14936)",
         "",
         "**Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the",
-        "full 48-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
+        f"{data.get('menu_size', '?')}-kind menu and every definition, so each block below is a **taxonomy/judgement disagreement, not an",
         f"extraction loss.** {len(misses)} misses with a gold kind (rows whose gold kind is `—` are excluded: they are a",
         "recall question, not a kind question).",
         "",

@@ -11,18 +11,21 @@ were unmatchable before the fix, at any model accuracy.
 
 So this pins BROADER BEHAVIOUR than "the menu got bigger":
 
-* every kind section the master list publishes reaches the menu;
+* every CLAIM-kind section the master list publishes reaches the menu — and the
+  `document_kinds` section does NOT, because #14936's owner ruling keeps document
+  kinds out of a claim chooser (they label a whole `:Source`) and that option was
+  measured to cost matches;
 * the ``--drop-duplicates`` equivalence (``dev:issue`` ≡ ``pm:issue``) still
   holds, so one row is not unscoreable by ambiguity;
 * the three populations — unrated, out-of-vocabulary, in-vocabulary — are
   reported apart, so a stale ladder label (``observation``, ``hypothesis``,
-  ``rationale``) can never masquerade as a model miss;
+  ``rationale``) can never masquerade as a model miss, and the gated lane is
+  split the same way;
 * ``--only-doc ALL`` scores every document's rows.
 
-No number of ladder rows or of matches is pinned here: the ladder is the
-artifact under measurement and its value is expected to move. What is pinned is
-the property that survives every re-cut — a gold kind either is offered (and a
-mismatch is a real miss) or is named as out-of-vocabulary (and is not).
+The ladder used here is a SYNTHETIC one: the real ladder is the artifact under
+measurement, so keying a stub to its sentences would make a re-cut red this suite
+for a reason that is not a defect.
 
 Hermetic: no database, no network, no provider key, no model call.
 """
@@ -40,7 +43,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import kind_oracle as oracle
 
 ROOT = Path(__file__).resolve().parent.parent
-LADDER = ROOT / "docs" / "evidence" / "14936" / "granularity-ladder.md"
+
+#: A small ladder of our own. The REAL ladder is the artifact under measurement:
+#: its rows and its kinds are expected to move, so keying a stub to its sentences
+#: would red this suite on an unrelated re-cut and make the fixture, not the code,
+#: the thing under test.
+SYNTHETIC_LADDER = """\
+| # | source § | item text | lane | family | kind |
+|---|---|---|---|---|---|
+| 1 | S1 §1 | alpha sentence | A | f | `core:decision` |
+| 2 | S1 §2 | beta sentence | A | f | — |
+| 3 | S2 §1 | gamma sentence | B | f | `core:observation` |
+| 4 | S2 §2 | delta sentence | C | f | `core:statement` |
+| 5 | S3 §1 | epsilon sentence | A | f | `dev:bug` |
+| 6 | S3 §2 | zeta sentence | E | f | `core:target` |
+"""
 
 
 def _master() -> dict:
@@ -52,20 +69,22 @@ def _master() -> dict:
 def _fake_adjudicate(text_to_kind: dict[str, str]):
     """A stand-in model that assigns each gold sentence its own gold kind."""
 
-    def adjudicate(model, texts, menu, batch: int = 25):
+    def adjudicate(model, texts, menu, batch: int = 25, max_chars: int = 600):
         return [text_to_kind[t] for t in texts]
 
     return adjudicate
 
 
 def _run_main(monkeypatch, tmp_path: Path, *extra: str) -> dict:
-    """Run the CLI with the model stubbed out; return the emitted JSON."""
-    ladder_rows = oracle.S.parse_ladder(LADDER)
-    gold = {r["text"]: oracle.bare(r["kind"]) for r in ladder_rows}
+    """Run the CLI over the synthetic ladder with the model stubbed out."""
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    gold = {r["text"]: oracle.bare(r["kind"])
+            for r in oracle.S.parse_ladder(ladder)}
     monkeypatch.setattr(oracle.S, "_provider_model", lambda: "stub-model")
     monkeypatch.setattr(oracle, "adjudicate", _fake_adjudicate(gold))
     out = tmp_path / "kind-oracle.json"
-    assert oracle.main(["--ladder", str(LADDER), "--out", str(out), *extra]) == 0
+    assert oracle.main(["--ladder", str(ladder), "--out", str(out), *extra]) == 0
     return json.loads(out.read_text())
 
 
@@ -81,6 +100,12 @@ def test_the_menu_offers_every_declared_kind():
     # three sections the old menu skipped.
     for kind in ("core:target", "core:decision", "core:team"):
         assert kind in menu, kind
+
+    # …and the section the ruling keeps OUT (#14936): a document kind labels a
+    # whole `:Source`, and offering one to this chooser is the measured distractor.
+    document_kinds = {k for k, v in (master.get("document_kinds") or {}).items()
+                      if isinstance(v, str)}
+    assert not (document_kinds & set(menu)), sorted(document_kinds & set(menu))
 
 
 def test_non_string_section_values_are_skipped_and_duplicates_still_collapse():
@@ -104,21 +129,29 @@ def test_undeclared_gold_labels_are_reported_apart_from_model_misses():
         {"id": 2, "lane": "A", "kind": "`core:observation`", "text": "b"},
         {"id": 3, "lane": "B", "kind": "—", "text": "c"},
     ]
-    # row 1 is right, row 2 says its own (undeclared) gold, row 3 has no answer
+    # row 1 is right, row 2 echoes its own (undeclared) gold, row 3 has no answer
     res = oracle.score_rows(rows, ["decision", "observation", ""], menu)
     assert res["rows"] == 3
     assert res["choosable_rows"] == 1, "only the declared gold kind is a candidate"
     assert res["oov_rows"] == 1 and res["oov_gold_kinds"] == {"observation": 1}
     assert res["unrated_rows"] == 1
     assert res["kind_match_choosable"] == 1
-    assert res["kind_match_all"] == 1
+    # `kind_match_all` keeps the historical numerator: echoing the undeclared gold
+    # string counted as a match before this change and still does, so an earlier
+    # run stays comparable. The blame separation happens in the reporting below.
+    assert res["kind_match_all"] == 2
     # the whole point: the undeclared label is not a model miss, and the
     # in-vocabulary miss is.
     assert [m["id"] for m in res["misses"]] == []
     assert [m["id"] for m in res["oov_items"]] == [2]
+    # the gated lane is split the same way, so its denominator cannot cap the
+    # score on rows no assignment could match.
+    assert res["gated_total"] == 3 and res["gated_choosable"] == 1
+    assert res["kind_match_gated_choosable"] == 1
     # and a declared kind matched wrongly IS a miss
     res2 = oracle.score_rows(rows[:1], ["statement"], menu)
     assert [m["id"] for m in res2["misses"]] == [1]
+    assert res2["kind_match_choosable"] == 0
 
 
 def test_only_doc_all_scores_every_document(monkeypatch, tmp_path):
@@ -135,9 +168,9 @@ def test_only_doc_all_scores_every_document(monkeypatch, tmp_path):
         # candidate and out-of-vocabulary, and nothing silently falls out.
         assert res["choosable_rows"] + res["oov_rows"] + res["unrated_rows"] == res["rows"]
         # the stub answers each gold sentence with its own kind, so every
-        # in-vocabulary row matches, and nothing outside the vocabulary can.
+        # in-vocabulary row matches and no in-vocabulary row is blamed.
         assert res["kind_match_choosable"] == res["choosable_rows"]
-        assert res["kind_match_all"] == res["choosable_rows"]
+        assert res["kind_match_gated_choosable"] == res["gated_choosable"]
         assert all(not m["unrated"] and m["choosable"] for m in res["misses"])
         assert set(res["oov_gold_kinds"]) == {i["gold_kind"] for i in res["oov_items"]}
 

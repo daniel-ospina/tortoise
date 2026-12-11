@@ -50,20 +50,25 @@ def bare(k: str) -> str:
     return re.sub(r"[`'\"]", "", (k or "").strip()).split(":")[-1]
 
 
-#: Every section ``build_master_list()`` publishes a kind vocabulary in. The
-#: oracle asks "can the model name the gold kind?", so its menu must be the
-#: WHOLE declared vocabulary: a kind the menu omits is a guaranteed miss no
-#: matter how good the model is. #15894 measured the cost of reading only two
-#: of these sections — `objects`/`events`/`subjects` were left out, and that
-#: alone made 41/128 rated ladder rows unmatchable.
+#: Every section ``build_master_list()`` publishes a CLAIM-kind vocabulary in.
+#: The oracle asks "can the model name the gold kind for this single remembered
+#: item?", so its menu must be the whole vocabulary that question is asked
+#: against: a kind the menu omits is a guaranteed miss no matter how good the
+#: model is. #15894 measured the cost of reading only two of these sections —
+#: `objects`/`events`/`subjects` were left out, and that alone made 41/128 rated
+#: ladder rows unmatchable (`core:decision`, `core:target`, `core:plan`).
 #:
-#: `document_kinds` is listed deliberately even though it is NOT part of the
-#: extraction chooser: #14936's owner ruling keeps document kinds out of the
-#: CLAIM menu because a document kind labels a whole `:Source`, not a remembered
-#: item. This tool is not that chooser — it is a vocabulary-coverage instrument,
-#: so it offers every kind the schema declares and reports which gold labels
-#: fall outside that vocabulary.
-KIND_SECTIONS = ("objects", "events", "subjects", "pack_kinds", "points", "document_kinds")
+#: `document_kinds` is deliberately NOT here. #14936's owner ruling — recorded in
+#: `docs/evidence/14936/learnings.md` (§"Applied: document kinds out of the claim
+#: chooser") and pinned by `tests/test_14936_document_kinds_not_in_claim_menu.py`
+#: — keeps document kinds out of the claim chooser because a document kind labels
+#: a whole `:Source`, not a remembered item, and the measurement behind it is that
+#: offering one mislabels claims (`dev:architectureDoc` took 5 claims; removing
+#: the competing kind moved the arm from 20/45 to 24/45). This tool's prompt is
+#: that chooser's question verbatim, so offering them here would re-introduce the
+#: distractor and let the oracle attribute the resulting loss to the classifier.
+#: The ladder has no document-kind gold row, so excluding them costs no coverage.
+KIND_SECTIONS = ("objects", "events", "subjects", "pack_kinds", "points")
 
 #: A ladder row may carry no kind at all (the parser yields the cell verbatim,
 #: and an unclassified row is written as an em dash). Those rows are neither a
@@ -103,9 +108,10 @@ def score_rows(rows: list[dict], got: list[str], menu: dict[str, str]) -> dict:
     * **choosable** — the gold kind is a candidate, so a mismatch IS a model miss
       and is what ``kind_match_choosable`` measures.
 
-    ``kind_match_all`` keeps the historical denominator (every row in scope) so
-    the two readings can be compared, but the in-vocabulary reading is the one
-    that answers "is the classifier right given the vocabulary it was given?".
+    ``kind_match_all`` keeps the historical numerator AND denominator (a match is
+    the model naming the gold kind, whichever population the row is in), so it is
+    comparable to an earlier run; the in-vocabulary reading is the one that
+    answers "is the classifier right given the vocabulary it was given?".
     """
     menu_bares = {bare(k) for k in menu}
     items: list[dict] = []
@@ -117,7 +123,7 @@ def score_rows(rows: list[dict], got: list[str], menu: dict[str, str]) -> dict:
         items.append({
             "id": r["id"], "lane": r["lane"], "gold_kind": gold,
             "assigned": said, "unrated": unrated, "choosable": choosable,
-            "match": bool(g) and choosable and said == gold,
+            "match": bool(g) and not unrated and said == gold,
         })
 
     choosable = [x for x in items if x["choosable"]]
@@ -133,8 +139,14 @@ def score_rows(rows: list[dict], got: list[str], menu: dict[str, str]) -> dict:
         "oov_gold_kinds": dict(sorted(oov.items())),
         "kind_match_all": sum(1 for x in items if x["match"]),
         "kind_match_choosable": sum(1 for x in choosable if x["match"]),
-        "kind_match_gated": sum(1 for x in gated if x["match"]),
+        # the gated lane is split the same way: its denominator used to include the
+        # out-of-vocabulary rows, so a perfect model reported a capped number and
+        # the gap was unattributed at the point of reading (#15894's own defect,
+        # one metric over).
         "gated_total": len(gated),
+        "gated_choosable": sum(1 for x in gated if x["choosable"]),
+        "kind_match_gated": sum(1 for x in gated if x["match"]),
+        "kind_match_gated_choosable": sum(1 for x in gated if x["choosable"] and x["match"]),
         "assigned_counts": dict(collections.Counter(x["assigned"] for x in items)),
         # only in-vocabulary rows can be model MISSES; an oov gold label is a
         # stale ladder spelling, and listing it here would blame the model.
@@ -144,7 +156,8 @@ def score_rows(rows: list[dict], got: list[str], menu: dict[str, str]) -> dict:
     }
 
 
-def adjudicate(model, texts: list[str], menu: dict[str, str], batch: int = 25) -> list[str]:
+def adjudicate(model, texts: list[str], menu: dict[str, str], batch: int = 25,
+               max_chars: int = 600) -> list[str]:
     from tortoise.extractor_v2 import _complete_parsed
 
     kinds_txt = "\n".join(f"- {k}" + (f" — {d}" if d else "") for k, d in sorted(menu.items()))
@@ -156,7 +169,7 @@ def adjudicate(model, texts: list[str], menu: dict[str, str], batch: int = 25) -
     out: list[str] = [""] * len(texts)
     for start in range(0, len(texts), batch):
         chunk = texts[start:start + batch]
-        payload = {f"i{i}": t[:600] for i, t in enumerate(chunk)}
+        payload = {f"i{i}": t[:max_chars] for i, t in enumerate(chunk)}
         user = "ADJUDICATE:\n" + json.dumps(payload, indent=1) + '\n\nReturn {"i0": "kind", ...}'
         try:
             parsed = _complete_parsed(model, system, user, max_tokens=2000, stats={})
@@ -193,7 +206,7 @@ def main(argv=None) -> int:
 
     model = S._provider_model()
     texts = [r["text"] for r in rows]
-    got = adjudicate(model, texts, menu)
+    got = adjudicate(model, texts, menu, max_chars=args.max_chars)
 
     res = score_rows(rows, got, menu)
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -205,8 +218,9 @@ def main(argv=None) -> int:
     print(f"- in-vocabulary rows: **{res['choosable_rows']}/{res['rows']}** "
           f"({res['unrated_rows']} unrated, {res['oov_rows']} out-of-vocabulary)")
     print(f"- **kind matches: {res['kind_match_all']}/{res['rows']}** · "
-          f"in-vocabulary **{res['kind_match_choosable']}/{res['choosable_rows']}** "
-          f"(gated {res['kind_match_gated']}/{res['gated_total']})")
+          f"in-vocabulary **{res['kind_match_choosable']}/{res['choosable_rows']}** · "
+          f"gated in-vocabulary **{res['kind_match_gated_choosable']}/{res['gated_choosable']}** "
+          f"({res['kind_match_gated']}/{res['gated_total']} over every gated row)")
     print(f"- assigned: `{res['assigned_counts']}`")
     if res["oov_gold_kinds"]:
         print(f"- oov gold kinds (undeclared ladder labels, NOT model misses): "
