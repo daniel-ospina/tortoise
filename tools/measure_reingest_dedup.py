@@ -109,12 +109,18 @@ import sys
 
 # #5128: refuse a <3.12 interpreter before the imports below — a module-level
 # 3.11+-only import (`from datetime import UTC`) would fail first (D9 shape).
+#
+# `print` + `SystemExit(2)`, NOT `SystemExit(<message>)`: a bare message exits 1,
+# which this file documents as "the run itself broke" — an environment refusal
+# reported as a tool failure. 2 is this file's own "refused / usage" verdict.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
-    raise SystemExit(
+    print(
         f"tools/measure_reingest_dedup.py requires Python >= 3.12 (got "
         f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
-        f"`uv run python tools/measure_reingest_dedup.py`"
+        f"`uv run python tools/measure_reingest_dedup.py`",
+        file=sys.stderr,
     )
+    raise SystemExit(2)
 
 import argparse
 import contextlib
