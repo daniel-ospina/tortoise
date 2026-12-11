@@ -232,6 +232,12 @@
         "flip-gate"
       ]
     ],
+    "guard": [
+      [
+        "partial-close-guard.yml",
+        "guard"
+      ]
+    ],
     "hosted-e2e": [
       [
         "ci.yml",
@@ -591,7 +597,7 @@
       ]
     ]
   },
-  "gate_digest": "99ceb1f923f576452dd6c25834e13a89ffeebfdd3cc3001ed233eaa9726fddc9",
+  "gate_digest": "54878e8b5210217c64c547f1537ebe2544a67099974ac63665dce55c42af6b14",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -619,5 +625,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-07T00:39:50Z"
+  "verified_at": "2026-12-11T15:24:27Z"
 }
