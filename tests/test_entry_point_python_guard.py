@@ -1695,6 +1695,7 @@ REFUSAL_CODES: dict[str, int] = {
     "tools/fly_secret_declaration_report.py": 2,
     "tools/projection_eviction_shadow.py": 2,
     "tools/record_tenant_count.py": 2,
+    "tools/measure_reingest_dedup.py": 2,
 }
 
 #: Why THAT code is the right one for THAT file — quoted in the failure message, so
@@ -1842,6 +1843,13 @@ REFUSAL_WHY: dict[str, str] = {
         "posture refusal, a statement error or timeout' — which an old interpreter "
         "is not, and which a caller gating on the exit would read as a reading about "
         "a record nothing read; 2 is `EXIT_USAGE`, so the guard takes 2"
+    ),
+    "tools/measure_reingest_dedup.py": (
+        "its own documented contract is `0 a receipt was produced · 2 the target was "
+        "refused / usage was wrong · 1 the run itself BROKE · 3 the comparison was "
+        "unsafe`, so the historical `SystemExit(<message>)` shape (status 1) would "
+        "report an environment refusal as 'the tool broke' — the #11342 collision. "
+        "A pre-3.12 interpreter IS a refusal, so the guard takes the tool's own 2"
     ),
 }
 

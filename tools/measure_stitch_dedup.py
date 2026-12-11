@@ -9,8 +9,8 @@ the stale value survives.
 """
 import sys
 
-# #5128: refuse a <3.12 interpreter before the imports below — a 3.11+-only
-# import fails first and reads as "this tool is broken" (D9 shape).
+# #5128: this repo's floor is 3.12 — an older interpreter must refuse here with
+# an ATTRIBUTED message (D9 shape), not fail obscurely on first use.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/measure_stitch_dedup.py requires Python >= 3.12 (got "
