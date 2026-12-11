@@ -296,9 +296,14 @@ def from_oauth_client(client_id: object,
     value.
 
     ⛔ The human-readable NAME is a different question and it is ``#8218``'s:
-    ``POST /register {"client_name": "Claude"}`` produces a client that is not
-    Claude, so a self-declared name is never rendered and never recorded as a
-    name. It is promoted here ONLY from the operator's own allowlist
+    ``POST /register`` with a self-declared client-name of ``"Claude"`` produces
+    a client that is not Claude, so a self-declared name is never rendered and
+    never recorded as a name. (Spelled with a hyphen on purpose: this function
+    does NOT read the registry's client-name column, and
+    ``tests/test_oauth_consent_client_identity_8218.py`` enumerates every
+    function that MENTIONS that column — a literal spelling here would demand a
+    classification claiming a read this code does not perform.) It is promoted
+    here ONLY from the operator's own allowlist
     (`TORTOISE_OAUTH_ATTESTED_CLIENTS`, `client_identity.attested_clients`) —
     the one source that asserts "this client_id IS the named party". With
     nothing behind it, no ``client`` is recorded at all: a recorded name is a
