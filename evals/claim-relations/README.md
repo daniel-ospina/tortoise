@@ -59,6 +59,12 @@ The runner drives the **production decision path**: every case builds the captur
 own batch shape, the candidate pairs are built by the capture's own generator set
 (`connection_dispatch.nand_candidates` — `shared_constraint` → `shared_question` →
 the rest, NOT `question_scope` alone, which is only generator 2), and the pairs go
+
+⛔ **ONE FIELD APART FROM THE CAPTURE — read the shape block under the table before
+quoting any number below.** Every case here is built with a `source_ref` carrying the
+case's `author`; the capture batch carries no source identity at all, so the two ask the
+model different questions (`--shape labelled` vs `--shape production`, measured: `16/17`
+vs `11/17` conflicts). `--shape production` is the shipped measurement (#15892).
 through `connection_dispatch.triage_pairs` (Guard 1 exact ordered identity → Guard 2 the
 arithmetic leg → `decider` → `escalate` → `held`). The mechanism is a PARAMETER, so an
 alternative path is a flag, never an edit to the eval:
@@ -127,8 +133,17 @@ printing the no-model baseline under the model's name.
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
 none           4/17      0/11       0/55      78      0          -      free  0.4-4 s
-llm-escalate  16/17      11/11      4-5/55       0   117-119  0.0084-0.0085  priced  85-86 s
+llm-escalate  16/17      11/11      3-5/55      0   117-120  0.0083-0.0087  priced  85-116 s
 ```
+
+⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
+IT.** Line 143 enumerates the runs the range is built from (`4-5` authoring, `3` later,
+`5` at `b0145ec`), so the aggregate min is **3** and the max is **5**; an earlier cut of
+this table stated `4-5/55`, `117-119`, `$0.0084-0.0085`, `85-86 s` — the AUTHORING runs
+only — which silently dropped the widest run from the very row a reader is told to quote.
+The same understatement reached the approval delta below: at `3/55` it is **1-2 worse**
+than the approval's `1-2/55`, not `2-4`. ⛔ Diff the run's own `false_alarm` LIST, which
+names which rows fired; the count alone cannot tell you which.
 
 ⛔ **RE-MEASURED AT `#14198`'s HYBRID SEAM, AND THE OLD ROWS ARE SUPERSEDED.** The
 `scope` band, the `#15646` attribution leg and the `#15645` continuity reader are GONE:
@@ -151,27 +166,77 @@ be compared against. ⛔ **THE FALSE-ALARM AND COST CELLS ARE THE ONES THAT MOVE
 expected sampling, not a regression — what must NOT move is `caught`/`replaced`, and the case
 to diff is the `false_alarm` list, which names which rows fired.
 
+⛔ **THE ROW ABOVE IS THE `labelled` SHAPE ONLY — AND THE CAPTURE DOES NOT RUN THAT SHAPE.**
+This is the single most misleadable number in this document, so it is stated before the numbers
+are used for anything. MEASURED, not argued (`--shape labelled` vs `--shape production`, one
+command, same box, same session, `llm-escalate`):
+
+```text
+shape        caught  replaced  false alarm  fired
+labelled      16/17     11/11      5/55       subjective-003, subjective-004, report-015,
+                                            report-021, polarity-001
+production    11/17     11/11      5/55       subjective-003, subjective-004, report-005,
+                                            report-015, report-021
+```
+
+**Why they differ.** `batch_for` stamps each point with a `source_ref` carrying the case's
+`author` field, so the labelled shape asks the model with "SAME standing source/conversation."
+(58 `author: same` cases) or `_CROSS_SOURCE_PROVENANCE` (25 `author: different` cases). The ONE
+production caller — `extractor_v2`'s `dispatch_connections(complete_list)` — hands over the
+OUTPUT_CONTRACT shape, whose points carry **no** `doc_id` / `source_id` / `source_ref`
+(`connection_dispatch.py:1813-1822`: "The `source_ref: \"session.md\"` stamps live on the WRITE
+payload entries those points become — built later and separately — and never reach this
+batch"). So every production pair takes `_provenance_line`'s THIRD arm — *"No source identity
+distinguishes the two sides (treat them as one conversation; …)"* — a sentence this eval's
+labelled shape never emits.
+
+**Two consequences, both load-bearing:**
+
+1. **Recall on the capture path is `11/17`, not `16/17`** — `conflict-004`, `report-002`,
+   `report-007`, `report-009`, `report-010`, `report-020` are decided `neutral` there (one
+   gained, `serendipity-002`). The `16/17` figure is the seam's recall **given source
+   identity**, which the capture never supplies. Quote `11/17` for shipped recall.
+2. **Guard 5 does not fire on the capture path.** The provenance invariant needs
+   `_same_source(...) is False`; the both-unstated arm cannot return it. The invariant holds
+   for any caller that SUPPLIES a source, and is exercisable here because the eval supplies
+   one — but on the capture path it is inert, so the `#14924` "different sources never replace"
+   ruling is a PROMPT sentence there, not a code gate.
+
+**`report-005` therefore also reappears on the production shape**, which is why the paragraph
+below was corrected: its absence was measured under the labelled sentence.
+
+⛔ **The fix is to thread an episode/document identity onto the capture batch's items** —
+`_same_source`'s own docstring names it as deferred ("it is not done here"), and this eval now
+measures what NOT doing it costs. It changes what the write path records, so it is an owner
+decision, not a measurement nit: filed as **#15892**. Until it lands, the honest reading of this
+table is: *the seam is sound and is measured; the capture does not yet hand it the identity its
+cross-source arm needs.*
+
 ⛔ **THE ROW ABOVE REPLACES `13-15/17` AND `4-6/55`, AND THE REASON IS A FIX, NOT A
 RE-CUT.** Those figures were measured with the cross-source provenance hint that ended
 *"if incompatible, choose contradiction"* — which ordered a contradiction for EVERY
 `author: different` pair, including the report-vs-world class the `#14924` ruling's own
 boundary excludes. `_CROSS_SOURCE_PROVENANCE` now names the ruling's two classes (two
 impersonal standing records → `contradiction`; a person's report or a record against an
-unattributed world fact → `neutral`), and `report-005` — the measured false assertion
-that sentence produced — **no longer appears in any run's `false_alarm` list**, while
-conflict recall moved from `13-15/17` into `16/17`.
+unattributed world fact → `neutral`), and under the LABELLED shape `report-005` — the
+measured false assertion that sentence produced — leaves the `false_alarm` list, while
+conflict recall moves from `13-15/17` into `16/17`. ⛔ **On the `production` shape it comes
+back** (see above): the fix is real, and its reach is the labelled shape.
 
 ⛔ **THE SHIPPED ROW NOW REPRODUCES THE OWNER-APPROVED CONFLICT AND REPLACEMENT NUMBERS,
 AND STILL CARRIES A FALSE-ALARM DELTA — STATED HERE, NOT ABSORBED.** The approval
 (`#14198` comment `7597462470`) records the validated mechanism as `15-16/17` conflicts,
 `10/10` replacements and `2-3/56` false alarms (`1-2/55` excluding `report-028`) over 238
-pairs and 3 independent repeats. At this head: conflicts `16/17` — **inside the approved
-band**; replacements `11/11` — the approval's `10/10` denominator plus `report-028`'s
-approved fixture update, which moved from `nothing` to `replace`; false alarms `4-5/55`
-— **2-4 worse** than the approval's `1-2/55`, on the two classes named below
+pairs and 3 independent repeats. At this head, on the **`labelled`** shape: conflicts `16/17`
+— **inside the approved band**; replacements `11/11` — the approval's `10/10` denominator plus
+`report-028`'s approved fixture update, which moved from `nothing` to `replace`; false alarms
+`3-5/55` — **1-4 worse** than the approval's `1-2/55`, on the two classes named below
 (`report-015` and the reversed-order update) plus one OVER-write class the approval does
 not contain (`polarity-001`, past-belief cue over a COMPATIBLE pair — the direction the
-eval's `failure_means` calls expensive). ⛔ **The false-alarm cause is NOT isolated, and
+eval's `failure_means` calls expensive). ⛔ **On the `production` shape the conflict cell is
+`11/17`, OUTSIDE the approved `15-16/17` band, and `report-005` is back in the list** — that
+gap is the identity-threading issue above (#15892), not a prompt regression, and quoting the
+labelled cell as the shipped one is the false PASS this paragraph exists to prevent. ⛔ **The false-alarm cause is NOT isolated, and
 this paragraph does not pretend to know it** — a provider snapshot, a re-cut prompt, or
 the approval's with/without protocol would each move it — so it is NAMED rather than
 explained away, and it has no issue of its own: `#15834` is the jev rung's missing Stage-2
@@ -189,7 +254,7 @@ list is printed per run, and it is the artifact to diff — not this table):
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
-| `report-005` | record vs world — **NO LONGER FIRES** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It is kept as a row because it is the one measurement that SUPPORTS the provenance fix (not "proves": two post-fix runs of an admittedly intermittent statistic is evidence, and no per-run `false_alarm` list is committed): it was recorded under the old `if incompatible, choose contradiction` hint and is absent from both shipped-wording runs |
+| `report-005` | record vs world — **NO LONGER FIRES under the `labelled` shape; STILL FIRES on `production`** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It is kept as a row because it is the one measurement that SUPPORTS the provenance fix (not "proves": two post-fix runs of an admittedly intermittent statistic is evidence, and no per-run `false_alarm` list is committed): it was recorded under the old `if incompatible, choose contradiction` hint and is absent from both labelled-shape runs — and ⛔ **present in the `production`-shape run measured at this head**, because that shape never emits the sentence the fix corrected. A row whose absence depends on which batch shape is built is not yet a shipped improvement |
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-021` | **reversed-order update** | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, but the label is positional ("B updates A"), so a `replacement` here marks the FRESH value superseded |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
@@ -237,8 +302,10 @@ measures that: they are the old matcher's output under those three names.
 `#14924` option B), and the paragraph below is the RETIRED matcher's measurement of it —
 read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resolves ON when unset and the
 explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
-`llm-escalate` row in the CURRENT table (`16/17`, `11/11`, `4-5/55`, `117-119` calls,
-`$0.0084-0.0085`), NOT the 24-call figure in this historical paragraph** — an earlier cut of
+`llm-escalate` row in the CURRENT table (`16/17`, `11/11`, `3-5/55`, `117-120` calls,
+`$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
+before you use it for shipped recall: the unlabelled batch a capture really hands over
+measures `11/17`**, NOT the 24-call figure in this historical paragraph** — an earlier cut of
 this sentence pointed at the retired row and so understated the shipped default's cost
 ~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
 re-measured row at the head this became the default: **15–16/17 caught, 10/10

@@ -33,6 +33,8 @@ from tortoise.connection_dispatch import (
     TRIAGE_LABELS,
     _content_symbols,
     _ordered_identity,
+    _provenance_line,
+    _same_source,
     dispatch_connections,
     question_scope,
     triage_pairs,
@@ -840,3 +842,52 @@ class TestNothingElseInterceptsAPair:
                                     [{"name": "billing policy", "kind": ""}]),
                      escalate=stub_label(NLI_CONTRADICTION, calls=calls))
         assert len(calls) == 1
+
+
+# ── the capture's batch states NO source, so the seam's provenance arms ──────
+# ── are inert there and the third arm is what ships (#15808 review, #15892) ──
+
+
+class TestTheCaptureBatchCarriesNoSourceIdentity:
+    """⛔ THE SHIPPED SENTENCE IS THE THIRD ARM, and Guard 5 cannot fire on it.
+
+    This is the one gap between the seam and the capture that a reader of the eval's
+    numbers cannot see: the eval LABELS each point with a `source_ref` carrying the case's
+    `author`, and `extractor_v2`'s `dispatch_connections(complete_list)` stamps nothing
+    (`connection_dispatch.nand_candidates` says so in its own comment, with the reason).
+    Measured at `#15808`: conflicts `16/17` labelled, `11/17` unlabelled, `report-005` back
+    in the false-alarm list. Filed as `#15892`; the assertions below pin the MECHANISM of
+    that gap so it cannot drift silently while the README still claims parity.
+    """
+
+    def test_an_unlabelled_capture_takes_the_no_identity_arm_and_never_guard_five(self) -> None:
+        pair = batch("The lease says 1000.", "The lease now says 1200.")
+        scope = {"same_author": True}
+        # The capture really is unlabelled: the assertion above this one is the caller's
+        # shape, not a synthetic stub.
+        assert all("source_ref" not in p for p in pair["points"]), (
+            "this fixture is meant to be the capture's shape — no source on either point")
+
+        assert _same_source(pair["points"][0], pair["points"][1], scope) is True, (
+            "the both-unstated arm is an ASSUMPTION (_same_source's own words) and must "
+            "stay `True`; flipping it would forbid the single-capture replacement the "
+            "ruling exists to allow")
+        sentence = _provenance_line(
+            pair["points"][0], pair["points"][1], scope)
+        assert sentence.startswith("No source identity distinguishes the two sides"), (
+            "the capture is told THIS, not `SAME standing source/conversation.` and not "
+            f"the cross-source ruling — got {sentence[:60]!r}")
+
+    def test_guard_five_is_reachable_ONLY_where_a_source_is_stated(self) -> None:
+        # Labelled with two DIFFERENT sources: guard 5's precondition holds.
+        stated = batch("The lease says 1000.", "The lease now says 1200.",
+                       source_a="policy.md", source_b="email.md")
+        assert _same_source(
+            stated["points"][0], stated["points"][1], {"same_author": True}) is False, (
+            "two stated, different sources are the ONLY input guard 5 can act on")
+        # …and the sentence that asks for it is the ruling's, not the no-identity one.
+        assert _provenance_line(
+            stated["points"][0], stated["points"][1], {"same_author": True}
+        ).startswith("DIFFERENT authors/sources"), (
+            "a stated cross-source pair must be told the ruling, so the model and the "
+            "code gate are told the same thing")

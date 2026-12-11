@@ -1340,15 +1340,21 @@ def _s3_dispatch_escalate_enabled() -> bool:
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
     ``#14198``'s hybrid seam, **two consecutive runs of the SHIPPED provenance wording**
     — the row the README holds, quoted as it holds it: **16/17 disagreements caught,
-    11/11 replacements, 4-5 false alarms of 55, 0 held, 117-119 calls,
-    $0.0084-0.0085 priced, 85-86 s**. ⛔ THOSE NUMBERS ARE PER-RUN RANGES, NOT AN
-    AGGREGATE: an earlier cut of this paragraph said "four consecutive runs" and quoted
-    ``74-76/83 = 89-92 %``, which is not in the README and which no single run produced.
+    11/11 replacements, 3-5 false alarms of 55, 0 held, 117-120 calls,
+    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
+    the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
+    carry. On the unlabelled shape this slot really receives, the same command measures
+    ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
+    ``16/17`` above is this slot given source identity, and it is NOT the capture's recall
+    until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
+    RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
+    runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
+    single run produced.
     ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
-    ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm
-    list and moved recall to ``16/17``. ⛔ THE CALL AND COST FIGURES
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
+    false-alarm list and moved recall to ``16/17``. ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and

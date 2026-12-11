@@ -10,6 +10,19 @@ for every case — the same function, in the same order (Guard 1 exact ordered i
 Guard 2 the arithmetic leg → ``decider`` → ``escalate`` → ``held``), with the mechanism
 as a PARAMETER.
 
+⛔ **EXCEPT ONE FIELD, WHICH IS LARGE ENOUGH TO CHANGE THE ANSWER (#15808 review, P1).**
+:func:`batch_for` stamps each point with a ``source_ref`` carrying the case's ``author``,
+because without it the provenance dimension is inert — all 25 ``author: different`` cases
+would take ``_same_source``'s both-unstated arm. The CAPTURE stamps nothing: its batch
+carries no ``doc_id`` / ``source_id`` / ``source_ref`` (see ``nand_candidates`` in
+``connection_dispatch``). So the two do not ask the model the same question, and the
+divergence is MEASURED rather than asserted: ``--shape labelled`` answers ``16/17``
+conflicts, ``--shape production`` answers ``11/17``, and Guard 5 (the cross-source
+downgrade) is unreachable in the second. ⛔ **``--shape production`` is the shipped
+measurement; the default is the seam measured GIVEN source identity.** Threading an
+episode identity onto the capture's items closes it, changes what the write path records,
+and is therefore an owner decision (#15892), not an eval fix.
+
 That parameter is the owner's requirement (``#15629``): *"we can run the eval with
 the production path and also can run it with alternative paths for quick tests"*.
 One harness, N mechanisms, no edit to the eval:
@@ -86,6 +99,16 @@ CASES = json.loads((HERE / "cases.json").read_text())
 #: confirm (`#14198`), which is why the armed row's call count is `117-119` for 83 cases. Measuring only the
 #: first would describe a mechanism nobody can arm.
 MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
+
+#: Which batch shape :func:`batch_for` builds, set once by ``--shape`` before any case runs.
+#:
+#: ``labelled`` (the DEFAULT, and the shape every published row was measured on) stamps each
+#: point with a ``source_ref`` carrying the case's ``author``. ``production`` stamps NOTHING —
+#: the shape the one production caller really hands over. ⛔ THE TWO ARE NOT THE SAME
+#: QUESTION: with no identity on either side ``_provenance_line`` emits the
+#: *"No source identity distinguishes the two sides"* sentence and Guard 5 cannot fire, so
+#: a row measured in one shape is not evidence about the other. See :func:`batch_for`.
+SHAPE = "labelled"
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never
 #: inferred from the wording — which is the whole point of the pack-declaration seam:
@@ -258,6 +281,28 @@ def batch_for(case: dict) -> dict:
     all 25 ``author: different`` cases could be replaced as if one source had said
     both. Labelling them is what makes the three replacements demonstrate the
     same-source ARM instead of the assumption.
+
+    ⛔ BUT THE LABEL IS THE EVAL'S, NOT THE CAPTURE'S — MEASURED, AND IT CHANGES WHAT THE
+    ROW MEANS (#15808 review, P1). ``_assertion_rows`` folds ``doc_id`` / ``source_id`` /
+    ``source_ref`` into each row's ``source_ref``, and the ONE production caller
+    (``extractor_v2``'s ``dispatch_connections(complete_list)``) carries the
+    OUTPUT_CONTRACT shape, which states NONE of the three. So on the capture path every
+    pair takes ``_provenance_line``'s THIRD arm — *"No source identity distinguishes the
+    two sides (treat them as one conversation; …)"* — a sentence this eval never emits:
+    it emits "SAME standing source/conversation." for the 58 ``author: same`` cases and
+    ``_CROSS_SOURCE_PROVENANCE`` for the 25 ``author: different`` ones.
+
+    Consequences a reader of the numbers must be told, both pinned by measurement rather
+    than argued: (1) the ``llm-escalate`` row describes THIS batch shape, so it is the
+    seam's precision WITH source identity, not the capture's; (2) Guard 5 — the
+    provenance invariant enforced in code — needs ``_same_source(...) is False``, which
+    the both-unstated arm cannot return, so it is exercisable HERE and not on the
+    capture path. ``--shape production`` builds the unlabelled batch the capture really
+    hands over, and that is the row to quote for shipped write precision.
+
+    Threading an episode/document identity onto the capture's items is what closes the
+    gap; ``_same_source``'s own docstring names it as deferred and it is NOT done here —
+    it changes what the write path records, which is an owner decision, not this lane's.
     """
     entity = entity_for(case)
     same_author = str(case.get("author") or "same") != "different"
@@ -281,13 +326,15 @@ def batch_for(case: dict) -> dict:
     # declaration that changes the state must be present when the state is built, so the
     # eval grades what ships.
     resolved = [str(v) for v in (case.get("values") or ())]
+    points = [
+        {"content": case["a"], "about_entities": [entity["name"], *resolved]},
+        {"content": case["b"], "about_entities": [entity["name"], *resolved]},
+    ]
+    if SHAPE != "production":
+        points[0]["source_ref"] = "capture" if same_author else "capture-a"
+        points[1]["source_ref"] = "capture" if same_author else "capture-b"
     return {
-        "points": [
-            {"content": case["a"], "about_entities": [entity["name"], *resolved],
-             "source_ref": "capture" if same_author else "capture-a"},
-            {"content": case["b"], "about_entities": [entity["name"], *resolved],
-             "source_ref": "capture" if same_author else "capture-b"},
-        ],
+        "points": points,
         "events": [], "entities": [entity], "operators": [], "relations": [],
     }
 
@@ -485,6 +532,11 @@ def evaluate(mechanism: str = "none") -> dict:
     return {
         "mechanism": mechanism,
         "mechanism_label": label,
+        # ⛔ WHICH BATCH SHAPE THESE NUMBERS CAME FROM. Without it a row is
+        # unfalsifiable-in-the-retelling: `labelled` exercises the provenance sentence
+        # and Guard 5, `production` is the unlabelled batch the capture really hands over,
+        # and they are different questions. See `batch_for` / `--shape`.
+        "shape": SHAPE,
         # ⛔ `mode` is kept as the historical name of the no-model run. The
         # deterministic leg is the one a gate can run on a boxless CI worker, and
         # a reader who greps for it must not be told it vanished.
@@ -582,7 +634,17 @@ def main() -> int:
     parser.add_argument("--with-model", action="store_true",
                         help="deprecated alias for --mechanism jev")
     parser.add_argument("--json", action="store_true", help="machine-readable summary")
+    parser.add_argument("--shape", choices=("labelled", "production"), default="labelled",
+                        help="which capture batch to build. `labelled` (default) stamps each "
+                             "point with a `source_ref` carrying the case's `author`, so the "
+                             "provenance sentence and Guard 5 are both exercised; `production` "
+                             "stamps NOTHING, which is the shape the one production caller "
+                             "(`extractor_v2`'s `dispatch_connections`) really hands over - the "
+                             "two shapes do not ask the model the same question, so a row from "
+                             "one is not evidence about the other (see `batch_for`).")
     args = parser.parse_args()
+    global SHAPE
+    SHAPE = args.shape
 
     names = list(args.mechanism or ())
     if args.with_model:
