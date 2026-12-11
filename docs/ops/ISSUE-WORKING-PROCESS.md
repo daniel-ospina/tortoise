@@ -152,7 +152,12 @@ stays `contents/pull-requests/issues: read`), which is the claim its header make
    (measured: `#15629`, closed `2026-12-09T12:45:13Z`, lists `#15752`, merged 25 h later). The ref
    list is also stale-prone (`#13036` still lists `#13886`, merged sixteen days before the close that
    counts, beside `#15434`, one second before), so a close no merge precedes is a **HAND close and is
-   never reversed**;
+   never reversed**.
+   ⛔ **Declared residual — a COMMIT-MESSAGE close is not guarded.** GitHub also closes an issue on a
+   closing keyword in a **commit message**, and that channel does **not** list the PR as a linked PR,
+   so the state is indistinguishable from a hand close in the artifacts this guard reads. Such a
+   partial close is left alone; the run log says so (`no linked pull request — closed by hand or by a
+   closing keyword in a commit message`) rather than asserting a hand close it did not measure;
 2. re-runs `issue_process_lint`'s own `classify_partial_close` on that PR's body — one grammar, two
    surfaces, no second parser;
 3. `REOPEN`s the issue and posts one comment naming the unclaimed rows, why GitHub closes the whole

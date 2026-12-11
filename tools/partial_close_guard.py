@@ -55,7 +55,9 @@ stale ref, which is worse than not firing at all. So the closer is the PR whose 
 :data:`CLOSE_WINDOW_SECONDS` **before** the issue's `closedAt` — GitHub closes on merge synchronously
 (the one-second gap above is the measured shape), and a merge AFTER the close cannot have caused it
 (the ref list does carry those: `#15629` lists a PR merged 25 h later) — and a close with **no** such
-PR is a HUMAN close and is left alone, silently and by design.
+PR is either a HUMAN close or a COMMIT-MESSAGE close (GitHub closes on a closing keyword in a commit
+message without listing the PR as a linked PR, so the two are indistinguishable from these
+artifacts), and is left alone, silently and by design.
 
 IT REOPENS ONCE, AND NEVER FIGHTS A SECOND CLOSE
 ------------------------------------------------
@@ -265,7 +267,8 @@ def closers_of(closed_at: datetime.datetime | None,
                prs: list[ClosingPR]) -> list[ClosingPR]:
     """The PRs that could have caused THIS close — `[]` when the close was not a merge.
 
-    An empty result is a HUMAN close (or a commit with no PR) and is the correct reason to do
+    An empty result is a HUMAN close, or a COMMIT-MESSAGE close (GitHub closes on a closing keyword
+    in a commit message without listing the PR as a linked PR), and is the correct reason to do
     nothing: a deliberate close is not a defect, and reopening one is the false positive this
     predicate exists to make impossible.
 
@@ -434,9 +437,14 @@ def evaluate(issue: int, repo: str | None) -> Decision:
     prs = sorted({r.get("number") for r in (data.get("closedByPullRequestsReferences") or [])
                   if isinstance(r.get("number"), int)})
     if not prs:
-        # Closed by hand (or by a commit with no PR): there is no claim to compare against.
+        # ⛔ "NO LINKED PR" IS NOT "CLOSED BY HAND" (review P2, #15887). GitHub documents a THIRD
+        # closing channel: a closing keyword in a COMMIT MESSAGE closes the issue on merge but does
+        # NOT list the PR as a linked PR. So an empty ref list is also the state of a MERGE-CAUSED
+        # close, and the run log may not assert "by hand" over it.
         return Decision(issue, NO_CLOSING_PR,
-                        detail=f"issue #{issue} has no closing PR reference — closed by hand")
+                        detail=(f"issue #{issue} has no linked pull request — it was closed by hand "
+                                f"or by a closing keyword in a commit message, and neither is "
+                                f"attributable from the artifacts this guard reads"))
 
     # The comment DICTS (not just their bodies): the marker arm is author-scoped, so the author is
     # part of the read (`read_markers`).
