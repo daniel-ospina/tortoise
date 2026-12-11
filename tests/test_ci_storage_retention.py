@@ -477,7 +477,11 @@ class TestRunsDrain:
                 return _Resp(204, {})
             return _Resp(
                 200,
-                {"workflow_runs": [_run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)]},
+                {
+                    "workflow_runs": [
+                        _run(i, "completed", "2026-11-01T00:00:00Z") for i in range(1, 101)
+                    ]
+                },
             )
 
         monkeypatch.setattr(P.urllib.request, "urlopen", fake_urlopen)
@@ -549,6 +553,59 @@ class TestRunsDrain:
         P._emit({"runs": dict(partial), "caches": dict(partial), "packages": dict(partial)})
         out = capsys.readouterr().out
         assert "TRUNCATED" in out and "DEADLINE" in out
+
+    def test_a_FLOOR_BLOCKED_cache_sweep_SAYS_SO(self, gateway, capsys):
+        """⛔ Over target with nothing it may evict must not read as a clean pass. The report
+        carried `floor_blocked` and NOBODY read it — not the render, not `main`, not the
+        workflow, not a test — so a sweep its own `--cache-keep-min` blocked printed
+        `evicted=0` exactly like one with nothing to do, while the comment beside the flag
+        promised to "say so rather than reporting a clean pass". This is that promise.
+        """
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 3},
+                ),
+                # Three caches, all fresh: nothing is a candidate, and the count is below
+                # the default keep-min, so `max_evict` is 0 with the repo over target.
+                ("GET", "/actions/caches"): (200, {"actions_caches": []}),
+            }
+        )
+        report = P.prune_caches("o/r", token="t", target_bytes=1, apply=True)
+        assert report["floor_blocked"] is True, "the precondition of this test"
+        P._emit({"caches": report})
+        out = capsys.readouterr().out
+        assert "FLOOR BLOCKED" in out, (
+            "an operator reading the summary must not see an unchanged byte count with no "
+            "reason — the floor is why nothing was evicted"
+        )
+
+    def test_the_cache_arm_starts_its_clock_before_its_first_read(self, monkeypatch):
+        """`max_seconds` is the parameter a caller reaches for when it wants a bound but has
+        no deadline to hand over — and the clock used to start AFTER the two usage reads, so
+        that path issued both of them wholly unbounded (no per-attempt clamp, no backoff
+        clamp) while believing it was bounded. `prune_runs` starts its clock before its first
+        read. `prune_runs` starts its clock before its first read; this pins the same order for
+        caches, so every request the arm makes carries a deadline instead of the first two
+        going out unbounded.
+        """
+        asked: list[str] = []
+        deadlines: list[float | None] = []
+
+        def spy(method, path, *, token=None, timeout=60.0, retries=2, deadline=None):
+            asked.append(path)
+            deadlines.append(deadline)
+            return 200, {"active_caches_size_in_bytes": 1, "active_caches_count": 1}
+
+        monkeypatch.setattr(P, "_request", spy)
+        P.prune_caches("o/r", token="t", max_seconds=60.0)
+        assert asked, "the cache arm must still read"
+        assert all(d is not None for d in deadlines), (
+            f"{sum(d is None for d in deadlines)} request(s) were issued with no deadline "
+            "while `max_seconds` was in force — the clock started after the reads, so the "
+            "one parameter that exists to bound them bounded nothing"
+        )
 
     def test_the_default_is_a_plan(self, gateway):
         gw = gateway(
@@ -1012,14 +1069,21 @@ class TestPackageRetention:
             "TRUNCATED and send the operator to re-run for nothing"
         )
 
-    def test_an_exhausted_deadline_stops_the_packages_arm_without_fabricating_failures(
+    def test_the_deadline_stops_the_packages_arm_MID_PACKAGE_without_fabricated_failures(
         self, monkeypatch
     ):
         """The packages arm is the only scope with no delete cap, so the clock is its only
-        bound. Past it, no DELETE may be attempted and NONE may be recorded as a refusal:
-        `DeadlineReached` exists precisely so the bound is not misread as "the API refused
-        my delete" (which reds the tick for honouring its own bound).
+        bound — and it must bite INSIDE the version loop, not only at the package or page
+        boundary. ⛔ A clock that advances per DELETE is the only input that can tell the
+        three checks apart: an already-expired `deadline=now-1` fires at whichever check it
+        reaches first and passes with ANY ONE of them present, so it pins none of them
+        (mutation-verified: with that degenerate input, deleting the per-version check left
+        the whole file green).
+
+        `DeadlineReached` exists precisely so the bound is not misread as "the API refused my
+        delete" — which reds the tick for honouring its own bound.
         """
+        clock = {"t": 1000.0}
         page = [self._version(i, "2026-12-10T00:00:00Z") for i in range(1, 101)]
         deletes = {"n": 0}
 
@@ -1028,16 +1092,23 @@ class TestPackageRetention:
                 return 200, {"owner": {"type": "User"}}
             if method == "DELETE":
                 deletes["n"] += 1
-                raise AssertionError(f"a DELETE was attempted past the deadline: {path}")
+                clock["t"] += 100.0  # one paced/throttled DELETE
+                return 204, {}
             return 200, page
 
+        monkeypatch.setattr(P, "_now", lambda: clock["t"])
         monkeypatch.setattr(P, "_pace", lambda deadline=None: None)
         monkeypatch.setattr(P, "_request", routed)
+        # 250 s at 100 s per DELETE, with an enumeration that costs nothing: the bound must
+        # bite after a handful of versions even though 100 are offered.
         report = P.prune_packages(
-            "o/r", token="t", packages=["img"], keep=1, apply=True, deadline=-1.0
+            "o/r", token="t", packages=["img"], keep=1, apply=True, deadline=1000.0 + 250.0
         )
-        assert report["deadline_hit"] is True, "an exhausted deadline must be reported"
-        assert deletes["n"] == 0, "the bound must stop the loop BEFORE any mutation"
+        assert report["deadline_hit"] is True, "a bound that BIT must be reported"
+        assert deletes["n"] <= 3, (
+            f"{deletes['n']} deletions for a 250 s bound at 100 s each — the clock is not "
+            "consulted per VERSION, and this is the only scope with no delete cap"
+        )
         assert report["failure_count"] == 0, (
             "a delete that was never attempted is not an API refusal — counting it reds "
             "the tick for honouring its own bound"

@@ -701,6 +701,13 @@ def prune_caches(
     the number of deletions, so the sweep can never empty the repo to hit a number.
     """
     try:
+        # ⛔ The clock starts BEFORE any network read. Resolving it after these two reads
+        # issued them WHOLLY UNBOUNDED (no per-attempt clamp, no backoff clamp) on the one
+        # path that supplies `max_seconds` instead of a `deadline` — i.e. the only path that
+        # believes it is bounded is the one that was not. `prune_runs` starts its clock
+        # before its first read; this now matches it.
+        if deadline is None:
+            deadline = _now() + max_seconds
         usage = _cache_usage(repo, token=token, deadline=deadline)
         total = _cache_count(repo, token=token, deadline=deadline)
     except DeadlineReached:
@@ -727,8 +734,6 @@ def prune_caches(
             "projected_bytes": 0,
             "deadline_hit": True,
         }
-    if deadline is None:
-        deadline = _now() + max_seconds
     report = {
         "scope": "caches",
         "deadline_hit": False,
@@ -1072,6 +1077,7 @@ def _emit(report: dict) -> None:
             f"examined={runs.get('examined')} {verb}={runs.get('deleted')} "
             f"skipped-incomplete={runs.get('skipped_incomplete')}"
             f"{' TRUNCATED (re-run)' if runs.get('truncated') else ''}"
+            f"{' DEADLINE hit' if runs.get('deadline_hit') else ''}"
         )
     caches = report.get("caches")
     if caches:
@@ -1081,7 +1087,19 @@ def _emit(report: dict) -> None:
             f"{'would evict' if caches.get('dry_run') else 'evicted'}={caches.get('evicted')} "
             f"freed={caches.get('freed_bytes')}"
             f"{' UNDER TARGET (nothing to do)' if caches.get('under_target') else ''}"
+            f"{' DEADLINE hit' if caches.get('deadline_hit') else ''}"
         )
+        # ⛔ `floor_blocked` is a state an operator has to be TOLD about, not one the report
+        # may merely carry. A repo holding fewer caches than `--cache-keep-min` is over
+        # target with nothing it is allowed to evict: `evicted=0` on a sweep that was
+        # measured and BLOCKED reads identically to one with nothing to do, and this flag was
+        # read by NOBODY — not this render, not `main`, not the workflow, not a test — while
+        # the comment beside it promised to "say so rather than reporting a clean pass".
+        if caches.get("floor_blocked"):
+            print(
+                "caches:  FLOOR BLOCKED — over target but every cache is fresh or inside "
+                "--cache-keep-min, so nothing may be evicted (raise --cache-keep-min?)"
+            )
     packages = report.get("packages")
     if packages:
         for entry in packages.get("packages") or []:
@@ -1097,8 +1115,10 @@ def _emit(report: dict) -> None:
         # was always true — a backstop that could never fire, over a flag that (before it
         # became per-package) was also wrong for every later package. Printed
         # unconditionally when the scope truncated, because it is the line a workflow
-        # summary quotes.
-        if packages.get("truncated"):
+        # summary quotes. ⛔ NOT when the CLOCK is what stopped it: `main`'s deadline stub
+        # also carries `truncated`, and naming the page bound there sends an operator
+        # looking for a tail that was never the reason.
+        if packages.get("truncated") and not packages.get("deadline_hit"):
             print("package: enumeration TRUNCATED at the page bound (re-run)")
         if packages.get("deadline_hit"):
             print("package: DEADLINE hit — pass returned early with its report")
@@ -1182,8 +1202,10 @@ def main(argv: list[str] | None = None) -> int:
     # ⛔ The THIRD bound, validated like the two above rather than trusted. `--max-seconds
     # 0` makes `deadline == now`, so every scope returns on its first check with
     # `deadline_hit` set and NOTHING examined — and the pass still exits 0, which the
-    # workflow maps to `storage retention: complete`. A dispatch input or a copy-pasted 0
-    # is then a permanent no-op indistinguishable from convergence.
+    # workflow maps to `storage retention: complete`. A value typed at an operator's shell
+    # — ⛔ NOT a dispatch input: `ci-storage-retention.yml` declares only `apply`,
+    # `max_deletes` and `run_keep_days`, and `grep -rn max-seconds .github/workflows/`
+    # finds prose only — is then a permanent no-op indistinguishable from convergence.
     if args.max_seconds <= 0:
         parser.error(
             "--max-seconds must be > 0 (0 makes every scope return immediately with "
