@@ -834,7 +834,15 @@ class TestResolutionNarrativeInPipeline:
     S1 story a stage earlier and now hands it to the resolver."""
 
     STORY = TestResolutionNarrative.STORY
-    FLAT_STORY = TestResolutionNarrative.FLAT_STORY
+    # ⛔ #15710 GROUNDING: `tortoise.admission` verifies each claim's quote — and
+    # each mention's name — against the CONVERSATION, so this fixture's claim
+    # ("Mike said the contract lands in March") was demoted as an ungrounded
+    # quote while the raw source said only "We had a meeting about the renewal
+    # contract.". The claim then never reached `payload["points"]`, and the
+    # assertion below indexed an empty list. The story therefore carries the
+    # claim's own sentence; nothing the test asserts about the HOLD changes.
+    FLAT_STORY = (TestResolutionNarrative.FLAT_STORY
+                  + " Mike said the contract lands in March.")
 
     def _model(self, story: str):
         embed = {"entities": [{"name": "Michael", "kind": "core:person"},
