@@ -912,8 +912,11 @@ version: 1
 # none of them is a delta at all. `durations` and `surfaces` COMPARED EQUAL at the head that
 # passage was measured at (every per-surface set identical in both directions, and every shared
 # `durations` key held the same VALUE) — ⛔ ALL OF THAT, AND EVERY DIRECTION FIGURE IT CARRIES,
-# IS A PAST-TENSE READING AND NOT THIS HEAD'S. This head's delta is the reverse set
-# difference: two suite files retired by `#14948`/ #15732, nothing added. The weights under it are the
+# IS A PAST-TENSE READING AND NOT THIS HEAD'S. The delta the base this clause was measured on
+# carries is the reverse set difference: two suite files retired by `#14948`/ #15732, nothing added.
+# ⛔ AT THIS HEAD THAT IS NO LONGER TRUE OF EITHER DIRECTION — both are `[]`, because those two
+# retirements reached `main` before this branch was cut (measured, both pools equal); read the live
+# pair off `ci_selection.fast_pool` rather than off this sentence. The weights under it are the
 # sweep's own reading (`durations_captured_at` `2026-12-07T04:38:02Z` on both sides), so NEITHER `surfaces` NOR
 # `durations` ON THAT BASE differed only by this delta's own row (measured at the base it was cut
 # against: the
@@ -923,8 +926,10 @@ version: 1
 # while `durations_floors`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_held_equal` and `on_demand` compare EQUAL key for key and value for value, and so does
 # `durations_captured_at` (`2026-12-07T04:38:02Z` on BOTH sides — that sweep is `main`'s OWN
-# landing, so no figure from it is this delta's). ⛔ `tier1` DOES move at this head — this branch
-# retires `test_7948_about_object_read_sites.py` from it, so no count is stated here: the paragraph that stood in this
+# landing, so no figure from it is this delta's). ⛔ `tier1` DID move at the base this clause was
+# measured on — that base's `main` still carried `test_7948_about_object_read_sites.py`; ⛔ at THIS
+# head `main` has already lost it, so `tier1` compares EQUAL and no count is stated here either way:
+# the paragraph that stood in this
 # seat was `main`'S RECORD OF THE `#15355` LANDING, which RETIRED EIGHT of its rows: the eight
 # deleted files `main` grades in that lane
 # (`test_10000_cache_projection_cite_pin`, `test_10191_record_move_doc_pin`,
