@@ -2527,10 +2527,14 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     (`del` of an imported name is refused by the `ast.Name` arm above, not by this one.)
 
     ⛔ WHAT THIS REFUSES IS A CLOSED SET; WHAT IT CANNOT CLOSE IS NOT ENUMERATED HERE.
-    Refused (each pinned by a row in `tests/test_sdk_privatise_sweep.py`): every non-`ast.Name`
-    binding of the name; every mutation of it; any chained assignment or annotation-only handling
-    it cannot replay; the exact string literal `"__all__"`; and every member of `_DYNAMIC_NAMES`
-    reached by name or through one hop of aliasing, whatever computed name is handed to it.
+    Refused: every non-`ast.Name` binding of the name; every mutation of it; any chained assignment
+    or annotation-only handling it cannot replay; the exact string literal `"__all__"`; and every
+    member of `_DYNAMIC_NAMES` reached by name or through one hop of aliasing, whatever computed
+    name is handed to it. ⛔ NOT EVERY ARM HAS A ROW, and this paragraph is not a coverage claim:
+    the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms are reached only by a
+    shape a declaration would never contain, and they are UNGRADED — deleting all five leaves the
+    suite green (measured by mutation attribution), which is why they are tracked in #15881 rather
+    than asserted here.
 
     ⛔ Deliberately NOT a list of the escape shapes. Three successive spellings of this paragraph
     were each falsified by a shape the previous one had not imagined — `__builtins__["exec"](…)`,
