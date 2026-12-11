@@ -96,6 +96,7 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import re
@@ -2288,39 +2289,52 @@ _PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031\u0609\u060a]"
 #: cannot go stale, which is the whole point: *"a family, not the spellings someone happened
 #: to test"* is a claim this file makes about the neighbouring constant, and an enumeration
 #: is exactly "the spellings someone happened to test".
-#: The scan is bounded (0x110000 code points) and costs ~0.1 s ONCE per process — measured,
-#: and accepted: it is paid at import, and the alternative is a silent agreement over money.
-_CURRENCY = "[" + re.escape("".join(
-    chr(_cp) for _cp in range(0x110000)
-    if unicodedata.category(chr(_cp)) == "Sc")) + "]"
+#: ⛔ BUILT LAZILY, NOT AT IMPORT. The scan is bounded (0x110000 code points) and measured at
+#: **~105 ms**; `tortoise/sdk.py` imports this module at module scope, so an eager build taxed
+#: EVERY `import tortoise.sdk` — CLI verbs, the MCP server's start, every test process — by
+#: about a third of its fixed cost, for a pattern only :func:`_ordered_identity` ever uses.
+#: "Pay it once at import" was never the choice: the alternative to lazy is nothing at all,
+#: since :func:`_currency_class` is the same derivation, evaluated on first use and cached.
+@functools.lru_cache(maxsize=1)
+def _currency_class() -> str:
+    return "[" + re.escape("".join(
+        chr(_cp) for _cp in range(0x110000)
+        if unicodedata.category(chr(_cp)) == "Sc")) + "]"
+
 
 #: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
 #: postfix), a currency glyph and a unit marker riding inside it.
-_NUMBER = re.compile(
-    r"(?:" + _QTY_MODIFIER + r"\s*)?"
-    # ⛔ A UNIT GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
-    # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
-    # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
-    # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
-    # marker and the rung was never asked (#15808 gate review).
-    r"[-+]?\s*(?:" + _CURRENCY + r"\s*[-+]?|" + _PERCENT + r"\s*[-+]?)?"
-    # ⛔ THE SIGN MAY FOLLOW THE UNIT: ``$-5``/``$+5`` are how European and OCR text place
-    # it, and with the sign slot only BEFORE the unit the match backtracked off the unit, the
-    # ``$`` was orphaned into the punctuation fold, and ``$-5`` folded onto ``-5`` — a money
-    # statement equal to a dimensionless number (#15808 gate review, measured).
-    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:-(?!\d))?\s?(?:" + _PERCENT + r")?\s?"
-    # ⛔ A TRAILING ATTACHED MINUS IS THE ACCOUNTING NEGATIVE (``1,200-``), and it folded
-    # away: two statements differing in SIGN were the same statement. It must be ATTACHED —
-    # ``(?!\d)`` keeps ``5-10`` two numbers, and the attached requirement keeps ``5 —`` (a
-    # dangling dash, punctuation) folding onto ``5`` as it does today. ``_DASHES`` has
-    # already normalised every minus glyph to ``-`` by the time this runs.
-    r"(?:" + _CURRENCY + r")?"
-    r"(?:" + _QTY_MODIFIER + r"|[+\uff0b\ufe62]|~)?"
-    # ⛔ THE POSTFIX "MORE THAN" GLYPH IS A FAMILY TOO: ``＋`` U+FF0B and ``﹢`` U+FE62 are
-    # what CJK/OCR text emits, and the postfix branch was ASCII-only while the SIBLINGS of
-    # ``<``/``>`` were declared two lines up — so ``5＋`` folded onto ``5`` and a bound was
-    # recorded as an equality (#15808 gate review, measured).
-)
+#: ⛔ COMPILED LAZILY for the reason :func:`_currency_class` records: the pattern needs the
+#: derived family, and building it here would pay the scan on import. Cached, so a process that
+#: folds statements pays once and a process that never folds pays nothing.
+@functools.lru_cache(maxsize=1)
+def _number_pattern() -> re.Pattern[str]:
+    currency = _currency_class()
+    return re.compile(
+        r"(?:" + _QTY_MODIFIER + r"\s*)?"
+        # ⛔ A UNIT GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
+        # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
+        # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
+        # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
+        # marker and the rung was never asked (#15808 gate review).
+        r"[-+]?\s*(?:" + currency + r"\s*[-+]?|" + _PERCENT + r"\s*[-+]?)?"
+        # ⛔ THE SIGN MAY FOLLOW THE UNIT: ``$-5``/``$+5`` are how European and OCR text place
+        # it, and with the sign slot only BEFORE the unit the match backtracked off the unit,
+        # the ``$`` was orphaned into the punctuation fold, and ``$-5`` folded onto ``-5`` — a
+        # money statement equal to a dimensionless number (#15808 gate review, measured).
+        r"(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:-(?!\d))?\s?(?:" + _PERCENT + r")?\s?"
+        # ⛔ A TRAILING ATTACHED MINUS IS THE ACCOUNTING NEGATIVE (``1,200-``), and it folded
+        # away: two statements differing in SIGN were the same statement. It must be ATTACHED —
+        # ``(?!\d)`` keeps ``5-10`` two numbers, and the attached requirement keeps ``5 —`` (a
+        # dangling dash, punctuation) folding onto ``5`` as it does today. ``_DASHES`` has
+        # already normalised every minus glyph to ``-`` by the time this runs.
+        r"(?:" + currency + r")?"
+        r"(?:" + _QTY_MODIFIER + r"|[+\uff0b\ufe62]|~)?"
+        # ⛔ THE POSTFIX "MORE THAN" GLYPH IS A FAMILY TOO: ``＋`` U+FF0B and ``﹢`` U+FE62 are
+        # what CJK/OCR text emits, and the postfix branch was ASCII-only while the SIBLINGS of
+        # ``<``/``>`` were declared two lines up — so ``5＋`` folded onto ``5`` and a bound was
+        # recorded as an equality (#15808 gate review, measured).
+    )
 
 #: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR
 #: extraction and model output emit ``\u2212`` for a negation, and an en/em dash is a sign
@@ -2388,7 +2402,7 @@ def _ordered_identity(text: object) -> str:
         kept.append(re.sub(r"\s+", "", m.group(0)))
         return f" zk{len(kept) - 1}z "
 
-    marked = _NUMBER.sub(_stash, _DASHES.sub("-", str(text or "").lower()))
+    marked = _number_pattern().sub(_stash, _DASHES.sub("-", str(text or "").lower()))
     folded = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", marked)).strip()
     return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
 
@@ -2400,7 +2414,7 @@ def _content_symbols(text: object) -> tuple[str, ...]:
     Every code point whose general category starts with ``S`` — ``Sm`` (math/arrows,
     ``↑``/``↓``/``<``/``>``), ``Sc`` (currency, when it is not attached to a value),
     ``Sk`` (modifiers) and ``So`` (the check/cross/star family, ``✓``/``✗``/``✅``/``❌``/
-    ``★``). ⛔ DERIVED, never enumerated, for the reason :data:`_CURRENCY` records one
+    ``★``). ⛔ DERIVED, never enumerated, for the reason :func:`_currency_class` records one
     constant up: an enumeration is "the spellings someone happened to test".
 
     ⛔ THE DASH FAMILY IS EXCLUDED BY CONSTRUCTION, not by a list: the text is passed
@@ -2551,7 +2565,7 @@ def _triage_one(
     #                                             rung="identity", model_calls=0
     # That is this guard's one silent answer, and it is the defect class the rest of the
     # PR closes on the numeric axis: a family, not the spellings someone happened to test
-    # (`_PERCENT`/`_CURRENCY`/`_DASHES` are each derived from a Unicode category for exactly
+    # (`_PERCENT`/`_currency_class`/`_DASHES` are each derived from a Unicode category for exactly
     # this reason). The symbol families are Sm/Sc/Sk/So, derived the same way.
     # ⛔ A PRECONDITION, NOT PART OF THE FOLD: the fold's contract is "punctuation becomes a
     # separator", and a symbol is not punctuation. Expressing it as an extra condition keeps
