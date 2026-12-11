@@ -2956,6 +2956,14 @@ async def _health_probe_loop() -> None:
     never die: a raise here would freeze the reported DB verdict forever.
     """
     while True:
+        # #13722: the host CPU evidence is sampled HERE, on the refresher, and
+        # never in the handler — `/health` reads the cached block (#2850). It is
+        # sampled BEFORE the DB probe so a slow/unreachable store cannot delay
+        # the first reading of a fresh process.
+        try:
+            _monitoring.refresh_capacity()
+        except Exception as exc:  # a refresher must not die
+            _logger.warning("capacity sample failed: %s", exc)
         try:
             await _HEALTH_PROBE.run()
         except asyncio.CancelledError:
@@ -8665,6 +8673,33 @@ def _capture_health() -> dict:
     }
 
 
+def _capacity_health() -> dict:
+    """#13722: the host's CPU evidence, as `/health` reports it.
+
+    The block itself is built and windowed by ``monitoring.refresh_capacity``
+    (see its section comment for every field and for why each mechanism has its
+    own figure). This wrapper exists for two reasons only:
+
+    * ``/health`` must answer from MEMORY (#2850). It reads the cached snapshot
+      and samples nothing — the refresher (``_health_probe_loop``) does the
+      reading, so a `/health` under load costs no syscall; and
+    * a monitoring read must never 5xx, and an error arm that carries a
+      different key set is how a consumer binds to a field that exists only on
+      the bad path (the rule ``wait_bound_breaches`` states). The degraded arm
+      here is the SAME block with every reading ``null`` plus ``error``.
+
+    ⛔ It does NOT fold into `status`: a box under CPU pressure is still up, and
+    folding a capacity reading in would make Fly restart a healthy process
+    forever (#10185/#10620). `reasons` names what was true in the sample; it is
+    evidence for correlating `db.latency_ms`, never a verdict.
+    """
+    try:
+        return _monitoring.capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        return _monitoring.capacity_unavailable(
+            f"capacity unreadable: {type(exc).__name__}")
+
+
 def _change_feed_health() -> dict:
     """#9208: degraded `:GraphEvent` feeds, as `/health` reports them.
 
@@ -9860,6 +9895,20 @@ async def health():
     (``_embedder_health``'s never-raise branch) returns the SAME key set with
     every value ``null`` plus ``error`` — ``available: null`` therefore means
     "this block could not be read", NOT "the model is unavailable".
+
+    Capacity check (#13722): ``capacity`` publishes the HOST's CPU evidence —
+    windowed cgroup throttling (``throttle.window_share``), CPU steal
+    (``steal.window_pct``), PSI (``pressure``), load per EFFECTIVE cpu, and the
+    conditions those figures name in ``reasons``. It exists because this issue
+    measured ``db.latency_ms`` at 3 -> 241 -> 319 ms and could not adjudicate
+    its own indicator 1 (pool / instance / migration) from outside the process:
+    the block is the datum the "instance saturation" candidate was decided by,
+    and none of it was on any surface. Every figure is WINDOWED between two
+    refresher samples, because a cumulative counter would pin "starved" for the
+    life of the process (#10185/#10620). It is REPORTED, never folded into
+    ``status`` (a box under CPU pressure is still up), and ``reasons`` names
+    what was true in the sample rather than concluding that the store is slow.
+    The handler itself reads it from memory and samples nothing (#2850).
     """
     try:
         db = _HEALTH_PROBE.snapshot()
@@ -10015,7 +10064,17 @@ async def health():
             # helping" rather than "can the dense leg run at all". Reported,
             # never folded into `status`: a backing that is merely batched is not
             # a degraded deployment.
-            "embed_seam": _embed_seam_health()}
+            "embed_seam": _embed_seam_health(),
+            # #13722: the host's CPU evidence — windowed cgroup throttling, CPU
+            # steal, PSI and load, with the conditions they name. It exists
+            # because this issue measured `db.latency_ms` at 3 -> 241 -> 319 ms
+            # and could not adjudicate its own three candidates (pool / instance
+            # / migration) from OUTSIDE the process; the 2026-12-04
+            # re-measurement then found the inflation present on a route that
+            # touches no store at all (`/health` 1.13 s vs a 116-121 ms floor),
+            # i.e. a capacity signature nothing here could name. Reported, never
+            # folded into `status` — see `_capacity_health`'s docstring.
+            "capacity": _capacity_health()}
 
 
 @app.get("/health/ready")

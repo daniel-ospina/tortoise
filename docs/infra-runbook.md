@@ -1593,6 +1593,79 @@ to the serialisation, the change is N collectors batching per collector — **ga
 measurement**, not made speculatively. Until then, read `latency.batches` growing while
 `latency.encode_ms.p50` stays flat as "the queue is the limit, not the encoder".
 
+### 4.1.1f Why the box could not answer — `capacity` (#13722)
+
+**Symptom this exists for.** `db.latency_ms` went **3 → 241 → 319 ms** on
+`api.premiselabs.co` and every store-touching call breached its bound. The issue
+that tracked it could not decide its own first question — *connection pool,
+instance saturation, or the 2026-11-17 migration?* — because **no surface
+published any CPU evidence about the serving process**. The re-measurement of
+2026-12-04 sharpened it: the inflation was present on a route that touches **no
+store at all** (`/health` itself, 1.13 s against a 116-121 ms healthy floor), so
+most of the cost was already there before any store call, and nothing on the
+box could name that. This block is the naming.
+
+```json
+"capacity": {
+  "sampled_age_s": 4.2, "window_s": 10.0,
+  "cpu_count": 4, "effective_cpus": 4, "quota_cpus": null,
+  "load": {"one": 6.1, "five": 5.4, "fifteen": 4.9, "per_cpu": 1.525},
+  "throttle": {"periods": 1204, "throttled_periods": 331, "throttled_usec": 91827364,
+               "window_periods": 100, "window_throttled": 31, "window_share": 0.31},
+  "steal": {"cumulative_pct": 0.0, "window_pct": 0.0},
+  "pressure": {"cpu_some_avg10": 42.0, "cpu_some_avg60": 31.0, "cpu_full_avg10": 5.0,
+               "io_some_avg10": 1.0, "io_full_avg10": 0.0, "memory_full_avg10": null},
+  "reasons": ["cgroup-throttled", "cpu-pressure", "load-above-cpus"],
+  "error": null}
+```
+
+**Read it in this order** — each figure measures a different mechanism, so none
+substitutes for another:
+
+| field | what it decides |
+|---|---|
+| `throttle.window_share` | Fraction of CFS periods in the window in which this cgroup had **exhausted its CPU quota** and the kernel forced it off-CPU. Non-zero is the kernel taking the CPU away — not an inference from latency. This is the figure that settles "instance saturation" (issue indicator 1). |
+| `steal.window_pct` | CPU time the hypervisor gave to a co-tenant, from `/proc/stat`'s `steal` column. A different mechanism from throttling (quota vs. neighbour); a guest that is throttled reads 0 here and vice versa. |
+| `pressure.cpu_*` | PSI: the kernel's own "% of wall time some/all tasks were stalled waiting for CPU". The only figure that measures **demand** rather than supply, so it moves first when work is queued. `io_*` is the same question for disk (the loop-block "filesystem wait" class). |
+| `load.per_cpu` | 1/5/15-minute load divided by `effective_cpus` — **not** by `cpu_count`. `getloadavg()` is host-wide and `os.cpu_count()` is the host's count, so a quota-limited box would read "quiet" on the naive ratio. `effective_cpus` is affinity- and quota-aware (a fractional quota is FLOORED, so the ratio overstates contention, the safe direction). |
+| `quota_cpus` | The cgroup v2 `cpu.max` in force, walked from this cgroup **and every ancestor** (a `CPUQuota=` slice usually sets it above the process's own cgroup). `null` means unlimited OR unreadable — see `effective_cpus` for what the process is actually held to. |
+| `reasons` | The conditions TRUE in this sample, from a closed set: `cgroup-throttled` (window share ≥ 5%), `cpu-steal` (≥ 5% of jiffies), `cpu-pressure` (PSI `some avg10` ≥ 20%), `load-above-cpus` (≥ 1.0 per effective CPU). |
+
+```bash
+curl -sS https://api.premiselabs.co/health | jq '{db: .db.latency_ms, cap: .capacity}'
+```
+
+**Diagnose with the pair, never the block alone.** A slow window whose
+`capacity.reasons` names `cgroup-throttled`/`cpu-pressure` is a **starved box**:
+no route-level optimisation touches it, and the remedy is capacity (`fly scale`,
+which is a MANUAL operation — see `fly.toml`'s `cpus` note). A slow window with
+`reasons: []`, `window_share: 0.0`, flat `load` and a quiet `pressure` is a
+**store or route** problem, and the capacity half is exonerated by measurement
+rather than by argument.
+
+⛔ **What this block is NOT (each a decision, not an omission):**
+
+- **It never feeds `status`.** A box under CPU pressure is still UP; folding it
+  in would make Fly restart a healthy process forever (#10185/#10620). Same rule
+  as `capture`, `record`'s counters and `wait_bound_breaches`.
+- **`reasons` is evidence naming, not a verdict.** It does not conclude that the
+  store is slow — it names CPU-side conditions that were true, so a reader
+  correlating them with `db.latency_ms` can tell a starved box from a slow store.
+- **Every windowed figure is a DELTA between two refresher samples**, on the
+  `RECORD_REFUSAL_WINDOW_SECONDS` principle: the raw counters are cumulative
+  since container start, so a single throttle twenty minutes ago would otherwise
+  read as "starved now" for the life of the process. On the first sample — and
+  on any host where the counters are not published — the figure is `null`,
+  never `0`: "no reading" and "measured, and clean" are different facts.
+- **`/health` never samples it.** The refresher (`_health_probe_loop`) reads the
+  host off the request path; the handler reads the cached block (#2850 — a
+  liveness surface that did its own I/O would stall exactly when it is needed).
+  `sampled_age_s` is how stale the read is; it tracks the probe interval
+  (`TORTOISE_HEALTH_PROBE_INTERVAL`, 10 s default).
+- **cgroup v2 only.** A v1 host publishes `null` for `quota_cpus` and for the
+  throttle figures rather than guessing from differently-shaped files; its
+  `load`, `steal` and PSI (where present) are unaffected.
+
 ### 4.2 Billing mirror drift — verify and repair an under-delivered plan (#8878)
 
 **Symptom.** A customer pays for a higher tier and is enforced at a lower one.
