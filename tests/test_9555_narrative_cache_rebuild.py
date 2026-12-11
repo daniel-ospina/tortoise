@@ -744,7 +744,7 @@ def test_the_record_restore_writes_no_story_arc_on_any_node():
         "record-sourced cache must stay as rich as the record everywhere §9.1 "
         "does not forbid a column")
 
-    event_row = {"event_id": "ev-door-2", "event_kind": "agentSession",
+    event_row = {"id": "ev-door-2", "event_id": "ev-door-2", "event_kind": "agentSession",
                  "summary": "an event summary", "story_arc": NARRATIVE}
     event_node = cp.node_from_row("Event", event_row)
     assert "story_arc" not in event_node.props, (

@@ -167,7 +167,7 @@ def _object_row(**kwargs):
 
 
 def _event_row(**kwargs):
-    row = {"event_id": "ev-1", "name": "decided", "props": {}}
+    row = {"id": "ev-1", "event_id": "ev-1", "name": "decided", "props": {}}
     row.update(kwargs)
     return row
 
@@ -583,9 +583,9 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
 """
     from tortoise.cache_projection import KEY_PROPERTY
 
-    assert KEY_PROPERTY.get("Event") == "eventId", (
-        "Event's contract key is the eventId a bare id names — if this moves, "
-        "re-measure whether a bare id still addresses an Event")
+    assert KEY_PROPERTY.get("Event") == "id", (
+        "Event's contract key is `id` (#15734, mirrored as `eventId`) — if this "
+        "moves, re-measure whether a bare id still addresses an Event")
     assert KEY_PROPERTY.get("Source") == "url", (
         "Source's contract key is url (#5012), the identity a bare id cannot "
         "be assumed to carry")
@@ -600,10 +600,14 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
     # coverage False for ever on a stale entry.
     from tortoise.projection import FalkorProjection
 
+    # `Event.eventId` is a mirrored read alias of `Event.id` (#15734: id == eventId
+    # by contract, unlike `Source.id` vs `Source.url` which are distinct values),
+    # so it does not create an unaddressable second-identity residual.
+    _mirrored_aliases = {"Event": {"eventId"}}
     derived = {
         label for label in rs.ENTITY_UNION_JURISDICTION
         if {prop for lab, prop in FalkorProjection._RESOLVE_BRANCHES if lab == label}
-        - {KEY_PROPERTY.get(label)}}
+        - ({KEY_PROPERTY.get(label)} | _mirrored_aliases.get(label, set()))}
     assert set(rs.ENTITY_UNION_ADDRESS_RESIDUALS) == derived, (
         f"the residual set drifted from what the resolvers imply: declared "
         f"{sorted(rs.ENTITY_UNION_ADDRESS_RESIDUALS)}, derived {sorted(derived)}")
@@ -652,7 +656,7 @@ def test_read_entity_addresses_each_label_by_its_OWN_contract_key():
     `key=<some property>`. A wrong address value would have stayed green.
     """
     conn = _TableConn({"source": [{"url": "url-1", "name": "a source"}],
-                       "event": [{"event_id": "ev-1", "name": "decided"}]})
+                       "event": [{"id": "ev-1", "event_id": "ev-1", "name": "decided"}]})
 
     source = rs.read_entity(conn, org_id=TENANT[0], graph_id=TENANT[1],
                             id_val="url-1", labels=("Source",))
@@ -677,8 +681,9 @@ def test_read_entity_addresses_each_label_by_its_OWN_contract_key():
 _EVENT_KEY_CONSTRAINT = "chk_event_node_key_is_contract_key"
 
 #: What that constraint must say. Compared after normalisation, so a cosmetic
-#: reflow is not a change.
-_EVENT_KEY_CHECK = "(event_id is not null and node_key = event_id)"
+#: reflow is not a change. Updated in #15734 when Event moved its contract key
+#: from `event_id` to `id` (keeping `event_id` NOT NULL as the mirrored alias).
+_EVENT_KEY_CHECK = "(id is not null and event_id is not null and node_key = id)"
 
 #: The name as it appears in DDL — optionally DOUBLE-QUOTED (a re-key written
 #: with a quoted identifier is the same constraint), and always followed by a
@@ -1451,8 +1456,8 @@ def test_the_event_key_premise_reader_sees_a_FORWARD_re_key():
     #    SAME declaration and must not red this with a message that sends a lane
     #    to re-derive an invariant that did not move.
     reflowed, hits = re.subn(
-        r"CHECK\s*\(" + re.escape(_EVENT_KEY_CHECK[1:-1]) + r"\)",
-        "CHECK (\n      event_id IS NOT NULL\n      AND node_key = event_id\n  )",
+        r"CHECK\s*\(\s*" + re.escape(_EVENT_KEY_CHECK[1:-1]) + r"\s*\)",
+        "CHECK (\n      id IS NOT NULL\n      AND event_id IS NOT NULL\n      AND node_key = id\n  )",
         landed, count=1, flags=re.IGNORECASE)
     assert hits == 1, (
         "the reflow fixture no longer matches the corpus — update it rather "
@@ -1517,14 +1522,14 @@ def test_an_EVENT_is_addressable_by_the_bare_id_that_IS_its_eventId():
         "the record's own DDL no longer pins an Event's node_key to its "
         "event_id — the premise that makes `Event` addressable by a bare id "
         f"has changed, so re-derive ENTITY_UNION_ADDRESS_RESIDUALS — got {got!r}")
-    assert _rp.key_properties()["Event"] == "eventId", (
-        "public.node_identity no longer keys an Event by `eventId` — the value "
+    assert _rp.key_properties()["Event"] == "id", (
+        "public.node_identity no longer keys an Event by `id` (#15734) — the value "
         "this door is handed for an Event is no longer its contract key")
     assert _rp._ENTITY_MATCH_COLUMNS["event"] == ("node_key",), (
         "the record no longer matches an `event` by `node_key` — an id-keyed "
         "read would address a different column than the constraint pins")
 
-    conn = _TableConn({"event": [{"event_id": "ev-1", "name": "decided",
+    conn = _TableConn({"event": [{"id": "ev-1", "event_id": "ev-1", "name": "decided",
                                    "node_key": "ev-1"}]})
     out = rs.read_entity(conn, org_id=TENANT[0], graph_id=TENANT[1],
                          id_val="ev-1", labels=("Event",))

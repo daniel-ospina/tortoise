@@ -3873,10 +3873,13 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
 
     monkeypatch.setattr(hosted_api, "_run_dream_on_pool", _pool)
 
-    async def _no_webhooks(*a, **kw):
+    dispatched: list[tuple] = []
+
+    async def _webhooks(org_id, gns=None, **kw):
+        dispatched.append((org_id, gns, kw.get("record_tenant")))
         return None
 
-    monkeypatch.setattr(hosted_api, "_dispatch_webhooks", _no_webhooks)
+    monkeypatch.setattr(hosted_api, "_dispatch_webhooks", _webhooks)
 
     # The graph the enqueueing request's own credential resolved, i.e. what
     # `_data_sdk` opened for the write that enqueued these roots.
@@ -3903,12 +3906,22 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
                 "window splits the pass's nodes from its records: "
                 f"{opened!r}")
             assert bound == [("org-a", "g_promoted")], bound
+            # ⛔ THE DISPATCH LEG KEEPS THE PAIR TOGETHER TOO (#13094 review P2).
+            # It used to pass `gns` alone, which is None for an org-wide key, so
+            # the dispatcher re-resolved the org's default graph LIVE while the
+            # tenant came from enqueue time: a promotion in that window would read
+            # the PROMOTED graph's subscriptions and the DEMOTED graph's record
+            # rows, and advance the wrong cursors with the wrong `seq`s.
+            assert dispatched == [("org-a", promoted, ("org-a", "g_promoted"))], (
+                "the dispatch re-resolved the graph instead of using the one the "
+                f"drain opened: {dispatched!r}")
 
             # …and with NO tenant carried there is no pair to keep together, so
             # the pre-fix fail-soft read is unchanged (the pass's records are
             # refused `no_tenant` either way — nothing can be misfiled).
             opened.clear()
             bound.clear()
+            dispatched.clear()
             # The key is deliberately the SAME one (the org-wide key carries no
             # graph component), so the first arm's carried answers have to go —
             # dropping them is what a re-created queue does via the worker's own

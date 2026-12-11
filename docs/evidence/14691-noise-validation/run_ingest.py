@@ -4,9 +4,10 @@
 METHOD RULE (the constraint this lane is judged by): every write goes through the
 **Tortoise SDK**, over the public door a customer uses:
 
-    TortoiseSDK.mine_knowledge_from_session(conversation=[...], session_id=...)
+    TortoiseSDK.ingest_knowledge(conversation=[...], session_id=...)
 
-Nothing here builds a Cypher string or opens a socket of its own.
+(`mine_knowledge_from_session` was retired forward into that row-16 door by
+#15842.) Nothing here builds a Cypher string or opens a socket of its own.
 
 WHY TWO PASSES. T1 is *the* test this issue exists for: feed the same input twice
 and the graph must NOT grow. So the run is pass 1 (every document, once) followed
@@ -208,7 +209,7 @@ def main() -> int:
                 "overview_before": sdk.graph_overview(),
             }
             try:
-                res = sdk.mine_knowledge_from_session(
+                res = sdk.ingest_knowledge(
                     conversation=doc["turns"],
                     session_id=session_id,
                     agent_name=f"14691-t12-noise-p{pass_no}",

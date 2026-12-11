@@ -16882,6 +16882,21 @@ class TortoiseSDK:
                     EmbeddingModel.start_warm_up()
             except Exception:  # noqa: BLE001, RUF100 — warm-up is never fatal
                 pass
+        # #13094 (PR 1): the record tenant rides the PROJECTION too, not only this
+        # SDK. Every `proj`-taking reader in `event_store` / `choice_sets` /
+        # `webhook_delivery` resolves it through
+        # `event_record.resolve_tenant_for_proj(proj)`, and those readers run BELOW
+        # the door where the SDK handle is not in scope — a tenant bound only on
+        # `self` is invisible exactly where the cutover's read half needs it. The
+        # `proj` a caller holds is the same object, but `webhook_delivery`'s
+        # dispatcher receives one from `hosted_api` and `choice_sets` folds with
+        # one from anywhere.
+        #
+        # ⚠️ A PLAIN ATTRIBUTE COPY, and it stays `None` on an unbound SDK
+        # (`FalkorProjection` defines no `_record_tenant`), so the ambient-scope /
+        # env-pair answer still applies wherever nothing carried a value — the
+        # #9188 fail-closed direction, not a widened one.
+        self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
     def _get_event_log(self):
@@ -17239,15 +17254,28 @@ class TortoiseSDK:
         # sentinel (after=None) — it never expires, it just returns all
         # retained events.
         if after_seq != 0:
-            # Watermark: first_seq on GraphEventMeta (maintained by purges) —
-            # a cursor below it was purged/compacted → expired (410). Works
-            # even when the graph is empty after a full purge.
-            rows = proj.g.query(
-                "MATCH (m:GraphEventMeta) RETURN m.first_seq"
-            ).result_set
-            first_seq = rows[0][0] if rows and rows[0][0] is not None else None
-            if first_seq is not None and after_seq < int(first_seq):
-                raise ValueError("cursor expired — replay from tail")
+            # ⛔ THE FLOOR FOLLOWS THE READ HOME (#13094 P0 hazard 1, review P1).
+            # On `record_read`/`record_only` the page below comes from
+            # `public.graph_event`, which NOTHING truncates (a record-side cap is
+            # #13084/#9025's decision), so there is no truncation to report and
+            # the graph's `:GraphEventMeta.first_seq` describes a copy the answer
+            # does not use. Enforcing it there 410'd cursors whose events the
+            # record still held — e.g. a box that ran graph-rung retention before
+            # flipping: its floor sat at the oldest SURVIVING graph seq while the
+            # append-only record still spanned from seq 1. The watermark remains
+            # the right answer on the rungs where the graph IS the read home.
+            from . import event_record as _event_record
+
+            if not _event_record.reads_from_record():
+                # Watermark: first_seq on GraphEventMeta (maintained by purges) —
+                # a cursor below it was purged/compacted → expired (410). Works
+                # even when the graph is empty after a full purge.
+                rows = proj.g.query(
+                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                ).result_set
+                first_seq = rows[0][0] if rows and rows[0][0] is not None else None
+                if first_seq is not None and after_seq < int(first_seq):
+                    raise ValueError("cursor expired — replay from tail")
         evs = read_after(proj, after_seq, types=types, limit=limit)
         last = evs[-1]["seq"] if evs else after_seq
         result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
@@ -17951,6 +17979,13 @@ class TortoiseSDK:
                 f"(got {org_id!r}, {graph_id!r})"
             )
         self._record_tenant = (org_id, graph_id)
+        # #13094 (PR 1): the projection carries it too, so `proj`-taking readers
+        # resolve the same tenant this bind just named (`_get_proj` sets it on
+        # creation; a projection that already existed when this is called — the
+        # hosted lane builds the SDK, binds, THEN writes — is updated here).
+        # Guarded because a bind may run before any projection exists.
+        if getattr(self, "_proj", None) is not None:
+            self._proj._record_tenant = self._record_tenant
         # #12943 (reopened): the tenant and the CACHE graph are two answers, and
         # until this line nothing compared them. The hosted REST lane takes both
         # from one credential, so they cannot drift THERE — but this method is
@@ -68446,41 +68481,268 @@ class TortoiseSDK:
             embedding_repair_backoff=embedding_repair_backoff,
             progress_file=progress_file)
 
-    def mine_knowledge_from_session(self, *,
-                                   conversation: list[dict[str, str]] | None = None,
-                                   session_id: str | None = None,
-                                   items: list[dict] | None = None,
-                                   agent_name: str = "checkpoint",
-                                   threshold: float = 0.95,
-                                   max_turns: int = MAX_SESSION_TURNS,
-                                   harness: str | None = None) -> dict:
-        """Extract claims, operators and entities from ONE conversation (row 16).
+    def _ingest_document_text(
+        self,
+        text: str,
+        *,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str = "document",
+        date: str | None = None,
+        domain: str | None = None,
+        point_model: object = None,
+        relation_model: object = None,
+    ) -> dict:
+        """Ingest one raw text or Markdown document through the extractor (#15761 Slice 1).
 
-        Absorbs `checkpoint` and `session_capture` (bridge-table Part A:
-        `mine_knowledge_from_session` <- 2 tools, "none — dispatch is by
-        argument"). The discriminator is the SHAPE OF WHAT THE CALLER HOLDS,
-        which is also the honest description of the two members:
+        Validates size against ``MAX_INGEST_TEXT_BYTES``, scrubs secrets via
+        ``redact_secrets`` (#4911), materializes a D10 ``:Source`` via
+        ``EventAPI.add_document``, deduplicates identical ``(source_url, contentHash)``
+        re-ingests, and extracts Points + IMPL/NAND operators via
+        ``extract_from_document(..., allow_plain_text=True)``. When no LLM
+        provider key is configured (#3892), keeps the ``:Source`` registered and
+        returns ``status="stored_no_extractor"`` honestly.
+        """
+        from tortoise.api import EventAPI
+        from tortoise.extractor import LLMExtractor
+        from tortoise.ids import content_hash, ulid
+        from tortoise.quota import MAX_INGEST_TEXT_BYTES
 
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("ingest_knowledge: `text` must be a non-empty string")
+        raw_bytes = len(text.encode("utf-8"))
+        if raw_bytes > MAX_INGEST_TEXT_BYTES:
+            raise ValueError(
+                f"ingest_knowledge: text exceeds the {MAX_INGEST_TEXT_BYTES:,}-byte "
+                f"synchronous ingest cap ({raw_bytes:,} bytes); split the document "
+                "by section and ingest each part"
+            )
+
+        scrubbed_text, text_redactions = redact_secrets(text)
+        redaction_count = sum(text_redactions.values())
+
+        raw_title = (title or "").strip()
+        if not raw_title:
+            for line in scrubbed_text.splitlines():
+                s = line.strip()
+                if s.startswith("#"):
+                    candidate = s.lstrip("#").strip()
+                    if candidate:
+                        raw_title = candidate
+                        break
+        if not raw_title:
+            raw_title = "Untitled document"
+        scrubbed_title, title_redactions = redact_secrets(raw_title)
+        redaction_count += sum(title_redactions.values())
+
+        doc_hash = content_hash(scrubbed_text)
+        raw_url = (source_url or "").strip()
+        if raw_url:
+            scrubbed_url, url_redactions = redact_secrets(raw_url)
+            redaction_count += sum(url_redactions.values())
+        else:
+            scrubbed_url = ""
+        resolved_url = scrubbed_url or f"urn:tortoise:doc:{doc_hash[:16]}"
+        resolved_kind = (source_kind or "document").strip() or "document"
+        resolved_domain = (domain or "").strip() or None
+
+        from tortoise.source_identity import normalize_source_url, resolve_source_key
+
+        proj = self._get_proj()
+        canonical_url = normalize_source_url(resolved_url)
+        stored_key = resolve_source_key(proj.g, resolved_url)
+        effective_url = stored_key or canonical_url or resolved_url
+        lookup_keys = list(dict.fromkeys(
+            k for k in (resolved_url, canonical_url, effective_url) if k
+        ))
+
+        # Idempotency: if this exact (source_url, contentHash) was already extracted,
+        # skip duplicate LLM calls and point writes. Matches both raw and canonical URLs.
+        existing = proj.g.query(
+            "MATCH (s:Source) WHERE s.url IN $keys OR s.canonicalUrl IN $keys "
+            "RETURN s.url, s.contentHash, s.needs_extraction LIMIT 1",
+            params={"keys": lookup_keys},
+        ).result_set
+        if existing:
+            matched_url, stored_hash, stored_needs = (
+                existing[0][0], existing[0][1], existing[0][2],
+            )
+            if stored_hash == doc_hash and stored_needs is False:
+                return {
+                    "source_url": matched_url or effective_url,
+                    "title": scrubbed_title,
+                    "status": "skipped_already_processed",
+                    "points": 0,
+                    "operators": 0,
+                    "sections": 0,
+                    "point_ids": [],
+                    "failed_sections": [],
+                    "capture_redactions": redaction_count,
+                    "warnings": [
+                        "document already ingested with identical contentHash; "
+                        "skipped duplicate extraction"
+                    ],
+                }
+
+        extractor = (
+            LLMExtractor(point_model, relation_model or point_model)
+            if point_model is not None
+            else _build_session_llm_extractor()
+        )
+        agent_ver = extractor.version if extractor is not None else "ingest@1"
+        # §17.1 durability: route through the SDK's real EventLog whenever configured
+        # (including hosted HTTP and journal-backed graphs) so Source, Document,
+        # Points, and Operators land in the durable JSONL journal + Postgres record
+        # rather than only in the ephemeral FalkorDB cache.
+        log = self._get_event_log()
+        if log is None:
+            log = _InMemoryEventLog()
+        api = EventAPI(log, initiated_by="extractor", agent_id=agent_ver,
+                       projection=proj)
+
+        # Register :Source first so §4.6 sourceKind and sourceDate (evidence-age clock)
+        # are durably written via SourceCreated (never overwritten by DocumentCreated's
+        # coalesce(s.sourceKind, 'document')).
+        self._create_source(effective_url, resolved_kind, sourceDate=date)
+
+        doc_event_id = str(ulid())
+        api.add_document(
+            doc_id=effective_url,
+            title=scrubbed_title,
+            document_kind=resolved_kind,
+            document_knowledge_domain=resolved_domain or "",
+            domain=resolved_domain,
+            authored_by="mcp-ingest",
+            format="markdown",
+            content_hash=doc_hash,
+            createdAt=date,
+            event_id=doc_event_id,
+            needs_extraction=True,
+            source_url=effective_url,
+            suppress_embedding=True,
+        )
+
+        if extractor is None:
+            return {
+                "source_url": effective_url,
+                "title": scrubbed_title,
+                "status": "stored_no_extractor",
+                "points": 0,
+                "operators": 0,
+                "sections": 0,
+                "point_ids": [],
+                "failed_sections": [],
+                "capture_redactions": redaction_count,
+                "warnings": [
+                    "document source registered, but no LLM extractor provider is "
+                    "configured; set an extractor provider key to extract claims"
+                ],
+            }
+
+        stats = extractor.extract_from_document(
+            scrubbed_text,
+            effective_url,
+            api,
+            authored_by="mcp-ingest",
+            skip_on_failure=True,
+            domain=resolved_domain,
+            allow_plain_text=True,
+            default_section_title=scrubbed_title,
+        )
+        failed = list(stats.get("failed_sections") or [])
+        n_points = int(stats.get("points") or 0)
+        n_sections = int(stats.get("sections") or 0)
+        warnings: list[str] = []
+        if not failed:
+            # Record needs_extraction=False through the same journaled DocumentCreated
+            # event (inside _live_write_scope; same contentHash does not bump version)
+            # so replay reproduces needs_extraction=False without raw cache Cypher.
+            api.add_document(
+                doc_id=effective_url,
+                title=scrubbed_title,
+                document_kind=resolved_kind,
+                document_knowledge_domain=resolved_domain or "",
+                domain=resolved_domain,
+                authored_by="mcp-ingest",
+                format="markdown",
+                content_hash=doc_hash,
+                createdAt=date,
+                event_id=doc_event_id,
+                needs_extraction=False,
+                source_url=effective_url,
+                suppress_embedding=True,
+            )
+            status = "extracted"
+        else:
+            if n_points == 0 and n_sections > 0 and len(failed) >= n_sections:
+                status = "failed"
+            else:
+                status = "partial"
+            warnings.append(
+                f"{len(failed)} section(s) failed extraction: {', '.join(failed[:5])}"
+            )
+        point_ids = list(stats.get("point_ids") or [])
+        return {
+            "source_url": effective_url,
+            "title": scrubbed_title,
+            "status": status,
+            "points": n_points,
+            "operators": int(stats.get("operators") or 0),
+            "sections": n_sections,
+            "point_ids": point_ids,
+            "failed_sections": failed,
+            "capture_redactions": redaction_count,
+            "warnings": warnings,
+        }
+
+    def ingest_knowledge(self, *,
+                         text: str | None = None,
+                         title: str | None = None,
+                         source_url: str | None = None,
+                         source_kind: str = "document",
+                         date: str | None = None,
+                         domain: str | None = None,
+                         conversation: list[dict[str, str]] | None = None,
+                         session_id: str | None = None,
+                         items: list[dict] | None = None,
+                         agent_name: str = "checkpoint",
+                         threshold: float = 0.95,
+                         max_turns: int = MAX_SESSION_TURNS,
+                         harness: str | None = None) -> dict:
+        """Ingest and extract knowledge from a document, session, or distilled batch (row 16, #15761).
+
+        Widens row 16 (`mine_knowledge_from_session` retired forward) into the
+        unified extraction/ingestion door. Dispatch is BY ARGUMENT (mutually
+        exclusive — supply exactly one of `text=`, `conversation=`, or `items=`):
+
+          * `text=` — raw plain text or Markdown document (<= 100 KB sync cap in
+            Slice 1). Scrubbed for secrets (#4911), materialized as a `:Source`
+            with `contentHash` idempotency, and extracted into Points + IMPL/NAND
+            operators with `extractedFrom` provenance.
           * `conversation=` — a session transcript. The M2 extractor turns the
             turns into epistemic Points (+ IMPL/NAND operators) and links the
             Session to its subject/project entities. `session_id` is the
             idempotency key; `max_turns` and `harness` are the capture's own
-            bounds. **The backend is the target graph's configuration** — the
-            capture harness is resolved from it, never chosen per call.
+            bounds.
           * `items=` — an already-distilled batch of `{content, ...}` items.
             Two-tier dedup (content hash + embedding similarity) files the new
-            ones. `agent_name` and `threshold` are the batch's own knobs, and
-            the `threshold` default (0.95) is the near-IDENTICAL-text bar the
-            two owners keep in sync (`#1349` T14).
-
-        Supplying both is refused: extraction and batch-filing are different
-        pipelines, and a caller that has both must say which one it wants.
+            ones (`agent_name`, `threshold`).
         """
-        if items is not None and conversation is not None:
+        provided = [
+            name for name, val in (
+                ("text", text), ("conversation", conversation), ("items", items)
+            )
+            if val is not None
+        ]
+        if len(provided) > 1:
             raise ValueError(
-                "mine_knowledge_from_session: pass `conversation=` (a transcript "
-                "to extract from) OR `items=` (an already-distilled batch to "
-                "file) — they are different pipelines, not two spellings of one"
+                f"ingest_knowledge: pass only ONE of `text=`, `conversation=`, or "
+                f"`items=` (got {', '.join(provided)}) — they are different pipelines"
+            )
+        if text is not None:
+            return self._ingest_document_text(
+                text, title=title, source_url=source_url,
+                source_kind=source_kind, date=date, domain=domain,
             )
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
@@ -68490,8 +68752,9 @@ class TortoiseSDK:
                                        max_turns=max_turns, harness=harness)
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
-            "mine_knowledge_from_session: nothing to mine — pass `conversation=` "
-            "for one session transcript, or `items=` for a distilled batch"
+            "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
+            "note, `conversation=` for a session transcript, or `items=` for a "
+            "distilled batch"
         )
 
     def mine_knowledge_from_directory(self, directory: str, *,

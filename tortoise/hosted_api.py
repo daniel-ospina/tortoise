@@ -207,7 +207,6 @@ from tortoise.onboarding import state as _os  # #2001 (W5) canonical FLOW-state 
 # records follow the removes they describe, so a journal-first lane would be a
 # false claim about it.
 from tortoise.projection import (
-    EVENT_ID_IDENTITY_HEAL_META_KEY,
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
@@ -2957,6 +2956,14 @@ async def _health_probe_loop() -> None:
     never die: a raise here would freeze the reported DB verdict forever.
     """
     while True:
+        # #13722: the host CPU evidence is sampled HERE, on the refresher, and
+        # never in the handler — `/health` reads the cached block (#2850). It is
+        # sampled BEFORE the DB probe so a slow/unreachable store cannot delay
+        # the first reading of a fresh process.
+        try:
+            _monitoring.refresh_capacity()
+        except Exception as exc:  # a refresher must not die
+            _logger.warning("capacity sample failed: %s", exc)
         try:
             await _HEALTH_PROBE.run()
         except asyncio.CancelledError:
@@ -4821,7 +4828,10 @@ def _embed_metered(fn):
 
 
 def _dispatch_webhooks_sync(org_id: str, graph_namespace: str | None = None,
-                            graph_name: str | None = None) -> dict | None:
+                            graph_name: str | None = None,
+                            graph_id: str | None = None,
+                            record_tenant: tuple[str, str] | None = None,
+                            ) -> dict | None:
     """The BLOCKING body shared by both dispatch triggers (#2081 / #8098).
 
     Build the tenant graph's SDK, run ``dispatch_pending``, close the SDK. Kept
@@ -4853,13 +4863,23 @@ def _dispatch_webhooks_sync(org_id: str, graph_namespace: str | None = None,
         # byte-identical to `_make_sdk(namespace=org_id)`.
         sdk = _org_sdk(org_id)
     try:
+        # #13094 PR 1: the dispatcher's reads (`event_store.read_after`,
+        # `event_head_seq`) resolve the record tenant off the projection, and on a
+        # record-reading rung a missing tenant is a FAIL-CLOSED error rather than
+        # an empty page. This SDK was built from a graph NAME with no credential,
+        # so it carries none — bind the tenant the target names before dispatching.
+        _bind_dispatch_record_tenant(
+            sdk, org_id, graph_id, record_tenant=record_tenant,
+            by_name=graph_name is not None or graph_namespace is not None)
         return _webhook_delivery.dispatch_pending(sdk._get_proj())
     finally:
         sdk.close()
 
 
 async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
-                             *, graph_name: str | None = None) -> dict | None:
+                             *, graph_name: str | None = None,
+                             record_tenant: tuple[str, str] | None = None,
+                             ) -> dict | None:
     """#2081: push this tenant graph's pending events to its subscribers.
 
     Called at the END of ``_dream_worker`` — the dream cycle is the delivery
@@ -4892,7 +4912,8 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
 
     try:
         summary = await asyncio.to_thread(
-            _dispatch_webhooks_sync, org_id, graph_namespace, graph_name)
+            _dispatch_webhooks_sync, org_id, graph_namespace, graph_name,
+            None, record_tenant)
     except Exception as e:
         _log.warning("webhook dispatch failed for tenant %s: %s",
                      org_id, redact_error(e))
@@ -5115,6 +5136,41 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
     from tortoise.security import redact_error
 
     _log = logging.getLogger("tortoise.api")
+
+    # ⛔ THE GATE NEEDS THE SAME TENANT AS THE DISPATCH (review P2). The
+    # synthesized default row carries the literal "default" sentinel, which
+    # `record_tenant_for` refuses, so this read passed `None` — and when the
+    # `:GraphEventMeta` counter is absent or untrustworthy (a reachable shape on
+    # every record-reading rung) the head reaches `_record_head_seq(None)`, which
+    # RAISES: the per-graph handler below logs it and SKIPS, so the org's DEFAULT
+    # graph was never a sweep target at all — its idle subscribers starved with
+    # only a per-pass warning. Resolved the way every default-graph lane resolves
+    # it (`default_graph_id_for`), once per org per pass, and FAIL-SOFT: an
+    # unnameable default leaves `None`, so the ambient answer stands rather than a
+    # guessed tenant.
+    default_row_tenants: dict[str, tuple[str, str] | None] = {}
+
+    def _default_row_tenant(org_id: str) -> tuple[str, str] | None:
+        if org_id in default_row_tenants:
+            return default_row_tenants[org_id]
+        resolved: tuple[str, str] | None = None
+        try:
+            from tortoise.supabase_control import (
+                default_graph_id_for,
+                get_control_plane,
+                is_supabase_enabled,
+            )
+            if is_supabase_enabled():
+                gid = default_graph_id_for(get_control_plane(), org_id)
+                if gid:
+                    resolved = (org_id, gid)
+        except Exception as e:
+            _log.warning(
+                "webhook retry sweep: could not name the default graph's record "
+                "tenant for %s: %s", org_id, redact_error(e))
+        default_row_tenants[org_id] = resolved
+        return resolved
+
     data_sdk, db = _data_plane_db()
     try:
         try:
@@ -5153,15 +5209,52 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 if row.get("_invalid") or not gname or gname not in existing:
                     continue
                 try:
+                    # #13094 PR 1: `tenant` is the record fallback's pair when the
+                    # `:GraphEventMeta` counter is not trustworthy. A CUSTOM row
+                    # carries its own id; the synthesized default row carries the
+                    # sentinel, which is an explicit "the org's default" and is
+                    # resolved rather than dropped (see `_default_row_tenant`).
+                    # ⛔ A CUSTOM ROW'S ID IS NOT ALWAYS A RECORD TENANT (review
+                    # P2). On the REGISTRY lane `_sweep_graph_list` fills
+                    # `graph_id` with the Falkor `:Graph` node id, which is not a
+                    # `public.graphs.id` — and `record_tenant_for` accepts it as a
+                    # well-formed string, so the refusal is not lexical: it
+                    # comes from `control_plane_ids=is_supabase_enabled()` being
+                    # False on that lane (registry graphs are never inserted into
+                    # `public.graphs`). A pair the record cannot have rows under
+                    # makes the head answer 0, which STARVES every subscription
+                    # instead of raising. So the custom arm asks the ONE
+                    # declaration the dispatch uses, exactly as
+                    # `_bind_dispatch_record_tenant` does.
+                    gid = row.get("graph_id") or None
+                    if gid and gid != "default":
+                        tenant = _resolve_record_tenant(
+                            {"org_id": org_id, "graph_id": gid})
+                    elif gid == "default":
+                        tenant = _default_row_tenant(org_id)
+                    else:
+                        tenant = None
                     due = _webhook_delivery.due_subscription_count(
-                        db.select_graph(gname))
+                        db.select_graph(gname), tenant=tenant)
                 except Exception as e:
                     _log.warning(
                         "webhook retry sweep: due read failed for %s: %s",
                         gname, redact_error(e))
                     continue
                 if due:
-                    targets.append({"org_id": org_id, "graph_name": gname})
+                    # ⛔ THE TENANT THE GATE USED IS THE TENANT THE DISPATCH GETS
+                    # (review P2). Both used to resolve the org's default
+                    # SEPARATELY (`_default_row_tenant` here,
+                    # `_bind_dispatch_record_tenant` again at dispatch time), so a
+                    # `promote_default_graph` committing between the two made the
+                    # gate read the demoted graph's subscriptions while the
+                    # dispatch served the promoted graph's events and advanced the
+                    # wrong cursors — the carrier bug this PR already fixed for
+                    # the dream drain (`_DREAM_RECORD_TENANTS`). Carried by value,
+                    # one pass has one answer.
+                    targets.append({"org_id": org_id, "graph_name": gname,
+                                    "graph_id": gid or "default",
+                                    "record_tenant": tenant})
         return targets
     finally:
         with suppress(Exception):
@@ -5225,7 +5318,9 @@ async def _webhook_retry_sweep_pass() -> dict:
         _WEBHOOK_SWEEP_INFLIGHT.add(gname)
         try:
             return await _run_off_loop(executor, _dispatch_webhooks_sync,
-                                       target["org_id"], None, gname)
+                                       target["org_id"], None, gname,
+                                       target.get("graph_id"),
+                                       target.get("record_tenant"))
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -5490,7 +5585,21 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
         # state — and OUTSIDE the pool item (a slow subscriber endpoint must
         # never hold the dream pool). Best-effort: never raises, never retries
         # the dream, and a delivery failure becomes a receipt + a backoff.
-        await _dispatch_webhooks(org_id, gns)
+        # #13094 PR 1: dispatch AS the tenant the enqueueing request named, so a
+        # CUSTOM graph's subscriptions are served from that graph's rows rather
+        # than the org default's (the tenant is popped below, after this call).
+        await _dispatch_webhooks(
+            org_id,
+            # ⛔ THE GRAPH THE DRAIN USED, NOT A FRESH RESOLUTION (review P2). The
+            # tenant above was captured at ENQUEUE; passing `gns` alone leaves an
+            # ORG-WIDE key at `None`, so the dispatcher re-resolves the org's
+            # default graph LIVE — and a `promote_default_graph` committing between
+            # enqueue and drain would then read the PROMOTED graph's subscriptions
+            # and the DEMOTED graph's record rows (wrong events, wrong `seq`s on
+            # the promoted graph's cursors). `_DREAM_DRAIN_GRAPHS` carries the
+            # name by value for exactly this, and the drain leg already uses it.
+            gns if gns is not None else _DREAM_DRAIN_GRAPHS.get(key),
+            record_tenant=_DREAM_RECORD_TENANTS.get(key))
     except Exception as exc:
         import logging
         _log = logging.getLogger("tortoise.api")
@@ -8564,6 +8673,33 @@ def _capture_health() -> dict:
     }
 
 
+def _capacity_health() -> dict:
+    """#13722: the host's CPU evidence, as `/health` reports it.
+
+    The block itself is built and windowed by ``monitoring.refresh_capacity``
+    (see its section comment for every field and for why each mechanism has its
+    own figure). This wrapper exists for two reasons only:
+
+    * ``/health`` must answer from MEMORY (#2850). It reads the cached snapshot
+      and samples nothing — the refresher (``_health_probe_loop``) does the
+      reading, so a `/health` under load costs no syscall; and
+    * a monitoring read must never 5xx, and an error arm that carries a
+      different key set is how a consumer binds to a field that exists only on
+      the bad path (the rule ``wait_bound_breaches`` states). The degraded arm
+      here is the SAME block with every reading ``null`` plus ``error``.
+
+    ⛔ It does NOT fold into `status`: a box under CPU pressure is still up, and
+    folding a capacity reading in would make Fly restart a healthy process
+    forever (#10185/#10620). `reasons` names what was true in the sample; it is
+    evidence for correlating `db.latency_ms`, never a verdict.
+    """
+    try:
+        return _monitoring.capacity_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        return _monitoring.capacity_unavailable(
+            f"capacity unreadable: {type(exc).__name__}")
+
+
 def _change_feed_health() -> dict:
     """#9208: degraded `:GraphEvent` feeds, as `/health` reports them.
 
@@ -9759,6 +9895,20 @@ async def health():
     (``_embedder_health``'s never-raise branch) returns the SAME key set with
     every value ``null`` plus ``error`` — ``available: null`` therefore means
     "this block could not be read", NOT "the model is unavailable".
+
+    Capacity check (#13722): ``capacity`` publishes the HOST's CPU evidence —
+    windowed cgroup throttling (``throttle.window_share``), CPU steal
+    (``steal.window_pct``), PSI (``pressure``), load per EFFECTIVE cpu, and the
+    conditions those figures name in ``reasons``. It exists because this issue
+    measured ``db.latency_ms`` at 3 -> 241 -> 319 ms and could not adjudicate
+    its own indicator 1 (pool / instance / migration) from outside the process:
+    the block is the datum the "instance saturation" candidate was decided by,
+    and none of it was on any surface. Every figure is WINDOWED between two
+    refresher samples, because a cumulative counter would pin "starved" for the
+    life of the process (#10185/#10620). It is REPORTED, never folded into
+    ``status`` (a box under CPU pressure is still up), and ``reasons`` names
+    what was true in the sample rather than concluding that the store is slow.
+    The handler itself reads it from memory and samples nothing (#2850).
     """
     try:
         db = _HEALTH_PROBE.snapshot()
@@ -9914,7 +10064,17 @@ async def health():
             # helping" rather than "can the dense leg run at all". Reported,
             # never folded into `status`: a backing that is merely batched is not
             # a degraded deployment.
-            "embed_seam": _embed_seam_health()}
+            "embed_seam": _embed_seam_health(),
+            # #13722: the host's CPU evidence — windowed cgroup throttling, CPU
+            # steal, PSI and load, with the conditions they name. It exists
+            # because this issue measured `db.latency_ms` at 3 -> 241 -> 319 ms
+            # and could not adjudicate its own three candidates (pool / instance
+            # / migration) from OUTSIDE the process; the 2026-12-04
+            # re-measurement then found the inflation present on a route that
+            # touches no store at all (`/health` 1.13 s vs a 116-121 ms floor),
+            # i.e. a capacity signature nothing here could name. Reported, never
+            # folded into `status` — see `_capacity_health`'s docstring.
+            "capacity": _capacity_health()}
 
 
 @app.get("/health/ready")
@@ -11262,6 +11422,90 @@ def _bind_actor_context(org: dict) -> None:
     _actor = org.get("actor_user_id")
     if _actor is not None:
         _current_actor_user_id.set(_actor)
+
+
+def _bind_dispatch_record_tenant(sdk: TortoiseSDK, org_id: str,
+                                 graph_id: str | None, *,
+                                 record_tenant: tuple[str, str] | None = None,
+                                 by_name: bool = False) -> None:
+    """Bind a webhook-dispatch SDK to the record tenant its target names (#13094).
+
+    A dispatch pass opens its own SDK from a graph NAME (the sweep resolves names,
+    never credentials), so it carries no tenant, and on a record-reading rung
+    `event_store.read_after`'s fail-closed refusal would otherwise make every
+    delivery pass read zero events — with `dispatch_pending` catching the refusal
+    per SUBSCRIPTION and reporting it as a failed read, i.e. a silent stall.
+
+    Two shapes, both through the ONE declaration (`record_tenant_for` via
+    `_resolve_record_tenant`):
+
+    * a CUSTOM graph carries its control-plane `graph_id` in the sweep row, so the
+      pair is read straight off it;
+    * the org's DEFAULT graph arrives as the ``"default"`` sentinel (`_sweep_graph_list`
+      synthesizes it, and `record_tenant_for` refuses that literal), so the real
+      default row id comes from `_bind_default_graph_record_tenant` — the same
+      helper the other default-graph lanes use.
+
+    FAIL-SOFT, like every other record binding (#5148's rule): a dispatch must not
+    fail because the record's tenant could not be named. The consequence is the
+    documented one — reads fall through to the graph, or refuse per subscription —
+    never a row filed under a guessed graph.
+    """
+    try:
+        # ⛔ THE TENANT THE CALLER ALREADY HOLDS WINS (review P1). The dream drain
+        # carries `(org_id, graph_id)` across the queue (`_DREAM_RECORD_TENANTS`)
+        # and then dispatches for the graph it just drained — sometimes a CUSTOM
+        # graph, whose id it knows and which `org_id` alone cannot name. Binding
+        # the org's DEFAULT row there would post the default graph's events to
+        # the custom graph's subscriptions and advance their cursors with the
+        # wrong `seq`s.
+        if record_tenant is not None:
+            sdk._bind_record_tenant(*record_tenant)
+            return
+        if graph_id == "default":
+            # ⛔ THE SENTINEL IS THE ORG'S DEFAULT GRAPH, NOT A NAME (review P1).
+            # The retry sweep synthesizes its default target as
+            # `{"graph_id": "default", "graph_name": <name>}` and dispatches it
+            # with BOTH, so `by_name` is True for it — and reaching the by-name
+            # refusal below would bind NO tenant for the ONE graph the helper
+            # exists to serve. The pass still gates (`:GraphEventMeta` answers the
+            # head) while every delivery read refuses per subscription, i.e. the
+            # silent stall this function's docstring says it prevents. The
+            # sentinel is an explicit "the org default" (the synthesized row is
+            # never a user-supplied name), so it is NOT the guess the by-name arm
+            # refuses.
+            _bind_default_graph_record_tenant(sdk, org_id)
+            return
+        if graph_id and graph_id != "default":
+            tenant = _resolve_record_tenant(
+                {"org_id": org_id, "graph_id": graph_id})
+            if tenant is not None:
+                sdk._bind_record_tenant(*tenant)
+            return
+        if by_name:
+            # ⛔ A GRAPH NAMED, ITS ID UNKNOWN: BIND NOTHING (review P1). Falling
+            # through to the default row would file/read under a graph this SDK
+            # did not open — the silent cross-tenant shape #9192 refuses. With no
+            # tenant bound, a record-reading rung refuses per subscription and
+            # logs, which is the fail-closed direction.
+            # ⚠️ THE WARNING IS CONDITIONAL (review P2): on the graph-reading rungs
+            # there is no consequence at all, and this arm is otherwise reached by
+            # every custom-graph dream dispatch on a self-host lane (whose tenant
+            # resolution is `None` BY CONSTRUCTION) — a hazard report that is false
+            # on the box it fires on, which is how a real one gets ignored.
+            from . import event_record as _event_record
+
+            if _event_record.reads_from_record():
+                _logger.warning(
+                    "webhook dispatch for %s opened graph %s by name and carries "
+                    "no record graph id — not binding a record tenant rather than "
+                    "guessing the org default (#13094)", org_id, graph_id)
+            return
+        _bind_default_graph_record_tenant(sdk, org_id)
+    except Exception:
+        _logger.warning(
+            "could not bind the record tenant for a webhook dispatch (%s/%s)",
+            org_id, graph_id, exc_info=True)
 
 
 def _resolve_record_tenant(org: dict) -> tuple[str, str] | None:
@@ -38985,6 +39229,8 @@ _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
 # sharp case — a restored graph carrying it reads as "the `:Event` identity heal
 # already ran", so the legacy `eventId`-only nodes the restore just brought in
 # would never be repaired. Imported from its one definition, never re-typed.
+from tortoise.projection import EVENT_ID_IDENTITY_HEAL_META_KEY  # noqa: E402
+
 _EXPORT_SKIP_META_KEYS = frozenset({
     "point_fts_v2",
     "event_fts_v2",
@@ -39080,19 +39326,67 @@ def _org_graph_name(org_node: dict, org_id: str) -> str:
         ) from exc
 
 
-def _export_graph_snapshot(graph_name: str):
+def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
     """Sync full-graph dump for export (run via asyncio.to_thread — heavy
     read that must not block the event loop, #310 webhook precedent).
 
     Returns (summary, points, entities, events, edges). Events are kept in
-    seq order; the caller truncates to the newest window."""
+    seq order; the caller truncates to the newest window.
+
+    ``org_id`` exists for ONE reason (#13094 PR 1): on a record-reading rung the
+    events come from `public.graph_event`, whose table is tenant-scoped, and this
+    function builds its SDK from a graph NAME and therefore binds no record
+    tenant. Without it, `resolve_tenant_for_proj` answers ``None`` on a
+    multi-tenant box, the record arm never runs, and the export falls back to the
+    graph — which on ``record_only``/post-strip ships ``events: []`` with no
+    error. For a portability/DR endpoint that is the worst possible silent
+    answer, so it is bound here and REFUSED below rather than emptied.
+    """
     sdk = _make_sdk(graph_name=graph_name)
-    g = sdk._get_proj().g
+    proj = sdk._get_proj()
+    g = proj.g
     summary = {"nodes": 0, "points": 0, "entities": 0, "edges": 0, "events": 0}
     points: list[dict] = []
     entities: list[dict] = []
     events: list[dict] = []
     edges: list[dict] = []
+    # #13094 PR 1 — on a record-reading rung the feed lives in
+    # `public.graph_event`, so the export's events come from there. `record_events`
+    # stays None when the rung is GRAPH-reading (the graph scan below then answers
+    # exactly as before), and on a record rung with no resolvable tenant this
+    # RAISES rather than emptying the feed — see the refusal below.
+    record_events: list[dict] | None = None
+    record_total = 0
+    from tortoise import event_record as _event_record
+
+    if _event_record.reads_from_record():
+        _tenant = _event_record.resolve_tenant_for_proj(proj)
+        if _tenant is None and org_id:
+            # The SDK was built from a graph NAME, so it carried no tenant. Bind
+            # the org's own pair the way every other default-graph lane does, then
+            # re-resolve — the binding is what puts it on the projection.
+            _bind_default_graph_record_tenant(sdk, org_id)
+            _tenant = _event_record.resolve_tenant_for_proj(proj)
+        if _tenant is None:
+            # ⛔ REFUSED, NOT EMPTIED. `record_only`/post-strip has no graph rows
+            # to fall back to, so the graph scan below would ship a confident
+            # `events: []` — the one serving reader in this change that would
+            # answer "unknown" as "none". `export_org` maps a raise to a 500.
+            raise RuntimeError(
+                "this deployment reads the change feed from the RECORD "
+                f"({_event_record.MODE_ENV}={_event_record.event_store_mode()}) "
+                "and no (org_id, graph_id) tenant is resolvable for the export — "
+                "an empty event list would be indistinguishable from an empty "
+                "feed (#13094)")
+        if _tenant is not None:
+            _conn = _event_record.open_record_for_read()
+            try:
+                record_events, record_total = _event_record.record_recent_events(
+                    _conn, org_id=_tenant[0], graph_id=_tenant[1],
+                    limit=_EXPORT_MAX_EVENTS)
+            finally:
+                with suppress(Exception):
+                    _conn.close()
     for labels, props in g.query(
         "MATCH (n) RETURN labels(n), properties(n)"
     ).result_set:
@@ -39102,6 +39396,13 @@ def _export_graph_snapshot(graph_name: str):
             # internal bookkeeping (GraphEventMeta/TeamMeta/EpMeta + the R2/R3
             # FTS-migration Meta markers) — excluded from BOTH the entity list
             # and the node count (#1625)
+            continue
+        if record_events is not None and "GraphEvent" in labels:
+            # #13094 PR 1: the RECORD answered the events, so a residual graph
+            # node is NOT a second copy to report — counting it would double-count
+            # the feed (`events`) and inflate `nodes` with a label the cutover
+            # retired. Filtered here rather than in `_is_export_skip_node` because
+            # that predicate is about bookkeeping nodes on BOTH rungs.
             continue
         summary["nodes"] += 1
         if "Point" in labels:
@@ -39134,6 +39435,13 @@ def _export_graph_snapshot(graph_name: str):
             "properties": dict(rel_props or {}),
         })
         summary["edges"] += 1
+    if record_events is not None:
+        events = record_events
+        summary["events"] = len(events)
+        if record_total > len(events):
+            # Only when the window actually truncated: the untruncated summary
+            # then stays byte-identical to the graph path's.
+            summary["events_total"] = record_total
     return summary, points, entities, events, edges
 
 
@@ -39172,7 +39480,7 @@ async def export_org(org_id: str, request: Request,
     live = _org_graph_name(org_node, org_id)
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, live
+            _export_graph_snapshot, live, org_id
         )
     except HTTPException:
         raise
@@ -39180,7 +39488,10 @@ async def export_org(org_id: str, request: Request,
         logging.getLogger("tortoise.api").exception("team export failed")
         raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
 
-    total_events = len(events)
+    # #13094 PR 1: the record arm may have read only its newest window, so the
+    # TOTAL comes from the summary it derived in one snapshot; the graph arm sets
+    # no `events_total`, so this is `len(events)` exactly as before.
+    total_events = int(summary.get("events_total") or len(events))
     if total_events > _EXPORT_MAX_EVENTS:
         # Newest-by-seq window: traversal order is unspecified, so sort
         # before truncating (code-review P2, PR #873).
@@ -57616,7 +57927,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 219 tracked files (507 distinct
+# ABSOLUTE line number from 215 tracked files (505 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

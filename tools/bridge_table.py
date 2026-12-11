@@ -73,7 +73,7 @@ TARGET_MCP = [
     # sources on/off — replacing two per-source tools with one, so the target
     # GROWS a name while the served surface SHRINKS a tool.
     "manage_sources",
-    "mine_knowledge_from_session", "mine_knowledge_from_directory",
+    "ingest_knowledge", "mine_knowledge_from_directory",
     "manage_source_trust", "link_entities", "write_question", "record_decision",
     "update_knowledge", "supersede_knowledge", "delete_knowledge",
     "adjust_relationship", "refresh_confidence", "approve_merge",
@@ -237,7 +237,7 @@ DESTINATION = {
     "tortoise_index_files": "index_sources_from_directory",
     "tortoise_index_sessions": "index_sources_from_directory",
     "tortoise_ingest_corpus": "index_sources_from_directory",
-    "tortoise_session_capture": "mine_knowledge_from_session",
+    "tortoise_session_capture": "ingest_knowledge",
     "tortoise_mine_conversations": "mine_knowledge_from_directory",
     # #4282 Phase 2 — the SIX containers that landed as approved rows 14-18 and 40.
     # Like `tortoise_graph_overview` above, each is a REGISTRY tool, so the map owes
@@ -245,7 +245,8 @@ DESTINATION = {
     "tortoise_register_source": "register_source",
     "tortoise_manage_source_trust": "manage_source_trust",
     "tortoise_index_sources_from_directory": "index_sources_from_directory",
-    "tortoise_mine_knowledge_from_session": "mine_knowledge_from_session",
+    "tortoise_ingest_knowledge": "ingest_knowledge",
+    "tortoise_mine_knowledge_from_session": "ingest_knowledge",
     "tortoise_mine_knowledge_from_directory": "mine_knowledge_from_directory",
     "tortoise_check_connection": "check_connection",
     # ── Operators / relations ───────────────────────────────────────
@@ -275,7 +276,7 @@ DESTINATION = {
     # the canonical menu's absorptions govern, so each journal name retires into the
     # replacement that already exists for it.
     "tortoise_diary_write": "create_entity",              # canonical row 10
-    "tortoise_checkpoint": "mine_knowledge_from_session",  # canonical row 13 (`capture_knowledge`, renamed by beta)
+    "tortoise_checkpoint": "ingest_knowledge",  # canonical row 13 (`capture_knowledge`, renamed by beta, widened in #15761)
     "tortoise_diary_read": "list_knowledge",               # canonical "Removed entirely": `list_knowledge(kind="diary")`
     # #3540 ruling B: the consolidated source-management operation.
     "tortoise_manage_sources": "manage_sources",

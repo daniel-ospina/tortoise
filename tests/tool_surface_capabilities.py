@@ -339,9 +339,9 @@ WEIGHT_BEARING_METHODS: frozenset[str] = frozenset({
     # wraps the SDK's private seam, and the weight is unchanged (the `filed`
     # count), so the weight class follows the name the wrap site actually calls.
     "_checkpoint",
-    # #11609 lane C: the mining container weights by the `filed` count its result
-    # carries — the same bulk-write shape `checkpoint` had (#4113's reason).
-    "mine_knowledge_from_session",
+    # #11609 lane C + #15761: the ingest/mining container weights by `points` (text arm)
+    # or `filed` (items arm) — the same bulk-write shape `checkpoint` had (#4113's reason).
+    "ingest_knowledge",
     # ⛔ #11609 lane B retired `file_decision` / `file_human_approval` in the SAME
     # release that landed `write_question` / `record_decision`: the two container names
     # above are the ones the merged tree actually weights, and the retired pair is
@@ -481,7 +481,7 @@ DECLARED_WRITE_SURFACE_MAP: dict[str, str] = {
     # as unmapped wrap sites).
     "index_sources_from_directory": "tortoise_index_sources_from_directory",
     "mine_knowledge_from_directory": "tortoise_mine_knowledge_from_directory",
-    "mine_knowledge_from_session": "tortoise_mine_knowledge_from_session",
+    "ingest_knowledge": "tortoise_ingest_knowledge",
     "register_source": "tortoise_register_source",
     "manage_source_trust": "tortoise_manage_source_trust",
 }

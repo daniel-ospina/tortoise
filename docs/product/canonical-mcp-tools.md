@@ -520,13 +520,27 @@ agent re-reads the tool list every session), pinned by `tests/test_tool_registry
 - `tortoise_belief_timeline` — **CHANGED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
 - `tortoise_rank_options` — **ADDED**. status: approved · principal: daniel-ospina · PR #15520 · date: 2026-12-04.
 
+**Amended 2026-12-10** (owner surface approval on **#15761** — Option A, Net 0 tools):
+row 16 (`tortoise_mine_knowledge_from_session`) is widened and renamed to
+**`tortoise_ingest_knowledge`** (`sdk_method="ingest_knowledge"`), adding a mutually
+exclusive `text=` arm (plain text / Markdown <= 100 KB sync cap in Slice 1, with optional
+`title`, `source_url`, `source_kind`, `date`, `domain`; PDF/DOCX/HTML/URL in Slice 2
+via #14718; CSV/XLSX two-layer ingestion in Slice 3) alongside existing `conversation=` and
+`items=` arms. `tortoise_mine_knowledge_from_session` retires forward via
+`RETIRED_USE_INSTEAD` (#3883) and keeps answering as a shim; retired predecessors
+(`tortoise_checkpoint`, `tortoise_session_capture`, `tortoise_mine_conversations`)
+re-point 1-hop to `tortoise_ingest_knowledge`. Advertised count stays at 29 (Net 0).
+
+- `tortoise_ingest_knowledge` — **ADDED (replaces `tortoise_mine_knowledge_from_session`, Net 0)**. status: approved · principal: daniel-ospina · issue #15761 · date: 2026-12-10.
+- `tortoise_mine_knowledge_from_session` — **RETIRED FORWARD** → `tortoise_ingest_knowledge`. status: approved · principal: daniel-ospina · issue #15761 · date: 2026-12-10.
+
 **Composed at this head — ALL THREE waves.** The records above describe waves that are now on the
 SAME tree, so they COMPOSE rather than replace one another, and no single wave's number is the
 answer (each was measured on its own base). They retire DISJOINT door sets — the READ/QUERY
 wave's nine, the WRITE/MUTATE wave's fourteen and the SOURCES/MINE/SESSION wave's seven share no
 name — so the composed surface is:
 
-- the surface is now **29 advertised tools** with **82** retired-forward entries: the three
+- the surface is now **29 advertised tools** with **83** retired-forward entries: the three
   container waves, the door-retirement wave, the POINT/DIARY wave, the confidence-arms wave, the
   `rest_spec` pair, the NINE-DOOR ENVELOPE wave and the two P12 ARCHIVE waves compose on ONE tree —
   each wave was measured on
@@ -538,11 +552,11 @@ name — so the composed surface is:
   wave's +4 = 44, then the P7-retirement wave's −5 with no container row arriving = 39,
   then the envelope wave's −9 with no container row arriving = 30, then the P12-archive wave's −1
   with no container row arriving = 29, then the P12-query wave's −1 with no container row arriving
-  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15540-choice-set wave's +1 with no container row arriving = 28, then the 15147-surface wave's +1 (a SEPARATE approval landing on top of the choice-set door rather than a term competing with it) = 29, and
-  23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 = 82) over a
-  SERVED population of **111** rows (29 live + 82 shims) — the registry total `tools/bridge_table.py --check` reports
-  as `current (111 registry tools)` and `tools/mcp_rename_table.py` prints as
-  `served tools: 111` — and `surface_manifest.py check` re-derives the 29/82 split.
+  = 28, then the 14919-archive wave's −1 with no container row arriving = 27, then the 15540-choice-set wave's +1 with no container row arriving = 28, then the 15147-surface wave's +1 (a SEPARATE approval landing on top of the choice-set door rather than a term competing with it) = 29, then the 15761-ingest wave's +0 (Net 0 row-16 widening: `tortoise_mine_knowledge_from_session` retired forward into `tortoise_ingest_knowledge`) = 29, and
+  23 + 9 + 14 + 7 + 7 + 2 + 2 + 2 + 2 + 5 + 9 + 1 = 83) over a
+  SERVED population of **112** rows (29 live + 83 shims) — the registry total `tools/bridge_table.py --check` reports
+  as `current (112 registry tools)` and `tools/mcp_rename_table.py` prints as
+  `served tools: 112` — and `surface_manifest.py check` re-derives the 29/83 split.
   ⛔ The SERVED total is unchanged by those last four waves, which is the property that makes them
   consolidations: the doors stopped being advertised and started being shims, and the capability
   each named moved into an arm of a live tool (48 + 60 = 46 + 62 = 44 + 64 = 42 + 66 = 40 + 68 = 108);
@@ -557,7 +571,9 @@ name — so the composed surface is:
   and the advertised 28 → the approved **27**. ⚠️ **#15540 moved it back up by one, by the
   owner's own ruling**: the 2026-12-07 amendment above approved a 28th door (`tortoise_choices`),
   so at that wave the advertised half was **28** again and the served total **110** (28 live + 82
-  shims); #15147 S9's ranking door then added one, so this tree derives **29 live / 111 served**.
+  shims); #15147 S9's ranking door then added one (29 live / 111 served); and #15761 Option A
+  widened/renamed row 16 (`tortoise_mine_knowledge_from_session` → `tortoise_ingest_knowledge`,
+  retiring the old name forward via #3883), so this tree derives **29 live / 112 served**.
   The target moved WITH the surface — the migration's shape (one door per question, every served
   name with exactly one destination) is what is COMPLETE, not the count.
   ⛔ THE ENVELOPE WAVE IS THE PUREST CASE OF THAT PROPERTY: nine doors left the
@@ -566,7 +582,7 @@ name — so the composed surface is:
   container (`_row_section_envelope`) rather than by anything on the registry.
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
-  sum to the **advertised 29**, not the served 111, so it cannot total a served population;
+  sum to the **advertised 29**, not the served 112, so it cannot total a served population;
 - **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
@@ -584,7 +600,7 @@ Three consequences for readers of the paragraph below, which is left as written 
 the 2026-10-27 ruling, not the current state:
 
 1. The count there (**18**) and its `18 of 18 verified` are that day's measurement. The population is
-   **82** now (the composition this document works out below), and it is still 82 of 82 verified —
+   **83** now (the composition this document works out above), and it is still 83 of 83 verified —
    every pointer names a call that resolves.
 2. `tortoise_health` no longer redirects to `tortoise_overview`: that name is itself retired, and
    `RETIRED_USE_INSTEAD` resolves ONE hop (aliases are not transitive — the same limit GitHub's own

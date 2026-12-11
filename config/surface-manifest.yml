@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: b18c80e0cdbf8468016c473c738832f1d7ceb5da
+cut_at_commit: ac4b519d53364fb414051d2fe3e6a2dba2bdda0c
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -655,12 +655,12 @@ response_fields:
     ruling 2026-09-26: withheld as the answer, disclosed as a sourced FYI). Omitted for current/unknown, so its
     absence means `no drift` rather than `drift we failed to name`'
   unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent when the flag is off
-- response: tortoise_mine_knowledge_from_session
+- response: tortoise_ingest_knowledge
   field: capture_redactions
   emitted_when: always — the count of credential-shaped spans redacted from this capture's stored turn text (0 when
     nothing matched)
   unchanged_when_off: n/a — not gated by a flag; it is a receipt field, not a response-shape change (#4911)
-- response: tortoise_mine_knowledge_from_session
+- response: tortoise_ingest_knowledge
   field: stats.step_witness
   emitted_when: 'always on the v2 capture path — the eight per-stage witness blocks (#9116), copied from the extractor''s
     own return (reader/story/map/vet/classify_later/search/merge/commit), each carrying that stage''s counts. Recorded
@@ -1001,25 +1001,25 @@ response_fields:
     and `event` — because the gap it reports is real on all of them: a node nothing can walk up to its source cannot
     be served as evidence. THE REMEDY IS ONE SHAPE ON ALL FOUR: the inline `source={''url'': …}`, which this door
     wires for `document`/`object`/`event`/`subject` — `references` is `Source -> Event | Object | Source | Subject`
-    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a
-    references target and its write mints the `:Source` like the other three. The older `references_chain` remedy
-    (an `:Event` hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is
-    emitted by no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the
-    `extractedFrom` alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert`
-    and leave the gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no
-    entity stores a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type
-    is not one this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for
-    `subject`/`object`/`event` (the performable shape is the inline `source=`, not the declared ref). Two
-    codes from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names
-    is declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a
-    `:Subject`/`:Object` with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization''
-    at type=''object'' lands as a :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared
-    only on another AXIS (an Event kind at an entity door), where the write LANDS as asked and the message names
-    the door that writes the declaring layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing
-    authority is the classifier''s section plus the §5 Subject vocabulary — never the write-gate vocabularies, so
-    a kind only those know (`tool`) is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped
-    id, so when a same-name node already exists on the label the write left, the graph holds BOTH afterwards and
-    the message names both ids instead of claiming nothing was lost (#2489: no repair path)'
+    (ONTOLOGY §3.4 as widened by the #15707 4C ruling; the doc edit itself rides #15733), so a `:Subject` IS a references
+    target and its write mints the `:Source` like the other three. The older `references_chain` remedy (an `:Event`
+    hop, `(Source)-[:references]->(:Event)` with `(Subject)-[:performs]->(:Event)`) is RETIRED and is emitted by
+    no path. A shape that is wired somewhere but NOT by this type carries `scope={type: point}` — the `extractedFrom`
+    alternative on `subject`/`object`/`event`, which would swap this note for `extracted_from_inert` and leave the
+    gap where it was. The `optional` quote/span keys are NOT offered on an entity door, because no entity stores
+    a span. `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type is not one
+    this door wires, and its `remedy` is `kind`-tagged like `no_source`''s: `inline_source` for `subject`/`object`/`event`
+    (the performable shape is the inline `source=`, not the declared ref). Two codes from the kind↔layer partition
+    (#9964) ride the same key: `kind_layer_routed` when the kind the write names is declared EXCLUSIVELY on the
+    other entity layer — the KIND decides the LABEL, so the node is written as a `:Subject`/`:Object` with the kind
+    re-declared on that layer''s canonical prop (objectKind=''core:organization'' at type=''object'' lands as a
+    :Subject carrying subjectKind) — and `kind_other_layer` when the kind is declared only on another AXIS (an Event
+    kind at an entity door), where the write LANDS as asked and the message names the door that writes the declaring
+    layer. Neither code ever blocks or refuses (#1934 warn-not-block). The routing authority is the classifier''s
+    section plus the §5 Subject vocabulary — never the write-gate vocabularies, so a kind only those know (`tool`)
+    is reported and left on the layer the caller chose. ⚠️ A re-route mints a LABEL-scoped id, so when a same-name
+    node already exists on the label the write left, the graph holds BOTH afterwards and the message names both
+    ids instead of claiming nothing was lost (#2489: no repair path)'
   unchanged_when_off: n/a — not flag-gated; the key is ABSENT on a write the door can source, so a sourced response
     stays byte-identical
 - response: tortoise_create_entity
@@ -1318,14 +1318,14 @@ approval_date: '2026-09-18'
 counts:
   tools: 29
   sdk_public_methods: 39
-  retired: 82
+  retired: 83
   keyword_distribution:
     fetch: 6
-    create: 5
+    create: 6
     update: 4
     delete: 2
     list: 1
-    find: 2
+    find: 1
     trace: 1
     check: 4
     link: 3
@@ -1365,7 +1365,7 @@ retired:
   http_policy: true
   approval: null
 - name: tortoise_checkpoint
-  use_instead: tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)
+  use_instead: tortoise_ingest_knowledge(items=..., agent_name=..., threshold=...)
   sdk_method: checkpoint
   http_policy: true
   approval: null
@@ -1598,9 +1598,14 @@ retired:
   approval: null
 - name: tortoise_mine_conversations
   use_instead: tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...) for a corpus — the single-transcript
-    arm is tortoise_mine_knowledge_from_session(conversation=<transcript>, source_id=...)
+    arm is tortoise_ingest_knowledge(conversation=<transcript>, source_id=...)
   sdk_method: mine_corpus
   http_policy: false
+  approval: null
+- name: tortoise_mine_knowledge_from_session
+  use_instead: tortoise_ingest_knowledge(text=..., conversation=..., items=...)
+  sdk_method: ingest_knowledge
+  http_policy: true
   approval: null
 - name: tortoise_mitigate_operator
   use_instead: tortoise_adjust_relationship(id, reason=..., magnitude=..., charge=..., credibility=...)
@@ -1676,8 +1681,7 @@ retired:
   http_policy: true
   approval: null
 - name: tortoise_session_capture
-  use_instead: tortoise_mine_knowledge_from_session(conversation=..., harness=..., session_id=..., machine_id=...,
-    model=...)
+  use_instead: tortoise_ingest_knowledge(conversation=..., harness=..., session_id=..., machine_id=..., model=...)
   sdk_method: null
   http_policy: true
   approval: null
@@ -2278,6 +2282,33 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
+- name: tortoise_ingest_knowledge
+  served_from: tortoise/mcp_server.py:ebca07ac211da677
+  served_attributes: bb865833dc1d45d7
+  family: sessions
+  family_rank: 4
+  served: http
+  sdk_method: ingest_knowledge
+  group_source: mapped
+  keyword: create
+  keyword_rank: 2
+  cluster: null
+  canonical: null
+  job: 'Ingest & extract knowledge (#15761, row 16). Pass ONE of: `text=` (raw text/markdown, <=100KB), `conversation=`
+    (session turns), or `items=` (distilled batch). CONSENT (#3662): calling with `conversation=` is the agreement
+    to record — tell the user before you call.'
+  dependency: declares TortoiseSDK.ingest_knowledge (resolves)
+  lifecycle: active
+  used_by: never called, tooling, docs
+  recommendation: keep
+  basis: observed
+  reason: not called over MCP, but used by tooling — removing it would break that
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
+  cluster_canonical: null
 - name: tortoise_graph_set_recording
   served_from: tortoise/mcp_server.py:d6fc00eb8ca06e61
   served_attributes: 153b4547ee465158
@@ -2301,40 +2332,6 @@ rows:
   recommendation: keep
   basis: observed
   reason: called by agents
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
-- name: tortoise_mine_knowledge_from_session
-  served_from: tortoise/mcp_server.py:5dd5beab2d78e0a7
-  served_attributes: 591a47d3388cd6a9
-  family: sessions
-  family_rank: 4
-  served: http
-  sdk_method: mine_knowledge_from_session
-  group_source: mapped
-  keyword: find
-  keyword_rank: 6
-  cluster: null
-  canonical: null
-  job: 'Mine ONE session (#4282 row 16). Dispatch is BY ARGUMENT: `conversation=` files an agent session (turns
-    become episodic Points, LLM extraction produces epistemic Points; the backend is the target graph''s configuration)
-    — same door and gates as the retired session-capture shim, whose `machine_id=`/`model=` attribution claims are
-    forwarded too; `conversation=` as a raw transcript STRING (with `source_id=`, stdio/CLI only) mines one transcript
-    through the retired conversations-mining door''s single-transcript arm; `items=` files an already-distilled
-    batch ({wing, room, content}) with two-tier dedup. Passing two arms is refused. Absorbs both retired capture
-    doors — the session arm AND the checkpoint batch arm — plus that single-transcript arm. CONSENT (#3662, Option
-    1): this tool runs server-side and cannot read the caller''s TORTOISE_CAPTURE, so calling it with `conversation=`
-    IS the agreement to record the session — tell the user you are filing it BEFORE you call, so they can decline.
-    session_id is the idempotency key; a team that disabled capture gets 409, so do not retry.'
-  dependency: declares TortoiseSDK.mine_knowledge_from_session (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -2613,7 +2610,7 @@ rows:
   keyword_rank: 6
   cluster: null
   canonical: null
-  job: 'Mine a FOLDER of files, each by its own content type (#4282 row 17) — the batch form of tortoise_mine_knowledge_from_session,
+  job: 'Mine a FOLDER of files, each by its own content type (#4282 row 17) — the batch form of tortoise_ingest_knowledge,
     not a kind of indexing: this call EXTRACTS, tortoise_index_sources_from_directory does not. It absorbs the retired
     conversations-mining door. EXCLUDED from tenant HTTP — walks the server filesystem.'
   dependency: declares TortoiseSDK.mine_knowledge_from_directory (resolves)
@@ -3020,6 +3017,30 @@ rows:
   exemption: false
   approval: null
   class: agent-reachable
+- name: sdk:ingest_knowledge
+  method: ingest_knowledge
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.ingest_knowledge.
+  dependency: 'reached by 1 registered tool(s) and 1 retired name(s): tortoise_ingest_knowledge, tortoise_mine_knowledge_from_session
+    (retired)'
+  lifecycle: active
+  used_by: tooling, docs
+  recommendation: keep
+  reason: reached by 1 registered tool(s) and 1 retired name(s)
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: agent-reachable
 - name: sdk:link_entities
   method: link_entities
   approved: true
@@ -3172,29 +3193,6 @@ rows:
   canonical: null
   job: Public SDK method TortoiseSDK.mine_knowledge_from_directory.
   dependency: 'reached by 1 registered tool(s): tortoise_mine_knowledge_from_directory'
-  lifecycle: active
-  used_by: tooling, docs
-  recommendation: keep
-  reason: reached by 1 registered tool(s)
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-- name: sdk:mine_knowledge_from_session
-  method: mine_knowledge_from_session
-  approved: true
-  family: null
-  family_rank: null
-  served: sdk
-  sdk_method: null
-  group_source: null
-  keyword: null
-  keyword_rank: null
-  cluster: null
-  canonical: null
-  job: Public SDK method TortoiseSDK.mine_knowledge_from_session.
-  dependency: 'reached by 1 registered tool(s): tortoise_mine_knowledge_from_session'
   lifecycle: active
   used_by: tooling, docs
   recommendation: keep

@@ -89,7 +89,7 @@ person managing their own account).
 | 13 | `write_knowledge_batch` | Write many interconnected things in one call — **claims, entities, sources and the links between them** — atomically | — | builder |
 | 14 | `register_source` | Declare a source exists. The URL is its identity. **Trust defaults from the source kind**; `tier=` overrides | `register_source` | agent, builder |
 | 15 | `index_sources_from_directory` | Read files off disk and register each as a source with its content in memory. **Nothing is extracted.** Batched, resumable | `index_sources_from_directory` | builder |
-| 16 | `mine_knowledge_from_session` | Extract claims, operators and entities from **one conversation**. The backend is the target graph's configuration | `mine_knowledge_from_session` | agent, builder |
+| 16 | `ingest_knowledge` | Extract claims, operators and entities from **one text/markdown document, conversation, or distilled batch** (#15761; widens/replaces `mine_knowledge_from_session`). The backend is the target graph's configuration | `ingest_knowledge` | agent, builder |
 | 17 | `mine_knowledge_from_directory` | The same for a **folder of files**, each mined by its own content type | `mine_knowledge_from_directory` | builder |
 | 18 | `manage_source_trust` | Set how reliable a source is, and return the new score. **Reads come from `list_knowledge(kind='source')`** | `manage_source_trust` | agent |
 | 19 | `link_entities` | Connect two nodes. An epistemic relation builds an operator, anything else a plain edge — the caller does not choose | `link_entities` | agent |
@@ -128,7 +128,7 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **111** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**40 methods** against **112** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
@@ -139,7 +139,7 @@ switches it retires were not target tools — #15195 (2026-12-07) added the choi
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-it is **111 = 29 live + 82 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
+it is **112 = 29 live + 83 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
@@ -431,7 +431,8 @@ Recorded so they are not silently dropped. None is required for beta:
 | `graph_delete`, `graph_restore`, `graph_list`, `graph_set_name` | → rows 30–33 `*_memory_graph*`. |
 | narrow aliases absorbed by `graph_overview` — `taxonomy`, `list_pointkinds`, `list_tags`, `list_namespaces`, `list_graphs`, `status`, `stale`, `check_structure`, `list_topics` | **Deleted, not folded.** The approved list contains the container and not the aliases; shipping both is the merge failing at its own goal. |
 | `list_sources` | **Not discarded.** Present at `tortoise/sdk.py` with an MCP tool and a CLI command (`tortoise/__main__.py`), and it is covered by `tests/test_enumeration_surfaces.py` and `tests/test_connector_sources.py`. It folds into **row 4 `list_knowledge(kind='source')`** — the *question* it asks stays first-class and gains the credibility tier; it no longer needs its own method. |
-| `capture_session` / `commit_session` | → row 16 `mine_knowledge_from_session`, one method. The backend is the target graph's configuration. |
+| `capture_session` / `commit_session` | → row 16 `ingest_knowledge`, one method. The backend is the target graph's configuration. |
+| `mine_knowledge_from_session` | → row 16 `ingest_knowledge` (#15761: widened to ingest raw text/markdown documents alongside sessions and items). |
 | `file_decision`'s `options`/`evidence`/`choice` | Preserved in `record_decision`'s inline shortcut form. |
 
 ## Contracts

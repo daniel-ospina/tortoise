@@ -533,6 +533,39 @@ def test_refresh_first_seq_saturates_a_counter_at_int64_max(sdk_factory, tmp_pat
         "(MAX_INT64) — never a wrapped negative")
 
 
+def test_refresh_first_seq_keeps_the_graph_minimum_when_the_record_is_empty(
+        sdk_factory, tmp_path, monkeypatch):
+    """The RECORD rung's floor statement runs, and it cannot skip the graph.
+
+    Two things the double-based cutover tests cannot prove, which is why this one
+    runs the real statement on a real engine: the arm's Cypher PARSES (it sits
+    inside `except Exception: pass  # best-effort watermark`, so a parse failure
+    would silently stop writing the floor on every record rung with no test red),
+    and `coalesce(gmn, $mn, nxt)` puts the graph's own surviving minimum FIRST.
+
+    FAILING VALUE: with an EMPTY record (`min_seq` None) the arm coalesced to
+    `last_seq + 1` — a floor above every `:GraphEvent` the graph still holds, so
+    the ladder's documented rollback to a graph rung would 410 every cursor.
+    """
+    from tortoise.event_store import _refresh_first_seq
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
+    monkeypatch.setattr(event_store, "_record_span_for_proj",
+                        lambda proj: {"min_seq": None})
+    sdk = sdk_factory(tmp_path)
+    proj = sdk._get_proj()
+    for seq in (5, 6, 7):
+        proj.g.query("CREATE (:GraphEvent {seq: $s})", params={"s": seq})
+    _set_counter(proj, 9)
+
+    _refresh_first_seq(proj)
+
+    last_seq, first_seq = _counter(proj)
+    assert (last_seq, first_seq) == (9, 5), (
+        "the floor must be the GRAPH's minimum (5) when the record is empty — "
+        f"got first_seq={first_seq!r}, and `last_seq + 1` would be 10")
+
+
 def test_refresh_first_seq_saturates_a_negative_counter(sdk_factory, tmp_path):
     """#5379: a counter below the domain saturates the floor, never 0.
 

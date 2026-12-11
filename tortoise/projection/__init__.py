@@ -20269,12 +20269,9 @@ class FalkorProjection(
             config_reset_read_failed = True
         if snapshot_pending:
             _clear_prewipe_snapshot(snapshot_path)
-        # Both counts are pure READS, so they go to the read-only verb — the
-        # same spelling the rest of this module uses for an aggregate. (The
-        # privatisation census counts untyped `.query` receivers and not
-        # `.ro_query`, so this is also where the count that `_heal_event_identity`
-        # adds is paid for; the alternative is a census that reds on a fix.)
-        node_count = self.g.ro_query(
+        # Both counts are pure READS, so they go to the read-only verb (with a
+        # `.query` fallback for test doubles that do not define `ro_query`).
+        node_count = self._ro_query(
             "MATCH (n:Point) RETURN count(n)"
         ).result_set[0][0]
         edge_count = self.g.query(
@@ -22239,6 +22236,11 @@ class FalkorProjection(
             )
             logger.log(_level, _msg)
 
+    def _ro_query(self, cypher: str, params: dict | None = None):
+        """Run a read-only Cypher statement, falling back to `query` for test doubles."""
+        fn = getattr(self.g, "ro_query", None) or self.g.query
+        return fn(cypher) if params is None else fn(cypher, params=params)
+
     def _fts_flag(self, key: str) -> bool:
         """Is this fulltext migration/retirement watermark SET on this graph?
 
@@ -22246,12 +22248,7 @@ class FalkorProjection(
         five call sites that used to spell the Cypher themselves are one row.
         `#15597` folded the retirement marker into the same idiom.
         """
-        # `ro_query` — this is a pure READ, and the read-only verb is the
-        # honest spelling for it (it is not the mutating one under a different
-        # name: `_refuse_unauthorized_cache_write` guards both). It also keeps
-        # the privatisation census's untyped-`query` residue where it was, which
-        # is what pays for `_heal_event_identity`'s one new write site.
-        return bool(self.g.ro_query(
+        return bool(self._ro_query(
             "MATCH (m:Meta {key:$k}) RETURN m.v AS v", params={"k": key},
         ).result_set)
 
@@ -22662,9 +22659,24 @@ class FalkorProjection(
         try:
             if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
                 return
+            # Probe read-only before taking any write or minting a `:Meta`
+            # watermark. An empty or already-canonical graph has nothing to
+            # repair and must not acquire an extra `:Meta` node on open (which
+            # breaks empty-graph checks, node-budget eviction ceilings, and
+            # excluded-node counts).
+            needs_heal = bool(self._ro_query(
+                "MATCH (e:Event) "
+                "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
+                "       AND (e.id IS NULL OR e.id <> e.eventId)) "
+                "   OR ((e.eventId IS NULL OR e.eventId = '') "
+                "       AND e.id IS NOT NULL AND e.id <> '') "
+                "RETURN 1 LIMIT 1"
+            ).result_set)
+            if not needs_heal:
+                return
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
-                "event-identity heal: could not read the %s watermark, so the "
+                "event-identity heal: could not check the %s watermark/backlog, so the "
                 "legacy `:Event` id repair is SKIPPED for this handle: %s",
                 self._EVENT_ID_HEAL_FLAG, exc)
             return

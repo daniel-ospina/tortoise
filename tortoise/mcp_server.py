@@ -158,7 +158,7 @@ _MCP_INSTRUCTIONS = (
     # answers through the #3883 shim. Both are replaced by their live destinations, read
     # from `RETIRED_USE_INSTEAD` rather than chosen here.
     "tortoise_search_knowledge surfaces durable facts from prior "
-    "sessions; tortoise_mine_knowledge_from_session ingests a session transcript. "
+    "sessions; tortoise_ingest_knowledge ingests a document/text, session transcript, or distilled batch. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -3723,7 +3723,8 @@ _QUOTA_GATED: frozenset[str] = frozenset({
     "tortoise_register_source",          # replaces tortoise_create_source
     "tortoise_manage_source_trust",      # replaces tortoise_assess_source + tortoise_set_source_tier
     "tortoise_index_sources_from_directory",   # replaces tortoise_index_files
-    "tortoise_mine_knowledge_from_session",    # replaces tortoise_checkpoint
+    "tortoise_ingest_knowledge",               # replaces tortoise_mine_knowledge_from_session (#15761)
+    "tortoise_mine_knowledge_from_session",    # retired forward into tortoise_ingest_knowledge
     "tortoise_mine_knowledge_from_directory",  # replaces tortoise_mine_conversations
     # #11609 lane P7: the container that ABSORBED `tortoise_create_edge` and
     # `tortoise_create_operator` — both still named above, because this inventory is
@@ -7652,6 +7653,137 @@ def tortoise_index_sources_from_directory(directory: str,
                  **extra)
 
 
+def tortoise_ingest_knowledge(text: str | None = None,
+                              title: str | None = None,
+                              source_url: str | None = None,
+                              source_kind: str = "document",
+                              date: str | None = None,
+                              domain: str | None = None,
+                              conversation: Any = None,
+                              session_id: str | None = None,
+                              harness: str | None = None,
+                              machine_id: str | None = None,
+                              model: str | None = None,
+                              source_id: str | None = None,
+                              extract_entities: bool = True,
+                              content_dedup: bool = True,
+                              session_date: str | None = None,
+                              participants: Any = None,
+                              items: Any = None,
+                              agent_name: str = "checkpoint",
+                              threshold: float = 0.95) -> dict:
+    """Ingest and extract knowledge from text/markdown, a session, or distilled items (#15761, row 16).
+
+    Dispatch is BY ARGUMENT (mutually exclusive — supply exactly ONE of `text=`,
+    `conversation=`, or `items=`):
+
+    - `text=` ingests raw plain text or Markdown (<= 100 KB sync cap in Slice 1)
+      on BOTH hosted HTTP and stdio: scrubs secrets (#4911), registers a `:Source`
+      with `contentHash` idempotency, extracts Points + IMPL/NAND operators with
+      `extractedFrom` provenance, and observes onboarding completion when points
+      are filed. Optional metadata: `title`, `source_url`, `source_kind`, `date`,
+      `domain`.
+    - `conversation=` files an agent session turn list (same gates/attribution as
+      `tortoise_session_capture`), or a raw transcript string with `source_id=`
+      (stdio/CLI only).
+    - `items=` files an already-distilled batch ({wing, room, content}) with
+      two-tier dedup (`agent_name`, `threshold`).
+
+    Absorbs `tortoise_mine_knowledge_from_session`, `tortoise_checkpoint`,
+    `tortoise_session_capture`, and the single-transcript arm of
+    `tortoise_mine_conversations` (all retired forward via #3883, still answering).
+    """
+    provided = [
+        name for name, val in (
+            ("text", text), ("conversation", conversation), ("items", items)
+        )
+        if val is not None
+    ]
+    if len(provided) > 1:
+        return _SafeError({"error": f"pass only ONE of text=, conversation=, or items= "
+                                    f"(got {', '.join(provided)}) — they are different pipelines",
+                           "code": ERR_INVALID})
+    if source_id is not None and not isinstance(conversation, str):
+        # `source_id` addresses the RAW-TRANSCRIPT arm only; on the capture or
+        # text arms it would be accepted and ignored, which is the silent-drop
+        # shape this container exists to avoid.
+        return _SafeError({"error": "source_id= belongs to the raw-transcript arm: pass "
+                                    "conversation= as a transcript STRING, or drop "
+                                    "source_id= (the text arm uses source_url= and the "
+                                    "capture arm keys on session_id=)",
+                           "code": ERR_INVALID})
+    if text is not None:
+        if not isinstance(text, str) or not text.strip():
+            return _SafeError({"error": "text= must be a non-empty string",
+                               "code": ERR_INVALID})
+        from tortoise.quota import MAX_INGEST_TEXT_BYTES
+        raw_bytes = len(text.encode("utf-8"))
+        if raw_bytes > MAX_INGEST_TEXT_BYTES:
+            return _SafeError({
+                "error": (
+                    f"text exceeds the {MAX_INGEST_TEXT_BYTES:,}-byte synchronous "
+                    f"ingest cap ({raw_bytes:,} bytes); split the document by "
+                    "section and ingest each part"
+                ),
+                "code": ERR_QUOTA,
+            })
+        result = _safe(
+            _quota_gated(
+                _get_org_sdk().ingest_knowledge,
+                "points",
+                abuse_weight=lambda r, a, k: int((r or {}).get("points") or 0),
+            ),
+            text=text,
+            title=title,
+            source_url=source_url,
+            source_kind=source_kind,
+            date=date,
+            domain=domain,
+        )
+        if not isinstance(result, _SafeError) and int((result or {}).get("points") or 0) > 0:
+            _maybe_onboarding_auto_complete()
+        return result
+    if items is not None:
+        items = _parse(items)
+        # #329 batch cap: one call must not create unbounded nodes
+        from tortoise.quota import MAX_CHECKPOINT_ITEMS
+        if isinstance(items, list) and len(items) > MAX_CHECKPOINT_ITEMS:
+            return _SafeError({"error": f"items exceed the batch cap "
+                                        f"({MAX_CHECKPOINT_ITEMS})",
+                               "code": ERR_QUOTA})
+        return _safe(_quota_gated(_get_org_sdk().ingest_knowledge,
+                                  "points",
+                                  abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0)),
+            items=items, agent_name=agent_name, threshold=threshold)
+    if conversation is not None:
+        if isinstance(conversation, str):
+            if _transport_mode.get() == "http":
+                return _SafeError({"error": "the raw-transcript arm (conversation= as a "
+                                            "transcript STRING with source_id=) is stdio/CLI "
+                                            "only — it keeps the retired conversations-"
+                                            "mining door's tenant-HTTP exclusion. Pass "
+                                            "text= for document/text ingestion, conversation= "
+                                            "as a turn list (the capture arm), or items= over HTTP.",
+                                   "code": ERR_INVALID})
+            if not source_id:
+                return _SafeError({"error": "conversation= given as a transcript string "
+                                            "needs source_id= — the source the transcript "
+                                            "came from. (Pass conversation= as a turn list "
+                                            "for the capture arm, or text= for a document.)",
+                                   "code": ERR_INVALID})
+            return tortoise_mine_conversations(
+                transcript=conversation, source_id=source_id,
+                extract_entities=extract_entities, content_dedup=content_dedup,
+                session_date=session_date, participants=participants)
+        return tortoise_session_capture(conversation, harness=harness,
+                                        session_id=session_id,
+                                        machine_id=machine_id, model=model)
+    return _SafeError({"error": "nothing to ingest — pass text= for a document or note, "
+                                "conversation= for a session transcript, or items= for a "
+                                "distilled batch",
+                       "code": ERR_INVALID})
+
+
 def tortoise_mine_knowledge_from_session(conversation: Any = None,
                                          session_id: str | None = None,
                                          harness: str | None = None,
@@ -7665,100 +7797,27 @@ def tortoise_mine_knowledge_from_session(conversation: Any = None,
                                          items: Any = None,
                                          agent_name: str = "checkpoint",
                                          threshold: float = 0.95) -> dict:
-    """Mine ONE session — row 16. Dispatch is BY ARGUMENT.
+    """Retired forward into `tortoise_ingest_knowledge` (#15761 / #3883).
 
-    `conversation=` files an agent session (turns → episodic Points, LLM
-    extraction → epistemic Points). **The backend is the target graph's
-    configuration**, so this arm goes through the SAME door as
-    `tortoise_session_capture`, with its gates: 429 capacity, 409 duplicate /
-    recording-off, 400 turn cap, 422 empty transcript, 402 quota. The server's
-    turn cap is the gate's, not a caller knob — that is why `max_turns` is on
-    the SDK method and not here. `machine_id`/`model` are the capture's
-    attribution claims and are FORWARDED: dropping them let a migrating
-    `tortoise_session_capture` caller lose its attribution silently (#12948
-    review P2-2; the base door sanitized and stamped both).
-
-    ⛔ `conversation=` ALSO takes a RAW TRANSCRIPT STRING (with `source_id=`),
-    which is the other mode the retired `tortoise_mine_conversations` had: a
-    single transcript mined by `mine_conversation`, not the turn-list capture
-    pipeline. `content_dedup`/`session_date`/`participants`/`extract_entities`
-    are that arm's own knobs. A door that absorbed `tortoise_mine_conversations`
-    but could only mine a FOLDER would send every single-transcript caller to a
-    name that cannot perform their call (#12948 review P2-1).
-
-    `items=` files an already-distilled batch ({wing, room, content}) with
-    two-tier dedup; `agent_name` and `threshold` are the batch's own knobs.
-    Supplying two arms at once is refused — extraction and batch-filing are
-    different pipelines.
-
-    Absorbs `tortoise_checkpoint`, `tortoise_session_capture` and the
-    single-transcript arm of `tortoise_mine_conversations` (all retired, still
-    answering).
+    Delegates directly to `tortoise_ingest_knowledge` so existing callers keep
+    working identically while `_RetiredToolTransform` surfaces the migration
+    warning pointing to `tortoise_ingest_knowledge`.
     """
-    if items is not None and conversation is not None:
-        return _SafeError({"error": "pass conversation= (a transcript to extract from) "
-                                    "OR items= (a distilled batch to file) — they are "
-                                    "different pipelines", "code": ERR_INVALID})
-    if source_id is not None and not isinstance(conversation, str):
-        # `source_id` addresses the RAW-TRANSCRIPT arm only; on the capture arm it
-        # would be accepted and ignored, which is the silent-drop shape this
-        # container exists to avoid.
-        return _SafeError({"error": "source_id= belongs to the raw-transcript arm: pass "
-                                    "conversation= as a transcript STRING, or drop "
-                                    "source_id= (the capture arm keys on session_id=)",
-                           "code": ERR_INVALID})
-    if items is not None:
-        items = _parse(items)
-        # #329 batch cap: one call must not create unbounded nodes
-        from tortoise.quota import MAX_CHECKPOINT_ITEMS
-        if isinstance(items, list) and len(items) > MAX_CHECKPOINT_ITEMS:
-            return _SafeError({"error": f"items exceed the batch cap "
-                                        f"({MAX_CHECKPOINT_ITEMS})",
-                               "code": ERR_QUOTA})
-        return _safe(_quota_gated(_get_org_sdk().mine_knowledge_from_session,
-                                  "points",
-                                  abuse_weight=lambda r, a, k: int((r or {}).get("filed") or 0)),
-            items=items, agent_name=agent_name, threshold=threshold)
-    if conversation is not None:
-        if isinstance(conversation, str):
-            # The RAW-TRANSCRIPT arm of the retired `tortoise_mine_conversations`
-            # (`transcript=` + `source_id=`). Delegated to that retired body rather
-            # than re-implemented: it IS the pipeline, and a copy would be a second
-            # implementation of the same write to keep in sync.
-            #
-            # ⛔ Transport: the retired door was excluded from tenant HTTP as a
-            # WHOLE (its corpus mode walks the server filesystem with a
-            # caller-supplied path), so its transcript arm never answered over HTTP.
-            # This arm keeps that posture instead of silently widening the HTTP
-            # surface — and refuses with a message about THIS ARM, because the
-            # retired body's blanket refusal would tell an HTTP caller the whole
-            # container is unavailable, including the capture/`items=` arms that do
-            # work here (#12948 review round 2).
-            if _transport_mode.get() == "http":
-                return _SafeError({"error": "the raw-transcript arm (conversation= as a "
-                                            "transcript STRING with source_id=) is stdio/CLI "
-                                            "only — it keeps the retired conversations-"
-                                            "mining door's tenant-HTTP exclusion. The "
-                                            "capture arm (conversation= as a turn list) and "
-                                            "items= ARE available over HTTP.",
-                                   "code": ERR_INVALID})
-            if not source_id:
-                return _SafeError({"error": "conversation= given as a transcript string "
-                                            "needs source_id= — the source the transcript "
-                                            "came from. (Pass conversation= as a turn list "
-                                            "for the capture arm.)",
-                                   "code": ERR_INVALID})
-            return tortoise_mine_conversations(
-                transcript=conversation, source_id=source_id,
-                extract_entities=extract_entities, content_dedup=content_dedup,
-                session_date=session_date, participants=participants)
-        return tortoise_session_capture(conversation, harness=harness,
-                                        session_id=session_id,
-                                        machine_id=machine_id, model=model)
-    return _SafeError({"error": "nothing to mine — pass conversation= for one session "
-                                "transcript (a turn list, or a raw transcript string "
-                                "with source_id=), or items= for a distilled batch",
-                       "code": ERR_INVALID})
+    return tortoise_ingest_knowledge(
+        conversation=conversation,
+        session_id=session_id,
+        harness=harness,
+        machine_id=machine_id,
+        model=model,
+        source_id=source_id,
+        extract_entities=extract_entities,
+        content_dedup=content_dedup,
+        session_date=session_date,
+        participants=participants,
+        items=items,
+        agent_name=agent_name,
+        threshold=threshold,
+    )
 
 
 def tortoise_mine_knowledge_from_directory(directory: str,

@@ -330,10 +330,10 @@ def _assert_cursor_receipt_end_to_end(tc, cp, access: str, org_id: str,
         # same door: its session arm delegates to `tortoise_session_capture`
         # verbatim (mcp_server.py), so the receipt below is written by the same
         # production path.
-        assert "tortoise_mine_knowledge_from_session" in names, \
+        assert "tortoise_ingest_knowledge" in names, \
             f"capture tool absent from the Cursor-facing tool list: {names}"
 
-        rr = _mcp_call(mcp_tc, "tortoise_mine_knowledge_from_session",
+        rr = _mcp_call(mcp_tc, "tortoise_ingest_knowledge",
                        {"conversation": _CONV, "harness": harness})
         assert rr.status_code == 200, rr.text
         body = _parse_sse_json(rr)

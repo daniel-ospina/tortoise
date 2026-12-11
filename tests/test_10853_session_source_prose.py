@@ -828,7 +828,7 @@ def test_the_reconciler_exclusion_is_scoped_to_the_Source_label():
     """
     from tortoise import record_reconcile as rr
 
-    rows = [({"eventId": "e-10853", "summary": "an event summary",
+    rows = [({"id": "e-10853", "eventId": "e-10853", "summary": "an event summary",
              "url": "session:s-10853"},)]
     scan = rr.scan_cache_view(_FakeGraph(rows), labels=["Event"])
     (key,) = scan.view

@@ -143,7 +143,7 @@ APPROVED_TOOLS: tuple[str, ...] = (
     "search_knowledge", "list_knowledge", "check_confidence", "get_entity",
     "get_historical_knowledge", "explore_connections", "graph_overview",
     "review_link_candidates", "poll_events", "create_entity", "register_source",
-    "index_sources_from_directory", "mine_knowledge_from_session",
+    "index_sources_from_directory", "ingest_knowledge",
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
@@ -222,7 +222,7 @@ APPROVED_SDK: tuple[str, ...] = (
     "Tortoise", "close", "search_knowledge", "list_knowledge", "check_confidence",
     "get_entity", "get_historical_knowledge", "explore_connections", "graph_overview",
     "review_link_candidates", "poll_events", "create_entity", "write_knowledge_batch",
-    "register_source", "index_sources_from_directory", "mine_knowledge_from_session",
+    "register_source", "index_sources_from_directory", "ingest_knowledge",
     "mine_knowledge_from_directory", "manage_source_trust", "link_entities",
     "write_question", "record_decision", "update_knowledge", "supersede_knowledge",
     "delete_knowledge", "adjust_relationship", "refresh_confidence", "approve_merge",
@@ -584,7 +584,7 @@ def _tool_request(approved: str, door: str, s: dict):
         # constant `False` here used to stand in for that measurement, so the row read
         # REFUSED whatever the door answered (#13036 review F2).
         "index_sources_from_directory": ({"directory": "/tmp"}, None),
-        "mine_knowledge_from_session": (
+        "ingest_knowledge": (
             {"items": [{"content": "A mined probe statement."}]},
             has("filed"),
         ),
@@ -924,7 +924,7 @@ def _probe_sdk_methods(sdk, s: dict, tmpdir: str) -> list[Row]:
             "https://example.test/probe-c", "web"),
         "index_sources_from_directory": lambda: sdk.index_sources_from_directory(
             str(src_dir)),
-        "mine_knowledge_from_session": lambda: sdk.mine_knowledge_from_session(
+        "ingest_knowledge": lambda: sdk.ingest_knowledge(
             items=[{"content": "A mined SDK probe statement."}]),
         "mine_knowledge_from_directory": lambda: sdk.mine_knowledge_from_directory(
             str(src_dir)),

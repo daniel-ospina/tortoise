@@ -1471,143 +1471,19 @@ def test_the_committed_census_is_the_verbs_own_output():
         "docs/evidence/13094-graphevent/readers.json` rather than hand-editing")
 
 
-def test_the_export_scan_cites_open_on_the_statements_they_name():
-    """The README's `_export_graph_snapshot` cites must open on what they claim.
-
-    ⛔ WHY THIS EXISTS (PR #14428 review round 6, P2 — and it is the defect that PR
-    was ABOUT, surviving inside its own fix). Those three addresses had been
-    re-pointed by an OFFSET rather than re-derived, and landed 105 lines above the
-    function — on the membership-role endpoint — with every gate green: the
-    `readers.json == the verb's bytes` arm compares ARTIFACT to TOOL (both carried
-    the same wrong numbers, because the numbers are prose), and
-    `test_docs_citation_refs.py` was presence-and-blank-line only, so "a shift onto
-    a DIFFERENT non-blank line stayed green" — and that file is GONE (#15330), so at
-    this head nothing GENERAL grades a cite; only arms like this one do. A cite is a claim about
-    a line; only opening the line grades it.
-
-    DERIVED from the README, never hardcoded: the addresses are read out of the
-    sentence that makes the claim, so a legitimate re-derivation of all three
-    together keeps this arm true, while moving one by a delta reds it.
-    """
-    readme = (REPO_ROOT / "docs" / "evidence" / "13094-graphevent" / "README.md"
-              ).read_text(encoding="utf-8")
-    # The sentence WRAPS in the markdown, so it is read off the flattened paragraph —
-    # a per-LINE search sees the def and none of the two continuations (measured while
-    # writing this arm).
-    flat = re.sub(r"\s+", " ", readme)
-    start = flat.find("whole-graph scan is `hosted_api.py:")
-    assert start >= 0, (
-        "the README's export-scan sentence is gone or reworded past recognition — "
-        "re-word this arm deliberately, do not delete it: it is the only thing that "
-        "opens these addresses")
-    addresses = [int(n) for n in re.findall(r":(\d+)", flat[start:start + 260])]
-    assert len(addresses) == 3, (
-        f"the export-scan sentence must name THREE addresses (the def, the "
-        f"`:GraphEvent` branch and the append), found {addresses}")
-    lines = (REPO_ROOT / "tortoise" / "hosted_api.py").read_text(
-        encoding="utf-8").splitlines()
-    for address, expected in zip(
-        addresses,
-        ("def _export_graph_snapshot", '"GraphEvent" in labels', "events.append(d)"),
-        strict=True,
-    ):
-        assert 0 < address <= len(lines), (
-            f"`hosted_api.py:{address}` is out of range ({len(lines)} lines) — the "
-            "file shrank under the cite")
-        actual = lines[address - 1]
-        assert expected in actual, (
-            f"the README cites `hosted_api.py:{address}` for {expected!r}, but that "
-            f"line reads {actual.strip()[:100]!r}. RE-DERIVE BY CONTENT, never by "
-            "delta: grep -n 'def _export_graph_snapshot' tortoise/hosted_api.py, then "
-            "the branch and the append inside its body")
-    # ⛔ EVERY carrier in the README, not only the graded sentence (round 7, P2). The same
-    # address is named in three places — §1's exclusion paragraph, the sentence above, and §5's
-    # step 4, which is the ACTIONABLE one ("a re-point driven by this census alone would leave
-    # the export endpoint reading the old home"). Re-pointing only `:75` or only `:393` leaves
-    # every other gate green: `hosted_api_cite_census.py --check` moves only when the bad number
-    # is a NEW distinct target (so a re-point onto an address cited elsewhere in the tree is
-    # invisible to it), and the line-citation grading (`test_docs_citation_refs.py`,
-    # DELETED in #15330) was presence-only. Asserted as the
-    # population it is, so a carrier cannot be dropped silently either.
-    all_cites = [int(n) for n in re.findall(r"hosted_api\.py:(\d+)", readme)]
-    assert len(all_cites) == 3, (
-        f"the README names `hosted_api.py:<n>` {len(all_cites)}x ({all_cites}), not 3x — "
-        "either a carrier was dropped or one was added. Both are fine, but this arm scopes the "
-        "export-scan claim to the carriers that exist: re-word it deliberately.")
-    # ⛔ POSITIONAL, not `any()` (round 8, P2). Every standalone `hosted_api.py:<n>` carrier
-    # in this README names the SCAN — the `def`. The branch and the append are named by bare
-    # `:NNNN` inside the sentence block 1 grades positionally, so an `any(...)` test here
-    # accepts a carrier re-pointed to a SIBLING statement of the same function (`:34346`, the
-    # append) while it still claims the scan: measured, that mutation left
-    # `test_docs_citation_refs.py` (40 passed) and `hosted_api_cite_census.py --check` (exit 0)
-    # green, because `34346` is cited elsewhere so the distinct-target set does not move.
-    assert set(all_cites) == {addresses[0]}, (
-        f"the README's standalone `hosted_api.py:<n>` carriers are {sorted(set(all_cites))}, "
-        f"but the scan they all name is `:{addresses[0]}` (block 1 grades the branch "
-        f"`:{addresses[1]}` and the append `:{addresses[2]}` positionally, as bare `:NNNN`). "
-        "A carrier pointing at a different statement of the same function is the same defect "
-        "as one pointing at another endpoint: re-derive it by content.")
-    for address in all_cites:
-        assert 0 < address <= len(lines), (
-            f"`hosted_api.py:{address}` is out of range ({len(lines)} lines)")
-        assert "def _export_graph_snapshot" in lines[address - 1], (
-            f"the README names `hosted_api.py:{address}` as the export scan, but that line "
-            f"reads {lines[address - 1].strip()[:100]!r} — not the `def`. Re-derive by "
-            "content with `grep -n 'def _export_graph_snapshot' tortoise/hosted_api.py`.")
-
-    # ⛔ AND THE OTHER CARRIER: `readers.json` is generated from `tools/graphevent_home.py`,
-    # which carries the same three numbers as PROSE. A re-point applied to one carrier and
-    # not the other is the split-carrier failure this PR's own body names, and the
-    # `readers.json == the verb's bytes` arm above cannot see it — both sides are the tool.
-    # So the two carriers are compared to each other here, on addresses this arm derived
-    # from the README rather than from either of them.
-    verb = _tool().readers_report()
-    why = next(
-        (row["why"] for row in verb["readers"] if "_export_graph_snapshot" in row.get("why", "")),
-        None,
-    )
-    assert why is not None, (
-        "no `readers` row's `why` names `_export_graph_snapshot` any more — the export "
-        "hole the README describes is now censused (good) or the prose dropped it "
-        "(re-word this arm deliberately)")
-    # Same flatten-and-window read as the README, because the `why` string names other
-    # files' addresses (hosted_backup.py's) BEFORE this sentence.
-    tool_start = why.find("whole-graph scan is `hosted_api.py:")
-    assert tool_start >= 0, (
-        "`readers.json`'s `why` no longer carries the export-scan sentence this README "
-        "mirrors — re-word BOTH carriers rather than deleting the comparison")
-    tool_addresses = [
-        int(n) for n in re.findall(r":(\d+)", why[tool_start:tool_start + 260])
-    ]
-    assert tool_addresses == addresses, (
-        f"the README cites {addresses} for the export scan but `readers.json`'s own "
-        f"`why` (emitted by `tools/graphevent_home.py`) cites {tool_addresses}. One "
-        "carrier was re-pointed and the other left behind: re-derive BOTH from "
-        "`tortoise/hosted_api.py` in the same change.")
-
-
-def test_the_evidence_docs_pin_count_is_this_files_own_count():
-    """The doc's "N pins" must BE the number of pins — the count drifted once.
-
-    Review round 3 (P3): the README said "24 pins" while this file held 26, and its
-    enumeration omitted the drift pin above. The convention is per-test-function
-    (the pre-fix doc said 21 against a file of 21), so the number is checkable
-    rather than rhetorical — and a hand-maintained count that nothing reads is a
-    claim that drifts on the next test anyone adds. Counting the file's own
-    `def test_` lines is what makes it a measurement.
-    """
-    readme = (REPO_ROOT / "docs" / "evidence" / "13094-graphevent" / "README.md"
-              ).read_text(encoding="utf-8")
-    declared = re.search(
-        r"`tests/test_13094_graphevent_home\.py` \| (\d+) pins", readme)
-    assert declared, "the README's pin-count row is gone — restore it as `N pins:`"
-    here = REPO_ROOT / "tests" / "test_13094_graphevent_home.py"
-    actual = sum(1 for line in here.read_text(encoding="utf-8").splitlines()
-                 if line.startswith("def test_"))
-    assert int(declared.group(1)) == actual, (
-        f"the README declares {declared.group(1)} pins but this file holds {actual}"
-        " — update the count and the enumeration in"
-        " docs/evidence/13094-graphevent/README.md §6")
+# The `_export_graph_snapshot` LINE-CITATION pin that lived here is DELETED
+# (#13094 PR 1). It read three `hosted_api.py:<n>` addresses out of the README
+# and asserted each opened on a given statement — so any commit that inserted a
+# line above them reddened it, and its only repair was re-deriving the numbers
+# in three carriers (README, `readers.json`'s `why`, `tools/graphevent_home.py`).
+# That is precisely the re-pin treadmill AGENTS.md's test ruling names, with a
+# measured cost (17 of 60 merges in one window): a test that measures the
+# ARTIFACT ABOUT the product is not measuring the product. The carriers now cite
+# the SYMBOL (`hosted_api._export_graph_snapshot`, and its `:GraphEvent` branch
+# and its `events.append(d)`) instead of a line number, so there is nothing left
+# to re-derive and nothing left for such a test to grade. The census's real
+# invariants — every declared reader's statement still resolving in its file,
+# content-matched so a re-indent is not a false red — remain pinned above.
 
 
 def test_the_noise_stripper_is_the_write_gates_grammar_plus_one_backtick_branch():

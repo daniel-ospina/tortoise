@@ -49,6 +49,7 @@ the private ``_choice_set_write`` / ``_choice_set_read`` doors.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -292,7 +293,40 @@ def fold_journal(rows: Iterable[JournalRow]) -> dict[str, SetState]:
     return sets
 
 
-# ── the journal readers/writer ──────────────────────────────────────────────
+# ── the journal readers/writer ────────────────────────────────────────────
+
+
+def _journal_rows_from_record(proj) -> list[tuple]:
+    """`read_journal`'s record home — the SAME `(seq, event_id, type, payload)`
+    tuple shape the graph query returns, so the fold below is one loop.
+
+    The record's `payload` is `jsonb`, so the tuple carries a dict where the graph
+    carries JSON text; the fold handles both (`json.loads` only for a string), so
+    the two doors converge on ONE row type rather than two.
+
+    ⛔ A MISSING TENANT/DSN RAISES. An empty list here would fold to "no choice
+    sets exist" — a wrong answer indistinguishable from the truth.
+    """
+    from . import event_record
+
+    tenant = event_record.resolve_tenant_for_proj(proj)
+    if tenant is None:
+        raise RuntimeError(
+            "choice_sets reads its journal from the RECORD in this mode ("
+            f"{event_record.MODE_ENV}={event_record.event_store_mode()}) but no "
+            "(org_id, graph_id) tenant is resolvable for this projection — an "
+            "empty fold would report that every choice set is empty (#13094).")
+    org_id, graph_id = tenant
+    conn = event_record.open_record_for_read()
+    try:
+        rows = event_record.record_journal_rows(
+            conn, org_id=org_id, graph_id=graph_id, types=list(JOURNAL_TYPES))
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+    return [(row["seq"], row["event_id"], row["type"], row["payload"])
+            for row in rows]
+
 
 @dataclass(frozen=True)
 class JournalRow:
@@ -309,13 +343,26 @@ def read_journal(proj) -> list[JournalRow]:
     ``seq`` counter orders the records, so "last record wins" is a fold over this
     list. ``event_id`` is the tiebreak (a ULID, so it orders by mint time) —
     ``seq`` is allocated atomically per graph and is the primary order.
+
+    ⛔ #13094 PR 1 — ``record_read``/``record_only`` read `public.graph_event`
+    instead (`event_record.record_journal_rows`, keyset-paged by `(seq,
+    event_id)`). THIS IS NOT OPTIONAL ONCE THE STRIP LANDS: every choice-set read
+    on this module folds this journal, so leaving it on the graph would make
+    every set read EMPTY after the cutover — silently, since an empty fold is a
+    valid answer. A missing tenant in a record-reading mode is therefore a
+    `RuntimeError`, never `[]`.
     """
-    rows = proj.g.query(
-        "MATCH (e:GraphEvent) WHERE e.type IN $types "
-        "RETURN e.seq, e.event_id, e.type, e.payload "
-        "ORDER BY e.seq, e.event_id",
-        params={"types": list(JOURNAL_TYPES)},
-    ).result_set
+    from . import event_record
+
+    if event_record.reads_from_record():
+        rows = _journal_rows_from_record(proj)
+    else:
+        rows = proj.g.query(
+            "MATCH (e:GraphEvent) WHERE e.type IN $types "
+            "RETURN e.seq, e.event_id, e.type, e.payload "
+            "ORDER BY e.seq, e.event_id",
+            params={"types": list(JOURNAL_TYPES)},
+        ).result_set
     out: list[JournalRow] = []
     for seq, event_id, type_, raw in rows or []:
         if not type_:

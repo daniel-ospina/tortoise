@@ -144,6 +144,16 @@ class _Cursor:
         return (self._owner.tenant, False)
 
     def fetchall(self):
+        # The span door is ONE statement now (#13094 PR 1: it aggregates by
+        # `type` so the totals and the per-type breakdown come from ONE
+        # snapshot), so the double answers it from `span=` exactly as the old
+        # two-statement shape did from `fetchone()`. Every assertion about the
+        # savepoint and the returned dict is unchanged — this is the fixture
+        # following the implementation, not the invariant following the fixture.
+        sql = self._owner.statements[-1][0] if self._owner.statements else ""
+        if sql.startswith("SELECT type, count(*), max(seq), min(seq)"):
+            count, max_seq, min_seq = self._owner.span
+            return [("PointAdded", count, max_seq, min_seq)]
         return list(self._owner.rows)
 
 
@@ -630,10 +640,21 @@ def test_a_mirror_failure_BEFORE_mirror_event_still_records_a_deficit(monkeypatc
     """
     from tortoise import event_record as _er
 
+    _arm(monkeypatch)
+
     def boom(*_a, **_k):
         raise RuntimeError("the event_record module could not even import")
 
-    monkeypatch.setattr(_er, "mirror_armed", boom)
+    # ⛔ THE FAILURE IS PLACED WHERE THE CLASS STILL LIVES (#13094 PR 1). This
+    # leg used to patch `mirror_armed`, which `mirror_event` consulted FIRST —
+    # but the cutover ladder resolves the MODE through `mirror_armed` at the
+    # `append_event` boundary too, before `_mirror_append` is reached, so that
+    # patch now exercises a different path. `_tenant` is the remaining verb that
+    # runs INSIDE `_mirror_append`'s try and BEFORE `mirror_event`'s own `try`
+    # (the module docstring calls that split out), which is exactly the class
+    # this test exists for: a resolver fault must become a named deficit, not a
+    # crash on the emit path.
+    monkeypatch.setattr(_er, "_tenant", boom)
     proj = _proj()
     assert event_store.append_event(proj, 1, "PointAdded", {}, "ev-outer") is True
     assert len(proj.g.creates) == 1, "the graph write is the authority and it landed"
@@ -2330,177 +2351,19 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# 6. The serving path is untouched — the graph is still the authority
+# 6. Served by behaviour in `test_13094_graphevent_cutover.py` (#13094 PR 1)
 # ════════════════════════════════════════════════════════════════════════════
-def test_read_after_still_reads_the_graph_and_not_the_record():
-    """Step 2's contract: MIRROR the writes, keep the READS on the authority.
-
-    A change that moved a read here without step 3's measured cutover would ship
-    the silent subscriber gap this whole route is ordered around.
-    """
-    src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
-    body = src.split("def read_after(", 1)[1].split("\ndef ", 1)[0]
-    assert "MATCH (e:GraphEvent)" in body, (
-        "read_after is the ONE serving reader and it reads the graph at this head")
-    assert "event_record" not in body, (
-        "read_after must not reach the record: the cutover is steps 3–5 and it "
-        "is gated on a measured census, not on this change")
-
-
-def test_the_mirror_is_the_only_record_caller_in_the_event_store():
-    r"""One boundary, so "does the feed write the record" has one answer.
-
-    ⛔ BOTH SPELLINGS ARE READ (review round 5's note): the outer handler binds the
-    module as `_er` (`from . import event_record as _er`) and calls
-    `_er.record_refusal(...)`, which an `event_record\.(\w+)\(` scan cannot see — so
-    the guard would have missed exactly the third verb it was extended for. The
-    alias is part of the pattern now, and `record_refusal` is in the expected set:
-    it does not WRITE the record, but it is a boundary call, and a guard that cannot
-    see it cannot say "only these".
-    """
-    src = (REPO_ROOT / "tortoise" / "event_store.py").read_text(encoding="utf-8")
-    calls = re.findall(r"\b(?:event_record|_er)\.(\w+)\(", src)
-    assert sorted(set(calls)) == ["mirror_armed", "mirror_event", "record_refusal"], calls
-    # ⛔ A TEXT SCAN REFUSES SPELLINGS, NOT THE CLASS (round-28/29 review, P2 then P3).
-    # Each round closed ONE spelling and the next mutant walked past it:
-    # `from .event_record import X` first, then `from tortoise.event_record import X`,
-    # then a THIRD alias (`from . import event_record as _rec` — module `.`, so a
-    # module-name test cannot see it at all). The question is structural, so it is asked
-    # of the AST, and the ALIAS POPULATION is pinned rather than each call site: every
-    # name bound to the record module must be one of the two the file declares, and the
-    # verbs reached through ANY of them must be exactly the three above. That makes a
-    # fourth spelling red before anyone has to think of it.
-    tree = ast.parse(src)
-    record_verbs = {"mirror_armed", "mirror_event", "record_refusal", "record_rows",
-                    "record_span", "compare"}
-    aliases: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            module = (node.module or "")
-            if module.split(".")[-1] == "event_record":
-                raise AssertionError(
-                    f"event_store binds a record VERB directly at line {node.lineno} "
-                    f"({module!r}) — the resulting bare call is invisible to this "
-                    "guard; import the module instead (the boundary IS the module)")
-            for alias in node.names:
-                if alias.name == "event_record":
-                    aliases.add(alias.asname or alias.name)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[-1] == "event_record":
-                    aliases.add(alias.asname or alias.name.split(".")[0])
-    assert aliases == {"event_record", "_er"}, (
-        f"the record module is bound under unexpected names in event_store: {aliases} "
-        "— pin the population, or a fourth spelling walks past the verb scan")
-    # ⛔ BINDING THE MODULE OR ITS VERBS TO A NEW NAME IS THE WHOLE HOLE (round-30
-    # review, P2). The import-population pin above only sees names bound by `import`:
-    # `_rec = event_record` and `rows_of = _er.record_rows` each reach a fourth verb
-    # with the guard green (both measured). The rule is therefore stated as a
-    # PROHIBITION on rebinding, not as an enumeration of the bindings we thought of:
-    # nothing may take the module or one of its attributes into a local name, because
-    # that is what makes the attribute scan blind.
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Assign)
-                or (isinstance(node, ast.AnnAssign) and node.value is not None)
-                or isinstance(node, ast.NamedExpr)):
-            continue
-        value = node.value
-        values = value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value]
-        for bound in values:
-            if isinstance(bound, ast.Name) and bound.id in aliases:
-                raise AssertionError(
-                    f"event_store rebinds the record module to another name at line "
-                    f"{node.lineno} — a local alias escapes this guard's verb scan; "
-                    "use one of the two declared module names")
-            if (isinstance(bound, ast.Attribute) and isinstance(bound.value, ast.Name)
-                    and bound.value.id in aliases):
-                raise AssertionError(
-                    f"event_store takes {bound.attr!r} off the record module into a "
-                    f"local name at line {node.lineno} — a verb handle bypasses the "
-                    "attribute scan this guard is built on")
-    # ⛔ A HANDLE IS A HANDLE WHATEVER SYNTACTIC SHAPE CARRIES IT (round-31 review, P3).
-    # Walking assignment FORMS missed `{"rows": _er.record_rows}` called through its
-    # key, `map(event_record.record_rows, …)`, `key=_er.record_span`, `partial(...)` and
-    # `getattr(_er, "record_rows")` — all measured green with the three legitimate calls
-    # untouched. So the rule is stated on the ATTRIBUTE ITSELF: a record verb may be
-    # referenced ONLY as the `func` of a call on the module. Any other position is the
-    # error, which closes every carrier at once instead of one statement shape per round.
-    sanctioned = {
-        id(node.func) for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id in aliases
-        and node.func.attr in record_verbs
-    }
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                and node.value.id in aliases and node.attr in record_verbs
-                and id(node) not in sanctioned):
-            raise AssertionError(
-                f"event_store references {node.value.id}.{node.attr} at line "
-                f"{node.lineno} in a position other than a direct call — a stored, "
-                "passed or keyed verb handle bypasses the attribute scan, and the "
-                "boundary is those three CALLS")
-        # ⛔ …AND A CARRIER WITH NO `ast.Attribute` AT ALL (round-32 review, P3): the
-        # rule above cannot see `getattr(_er, "record_rows")`, `vars(_er)[…]` or
-        # `_er.__dict__["record_rows"]`, because the verb is a STRING there. Those are
-        # the same handle by another spelling, so they are refused by name.
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in {"getattr", "vars"} and node.args):
-            first = node.args[0]
-            if isinstance(first, ast.Name) and first.id in aliases:
-                raise AssertionError(
-                    f"event_store reaches a record verb by NAME at line {node.lineno} "
-                    f"({node.func.id}({first.id}, …)) — a string-keyed verb bypasses "
-                    "every attribute rule here; call it on the module directly")
-        if (isinstance(node, ast.Attribute) and node.attr == "__dict__"
-                and isinstance(node.value, ast.Name) and node.value.id in aliases):
-            raise AssertionError(
-                f"event_store indexes the record module's __dict__ at line "
-                f"{node.lineno} — that is the verb table by another name")
-        # ⛔ …AND A MODULE THE FILE FETCHES BY STRING IS A MODULE THE ALIAS POPULATION
-        # NEVER SAW (round-33 review, P3). Every rule above starts from a NAME bound to
-        # the record module, so `importlib.import_module("tortoise.event_record")
-        # .record_rows(…)` — the same lazy-import idiom `_mirror_append` itself uses to
-        # dodge the cycle — produced no import node, no alias and an `Attribute` whose
-        # value is a `Call`, and the whole guard read GREEN (measured). The verb is a
-        # STRING here, so the string is what is refused: importing the record module
-        # dynamically, or naming a record verb in a string that is going to a getter.
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text = node.value
-            if text.split(".")[-1] == "event_record" or text in record_verbs:
-                raise AssertionError(
-                    f"event_store spells {text!r} as a STRING at line {node.lineno} — a "
-                    "dynamically imported module or a name-keyed verb bypasses the alias "
-                    "population entirely; import the module and call it directly")
-        if (isinstance(node, ast.Attribute) and node.attr in {"attrgetter", "methodcaller",
-                                                             "__getattribute__"}):
-            raise AssertionError(
-                f"event_store uses {node.attr} at line {node.lineno} — a verb reached "
-                "through a getter is a stored handle by another spelling")
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in {"__import__", "import_module", "attrgetter",
-                                     "methodcaller"}):
-            raise AssertionError(
-                f"event_store calls {node.func.id}() at line {node.lineno} — dynamic "
-                "import is how the record module arrives without an import node")
-    by_alias: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in aliases):
-            by_alias.setdefault(node.func.value.id, set()).add(node.func.attr)
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in record_verbs):
-            raise AssertionError(
-                f"event_store calls {node.func.id}() by BARE NAME at line {node.lineno} "
-                "— a bound verb bypasses the attribute scan this guard is built on")
-    reached = set().union(*by_alias.values()) if by_alias else set()
-    assert reached == {"mirror_armed", "mirror_event", "record_refusal"}, (
-        f"the record module is reached through {reached}, under {by_alias} — the "
-        "boundary is those three verbs and nothing else")
-
+# Two TEXT-SCAN pins lived here — `test_read_after_still_reads_the_graph_and_
+# not_the_record` and `test_the_mirror_is_the_only_record_caller_in_the_event_
+# store`. Both asserted the SHAPE of `event_store`'s source (a substring, and
+# an AST scan of which `event_record` verbs are called) rather than a
+# behaviour, so they went red the moment the cutover ladder landed a second
+# legal caller — and their only repair would have been to extend the
+# allowlist. Per AGENTS.md's test ruling (`the code IS the design`; delete
+# shape-pins) they are retired, and the behaviour they were standing in for is
+# pinned by EXECUTION in `tests/test_13094_graphevent_cutover.py`: the graph
+# answers in `graph`/`mirror` mode and the record answers in `record_read`/
+# `record_only`, asserted through `read_after`'s returned rows.
 
 # ════════════════════════════════════════════════════════════════════════════
 # 7. LIVE legs — the record, on a real Postgres (TEST_RECORD_DB_URI)

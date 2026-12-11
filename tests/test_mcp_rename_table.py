@@ -86,16 +86,19 @@ RETIRED_LITERAL: dict[str, str] = {
     # miners, each naming the `items=`/`conversation=`/`directory=` arm that
     # reproduces it.
     "tortoise_checkpoint": (
-        'tortoise_mine_knowledge_from_session(items=..., agent_name=..., threshold=...)'
+        'tortoise_ingest_knowledge(items=..., agent_name=..., threshold=...)'
     ),
     "tortoise_session_capture": (
-        'tortoise_mine_knowledge_from_session(conversation=..., harness=..., session_id=..., '
+        'tortoise_ingest_knowledge(conversation=..., harness=..., session_id=..., '
         'machine_id=..., model=...)'
     ),
     "tortoise_mine_conversations": (
         'tortoise_mine_knowledge_from_directory(directory=..., extract_entities=...)'
         ' for a corpus — the single-transcript arm is'
-        ' tortoise_mine_knowledge_from_session(conversation=<transcript>, source_id=...)'
+        ' tortoise_ingest_knowledge(conversation=<transcript>, source_id=...)'
+    ),
+    "tortoise_mine_knowledge_from_session": (
+        'tortoise_ingest_knowledge(text=..., conversation=..., items=...)'
     ),
     # #3540 ruling B: the two per-source switches retired into the ONE
     # consolidated source-management operation (net one tool fewer).
@@ -756,8 +759,10 @@ def test_b1_states_plainly_that_there_are_no_disagreements() -> None:
     # read/query containers carry the list envelope at the handler
     # (`_row_section_envelope`). No container row arrives, so this map gains nine names
     # and `counts.retired` in `config/surface-manifest.yml` gains the same nine.
-    assert len(RETIRED_LITERAL) == 82, (
-        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 82"
+    # 82 -> 83 at #15761 Option A: `tortoise_mine_knowledge_from_session` retires forward
+    # into `tortoise_ingest_knowledge` (live stays 29, Net 0).
+    assert len(RETIRED_LITERAL) == 83, (
+        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 83"
     )
 
 

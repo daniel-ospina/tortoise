@@ -854,7 +854,9 @@ def test_retired_rows_lead_to_their_replacement_destination() -> None:
     # 73 -> 82: #11609 lane P11 retired the NINE envelope doors forward once the
     # read/query containers carried the list envelope at the handler
     # (`_row_section_envelope`), with no container row arriving.
-    assert len(retired) == 82, f"expected 82 retired rows, got {len(retired)}"
+    # 82 -> 83: #15761 Option A retired `tortoise_mine_knowledge_from_session` forward into
+    # `tortoise_ingest_knowledge` (live stays 29, Net 0).
+    assert len(retired) == 83, f"expected 83 retired rows, got {len(retired)}"
     for r in retired:
         assert r["use_instead"] in DESTINATION, (
             f"{r['name']} names a replacement the destination map does not know: "

@@ -480,6 +480,66 @@ def _enumeration_collapse(peak: int, current: int) -> dict[str, Any] | None:
     }
 
 
+#: The change feed's label. Spelled once: the cutover's transition guard below
+#: and the census it is compared against must name the same label.
+_GRAPH_EVENT_LABEL = "GraphEvent"
+
+
+def _graph_events_retired_by_cutover(
+        prev_counts: dict[str, int] | None,
+        current_counts: dict[str, int] | None,
+        *, census_ok: bool = False) -> int:
+    """How many ``:GraphEvent`` nodes the ``record_only`` cutover DELIBERATELY removed.
+
+    #13094 PR 1 / #13094 P0 hazard 2. Stripping the change feed removes 42–61% of
+    a graph's total nodes and 100% of ``:GraphEvent`` — which trips BOTH of this
+    module's loss guards (the >50% total drop and the per-label drift floor) and
+    makes the sweep DELETE a perfectly good backup as a
+    ``KIND_DATA_LOSS_CANDIDATE``. That is a false accusation on the one night the
+    graph legitimately shrank, and it destroys the archive that would prove it.
+
+    So the transition is EXEMPTED — but only on the exact shape the cutover
+    produces, never on a suspected one:
+
+    * this process is on the ``record_only`` rung (the operator's own declaration
+      that the feed's home moved — nothing is inferred from the counts), AND
+    * the baseline recorded ``:GraphEvent`` nodes, AND
+    * this sweep sees NONE of them, AND
+    * the emptiness is MEASURED, not a failed count (``census_ok``).
+
+    ⛔ ``census_ok`` IS THE CALLER'S, BECAUSE ``{}`` IS AMBIGUOUS (review P2): an
+    empty dict is what a graph with no counted labels AND a count query that
+    raised both look like here. The caller holds the distinction — it caught (or
+    did not catch) the exception — so this function refuses to guess it. The
+    fail-closed reading is the DEFAULT (``census_ok=False``): a census nobody
+    proved must never blank a loss guard for every label. ⚠️ A successful
+    all-``:GraphEvent`` census now reaches ``census_ok=True`` and the exemption
+    fires, which is the `drop_pct: 100` false accusation this guard exists to
+    avoid.
+
+    ⛔ THE EXEMPTION IS SCOPED TO ONE LABEL. It subtracts ``:GraphEvent`` and
+    removes ``:GraphEvent`` from the per-label breaches; ``Point``, ``Object``,
+    ``Subject`` and every other label keep the guards they had. A genuine wipe of
+    ``Point`` in the same sweep as a cutover still fires.
+
+    Returns the baseline's ``:GraphEvent`` count when all four hold, else 0.
+    """
+    prev_n = int((prev_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
+    now_n = int((current_counts or {}).get(_GRAPH_EVENT_LABEL, 0) or 0)
+    if prev_n <= 0 or now_n > 0:
+        return 0
+    if not current_counts and not census_ok:
+        return 0
+    try:
+        from tortoise.event_record import is_record_only
+
+        if not is_record_only():
+            return 0
+    except Exception:  # noqa: BLE001, RUF100 - an unreadable rung is NOT a licence
+        return 0
+    return prev_n
+
+
 def _check_per_label_drift(
     *,
     prev_counts: dict[str, int],
@@ -2268,9 +2328,11 @@ def _backup_graph(
 
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
+    label_census_ok = True
     try:
         label_counts = query_label_counts(g)
     except Exception:
+        label_census_ok = False
         logger.warning("per-label count query failed for %s — continuing", graph_name)
 
     # ── #8660: read the graph's completed-repair count in the SAME snapshot
@@ -2335,6 +2397,16 @@ def _backup_graph(
 
     node_count = int(manifest["node_count"])
 
+    # #13094 P0 hazard 2: in ``record_only`` the strip's removal of the change
+    # feed is PLANNED. Computed HERE, before the empty-content arm — not beside
+    # the >50% arm as the first cut had it — because a graph whose remaining
+    # content WAS the change feed reaches `node_count == 0` and would file a
+    # false `KIND_DATA_LOSS_CANDIDATE` at `drop_pct: 100` for the exact
+    # transition this guard exists to accept (review P2).
+    retired_graph_events = _graph_events_retired_by_cutover(
+        prev_label_counts, label_counts, census_ok=label_census_ok)
+    effective_prev_count = prev_node_count - retired_graph_events
+
     # ── Empty-content transition guard (no state.json write on fire). ──
     if node_count == 0:
         # An empty archive is never a usable backup — remove it either way.
@@ -2348,7 +2420,13 @@ def _backup_graph(
         # it either. A total wipe of a graph whose baseline cannot be read is
         # exactly the finding this guard exists for: report it, and say plainly
         # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
-        if prev_node_count > 0 or prior_total_unknown:
+        # ⛔ THE TEST IS THE *EXPLAINED* PREVIOUS TOTAL (review P2). With the
+        # changed feed retired, `effective_prev_count == 0` means the whole
+        # node population this baseline counted WAS the `:GraphEvent` label — so
+        # ">0 then 0" is the cutover, not a wipe. Kept as its own arm rather than
+        # widened: `prior_total_unknown` still fires, because a baseline nobody
+        # can read is not an explanation.
+        if effective_prev_count > 0 or prior_total_unknown:
             # ⛔ ONE gate for all three fields: `previous_unreadable` means the
             # prior total is UNKNOWN, so a `previous: 0` (or a `drop_pct: 100`
             # derived from it) beside it would read as a measured wipe from
@@ -2356,7 +2434,7 @@ def _backup_graph(
             # (#12136 review round 10).
             total_known = node_count_usable and not prior_total_unknown
             transition: dict[str, Any] = {
-                "previous": prev_node_count if total_known else None,
+                "previous": effective_prev_count if total_known else None,
                 "now": 0,
                 "drop_pct": 100 if total_known else None,
             }
@@ -2387,7 +2465,13 @@ def _backup_graph(
                 "keyless `Meta`", org_id, graph_id, prev_label_counts)
         return {"p0_checked": p0_checked, "status": "empty_skipped", "org_id": org_id,
                 "graph_id": graph_id, "node_count": 0}
-    if prev_node_count > 0 and node_count < prev_node_count * 0.5:
+    if retired_graph_events:
+        logger.warning(
+            "backup sweep %s/%s: %d `:GraphEvent` node(s) are absent because this "
+            "box is on the record_only cutover rung — excluded from the total-drop "
+            "guard (the baseline's other %d node(s) are still guarded) #13094",
+            org_id, graph_id, retired_graph_events, effective_prev_count)
+    if effective_prev_count > 0 and node_count < effective_prev_count * 0.5:
         _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
         incidents.append(
             {
@@ -2395,9 +2479,10 @@ def _backup_graph(
                 "org_id": org_id,
                 "graph_id": graph_id,
                 "detail": {
-                    "previous": prev_node_count,
+                    "previous": effective_prev_count,
                     "now": node_count,
-                    "drop_pct": round((1 - node_count / prev_node_count) * 100, 1),
+                    "drop_pct": round(
+                        (1 - node_count / effective_prev_count) * 100, 1),
                 },
             }
         )
@@ -2418,6 +2503,17 @@ def _backup_graph(
         breaches = _check_per_label_drift(
             prev_counts=prev_label_counts, current_counts=label_counts,
         )
+        # #13094 P0 hazard 2 (the per-label half). The cutover's planned
+        # `:GraphEvent` collapse is exempted here, and ONLY it: every other label
+        # keeps the guard. Removed before `if breaches:` so a sweep whose ONLY
+        # breach was the retired label does not delete its archive.
+        if retired_graph_events and breaches:
+            breaches.pop(_GRAPH_EVENT_LABEL, None)
+            logger.warning(
+                "backup sweep %s/%s: per-label drift on `%s` NOT accused — the "
+                "label was retired by the record_only cutover (%d node(s) in the "
+                "baseline, 0 now); every other label is still evaluated #13094",
+                org_id, graph_id, _GRAPH_EVENT_LABEL, retired_graph_events)
         if breaches:
             # #12136 (2) FIRST, because it OWNS the whole breach set: the baseline
             # was stamped with a DIFFERENT content definition than this sweep's,

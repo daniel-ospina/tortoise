@@ -110,7 +110,7 @@ __all__ = (
     "write_knowledge_batch",
     "register_source",
     "index_sources_from_directory",
-    "mine_knowledge_from_session",
+    "ingest_knowledge",
     "mine_knowledge_from_directory",
     "manage_source_trust",
     "link_entities",

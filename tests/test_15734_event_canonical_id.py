@@ -167,42 +167,67 @@ def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
         "the heal must repair the node, never add a second one beside it")
 
 
-def test_a_legacy_eventid_only_record_still_folds():
-    """A PRE-#15734 journal line carries `eventId` and no `id`.
+def test_a_legacy_eventid_only_record_still_projects_to_the_record():
+    """A PRE-#15734 EventRecorded line carries `eventId` and no `id`, flat OR nested.
 
-    The record is `replay(journal)`, so the whole backlog has to keep folding —
-    and what lands is the same node, with both properties set.
+    Exercises BOTH `_key_value` backlog arms in `record_projection`:
+    - envelope `eventId` (flat legacy record)
+    - snapshot `fallback` `event.eventId` (nested legacy record)
+    Both must plan an `INSERT INTO public.event` binding `node_key = id = event_id`.
     """
-    proj = _embedded("fold.db")
-    proj.apply({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
-                "eventId": "legacy-rec", "eventKind": "decision",
-                "name": "a legacy record"})
+    from tortoise.record_projection import _declared_mutations
 
-    rows = proj.g.ro_query(
-        "MATCH (e:Event {eventId:'legacy-rec'}) RETURN e.id, e.eventId").result_set
-    assert rows == [["legacy-rec", "legacy-rec"]], rows
+    for payload, expected_id in [
+        ({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+          "eventId": "legacy-flat", "eventKind": "decision", "name": "flat"},
+         "legacy-flat"),
+        ({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+          "event": {"eventId": "legacy-nested", "eventKind": "decision",
+                    "name": "nested"}},
+         "legacy-nested"),
+    ]:
+        stmts = _declared_mutations(payload, org_id="org-1", graph_id="g-1")
+        ev_inserts = [s for s in stmts if "INSERT INTO public.event" in s.sql]
+        assert len(ev_inserts) == 1, stmts
+        stmt = ev_inserts[0]
+        # Extract column list from `INSERT INTO public.event (c1, c2, ...) VALUES (...)`
+        cols_part = stmt.sql.split("(", 1)[1].split(")", 1)[0]
+        cols = [c.strip() for c in cols_part.split(",")]
+        bound = dict(zip(cols, stmt.params, strict=True))
+        assert bound["node_key"] == expected_id, bound
+        assert bound["id"] == expected_id, bound
+        assert bound["event_id"] == expected_id, bound
 
 
 def test_the_heal_watermark_is_not_exported_content():
     """The heal's watermark is run-time state, so it is not part of a backup.
 
     Two promises, and the second is the one that costs data: a backup must
-    report the graph's CONTENT (an archive of an empty graph reports zero
-    nodes), and a restore must not plant the marker in the target graph — a
-    restored graph carrying `event_id_canonical_v1` reads as "the heal already
-    ran", so the legacy `eventId`-only nodes the restore just brought in would
-    never be repaired by the pass that exists to repair them.
+    report the graph's CONTENT (not runtime `:Meta` watermarks), and a restore
+    must not plant the marker in the target graph — a restored graph carrying
+    `event_id_canonical_v1` reads as "the heal already ran", so the legacy
+    `eventId`-only nodes the restore just brought in would never be repaired.
+    Also verifies an empty graph does NOT acquire a `:Meta` node on open.
     """
     from tortoise.hosted_backup import dump_graph
 
+    # Clean/empty graph takes no write and mints no watermark on open.
+    clean = _embedded("watermark-clean.db")
+    assert not clean._fts_flag(clean._EVENT_ID_HEAL_FLAG), (
+        "an empty graph has no legacy Events to heal and must not mint a :Meta node")
+    assert dump_graph(clean.g, "test")["node_count"] == 0
+
+    # A graph with a legacy Event heals it, mints the watermark, and excludes
+    # that watermark from export.
     proj = _embedded("watermark.db")
+    with _replay_write_scope():
+        proj.g.query("CREATE (e:Event {eventId:'legacy-w', eventKind:'AgentSession'})")
     proj._heal_event_identity()
     assert proj._fts_flag(proj._EVENT_ID_HEAL_FLAG), (
-        "the pass under test did not mint its watermark, so this test would "
-        "pass without exercising the exclusion")
+        "the pass under test did not mint its watermark after healing a legacy Event")
 
     dump = dump_graph(proj.g, "test")
-    assert dump["node_count"] == 0, dump["nodes"]
+    assert dump["node_count"] == 1, dump["nodes"]
     assert not [n for n in dump["nodes"] if "Meta" in n["labels"]], dump["nodes"]
 
 

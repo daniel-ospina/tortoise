@@ -382,12 +382,13 @@ _DRIVE_OVERRIDES: dict[str, tuple[tuple[str, tuple, dict], ...]] = {
     # #11609 Phase 2 lane C (`#12948` review B1 finding 7): the two MINE containers
     # need vectors for the same reason their INDEX sibling does — each returns an error
     # BEFORE touching the SDK unless the arm it dispatches on is actually selected.
-    "tortoise_mine_knowledge_from_session": (
+    "tortoise_ingest_knowledge": (
         (
             "distilled-batch",
             (),
-            # `items=` is the BATCH arm; with neither `items` nor `conversation` the
-            # handler replies about the missing argument and reads nothing.
+            # `items=` is the BATCH arm; with neither `text`, `items`, nor
+            # `conversation` the handler replies about the missing argument and
+            # reads nothing.
             {"items": [{"wing": "w", "room": "r", "content": "c"}]},
         ),
     ),
