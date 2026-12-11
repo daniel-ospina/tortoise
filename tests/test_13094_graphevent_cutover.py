@@ -771,16 +771,16 @@ def test_the_backup_sweep_accepts_the_planned_collapse_and_keeps_every_other_gua
     retired = backup_sweep._graph_events_retired_by_cutover(prev, now)
     assert retired == 600
 
-    # …and the total-drop guard splits the two shapes: the cutover ALONE leaves
-    # the other labels intact (1000 -> 440 after the 600-row retirement is NOT a
-    # >50% loss), while a simultaneous Point wipe (1000 -> 140) still is.
-    effective_prev = 1000 - retired
-    assert effective_prev == 400
-    cutover_only_count = 440  # only GraphEvent retired: 400 Point + 40 Object
-    assert not (cutover_only_count < effective_prev * 0.5), (
-        "the cutover's own arithmetic must land the sweep on the non-firing side")
-    assert effective_prev * 0.5 > 140, (
-        "a real wipe alongside the cutover must still trip the >50% guard")
+    # ⛔ THE ARITHMETIC IS NO LONGER RE-TESTED HERE. It used to be asserted over
+    # LITERALS (`effective_prev = 1000 - retired; assert effective_prev == 400`
+    # and `assert 400 * 0.5 > 140`), which cannot fail under any mutation of the
+    # production line it was standing in for — final review, P2: reverting
+    # `effective_prev_count = prev_node_count - retired_graph_events` to
+    # `= prev_node_count` in `backup_sweep._backup_graph` left this file GREEN.
+    # Whether the sweep APPLIES the exemption is now driven end-to-end through
+    # `run_backup_sweep` in
+    # `tests/test_backup_sweep.py::test_the_cutover_collapse_is_not_a_data_loss_candidate_but_a_wipe_still_is`
+    # (the cutover alone is NOT a candidate; a real wipe alongside it still is).
 
     # (c) EVERY other label keeps its guard — a real Point wipe still fires
     breaches = backup_sweep._check_per_label_drift(
