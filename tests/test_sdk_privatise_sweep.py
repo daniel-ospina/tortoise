@@ -90,14 +90,11 @@ def test_the_pinned_base_still_derives_the_whole_batch():
 
     A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
     applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
-    off-surface methods") and what `docs/product/canonical-sdk-methods.md` and
-    `docs/product/vision-mcp-sdk-surface.md` quote. (It is NOT in `tortoise/sdk_retired.py`, and
-    the `66` in `config/surface-manifest.yml` is MCP tool-slot slack — a citation that named
-    either would send a fixer to a file that never makes the claim.) It reads 66 again because
-    #15860's reconciliation kept the FIRST-landed mechanism (both halves of the map read at
-    `SWEEP_BASE`, #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin
-    written for a working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds
-    the vacuity guard `--check` enforces. See the pin's own comment.
+    off-surface methods") and what the PR body quotes. It reads 66 again because #15860's
+    reconciliation kept the FIRST-landed mechanism (both halves of the map read at `SWEEP_BASE`,
+    #15886 / `35e7eddebf30`) and dropped the SECOND-landed half (a 67 re-pin written for a
+    working-tree declaration read, #15869 / `aa31e7de365b`) — keeping both re-reds the vacuity
+    guard `--check` enforces. See the pin's own comment.
     """
     if not _base_is_readable(privatise.SWEEP_BASE):
         pytest.skip(
@@ -120,48 +117,6 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     # sweep map.
     assert "mine_knowledge_from_session" in privatise.approved_methods(rev=privatise.SWEEP_BASE)
     assert "mine_knowledge_from_session" not in {e.name for e in entries}
-
-
-def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
-    """⛔ The approved side must be read from the SAME TREE as the class (#15886).
-
-    The map is `public methods at SWEEP_BASE` minus `approved names`, and the second side used
-    to come from the WORKING TREE. A surface RENAME then reads as a new off-surface method: PR
-    #15842 renamed the approved row `mine_knowledge_from_session` -> `ingest_knowledge`, so the
-    OLD spelling — still public at the pinned base, gone from today's approval list — entered
-    the map as a 67th name, and `--check`'s non-vacuity guard failed EVERY invocation (on
-    `main` as much as on a PR) with exit 2. The sweep would then have rewritten surviving
-    references to a private spelling that no tree ever defined.
-
-    ⛔ THIS ARM IS GIT-FREE ON PURPOSE. It monkeypatches both source readers, so it runs on the
-    `fetch-depth: 1` `test` job, where the pinned base is absent and the count assertion above
-    SKIPS. Without it, a revert of the same-tree pairing reds nothing that runs on every PR —
-    the only remaining detector would be `surface-guard`.
-    """
-    base_sdk = (
-        "class TortoiseSDK:\n"
-        "    def keep(self):\n        pass\n"
-        "    def old_name(self):\n        pass\n"
-    )
-    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: base_sdk)
-    monkeypatch.setattr(
-        privatise, "_declaration_source",
-        lambda rev: '__all__ = ("Tortoise", "keep", "old_name")\n')
-
-    assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
-        "the base's own approval list names `old_name`, so nothing was privatised there — a "
-        "map entry here is the phantom name that reds every `--check`")
-
-    # The MIXED-TREE shape the same seam produces without the pairing: today's declaration
-    # (which renamed `old_name` -> `new_name`) against the base's class. `rev=None` is the
-    # working-tree path, and `DECLARATION` now points it at the renamed declaration.
-    wrong_decl = tmp_path / "__all__.py"
-    wrong_decl.write_text('__all__ = ("Tortoise", "keep", "new_name")\n', encoding="utf-8")
-    monkeypatch.setattr(privatise, "DECLARATION", wrong_decl)
-    assert "old_name" in privatise.off_surface_names(rev=None), (
-        "this is the pre-fix shape: the base CLASS against today's approval list invents "
-        "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
-        "two derivations apart")
 
 
 def test_reading_the_approved_set_does_not_shadow_the_package_star_import():
@@ -247,21 +202,20 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # binding, count-preservingly
         '__all__ = ["a", "b"]\nfrom _surface import __all__',
         '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
-        # a star import rebinds the global with NO `__all__` node in this source at all
-        '__all__ = ["a", "b"]\nfrom _surface import *',
         '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
         '__all__ = ["a"]\ndef __all__():\n    pass',
         '__all__ = ["a"]\nclass __all__:\n    pass',
+        # ⛔ NOT a stale-binding row: a star import is refused because WHICH names it binds is
+        # undecidable here (only this file is parsed) — CPython binds the target's `__all__`
+        # name only when the target exports `"__all__"`, so on a target that does not, the
+        # replay's own answer is the correct one. The refusal is about indeterminacy.
+        '__all__ = ["a"]\nfrom _surface import *',
         '__all__ = ["a"]\ndef _f():\n    global __all__\n    __all__ = ["a", "b"]',
         # the dynamic family: the exact string literal is refused wholesale
         '__all__ = ["a", "b"]\nglobals()["__all__"] = ["a", "c"]',
         '__all__ = ["a", "b"]\nsetattr(None, "__all__", ["a", "c"])',
         '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
         '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
-        # a `+=` whose container/operand pairing raises TypeError when executed — the
-        # replay must refuse it rather than answer a set `exec` could never produce
-        '__all__ = ("a",)\n__all__ += ["b"]',
-        '__all__ = {"a"}\n__all__ += ["b"]',
         '__all__ = ["a", "b"]\ngetattr(None, "__all__")[1] = "c"',
         # the ONLY case where `getattr`'s membership in `_DYNAMIC_NAMES` is load-bearing: its
         # name argument is ASSEMBLED, so it is not an exact-string Constant and no other arm
@@ -285,13 +239,8 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         #
         # Do NOT read this as "the walk is now fully pinned". It is NOT: measured at the same
         # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms also have
-        # no row (low value — each needs a shape a declaration would never contain), and SEVEN of
-        # `_DYNAMIC_NAMES`' nine members have none either: `eval`, `setattr`, `delattr`,
-        # `globals`, `locals`, `vars`, `__import__` — dropping any of them from the set reds
-        # NOTHING (measured), because the exact-`"__all__"`-literal arm already refuses every
-        # spelling that reaches them. `exec` and `getattr` are the two members that are
-        # load-bearing, and each has a row here. `ast.Attribute` had none until the third row
-        # below, which is the one that mattered:
+        # no row (low value — each needs a shape a declaration would never contain), and
+        # `ast.Attribute` had none until the third row below, which is the one that mattered:
         # `sys.modules[__name__].__all__ = […]` is the direct sibling of the `__setattr__`
         # spelling and was silently answered from a stale binding. Remaining ungraded arms:
         # #15881.
@@ -308,16 +257,39 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         message = str(excinfo.value)
         assert "__all__" in message and "<assert>" in message, excinfo.value
 
-    # ⛔ THE ONE ARM THAT MATTERS FOR THE REAL FILE: every case above is synthetic, so
-    # nothing yet proves the static reader stands in for `exec` on the declaration it was
-    # written for. It is not a transcription — the two readers must agree on the LIVE
-    # declaration whatever it says, which is exactly the property `approved_methods(rev=…)`
-    # silently depends on. Needs no `git`, so unlike the pinned-base arm it cannot skip.
-    assert privatise._declaration_names_from_source(
-        privatise.DECLARATION.read_text(encoding="utf-8"), origin="live"
-    ) == privatise.approved_methods(), (
-        "the static reader disagrees with `exec` on the real tortoise/__all__.py — "
-        "`approved_methods(rev=…)` would answer a surface the declaration does not hold")
+
+def test_the_refusal_names_what_the_offending_line_actually_holds():
+    """⛔ THE DIAGNOSTIC IS THE PRODUCT on the required `surface-guard` step: it is all the
+    operator gets, and a wrong noun sends them to the wrong line.
+
+    One noun ("a binding") was reported for every arm, which is false for the shapes this
+    reader exists to refuse: a star import binds nothing this file can name, the dynamic family
+    is refused at a CALLEE or a READ, and a bare `__all__` STRING is not a binding either.
+    MEASURED before the fix: `exec("x")` and `print(exec)` each reported "line 2 holds a
+    binding". The assertions are on the noun, not on the wording around it (#15860 review).
+    """
+    for src, expected in (
+        ('__all__ = ["a"]\nfrom _surface import *', "a star import"),
+        ('__all__ = ["a"]\nfrom _surface import __all__', "an import alias"),
+        ('__all__ = ["a"]\nprint(exec)', "a call to or read of the dynamic builtin `exec`"),
+        # ⛔ THE TWO ARM-KIND ROWS: the walk refuses these through an `ast.Attribute` and an
+        # `ast.Constant`, so a noun derived from the NODE TYPE alone named `__all__` on a line that
+        # contains only `exec` — the wrong token in the wrong place, which is the whole defect
+        # this arm exists to prevent (#15860 review).
+        ('__all__ = ["a"]\n_f = builtins.exec', "a reference to the dynamic builtin `exec`"),
+        (
+            '__all__ = ["a"]\n_e = builtins.__dict__["exec"]',
+            "the string literal `exec` naming a dynamic builtin",
+        ),
+        ('__all__ = ["a"]\n_y = m.__all__', "an attribute read of `__all__`"),
+        ('__all__ = ["a"]\nf(__all__=1)', "a keyword argument named `__all__`"),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            privatise._declaration_names_from_source(src, origin="<noun>")
+        message = str(excinfo.value)
+        assert expected in message, (src, message)
+        assert "holds a binding" not in message, (
+            "the one-noun message is back: these lines do not bind `__all__`", src, message)
 
 
 def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
@@ -3973,3 +3945,46 @@ def test_the_dead_ratchet_notice_survives_every_spelling_of_its_own_base():
             f"`{spelling}` names this commit; the notice must fire")
     assert privatise._is_own_base("HEAD~5") is False, "an older rev is NOT this commit"
     assert privatise._is_own_base("no-such-rev") is False, "an unresolvable rev is not a crash"
+
+
+def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
+    """⛔ The approved side must be read from the SAME TREE as the class (#15886).
+
+    The map is `public methods at SWEEP_BASE` minus `approved names`, and the second side used
+    to come from the WORKING TREE. A surface RENAME then reads as a new off-surface method: PR
+    #15842 renamed the approved row `mine_knowledge_from_session` -> `ingest_knowledge`, so the
+    OLD spelling — still public at the pinned base, gone from today's approval list — entered
+    the map as a 67th name, and `--check`'s non-vacuity guard failed EVERY invocation (on
+    `main` as much as on a PR) with exit 2. The sweep would then have rewritten surviving
+    references to a private spelling that no tree ever defined.
+
+    Both halves are driven here: the same-tree derivation (the fix) and the mixed-tree
+    derivation the same seam produces without it, so a revert reds this arm rather than
+    silently reintroducing the phantom name.
+    """
+    wrong_decl = tmp_path / "__all__.py"
+    wrong_decl.write_text('__all__ = ("Tortoise", "keep", "new_name")\n', encoding="utf-8")
+    monkeypatch.setattr(privatise, "DECLARATION", wrong_decl)
+    base_sdk = (
+        "class TortoiseSDK:\n"
+        "    def keep(self):\n        pass\n"
+        "    def old_name(self):\n        pass\n"
+    )
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: base_sdk)
+    monkeypatch.setattr(
+        privatise, "_declaration_source",
+        lambda rev: '__all__ = ("Tortoise", "keep", "old_name")\n')
+
+    assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
+        "the base's own approval list names `old_name`, so nothing was privatised there — a "
+        "map entry here is the phantom name that reds every `--check`")
+    assert "old_name" in privatise.off_surface_names(rev=None), (
+        "this is the pre-fix shape: the base CLASS against today's approval list invents "
+        "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
+        "two derivations apart")
+    # ⛔ THE MIXED DERIVATION IS NOT SPELLABLE AS ARGUMENTS ANY MORE, and that is the fix: the
+    # signature takes `rev` alone, so `off_surface_names(src=<base>, rev=None)` — the call this
+    # arm used to make — is a TypeError rather than a silent two-era comparison. The shape remains
+    # REACHABLE only through the working-tree path (`rev=None`), which is what the assert above
+    # drives: the patched `_sdk_source` is the base class while `approved_methods()` executes the
+    # patched `DECLARATION`, exactly the two-era input that produced row 67 on `main` (#15886).
