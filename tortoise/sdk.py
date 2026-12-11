@@ -14718,7 +14718,8 @@ def _read_stored_number(value, default):
         return default
 
 
-def _usage_record(label: str, rows: list[dict] | None) -> None:
+def _usage_record(label: str, rows: list[dict] | None, *,
+                  tenant_id: str | None = None) -> None:
     """#14011: feed the window-local USAGE counter (a serve, not a measurement).
 
     ⛔ **THIS IS NOT THE READ LEDGER, AND THE DIFFERENCE IS A RECORDED DECISION.**
@@ -14747,12 +14748,14 @@ def _usage_record(label: str, rows: list[dict] | None) -> None:
     except Exception:  # pragma: no cover — a broken install must not break a read
         return
     try:
-        usage_signal.record_serves(label, rows)
+        usage_signal.record_serves(label, rows, tenant_id=tenant_id)
     except Exception:  # pragma: no cover — belt and braces; the module swallows too
         return
 
 
-def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool) -> None:
+def _usage_record_served(label: str, rows: list[dict] | None,
+                         record_reads: bool, *,
+                         tenant_id: str | None = None) -> None:
     """Record SERVED rows only — ⛔ never a candidate POOL.
 
     Extracted from the FTS funnel so the guard is TESTABLE rather than a line
@@ -14763,7 +14766,7 @@ def _usage_record_served(label: str, rows: list[dict] | None, record_reads: bool
     """
     if not record_reads:
         return
-    _usage_record(label, rows)
+    _usage_record(label, rows, tenant_id=tenant_id)
 
 
 #: `**filters` keys that are the caller's NOT-SET spelling when FALSY — state
@@ -14857,7 +14860,8 @@ def _ledger_record(label: str | None, rows: list[dict], *,
                    kind: str | None = None,
                    seed: str | None = None,
                    rows_by_type: dict[str, list[dict]] | None = None,
-                   returned: int | None = None) -> None:
+                   returned: int | None = None,
+                   tenant_id: str | None = None) -> None:
     """#7983/#13084: feed the READ LEDGER (the instrument for `f` and the mix).
 
     Called from EVERY caller-facing row-returning read path that has a known
@@ -14956,9 +14960,10 @@ def _ledger_record(label: str | None, rows: list[dict], *,
     # decision a violation). Called BEFORE the ledger's own gate on purpose: the
     # two flags arm independently, so an instance may want a residency signal
     # without a measurement ledger, or the reverse.
-    _usage_record(label, rows)
+    _usage_record(label, rows, tenant_id=tenant_id)
     for _type, group in by_type.items():
-        _usage_record(_ledger_label_for_type(_type), group)
+        _usage_record(_ledger_label_for_type(_type), group,
+                      tenant_id=tenant_id)
     total_rows = (len(rows) + sum(len(group) for group in by_type.values())
                   if returned is None else returned)
     if not is_truthy(os.environ.get("TORTOISE_READ_LEDGER")):
@@ -14978,11 +14983,12 @@ def _ledger_record(label: str | None, rows: list[dict], *,
     # one figure this instrument exists to produce.
     if kind is not None:
         read_ledger.record_query(kind, label=label, returned=total_rows,
-                                 seed=seed)
+                                 seed=seed, tenant_id=tenant_id)
     if rows:
-        read_ledger.record_rows(label, rows)
+        read_ledger.record_rows(label, rows, tenant_id=tenant_id)
     for _type, group in by_type.items():
-        read_ledger.record_rows(_ledger_label_for_type(_type), group)
+        read_ledger.record_rows(_ledger_label_for_type(_type), group,
+                                tenant_id=tenant_id)
 
 def _ledger_label_for_type(node_type: str) -> str | None:
     """The graph LABEL a subgraph node's ``type`` names, without the import.
@@ -17970,6 +17976,24 @@ class TortoiseSDK:
         return record_writer.write_live_record(
             record, durable=durable, seq=seq, tenant=self._record_tenant,
             journal_skipped=journal_skipped)
+
+    def _read_tenant_id(self) -> str | None:
+        """Tenant partition for usage-signal & read-ledger serve recording.
+
+        Hosted REST routes open throwaway SDKs via `_data_sdk(org)`, which binds
+        `self._record_tenant = (org_id, graph_id)` by value without setting the
+        MCP-only `mcp_auth._current_org_id` ContextVar. Passing this value lets
+        REST reads attribute serves to the real `org_id` instead of recording
+        `"tenant": null` (which `usage_signal.refresh(tenant=org_id)` excludes).
+        An explicit `TORTOISE_READ_LEDGER_TENANT` env override keeps precedence
+        by returning `None` here so `read_ledger.tenant()` resolves it.
+        """
+        if os.environ.get("TORTOISE_READ_LEDGER_TENANT"):
+            return None
+        bound = getattr(self, "_record_tenant", None)
+        if isinstance(bound, tuple) and bound and isinstance(bound[0], str) and bound[0]:
+            return bound[0]
+        return None
 
     def _bind_record_tenant(self, org_id: str, graph_id: str) -> None:
         """Bind this SDK's writes to one record tenant (#9188).
@@ -32578,7 +32602,8 @@ class TortoiseSDK:
         # read after one `recall_gaps()` call (f -> ~1) and bias `f` HIGH, the
         # direction that removes the saving the ledger exists to measure.
         if _record_reads:
-            _ledger_record("Point", points, kind="lookup")
+            _ledger_record("Point", points, kind="lookup",
+                           tenant_id=self._read_tenant_id())
         return points
 
     def _paginated_query(self, kind: str | None = None,
@@ -32673,7 +32698,8 @@ class TortoiseSDK:
         # `f` must see the structural query path, not only the FTS funnel, or the
         # keys it serves are reported as never read (the flattering direction for
         # the split's own saving).
-        _ledger_record("Point", results, kind="lookup")
+        _ledger_record("Point", results, kind="lookup",
+                       tenant_id=self._read_tenant_id())
 
         # #15429: the record ABOVE runs on the RAW rows on purpose (see
         # `_ROW_VECTOR_PROPS`), and the projection here is what leaves the door.
@@ -33533,7 +33559,8 @@ class TortoiseSDK:
                     is_closed=r.get("isClosed"),
                     stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
-            _ledger_record("Point", page, kind="lookup")  # #7983: the served page
+            _ledger_record("Point", page, kind="lookup",
+                           tenant_id=self._read_tenant_id())  # #7983: the served page
             # #15429: the tag rows are `properties(n)` too, so they leak the same
             # vectors the `full_text` arm did. Recorded above on the RAW page, for
             # the reason `_ROW_VECTOR_PROPS` states.
@@ -34297,7 +34324,8 @@ class TortoiseSDK:
         ).result_set
         points = [r[0] for r in rows]
         if _record_reads:
-            _ledger_record("Point", points, kind="lookup")  # #7983: a product read
+            _ledger_record("Point", points, kind="lookup",
+                           tenant_id=self._read_tenant_id())  # #7983: a product read
         return points
 
     def _list_namespaces(self) -> list[dict]:
@@ -49167,7 +49195,8 @@ class TortoiseSDK:
         for r in results:
             r.pop("superseded_by", None)
 
-        _ledger_record("Point", results, kind="text")  # #7983: rows SERVED
+        _ledger_record("Point", results, kind="text",
+                       tenant_id=self._read_tenant_id())  # #7983: rows SERVED
         return results
 
     # ── Session Context (#6989) ──────────────────────────────
@@ -49437,7 +49466,8 @@ class TortoiseSDK:
 
         # #7983: the semantic pool opted out above; the hits that SURVIVE the
         # gate are what the caller receives, so record those (this is the read).
-        _ledger_record("Point", semantic_hits, kind="vector")
+        _ledger_record("Point", semantic_hits, kind="vector",
+                       tenant_id=self._read_tenant_id())
         data_points: list[dict] = []
         for h in semantic_hits:
             dp = {"kind": h.get("point_kind"), "content": (h.get("content") or "")[:200]}
@@ -50907,6 +50937,7 @@ class TortoiseSDK:
                     status_trace)
                 if _caller_trace is not None and _caller_trace is not status_trace:
                     _caller_trace.extend(status_trace or ())
+            _tenant_id = self._read_tenant_id()
             if (
                 _read_ledger is not None
                 and _read_ledger_enabled
@@ -50917,7 +50948,7 @@ class TortoiseSDK:
                 # failure is swallowed inside the module (a measurement may not
                 # break the thing it measures).
                 if rows:
-                    _read_ledger.record_rows(label, rows)
+                    _read_ledger.record_rows(label, rows, tenant_id=_tenant_id)
                 # #13084: the CALL is recorded whether or not it returned rows —
                 # the query mix counts questions asked, and an empty search is
                 # still a search (and the one that paid for a cold miss).
@@ -50928,6 +50959,7 @@ class TortoiseSDK:
                     "vector" if (query and str(query).strip()) else "lookup",
                     label=label,
                     returned=len(rows or ()),
+                    tenant_id=_tenant_id,
                 )
             # #14011: the serve counter observes the same event, into its own
             # artifact (`SEARCH-ARCHITECTURE.md` §7 — the ledger is a measurement
@@ -50935,7 +50967,7 @@ class TortoiseSDK:
             # because that block is skipped entirely when the measurement flag is
             # off: the two flags arm independently. `_record_reads` is threaded
             # through so a candidate POOL is never counted as a serve.
-            _usage_record_served(label, rows, _record_reads)
+            _usage_record_served(label, rows, _record_reads, tenant_id=_tenant_id)
             return rows
 
         def _with_claim_class(rows: list[dict],
@@ -55126,7 +55158,7 @@ class TortoiseSDK:
         # read of this path means for `f`.
         _ledger_record(
             "Point", [i for i in out if i.get("entity_type") == "point"],
-            kind="traversal",
+            kind="traversal", tenant_id=self._read_tenant_id(),
         )
         # NOT the Object leg — and since #9881 that is a WIRING choice (#8877),
         # not a shape limit. Before the move an Object's key was `name` and these
@@ -55554,7 +55586,8 @@ class TortoiseSDK:
         from .ranking import _superseded_below_successor as _order_served_page
         ranked = _order_served_page(ranked)
         # #7983: the pool above opted out; the rows the caller RECEIVES are a read.
-        _ledger_record("Point", ranked, kind="traversal")
+        _ledger_record("Point", ranked, kind="traversal",
+                       tenant_id=self._read_tenant_id())
         return ranked
 
     def _recall_subgraph(self, seed: str, *,
@@ -55645,7 +55678,8 @@ class TortoiseSDK:
                 # cache had just proved it cannot answer. `returned` still says 1:
                 # the call served one node, and the mix counts what was served.
                 _ledger_record(faulted["label"], [], kind="traversal",
-                               seed=faulted["key"], returned=1)
+                               seed=faulted["key"], returned=1,
+                               tenant_id=self._read_tenant_id())
                 from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
 
                 return {
@@ -55676,7 +55710,8 @@ class TortoiseSDK:
             # key, so it records NONE (a named hole, never a substituted one) —
             # and it names no label, because it observed no node.
             if not seeds:
-                _ledger_record(None, [], kind="traversal")
+                _ledger_record(None, [], kind="traversal",
+                               tenant_id=self._read_tenant_id())
                 return {
                     "nodes": [], "edges": [],
                     "stats": {"node_count": 0, "edge_count": 0,
@@ -55684,7 +55719,8 @@ class TortoiseSDK:
                                "truncated": False},
                 }
         if not seeds:  # an EXACT resolve that yielded no key (defensive)
-            _ledger_record(None, [], kind="traversal")
+            _ledger_record(None, [], kind="traversal",
+                           tenant_id=self._read_tenant_id())
             return {
                 "nodes": [], "edges": [],
                 "stats": {"node_count": 0, "edge_count": 0,
@@ -55721,7 +55757,8 @@ class TortoiseSDK:
             by_type.setdefault(str(node.get("type") or ""), []).append(node)
         _ledger_record(seeds[0][0], [], kind="traversal",
                        seed=seeds[0][1] if exact else None,
-                       rows_by_type=by_type)
+                       rows_by_type=by_type,
+                       tenant_id=self._read_tenant_id())
         return answer
 
     def _resolve_subgraph_seed(
@@ -64097,7 +64134,7 @@ class TortoiseSDK:
             )
             out = [props for _, props in ranked[offset:offset + limit]]
             # #7983: the candidate pool opted out; the page handed back is a read.
-            _ledger_record("Event", out)
+            _ledger_record("Event", out, tenant_id=self._read_tenant_id())
             # #15429: an Event row is `properties(e)` too, and `session_indexer`
             # writes `set_embedding_clause("e")` on it — so the vector family
             # leaves HERE the same way it left every Point container.
@@ -64152,7 +64189,7 @@ class TortoiseSDK:
         ).result_set
         # Fetch a bit extra for scoring headroom, but honor the caller's limit.
         out = [dict(r[0]) for r in rows[:limit]]
-        _ledger_record("Event", out)  # #7983: a served page, not a pool
+        _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page, not a pool
         # #15429: same leak, other branch — see the semantic arm above.
         return [_drop_vector_props(r) for r in out]
 
@@ -64164,13 +64201,13 @@ class TortoiseSDK:
                 "MATCH (e:Event {eventKind: $ek}) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
                 params={"ek": eventKind, "lim": limit}
             ).result_set]
-            _ledger_record("Event", out)  # #7983: a served page (the other branch too)
+            _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page (the other branch too)
             return out
         out = [r[0] for r in proj.g.query(
             "MATCH (e:Event) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
             params={"lim": limit}
         ).result_set]
-        _ledger_record("Event", out)  # #7983: a served page, not a pool
+        _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page, not a pool
         return out
 
     def _get_session(self, session_id: str) -> dict | None:
