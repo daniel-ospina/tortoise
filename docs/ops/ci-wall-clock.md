@@ -256,13 +256,32 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **905.3 s** against the 930.0 s boundary. BOTH parents moved this term
-and the union lands a minute BELOW either side's own re-cut: `origin/main`'s `#14948` wave 2
-(`#15805`) deleted 256.3 s of census/documentation-pin suites and added ~18 s of survivors, which
-packed the worst shard at **930.4 s → 32 m on that side alone** — one BOUNDARY decision, not a
-trend, and it read 31 m for the intermediate tree before the surviving bypass arms landed — while
-this branch's `#15731` deletes nine more pin suites; the merged manifest re-packs to 905.3 s → **31 m**.
-It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
+this merge head, worst shard **907.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
+THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
+each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
+the control is the same call on this tree, which returns 12 shards / 907.3 s / every row 31 m —
+identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
+delta against it is **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
+tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce` **906.1 s on 1396**
+(the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), `7703849e6ea` **906.3 s on
+1397** (`#15838`), `7bb48f0b025` **906.6 s on 1399** (`#15873`'s
+`tests/test_14718_doc_parser_and_bulk_ingest.py` and `#15885`'s
+`tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
+auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
+`tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` here because both are now `main`'s
+document.
+⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
+members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
+the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
+replayed here (`4b8d165d2ef`) packed **907.1 s on a 1402 pool**, and the one member it lacked
+relative to `898e69bbc2f` is `#15808`'s — so do not read the `906.0 s` an earlier cut carried as a
+head-side reading: it was a still older base's. And the `32 m → 31 m` step in the history below is `#15805`'s — the
+commit that landed it, `3a26cbbe140a3` (a durable cite: an ancestor of `main`), packed **922.3 s →
+31 m**, where its parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
+32 m tree to 31 m; the eight pin suites `#15731` deleted, and the gate that went with them, left the
+emitted minute UNCHANGED. ⛔ The
+`930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
+ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded
 further down read 25 m, and the pack moves with every registration, so the CURRENT figure is the
 emission and the history below is history. The term that moved is
@@ -383,9 +402,20 @@ trio is **60.6 m / 90.96 m** — the arm-2 SUM no longer clears the 90 m cap —
 S 11 → 12 for that reason (the third raise of this kind, after `#11602` and `#11576`). At S=12 the
 same map emits **27 m** at a worst `est_seconds` of **788.8** (`ceil(788.8/60 x 2)` = 27), and the
 trio is **58.6 m / 88.0 m / 2.0 m** (2-dp total 58.64 m → 87.96 m, headroom 90 − 87.96 = 2.04 →
-**2.0 m**). The two copies named in the sentence above (`config/ci-surfaces.yml`'s header block and
-the `test_demo_session_read_exclusion_8290.py` row) were re-cut with THIS trio, so the row above and
-this paragraph agree again. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
+**2.0 m**). ⛔ **`27` and `58.64` here DO describe the same map — the pre-phase term was `10 m` then, not
+today's `5 m`**: `10 + 27 + 6 + 3.03 + 4.23 + 0.38 + 8 = 58.64 m` (×1.5 = 87.96). The paragraph's own
+S=11 reading only closes that way too — `10 + 29 + 13.64 + 8 = 60.64 m`, ×1.5 = 90.96 m, over the cap
+— where today's `5 m` pre-phase would give 55.64 m and clear it. That is exactly the mechanism the
+paragraph above records: the pre-phase watchdog went `10 m → 5 m` in the `27 m → 32 m` re-pack, so
+`10 + 27 = 5 + 32 = 37` and the two maps' trios COINCIDE at 58.64 m. ⛔ THE TWO SIBLING COPIES ARE
+SNAPSHOTS OF DIFFERENT MAPS, so each is named here with its OWN — attributing both to one of them is how
+a reader who checks the other finds a different minute and stops trusting either: the
+`config/ci-surfaces.yml` HEADER BLOCK carries the trio as a DATED SNAPSHOT of the 2026-11-30 map (its
+own words, wrapped across two comment lines: `S=12 packs the` … `same map to 27 m`), and the `test_demo_session_read_exclusion_8290.py`
+ROW carries it as a snapshot of the 2026-12-07 sweep head — its own words,
+`AT THE 2026-12-07 SWEEP HEAD`, a **32 m** emission. NEITHER is a second reading of the shipped tree: that tree emits
+**31 m** on a `5 m` pre-phase, so the row above (**57.6 m / 86.5 m / 3.5 m**,
+`5 + 31 + 13.64 + 8 = 57.64 m`) is the live trio and both snapshots are history. ⛔ THE S=11 FIGURES ARE RECORDED, NOT CARRIED: they are what made the
 raise necessary, not what the shipped map emits. At the 56.64 m total that clause read `84.9 / 5.1`
 before the `#14183` re-cut withdrew it: ⛔ **THIS PARAGRAPH WAS RESTATED AT 84.9 m / 5.1 m UNTIL THE `#14183`
 RE-CUT** — exactly the ROUNDED-SUM path the clause just above forbids — and `origin/main` and this
@@ -403,17 +433,20 @@ not fit — but on the measured rates, not on an assumption: this run's degraded
 sustained (3,019,898,880 B in 3,412 s, cancelled at 77.8% of the payload), while the same runner
 class completed a cold 3,616,385,308 B save in 12 m 21 s four hours later (PR 11036, job 127280762096,
 `Sent 3616385308 of 3616385308 (100.0%), 7.1 MBs/sec` ≈ 4.9 MB/s end to end) — i.e. ~13 m healthy and
-~57 m+ degraded against the **~9.36 m** of room the SUM leaves. Splitting the payload is what brings it
+~57 m+ degraded against the **~10.36 m** of room the SUM leaves. Splitting the payload is what brings it
 inside. The room is `60 − SUM_without_cache_write` (arm 2 is `SUM x 1.5 <= 90`, so `SUM <= 60`):
-`60 − (5 + 32 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 50.64` = **9.36 m**. It read `8.36 m` until the
-2026-11-30 sweep, which is `60 − 51.64` — the **28 m** worst-shard era — itself `60 − 46.64` =
-`13.36 m` in the **23 m** era this file records above in this section, i.e. the figure has followed
-the 23 → 25 → 28 → 27 m moves while the rest of the paragraph was re-cut. Re-derive it with the
-emission rather than restating it, exactly like the trio above.
-(⛔ `9.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 50.64` — and it agrees with
-the committed `config/ci-surfaces.yml` S=12 header block's `2.0 m` of headroom; summing the
-UNROUNDED terms instead gives `60 − 50.6467` = 9.35, which moves no verdict and would put this
-sentence 0.01 m away from the instrument it cites.)
+`60 − (5 + 31 + 6 + 3.03 + 4.23 + 0.38)` = `60 − 49.64` = **10.36 m**. It read `9.36 m` while the
+emission was **32 m** (`60 − 50.64`), and `8.36 m` before that, on the **28 m** worst-shard map
+(`60 − 51.64`); this file records the 23 → 25 → 28 → 27 → 32 → 31 m moves above in this section, i.e.
+the figure has followed the emission every time while the rest of the paragraph was re-cut. Re-derive
+it with the emission rather than restating it, exactly like the trio above.
+(⛔ `10.36` is the 2-dp arithmetic on the terms as PRINTED above — `60 − 49.64`. The `58.64 m / 2.04 m`
+the `config/ci-surfaces.yml` copies state is TWO DATED SNAPSHOTS of two different maps, and the copy
+carrying the **32 m** head is the `test_demo_session_read_exclusion_8290.py` ROW (the 2026-12-07 sweep —
+its own words: `AT THE 2026-12-07 SWEEP HEAD`) — NOT the header block, which states the same
+trio beside a **27 m** emission of the 2026-11-30 map; a reader who checks the block after this sentence
+finds 27 m there and that is the dated copy it is, not a disagreement. Neither is a second reading of
+the shipped tree, so no number above has to agree with either.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
 that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
 `uv run python tools/ci_selection.py --emit-push-matrix`, never from `WATCHDOG_FLOOR_MIN`: 19 is the
