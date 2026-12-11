@@ -181,7 +181,7 @@ def test_a_legacy_eventid_only_record_still_projects_to_the_record():
     - snapshot `fallback` `event.eventId` (nested legacy record)
     Both must plan an `INSERT INTO public.event` binding `node_key = id = event_id`.
     """
-    from tortoise.record_projection import _declared_mutations
+    from tortoise.record_projection import _declared_mutations, _narrative_statements
 
     for payload, expected_id in [
         ({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
@@ -203,6 +203,17 @@ def test_a_legacy_eventid_only_record_still_projects_to_the_record():
         assert bound["node_key"] == expected_id, bound
         assert bound["id"] == expected_id, bound
         assert bound["event_id"] == expected_id, bound
+
+    # Nested `id`-only EventRecorded carrying narrative must also project into
+    # `public.session_narrative` (parity between `_declared_nested_carrier` and
+    # `_narrative_statements`).
+    narr_stmts = _narrative_statements(
+        {"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+         "event": {"id": "canon-nested", "session_id": "sess-canon",
+                   "story_arc": "canonical nested narrative"}},
+        org_id="org-1", graph_id="g-1",
+    )
+    assert any("public.session_narrative" in s.sql for s in narr_stmts), narr_stmts
 
 
 def test_the_heal_watermark_is_not_exported_content():

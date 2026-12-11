@@ -7610,7 +7610,10 @@ def _narrative_statements(
     """
     carrier: Mapping[str, Any] = record
     if _session_coordinate(record) is None:
-        nested = _nested_node_carrier(record, "eventId")
+        nested = (
+            _nested_node_carrier(record, "id")
+            or _nested_node_carrier(record, "eventId")
+        )
         if nested is None:
             return []
         carrier = nested
