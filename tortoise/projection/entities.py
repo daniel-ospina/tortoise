@@ -1597,6 +1597,11 @@ EXTERNAL_ID_MAX_CHARS = 512
 #: GitHub login) versus one that dies with a session (an ephemeral agent id).
 EXTERNAL_ID_PERMANENCE: frozenset = frozenset({"permanent", "temporary"})
 
+#: Accepted keys on one `externalIds` entry (#15707). Refusing unknown keys at
+#: the write door prevents silent field loss before the journal is written
+#: (`normalize_external_ids` narrows to this exact triple).
+EXTERNAL_ID_FIELDS: frozenset = frozenset({"provider", "id", "permanence"})
+
 
 def validate_external_ids(value: object, *, door: str = "create_entity") -> None:
     """Refuse a malformed ``externalIds`` payload with a 3-part AX message.
@@ -1640,6 +1645,17 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
                 'Each record is {"provider": str, "id": str, "permanence": '
                 '"permanent" | "temporary" (optional)}. '
                 f"Fix entry {index} or drop it."
+            )
+        unknown = sorted(set(entry.keys()) - EXTERNAL_ID_FIELDS)
+        if unknown:
+            raise ValueError(
+                f"{door} refused externalIds[{index}]: unknown field(s) {unknown}; "
+                f"the accepted fields are {sorted(EXTERNAL_ID_FIELDS)}. "
+                "The door persists only the canonical (provider, id, permanence?) "
+                "triple — accepting extra keys would silently discard them before "
+                "the journal is written, making them unrecoverable on replay. "
+                "Drop the unknown field(s) or store extra metadata on the Subject "
+                "itself."
             )
         for field in ("provider", "id"):
             raw = entry.get(field)

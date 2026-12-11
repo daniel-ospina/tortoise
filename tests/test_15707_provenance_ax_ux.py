@@ -449,6 +449,11 @@ def test_a_malformed_external_identity_map_is_refused_before_anything_is_written
         # The ENTRY-COUNT bound, which the chars bound above does not reach.
         ([{"provider": "p", "id": str(i)}
           for i in range(33)], "the bound is 32"),
+        # Unknown extra keys must be refused loudly rather than silently
+        # discarded before the journal is written (review P2, #15883).
+        ([{"provider": "entra", "id": "a1",
+           "issuer": "https://login.microsoftonline.com/t"}],
+         "unknown field(s)"),
     ):
         with pytest.raises(ValueError) as excinfo:
             sdk.create_entity("subject", "Nobody", externalIds=bad)
