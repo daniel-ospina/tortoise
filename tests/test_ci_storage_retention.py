@@ -412,6 +412,53 @@ class TestRunsDrain:
             f"{len(paced)} pacing call(s) for {report['deleted']} deletion(s)"
         )
 
+    def test_the_cache_and_package_sweeps_are_paced_too(self, gateway, monkeypatch):
+        """Cycle 3's finding 1 was a repair applied in ONE of three mutation loops, with no
+        test able to see the other two. The runs drain is pinned above; this pins the
+        remaining two, and it is not vacuous: with these two ``_pace()`` calls removed the
+        whole suite stayed green (measured, 2026-12-11)."""
+        paced: list[float] = []
+        monkeypatch.setattr(P, "_SLEEP", lambda seconds: paced.append(seconds))
+        gw = gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 5},
+                ),
+                ("GET", "/actions/caches"): (
+                    200,
+                    {
+                        "actions_caches": [
+                            _cache(1, "old-a", 6 * 1024**3, OLD),
+                            _cache(2, "old-b", 6 * 1024**3, OLD),
+                        ]
+                    },
+                ),
+                ("DELETE", "/actions/caches"): (204, {}),
+                ("GET", "/packages/container/img/versions"): (
+                    200,
+                    [
+                        {
+                            "id": vid,
+                            "created_at": f"2026-01-0{vid}T00:00:00Z",
+                            "metadata": {"container": {"tags": []}},
+                        }
+                        for vid in (1, 2, 3, 4)
+                    ],
+                ),
+            }
+        )
+        cache_report = P.prune_caches("o/r", token="t", apply=True, keep_min=1, target_bytes=1)
+        package_report = P.prune_packages("o/r", token="t", packages=["img"], keep=1, apply=True)
+        deletions = cache_report["evicted"] + package_report["deleted"]
+        assert deletions == 2 + 3, (cache_report["evicted"], package_report["deleted"])
+        assert len(paced) == deletions, (
+            "every mutation in every sweep waits the documented gap — got "
+            f"{len(paced)} pacing call(s) for {deletions} deletion(s)"
+        )
+        assert gw.deletes("/actions/caches/")
+        assert gw.deletes("/versions/")
+
     def test_an_open_pull_requests_runs_are_never_drained(self, gateway):
         """Deleting a run takes its CHECK-RUNS with it, so draining a live PR's history
         mutates the PR's check state — and a check-run the merge rail cannot resolve is
@@ -529,14 +576,28 @@ class TestCacheBound:
 
     def test_a_freshly_used_cache_is_never_evicted(self, gateway):
         """A live job just restored it; pulling it out to hit a byte target is the
-        collateral damage this guard exists to prevent."""
+        collateral damage this guard exists to prevent.
+
+        ⛔ ``keep_min=1`` is LOAD-BEARING. With the shipped default (40) and only 5 active
+        caches, ``max_evict = max(0, 5 - 40) = 0``, so the sweep breaks on the KEEP-MIN
+        FLOOR before it ever inspects a candidate: deleting the freshness guard outright
+        left this test green (measured by a mutant, review cycle 3, finding 3). At
+        ``keep_min=1`` the floor no longer binds, so the only thing that can keep the
+        fresh cache is the guard this test names.
+        """
         from datetime import datetime
 
         fresh = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         gw = gateway(self._routes([_cache(7, "in-use", 5 * 1024**3, fresh)], 11 * 1024**3, 5))
-        report = P.prune_caches("o/r", token="t", apply=True, keep_minutes=60)
+        report = P.prune_caches(
+            "o/r", token="t", apply=True, keep_min=1, keep_minutes=60, target_bytes=9 * 1024**3
+        )
         assert report["evicted"] == 0
         assert gw.deletes() == []
+        assert any("recently-used" in s.get("reason", "") for s in report["skipped"]), (
+            "the fresh cache must be skipped BY THE FRESHNESS GUARD — otherwise the "
+            "keep-min floor is what the assertion is measuring"
+        )
 
     def test_a_200_without_the_usage_field_is_unmeasured_not_zero(self, gateway):
         """Folding a missing field to 0 bytes reports `under_target` and exits 0 on an
