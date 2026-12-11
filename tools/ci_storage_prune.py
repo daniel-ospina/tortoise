@@ -740,6 +740,7 @@ def prune_caches(
             "freed_bytes": 0,
             "dry_run": not apply,
             "order": order,
+            "keep_min": keep_min,
             "skipped": [],
             "under_target": None,
             "failures": [],
@@ -759,6 +760,7 @@ def prune_caches(
         "freed_bytes": 0,
         "dry_run": not apply,
         "order": order,
+        "keep_min": keep_min,
         "skipped": [],
         "under_target": usage <= target_bytes,
         "failures": [],
@@ -998,7 +1000,9 @@ def prune_packages(
             "deleted": 0,
             "kept": [],
             "would_delete": [],
+            "failure_count": 0,
         }
+        pkg_deadline = False
         for index, version in enumerate(ordered):
             # ⛔ Per VERSION, not per package. This is the only scope with no delete cap,
             # so the clock is its only bound; checked once per package it overshot the
@@ -1032,14 +1036,30 @@ def prune_packages(
                 )
             except DeadlineReached:
                 report["deadline_hit"] = True
+                pkg_deadline = True
                 break
             if rc in (204, 200, 404):
                 entry["deleted"] += 1
             else:
+                entry["failure_count"] += 1
                 failures.append(
                     {"package": name, "version": vid, "status": rc, "message": _message(body)}
                 )
         entry["would_delete"] = entry["would_delete"][:20]
+        # ⛔ PRODUCE the field the render reads. `_emit` printed `status={entry.get("status",
+        # "ok")}` while NOTHING wrote `status`, so that default was unconditional: a package
+        # whose every DELETE was refused still summarised as `status=ok`, in the two shipped
+        # callers that quote this line into the step summary without `--json`. Ordered by
+        # what an operator needs first: the clock cut the package short, its deletes were
+        # refused, its list was cut at the enumeration bound, or it completed.
+        if pkg_deadline:
+            entry["status"] = "deadline"
+        elif entry["failure_count"]:
+            entry["status"] = f"failed({entry['failure_count']})"
+        elif pkg_truncated:
+            entry["status"] = "truncated"
+        else:
+            entry["status"] = "ok"
         report["packages"].append(entry)
         report["deleted"] += entry["deleted"]
     report["failures"] = failures[:10]
@@ -1105,15 +1125,22 @@ def _emit(report: dict) -> None:
             f"{' DEADLINE hit' if caches.get('deadline_hit') else ''}"
         )
         # ⛔ `floor_blocked` is a state an operator has to be TOLD about, not one the report
-        # may merely carry. A repo holding fewer caches than `--cache-keep-min` is over
-        # target with nothing it is allowed to evict: `evicted=0` on a sweep that was
-        # measured and BLOCKED reads identically to one with nothing to do, and this flag was
-        # read by NOBODY — not this render, not `main`, not the workflow, not a test — while
-        # the comment beside it promised to "say so rather than reporting a clean pass".
+        # may merely carry. `floor_blocked` is `max(0, total - keep_min) == 0`, i.e. the repo
+        # holds no MORE caches than the floor — over target with nothing it is allowed to
+        # evict, so `evicted=0` on a blocked sweep read identically to a sweep with nothing to
+        # do. The flag was previously read by NOBODY (not this render, not `main`, not the
+        # workflow, not a test) while the comment beside it promised to "say so rather than
+        # reporting a clean pass".
+        # ⛔ The FIRST version of this line advised `raise --cache-keep-min` — which RAISES the
+        # floor, keeps `total - keep_min` at 0 and makes the block permanent. It also named
+        # freshness as a cause, which cannot set this flag (`total > keep_min` with every
+        # entry fresh still leaves `max_evict > 0`). Name the real cause and the real lever.
         if caches.get("floor_blocked"):
             print(
-                "caches:  FLOOR BLOCKED — over target but every cache is fresh or inside "
-                "--cache-keep-min, so nothing may be evicted (raise --cache-keep-min?)"
+                f"caches:  FLOOR BLOCKED — over target, but only "
+                f"{caches.get('total_caches')} caches exist and "
+                f"--cache-keep-min={caches.get('keep_min')} leaves nothing evictable; "
+                "LOWER --cache-keep-min (raising it makes the block permanent)"
             )
     packages = report.get("packages")
     if packages:

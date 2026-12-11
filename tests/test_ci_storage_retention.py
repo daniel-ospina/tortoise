@@ -602,6 +602,47 @@ class TestRunsDrain:
             "an operator reading the summary must not see an unchanged byte count with no "
             "reason — the floor is why nothing was evicted"
         )
+        # ⛔ The ADVICE must not make the block permanent. `floor_blocked` is
+        # `max(0, total - keep_min) == 0`, so RAISING `--cache-keep-min` raises the floor and
+        # keeps the sweep blocked forever; the only lever that unblocks it is lowering it.
+        # The first version of this line said the opposite, and named freshness as a cause
+        # that cannot produce the flag.
+        assert "LOWER --cache-keep-min" in out and "raise --cache-keep-min?" not in out, (
+            "the remediation must name the lever that unblocks the sweep — raising the floor "
+            "is what created the block"
+        )
+
+    def test_a_package_whose_deletes_were_REFUSED_does_not_render_status_ok(self, gateway, capsys):
+        """`_emit` read `entry.get("status", "ok")` while NOTHING wrote `status`, so its
+        default was unconditional: a package whose every DELETE the API refused summarised
+        as `status=ok`, in the two shipped callers that quote this line into the step summary
+        without `--json`. The render reads a field the loop now produces.
+        """
+        page = [
+            {
+                "id": 1,
+                "created_at": "2026-12-10T00:00:00Z",
+                "metadata": {"container": {"tags": ["latest"]}},
+            },
+            {
+                "id": 2,
+                "created_at": "2026-12-09T00:00:00Z",
+                "metadata": {"container": {"tags": []}},
+            },
+        ]
+        gateway(
+            {
+                ("GET", "/packages/container/img/versions"): (200, page),
+                ("DELETE", "/versions/2"): (403, {"message": "forbidden"}),
+            }
+        )
+        report = P.prune_packages("o/r", token="t", packages=["img"], keep=1, apply=True)
+        assert report["packages"][0]["failure_count"] == 1, "the precondition of this test"
+        P._emit({"packages": report})
+        out = capsys.readouterr().out
+        assert "status=failed(1)" in out and "status=ok" not in out, (
+            "a refused delete must not read as ok in the line an operator sees"
+        )
 
     def test_the_cache_arm_starts_its_clock_before_its_first_read(self, monkeypatch):
         """`max_seconds` is the parameter a caller reaches for when it wants a bound but has
