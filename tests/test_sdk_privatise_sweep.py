@@ -164,6 +164,10 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\n__all__ = ["c"]',  # last binding wins, exactly as exec does
         '__all__ = ["a"]\n__all__ += ["b"]',
         '__all__ = ["Tortoise", "a"]',  # the class entry point is never a method
+        # an annotation alone binds no value, so `exec` keeps the LATER assignment —
+        # refusing this was a false RED on the required `surface-guard` job
+        '__all__: list[str]\n__all__ = ["a", "b"]',
+        '__all__ = ["a"]\n__all__: list[str]',
     ]
     for src in replayable:
         assert privatise._declaration_names_from_source(src, origin="<assert>") == _exec_names(src), (
@@ -207,6 +211,7 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\nsetattr(None, "__all__", ["a", "c"])',
         '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
         '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
+        '__all__ = ["a", "b"]\ngetattr(None, "__all__")[1] = "c"',
     ]
     for src in unreadable:
         with pytest.raises(SystemExit) as excinfo:
