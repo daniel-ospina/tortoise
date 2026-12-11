@@ -802,6 +802,18 @@ def make_room(
     #: record holds. Tracked separately and declared from a `finally` so an
     #: exception thrown AFTER a pass that already deleted cannot skip it either.
     unverified_delete = False
+    #: ⛔ THE MARKER IS DECLARED THE MOMENT A PASS HAS DELETED, not only after the
+    #: last one (review P2). The `finally` below is the SAFETY NET — it covers an
+    #: exception raised after a delete, which is why it must stay — but it is not
+    #: the declaration's moment: `measure()` between passes is a 100-sample
+    #: `GRAPH.MEMORY USAGE` fold and each pass is followed by another batch, so a
+    #: `finally`-only declaration left a window in which the graph had lost nodes
+    #: while `:Meta` still claimed COMPLETE coverage. A concurrent reader in that
+    #: window is served `absent` for a node the RECORD holds — the `#15546`
+    #: read-side defect this declaration exists to prevent. `partial_declared`
+    #: makes the two sites ONE declaration, so the marker is written once and the
+    #: `finally` stays the net for the paths that never reach the in-loop site.
+    partial_declared = False
     try:
           for pass_no in range(1, max_passes + 1):
             # ⛔ THE WALL-TIME BOUND IS CHECKED BETWEEN PASSES, and pass 1 always runs
@@ -869,6 +881,11 @@ def make_room(
                             f"{(getattr(outcome, 'reason', '') or '').strip()}")
             for item in chosen:
                 attempted.add((item.label, item.key))
+            if not dry_run and not partial_declared and (
+                    report.removed > removed_before_pass or unverified_delete):
+                with _eviction_write_scope(f"make_room residency (pass {pass_no})"):
+                    _declare_partial_residency(raw_graph)
+                partial_declared = True
             if dry_run:
                 report.reason = "dry run: candidates selected, nothing deleted"
                 break
@@ -902,16 +919,19 @@ def make_room(
                 prev_mb = current.total_mb
 
     finally:
-        # ⛔ THE PARTIAL RESIDENCY MARKER (#15546), written ONCE after the last
-        # pass — whenever anything was removed OR a delete was UNVERIFIED (it may
-        # have removed rows), however the loop exited. A `finally` because an
-        # exception raised after a pass that already deleted must not skip the
-        # declaration. Without it a journal-backed projection still claims
-        # COMPLETE coverage over a store that no longer is, so a later read
-        # serves "absent" for a node the RECORD holds instead of faulting it in.
+        # ⛔ THE PARTIAL RESIDENCY MARKER (#15546), written ONCE — at the first pass
+        # that removed anything (or whose delete was UNVERIFIED), and otherwise
+        # here, however the loop exited. A `finally` because an exception raised
+        # after a pass that already deleted must not skip the declaration. Without
+        # it a journal-backed projection still claims COMPLETE coverage over a
+        # store that no longer is, so a later read serves "absent" for a node the
+        # RECORD holds instead of faulting it in. `partial_declared` is what keeps
+        # this single: the in-loop site writes the marker the moment the pass that
+        # deleted completes, and this one covers every path that never got there.
         # Best-effort: a failure here is logged by the helper and never aborts
         # the pass (the deletions already happened).
-        if not dry_run and (report.removed > 0 or unverified_delete):
+        if not dry_run and not partial_declared and (
+                report.removed > 0 or unverified_delete):
             with _eviction_write_scope("make_room residency"):
                 _declare_partial_residency(raw_graph)
 
@@ -1509,6 +1529,24 @@ def _run_production_pass(
         _logger.warning(
             "projection eviction: %s/%s has no per-graph attribution in the live "
             "reading — refusing to sweep", org_id, graph_name)
+        return False
+    if org_used_mb <= org_target_mb:
+        # ⛔ NO SWEEP FOR A BUDGET NOBODY EXCEEDED (review P2). This is reachable
+        # in the production state this PR exists to create: the GATE's figure and
+        # this hook's own re-measurement are different reads, so an org the gate
+        # refuses can be measured UNDER its target here. `shed_target_mb` answers
+        # the graph's own `size` for `excess <= 0` (its docstring: "Nothing to
+        # shed"), and `make_room`'s early return compares a FRESHLY taken
+        # `measure_graph_storage` sample against that size — a different
+        # computation from the live `GRAPH.MEMORY USAGE` fold that produced
+        # `size`, so sampling noise alone can make `before > target` and delete a
+        # batch on an org that is already under its target. The refusal belongs
+        # HERE rather than in `shed_target_mb`, whose `size` answer is pinned by
+        # its own unit tests.
+        _logger.info(
+            "projection eviction: the org holds %0.1f MB against its own target "
+            "%0.1f MB — nothing to shed, refusing to sweep %s/%s",
+            org_used_mb, org_target_mb, org_id, graph_name)
         return False
     target_mb = shed_target_mb(graph_mb, org_used_mb, org_target_mb)
     if target_mb is None:

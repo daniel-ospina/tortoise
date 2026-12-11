@@ -4925,6 +4925,23 @@ def _live_write_scope(reason: str = "live-door"):
 #: itself would silently stop being narrowed.
 _REPLAY_WRITE_LANE = "replay"
 
+#: The reason prefix every EVICTION (make-room) write carries (#15822).
+#:
+#: `projection_eviction.make_room` is a DECLARED writer (`#9124`): it deletes
+#: nodes from the projection's own handle and re-declares the `:Meta`
+#: residency marker, and both are mutating statements at a journal-backed
+#: graph. ⛔ It is not a live door: nothing is appended to the journal first,
+#: because an eviction removes a key the RECORD still holds (that is the whole
+#: licence — `cache_evictor`'s per-node record probe), so a replay restores it.
+#: The lane is therefore its own name rather than `_live_write_scope`'s, so a
+#: reader can tell the two apart and a test can pin the width.
+#:
+#: ⛔ DECLARED HERE, ABOVE `_HANDLE_ONLY_WRITE_LANES`, because that set NAMES it
+#: (a definition further down the module would make the set a `NameError` at
+#: import, and a literal spelled into the set instead would break the
+#: `_lane_of`-level link the pin asserts).
+_EVICTION_WRITE_LANE = "eviction"
+
 #: LANE names whose permit is HANDLE-ONLY (`#9391`): they authorize the write
 #: handle `proj.g` — and every guarded client handle below it — but NOT the
 #: PUBLIC RAW-QUERY lane (`FalkorProjection.query`).
@@ -4954,7 +4971,19 @@ _REPLAY_WRITE_LANE = "replay"
 #: Adding a member is a deliberate act and
 #: `tests/test_9391_replay_window_raw_query_width.py` pins the membership
 #: member-exactly.
-_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset({_REPLAY_WRITE_LANE})
+#:
+#: ⛔ `_EVICTION_WRITE_LANE` IS A MEMBER, and that is a DELIBERATE narrowing
+#: (review P3). `projection_eviction.make_room` declares itself a writer so the
+#: guarded handle accepts its DELETEs; it does NOT write through the raw-query
+#: lane — it removes nodes from the projection's own handle and re-declares
+#: `:Meta`. So a permit this lane never needed was the accidental SECOND door
+#: `#9391` exists to close, and it contradicted the scope's own contract ("it
+#: never widens WHAT may be written"): `FalkorProjection.query` was permitted for
+#: the whole width of a make-room pass on a live write door. The narrowing costs
+#: nothing — the executor holds `proj.g` — and it is why the eviction lane is
+#: named here rather than left on the wide default.
+_HANDLE_ONLY_WRITE_LANES: frozenset[str] = frozenset(
+    {_REPLAY_WRITE_LANE, _EVICTION_WRITE_LANE})
 
 #: How many HANDLE-ONLY permits are open around the current write — a DEPTH, not
 #: a boolean, because `#9391`'s property is about the WHOLE WINDOW and not about
@@ -6106,19 +6135,8 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
     return _cache_write_authorized(reason)
 
 
-#: The reason prefix every EVICTION (make-room) write carries (#15822).
-#:
-#: `projection_eviction.make_room` is a DECLARED writer (`#9124`): it deletes
-#: nodes from the projection's own handle and re-declares the `:Meta`
-#: residency marker, and both are mutating statements at a journal-backed
-#: graph. ⛔ It is not a live door: nothing is appended to the journal first,
-#: because an eviction removes a key the RECORD still holds (that is the whole
-#: licence — `cache_evictor`'s per-node record probe), so a replay restores it.
-#: The lane is therefore its own name rather than `_live_write_scope`'s, so a
-#: reader can tell the two apart and a test can pin the width.
-_EVICTION_WRITE_LANE = "eviction"
-
-
+#: The eviction lane's own constant is declared ABOVE, beside
+#: `_REPLAY_WRITE_LANE` (it is a member of `_HANDLE_ONLY_WRITE_LANES`).
 def _eviction_write_scope(reason: str = "make_room"):
     """Declare the enclosed writes a sanctioned EVICTION pass (#15822).
 
@@ -6128,7 +6146,10 @@ def _eviction_write_scope(reason: str = "make_room"):
     neither this scope's: every node it removes must be record-served
     (`cache_evictor`'s mandatory `record_probe`), and the pass is bounded
     (`make_room`'s batch/pass/wall-time bounds). The scope only says WHO is
-    writing — it never widens WHAT may be written.
+    writing — it never widens WHAT may be written, and the lane is a member of
+    `_HANDLE_ONLY_WRITE_LANES` precisely so the PUBLIC raw-query lane stays
+    closed for its width (review P3: an unlisted lane opened it, which is the
+    hidden-door class `#9391` closes).
 
     The reason is stable and greppable so a test can read it back at the write
     handle, exactly as the other lanes' reasons are (`#9079`).

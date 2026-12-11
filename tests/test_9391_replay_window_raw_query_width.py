@@ -91,11 +91,13 @@ import pytest
 
 from tortoise.projection import (
     _CACHE_WRITE_AUTHORIZED,
+    _EVICTION_WRITE_LANE,
     _HANDLE_ONLY_WRITE_LANES,
     _RAW_QUERY_CLOSED_DEPTH,
     _REPLAY_WRITE_LANE,
     DirectCacheWriteRefused,
     _cache_write_authorized,
+    _eviction_write_scope,
     _graph_metadata_write_scope,
     _lane_of,
     _prewipe_restore_write_scope,
@@ -280,7 +282,8 @@ def test_the_narrowing_is_declared_and_named_by_the_scope():
     here.
     """
     assert _REPLAY_WRITE_LANE == "replay"
-    expected = frozenset({_REPLAY_WRITE_LANE})
+    assert _EVICTION_WRITE_LANE == "eviction"
+    expected = frozenset({_REPLAY_WRITE_LANE, _EVICTION_WRITE_LANE})
     assert expected == _HANDLE_ONLY_WRITE_LANES, (
         "the handle-only lane set changed: "
         f"{sorted(_HANDLE_ONLY_WRITE_LANES)}")
@@ -294,6 +297,19 @@ def test_the_narrowing_is_declared_and_named_by_the_scope():
         assert _CACHE_WRITE_AUTHORIZED.get() == _REPLAY_WRITE_LANE, (
             "the scope's reason is not the literal the set names, so the "
             "narrowing would silently stop applying")
+
+    # ⛔ THE EVICTION LANE (#15822, review P3) — declared a writer so the guarded
+    # HANDLE accepts make_room's DELETEs, and therefore a member here so it does
+    # NOT also open the PUBLIC raw-query lane for the width of a pass on a live
+    # write door. Both halves are asserted, because a member that broke the
+    # handle would trade one defect for the other.
+    with _eviction_write_scope("test"):
+        assert _CACHE_WRITE_AUTHORIZED.get() == (
+            f"{_EVICTION_WRITE_LANE}: test"), (
+            "the eviction scope's reason is not the literal the set names")
+        assert _raw_query_lane_permit() is None, (
+            "the eviction window opened the PUBLIC raw-query lane — the "
+            "hidden-door class #9391 closes")
 
 
 def test_the_lane_name_branch_narrows_without_a_window(armed_sdk, monkeypatch):
