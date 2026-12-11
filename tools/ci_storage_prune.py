@@ -356,7 +356,7 @@ def prune_runs(
     page = 1
     truncated = False
 
-    while deleted < max_deletes:
+    while deleted + len(failures) < max_deletes:
         status, payload = _request(
             "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token
         )
@@ -375,6 +375,7 @@ def prune_runs(
                     skipped_incomplete,
                     truncated,
                     failures,
+                    skipped_open_pr=skipped_open_pr,
                 ),
             )
         # ⛔ A 200 whose LISTING KEY is missing is schema drift, not "nothing left to
@@ -433,7 +434,7 @@ def prune_runs(
                     page_deletes += 1
                 else:
                     failures.append({"run": run.get("id"), "status": rc, "message": _message(body)})
-            if deleted >= max_deletes:
+            if deleted + len(failures) >= max_deletes:
                 truncated = True
                 break
         if truncated:
@@ -612,8 +613,20 @@ def prune_caches(
     # evict. Say so rather than reporting a clean pass with bytes unchanged.
     report["floor_blocked"] = bool(max_evict == 0)
     projected = usage
+    # ⛔ The bound counts ATTEMPTS, not successes. With `deleted` alone a refusal storm
+    # never advances it: every row fails, `page_deletes` stays 0, the window advances and
+    # the pass walks all 30 pages — measured 3,000 DELETE attempts against a
+    # `--max-deletes 400` (7.5x the cap) and a documented 1,000 requests/hour budget.
+    # At the shipped 1 s pacing that is ~50 min, past `timeout-minutes: 30`, so the tick is
+    # cancelled BEFORE `prune-report.json` is written and the verdict step never runs — an
+    # outage producing no report at all, plus starvation of every peer on `github.token`.
+    # A transient refusal now costs one slot out of the cap and is reported.
     for candidate in candidates:
         if projected <= target_bytes or report["evicted"] >= max_evict:
+            break
+        if report["evicted"] + len(report["failures"]) >= max_evict:
+            # Same reasoning as the runs cap: `projected` never decreases and `evicted`
+            # never rises on a refusal, so successes alone cannot bound the loop.
             break
         size = int(candidate.get("size_in_bytes") or 0)
         if apply:
