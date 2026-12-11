@@ -1955,21 +1955,24 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # `client_id` for an OAuth access token and for nothing else
         # (`tortoise.oauth.resolve_oauth_access_token` stamps it from the
         # token's own row), so an API-key request resolves no client identity and
-        # records none. Precedence: the request's own declarations (`X-Tortoise-*`,
-        # `Mcp-Session-Id`) are the narrower fact and win; the credential fills the
-        # slots they left empty. `merge` is existing-slot-wins, so composing them
-        # adds no second rule.
+        # records none. The composition itself lives in
+        # `recording_context.compose_request_context` — NOT here — because every
+        # rule that matters (env still reaching a credentialed request; a
+        # header-declared name never riding under the credential's attestation
+        # label) is invisible from inside an ASGI middleware and therefore
+        # untestable there. Passing the process environment explicitly is what
+        # keeps `TORTOISE_HARNESS`/`TORTOISE_MODEL`/… reaching an OAuth write:
+        # `resolve()` only falls back to `from_env()` when NOTHING is bound.
         from tortoise.recording_context import (
-            from_headers,
+            compose_request_context,
             from_oauth_client,
             use_recording_context,
         )
-        _recording = from_headers(request.headers, transport="mcp-http")
-        _oauth_recording = from_oauth_client(org.get("client_id"))
-        if _oauth_recording is not None:
-            _recording = _oauth_recording.merge(
-                **(_recording.to_dict() if _recording is not None else {}))
-        recording_scope = use_recording_context(_recording)
+        recording_scope = use_recording_context(compose_request_context(
+            request.headers,
+            from_oauth_client(org.get("client_id")),
+            os.environ,
+            transport="mcp-http"))
         with tenant_scope, recording_scope:
             return await call_next(request)
 

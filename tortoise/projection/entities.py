@@ -1600,7 +1600,8 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
         return
     if not isinstance(value, (list, tuple)):
         raise ValueError(
-            f"externalIds must be a list of records, got {type(value).__name__}. "
+            f"{door} refused externalIds: expected a list of records, got "
+            f"{type(value).__name__}. "
             "Each record is {\"provider\": str, \"id\": str, "
             "\"permanence\": \"permanent\" | \"temporary\" (optional)}. "
             "Pass one record per external directory that names this Subject; "
@@ -1608,7 +1609,7 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
         )
     if len(value) > EXTERNAL_ID_MAX_ENTRIES:
         raise ValueError(
-            f"externalIds carries {len(value)} entries; the bound is "
+            f"{door} refused externalIds: it carries {len(value)} entries; the bound is "
             f"{EXTERNAL_ID_MAX_ENTRIES}. A mapping that large is not an "
             "identity map — split it across the Subjects it actually describes. "
             f"Send at most {EXTERNAL_ID_MAX_ENTRIES} handles for this Subject."
@@ -1616,7 +1617,7 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
     for index, entry in enumerate(value):
         if not isinstance(entry, dict):
             raise ValueError(
-                f"externalIds[{index}] must be a record, got "
+                f"{door} refused externalIds[{index}]: expected a record, got "
                 f"{type(entry).__name__}. "
                 'Each record is {"provider": str, "id": str, "permanence": '
                 '"permanent" | "temporary" (optional)}. '
@@ -1626,7 +1627,7 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
             raw = entry.get(field)
             if not isinstance(raw, str) or not raw.strip():
                 raise ValueError(
-                    f"externalIds[{index}].{field} is required and must be a "
+                    f"{door} refused externalIds[{index}].{field}: it is required and must be a "
                     f"non-empty string, got {raw!r}. "
                     "The pair (provider, id) is what makes the entry findable "
                     "when an IAM layer later resolves this actor — without it "
@@ -1635,7 +1636,7 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
                 )
             if len(raw) > EXTERNAL_ID_MAX_CHARS:
                 raise ValueError(
-                    f"externalIds[{index}].{field} is {len(raw)} characters; "
+                    f"{door} refused externalIds[{index}].{field}: it is {len(raw)} characters; "
                     f"the bound is {EXTERNAL_ID_MAX_CHARS}. "
                     "A directory identifier is short and opaque — an oversized "
                     "value is a payload, not an id. "
@@ -1646,7 +1647,7 @@ def validate_external_ids(value: object, *, door: str = "create_entity") -> None
                 and (not isinstance(permanence, str)
                      or permanence.strip().lower() not in EXTERNAL_ID_PERMANENCE):
             raise ValueError(
-                f"externalIds[{index}].permanence is {permanence!r}; the "
+                f"{door} refused externalIds[{index}].permanence: it is {permanence!r}; the "
                 f"vocabulary is {sorted(EXTERNAL_ID_PERMANENCE)}. "
                 "It records whether the handle can be re-minted under this "
                 "subject (a durable directory id) or dies with a session (an "
@@ -5494,14 +5495,20 @@ class _EntityHandlers:
         #
         # #15707 slice 2: `externalIds` is a list of identity RECORDS on the
         # payload and ONE compact JSON scalar on the node. This is the REPLAY
-        # door for a `SubjectAdded` line — and it is load-bearing for a LIVE
-        # door too, exactly as `_upsert_point_props`'s is for
-        # `EventAPI.add_point`: a producer that journals the payload's LIST
-        # spelling and calls no encoder of its own would otherwise hand
-        # `_persist_extra_props` an array of maps, which it DENIES silently
-        # (`_is_persistable_prop_value`) — the #7369 drop, not a refusal. For a
-        # journal the SDK door wrote the value is already a canonical string and
-        # the helper is a no-op, so live and replay converge on one spelling.
+        # door for a `SubjectAdded` line — and it is PROTECTIVE-ONLY on this
+        # tree today: no in-tree producer journals the LIST spelling.
+        # `EventAPI.add_subject` takes no `**props` at all, and the one door
+        # that emits `SubjectAdded` with props (`sdk.create_entity`) encodes
+        # them before it writes, so this call is a no-op for every producer we
+        # ship. The claim is deliberately narrowed to that, because it was
+        # previously stated as "load-bearing for a live door too" and the
+        # equivalent producer it named (`EventAPI.add_point`) has no Subject
+        # twin — a justification nobody can test is how a no-op gets deleted
+        # later. What it DOES protect is the shape a future/hand-written
+        # producer would otherwise hand `_persist_extra_props`, which denies an
+        # array of maps silently (`_is_persistable_prop_value`) — the #7369
+        # drop, not a refusal. `tests/test_15707_provenance_ax_ux.py` pins this
+        # door by driving it directly with a list-form payload.
         encode_subject_json_record_props(ev)
         self._persist_extra_props(
             "MATCH (n:Subject {id: $id})",

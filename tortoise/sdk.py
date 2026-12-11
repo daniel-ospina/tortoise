@@ -67582,7 +67582,18 @@ class TortoiseSDK:
             # `entity_absent_wire` is that rule's one home and returns `{}`
             # (falsy) only when it holds.
             return entity_absent_wire(answer)
-        return {**answer.props, **answer.as_wire()}
+        # #15707 slice 2 — the READ half of the `externalIds` encode, at the
+        # UNION door too. The record store holds the payload's snapshot
+        # (`SubjectAdded` → `NodeSnapshot(path=None)`), so it answers with the
+        # compact JSON scale the create door wrote while the cache side answers
+        # through `_get_entity`, which decodes. Without this the same id and the
+        # same prop answer in two shapes depending on which store replied — and
+        # `prefer` can flip shape inside one call. `_get_entity_served`'s own
+        # invariant is that both sides are compared through one reader; this is
+        # that reader's other arm. Idempotent when the cache side already
+        # answered in record form.
+        return {**_decode_subject_json_record_props(dict(answer.props)),
+                **answer.as_wire()}
 
     def _update_entity_any(self, id_val: str, **props) -> dict:
         """Update any entity's properties. Implementation behind

@@ -299,17 +299,73 @@ def test_an_oauth_token_names_its_client_and_only_promotes_a_backed_name(monkeyp
     assert backed["client"] == "Claude"
     assert backed["client_id"] == "client-abc"
 
-    # A credential with no client identity (an API key) records none, and the
-    # request's own declarations still win over the credential's where they
-    # overlap — `merge` is existing-slot-wins, so the composition needs no
-    # second rule.
+    # A credential with no client identity (an API key) records none.
     assert rc.from_oauth_client(None) is None
     assert rc.from_oauth_client("") is None
-    merged = rc.from_oauth_client("client-abc").merge(
-        **rc.from_headers({"X-Tortoise-Harness": "pi"},
-                          transport="mcp-http").to_dict())
-    assert merged.to_dict()["harness"] == "pi"
-    assert merged.to_dict()["client_id"] == "client-abc"
+    # ⛔ An id LONGER than the caller-text bound is OMITTED, never truncated
+    # (review P3, #15883): a truncated id names no registry row and would run the
+    # allowlist lookup on a key no operator entry carries.
+    monkeypatch.setenv(ATTESTED_CLIENTS_ENV, "{}")
+    assert rc.from_oauth_client("c" * (rc.MAX_CLIENT_ID_CHARS + 1)) is None
+    long_but_legal = "c" * rc.MAX_CLIENT_ID_CHARS
+    assert rc.from_oauth_client(long_but_legal).to_dict()["client_id"] \
+        == long_but_legal
+
+
+def test_the_request_composition_keeps_the_attestation_honest_and_the_env_alive(monkeypatch):
+    """The three sources, composed: who wins, and what is NOT carried through.
+
+    Two live defects this pins (both P2 on PR #15883), and both are invisible
+    from inside the middleware that used to inline the composition:
+
+    1. Once a credential binds a context, `resolve()` never falls back to
+       `from_env()` — so without composing the process environment IN, every
+       OAuth write silently lost `TORTOISE_HARNESS`/`TORTOISE_MODEL`/…
+    2. `from_oauth_client` labels its context `client_attestation="oauth-client"`
+       and fills `client` ONLY from the operator allowlist. Letting a
+       self-declared `X-Tortoise-Client` header fill that same slot shipped
+       `client="Claude"` under a credential label claiming the registry backed
+       it — the #8218 laundering, one layer down.
+    """
+    from tortoise.client_identity import ATTESTED_CLIENTS_ENV
+
+    env = {"TORTOISE_HARNESS": "pi", "TORTOISE_MODEL": "deepseek-v4-flash"}
+    headers = {"X-Tortoise-Client": "Claude",
+               "X-Tortoise-Session-Id": "sess-9"}
+
+    # No allowlist entry: the credential attests no NAME, so the header's
+    # self-declared one is dropped while everything else still composes.
+    monkeypatch.setenv(ATTESTED_CLIENTS_ENV, "{}")
+    composed = rc.compose_request_context(
+        headers, rc.from_oauth_client("client-abc"), env).to_dict()
+    assert composed["client_id"] == "client-abc"
+    assert composed["client_attestation"] == "oauth-client"
+    assert "client" not in composed, (
+        "a self-declared header name rode out under the credential's "
+        "attestation label — that is the claim #8218 exists to withhold")
+    assert composed["harness"] == "pi" and composed["model"] == "deepseek-v4-flash", (
+        "the process environment stopped reaching an OAuth request once a "
+        "credential bound a context (resolve() only falls back to from_env() "
+        "when NOTHING is bound)")
+    assert composed["mcp_session_id"] == "sess-9"
+
+    # With an allowlisted client the attested NAME is recorded…
+    monkeypatch.setenv(ATTESTED_CLIENTS_ENV,
+                       json.dumps({"client-abc": "Tortoise"}))
+    backed = rc.compose_request_context(
+        headers, rc.from_oauth_client("client-abc"), env).to_dict()
+    assert backed["client"] == "Tortoise", (
+        "the allowlist name must win over the header's self-declared one — the "
+        "attested value is the narrower, verifiable fact")
+
+    # …and the request's own declarations still win over the environment.
+    overridden = rc.compose_request_context(
+        {"X-Tortoise-Harness": "claude-code"}, None, env).to_dict()
+    assert overridden["harness"] == "claude-code"
+
+    # Additivity survives the composition: nothing declared anywhere binds
+    # NOTHING (an API key with no headers and a bare environment).
+    assert rc.compose_request_context({}, None, {}) is None
 
 
 # ── 7. `Subject.externalIds` — one identity map, FalkorDB-safe (slice 2) ───
@@ -325,7 +381,11 @@ def test_a_subject_external_identity_map_is_one_scalar_and_survives_rebuild(sdk)
     live≠replay class this slice exists to close.
     """
     records = [
+        {"provider": "github", "id": "daniel"},
         {"provider": "entra", "id": "a1b2", "permanence": "permanent"},
+        # A duplicate of the first pair: the canonical form is sorted AND
+        # deduped, and this fixture is the one that varies both (a list already
+        # in sort order with no repeat pins neither — review P3, #15883).
         {"provider": "github", "id": "daniel"},
     ]
     r = sdk.create_entity("subject", "Daniel", subjectKind="naturalPerson",
@@ -375,12 +435,20 @@ def test_a_malformed_external_identity_map_is_refused_before_anything_is_written
     #7369 drop class.
     """
     for bad, needle in (
-        ("not-a-list", "must be a list"),
-        ([{"provider": "entra"}], "id is required"),
-        ([{"id": "x"}], "provider is required"),
+        ("not-a-list", "expected a list"),
+        ([{"provider": "entra"}], "id: it is required"),
+        ([{"id": "x"}], "provider: it is required"),
         ([{"provider": "entra", "id": "x", "permanence": "forever"}],
          "vocabulary"),
+        # A non-STRING permanence takes the other side of the same guard
+        # (`not isinstance(permanence, str)`), which a str-only fixture never
+        # reaches.
+        ([{"provider": "entra", "id": "x", "permanence": 2}],
+         "vocabulary"),
         ([{"provider": "entra", "id": "x" * 600}], "the bound is"),
+        # The ENTRY-COUNT bound, which the chars bound above does not reach.
+        ([{"provider": "p", "id": str(i)}
+          for i in range(33)], "the bound is 32"),
     ):
         with pytest.raises(ValueError) as excinfo:
             sdk.create_entity("subject", "Nobody", externalIds=bad)
@@ -398,3 +466,38 @@ def test_a_malformed_external_identity_map_is_refused_before_anything_is_written
         {"provider": "oidc", "id": "iss|sub"}])
     assert sdk._get_entity(r["node"]["id"])["externalIds"] == [
         {"id": "iss|sub", "provider": "oidc"}]
+
+
+def test_the_replay_fold_normalises_a_list_form_subject_payload(sdk):
+    """The `SubjectAdded` fold normalises a LIST spelling, not just a string.
+
+    No in-tree producer journals the list form today (the SDK door encodes
+    before it writes, and `EventAPI.add_subject` takes no props at all), so this
+    asserts the REPLAY door directly — the reason the encode is there at all is
+    a hand-written or future producer, and a guard whose only justification is
+    an untestable claim is how a no-op gets deleted later (review P3, #15883).
+    """
+    from tortoise.projection.entities import encode_subject_json_record_props
+
+    proj = sdk._get_proj()
+    proj._upsert_subject({
+        "id": "sub-fold-form",
+        "name": "Folded",
+        "subject_kind": "agent",
+        "externalIds": [{"provider": "okta", "id": "ok-9",
+                         "permanence": "permanent"}],
+    })
+    stored = proj.g.query(
+        "MATCH (n:Subject {id:'sub-fold-form'}) RETURN n.externalIds"
+    ).result_set[0][0]
+    assert isinstance(stored, str), (
+        "the fold handed an array of maps to the extra-props lane, which denies "
+        f"it silently (#7369) — got {stored!r}")
+    assert json.loads(stored) == [
+        {"id": "ok-9", "permanence": "permanent", "provider": "okta"}]
+
+    # Idempotent on its own output — the property the create→update hand-off
+    # relies on.
+    already = {"externalIds": stored}
+    encode_subject_json_record_props(already)
+    assert already["externalIds"] == stored
