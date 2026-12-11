@@ -417,7 +417,8 @@ jobs:
           esac
 
   smoke:
-    needs: build-and-publish    # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job
+    needs: build-and-publish
+    # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job
     # RUNS the single-platform (linux/amd64) image published above, so its host
     # must be amd64; `ubuntu-latest` is a dice roll that includes the ARM64 pool.
     runs-on: [self-hosted, self-hosted-x64]

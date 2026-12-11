@@ -19,7 +19,8 @@ Two halves, and both have to hold or the bill comes back:
    refactor would quietly break, so they are pinned:
    - a run that is not `completed` is never deleted (deleting it CANCELS live CI);
    - the default is a plan, and `--apply` is the only arming flag;
-   - an UNMEASURED scope exits 2 rather than 0 — "could not look" is not "clean".
+   - an UNMEASURED scope exits **3** rather than 0 — "could not look" is not "clean"
+     (2 is argparse's own usage code and is never a verdict).
 
 What is deliberately NOT pinned: the exact cron minute, the report's prose, and how many
 pages the sweep walks. Those are design, not output.
@@ -48,7 +49,8 @@ RETENTION_WORKFLOW = WORKFLOWS / "ci-storage-retention.yml"
 def _upload_steps() -> list[tuple[str, dict]]:
     """Every `actions/upload-artifact` step in every workflow, with its file name."""
     found: list[tuple[str, dict]] = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    paths = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
+    for path in paths:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job in (doc.get("jobs") or {}).values():
             for step in (job or {}).get("steps") or []:
@@ -301,6 +303,11 @@ class Gateway:
                 return status, payload
         if method == "DELETE":
             return 204, {}
+        # The open-PR exemption reads this FIRST on every drain; no PR in flight is the
+        # normal state of these fixtures, so the default is an empty list (not `{}`, which
+        # the tool rightly refuses as unparseable).
+        if "/pulls" in path:
+            return 200, []
         return 200, {}
 
     def deletes(self, fragment: str = "") -> list[str]:
@@ -377,6 +384,93 @@ class TestRunsDrain:
         assert report["deleted"] == 0
         assert gw.deletes() == []
 
+    def test_every_bulk_delete_is_paced(self, gateway, monkeypatch):
+        """GitHub: "if you are making a large number of POST/PATCH/PUT/DELETE requests,
+        wait at least one second between each request". The drain issues up to
+        `--max-deletes` of them; an unpaced loop trips the SECONDARY rate limit, whose
+        answer is a 403, and then the pass aborts mid-way."""
+        paced: list[float] = []
+        monkeypatch.setattr(P, "_SLEEP", lambda seconds: paced.append(seconds))
+        gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(1, "completed", "2026-01-01T00:00:00Z"),
+                            _run(2, "completed", "2026-01-01T00:00:00Z"),
+                        ]
+                    },
+                ),
+                ("DELETE", "/actions/runs/"): (204, {}),
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True, max_deletes=2)
+        assert report["deleted"] == 2
+        assert len(paced) == 2, (
+            "each mutation must wait the documented gap — got "
+            f"{len(paced)} pacing call(s) for {report['deleted']} deletion(s)"
+        )
+
+    def test_an_open_pull_requests_runs_are_never_drained(self, gateway):
+        """Deleting a run takes its CHECK-RUNS with it, so draining a live PR's history
+        mutates the PR's check state — and a check-run the merge rail cannot resolve is
+        UNKNOWN, which BLOCKS. Measured 2026-12-11: four open PRs were past the cutoff."""
+        gw = gateway(
+            {
+                ("GET", "/pulls"): (200, [{"number": 1, "head": {"sha": "live"}}]),
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(1, "completed", "2026-01-01T00:00:00Z"),
+                            dict(_run(2, "completed", "2026-01-01T00:00:00Z"), head_sha="live"),
+                        ]
+                    },
+                ),
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+        # A page is re-read after a deletion (the window shifts), so a skipped row can be
+        # counted twice — the invariant is the ABSENCE of a delete, never this count.
+        assert report["skipped_open_pr"] >= 1
+        assert gw.deletes("/actions/runs/") == ["/repos/o/r/actions/runs/1"]
+
+    def test_a_refusal_after_deletions_still_reports_them(self, gateway):
+        """Measured defect: the pass deleted 3 runs, then the listing 403'd, and the report
+        came back with NO `runs` key — so the summary said "nothing happened" while the
+        artifacts were already gone."""
+        state = {"page": 0}
+
+        def scripted(method, path, *, token=None, timeout=60.0, retries=2):
+            if method == "DELETE":
+                return 204, {}
+            if "/pulls" in path:  # the open-PR exemption reads this first
+                return 200, []
+            state["page"] += 1
+            if state["page"] == 1:
+                return 200, {"workflow_runs": [_run(1, "completed", "2026-01-01T00:00:00Z")]}
+            return 403, {"message": "You have exceeded a secondary rate limit"}
+
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(P, "_request", scripted)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        try:
+            import contextlib
+            import io
+            import json as _json
+
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                rc = P.main(["--repo", "o/r", "--scope", "runs", "--apply", "--json"])
+        finally:
+            monkeypatch.undo()
+        assert rc == 3, "a mid-pass refusal is UNMEASURED, not a clean pass"
+        report = _json.loads(buffer.getvalue())
+        assert report["runs"]["deleted"] == 1 and report["runs"].get("unmeasured"), (
+            "the deletion that DID happen must survive into the report"
+        )
+
     def test_an_unreadable_listing_is_unmeasured_not_clean(self, gateway):
         gateway({("GET", "/actions/runs"): (403, {"message": "Resource not accessible"})})
         with pytest.raises(P.Unmeasured):
@@ -443,6 +537,13 @@ class TestCacheBound:
         report = P.prune_caches("o/r", token="t", apply=True, keep_minutes=60)
         assert report["evicted"] == 0
         assert gw.deletes() == []
+
+    def test_a_200_without_the_usage_field_is_unmeasured_not_zero(self, gateway):
+        """Folding a missing field to 0 bytes reports `under_target` and exits 0 on an
+        unbounded cache — the same fail-open the count guard refuses."""
+        gateway({("GET", "/actions/cache/usage"): (200, {"active_caches_count": 3})})
+        with pytest.raises(P.Unmeasured):
+            P.prune_caches("o/r", token="t", apply=True)
 
     def test_the_keep_min_floor_caps_the_sweep(self, gateway):
         entries = [_cache(i, f"c{i}", 10**9, OLD) for i in range(1, 6)]

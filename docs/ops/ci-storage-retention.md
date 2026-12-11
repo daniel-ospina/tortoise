@@ -100,17 +100,23 @@ Contract, because a cleanup that can cancel CI is worse than the bill:
 - **A run whose `status` is not `completed` is never touched** — deleting a queued or
   in-progress run *cancels* it.
 - `--run-keep-days 7` keeps everything newer than a week (>1,700x the window the only
-  cross-run artifact consumer needs).
-- `--max-deletes 1500` per pass, every 30 minutes while the backlog exists. That cap is
-  set by the **token's 5,000 requests/hour**, shared with every lane and tool on the box —
-  the drain must not starve them. The backlog arithmetic, measured 2026-12-11: the run
+  cross-run artifact consumer needs). **Every open pull request's head SHA is exempt**
+  (`skipped_open_pr`): deleting a run takes its check-runs with it, which mutates a live
+  PR's check state, and a check-run the merge rail cannot resolve is UNKNOWN — which
+  BLOCKS. Measured 2026-12-11: four open PRs were already past the cutoff.
+- `--max-deletes 400` per pass, every 30 minutes while the backlog exists. ⛔ That cap is
+  set by **`GITHUB_TOKEN`'s 1,000 requests/hour per repository** — *not* the 5,000/hour a
+  PAT gets, and this job deliberately runs on the repo token. 400 × 2 ticks ≈ 800
+  requests/hour ≈ 80 % of the bucket, which leaves the rest for every other job in the repo
+  that draws on `github.token`. The backlog arithmetic, measured 2026-12-11: the run
   listing's `total_count` caps at **2,500 per window**, and every window tried (a day, a
   month, three months) returns exactly 2,500 — so ≥2,500 runs/day for ≥90 days, i.e.
-  **≥225,000 runs** older than 7 days, each carrying its artifacts and logs. At
-  1,500/30 min (~72k/day) the drain converges in **~3 days**; after that a pass is a
-  handful of API calls and finishes in seconds, and the cadence should drop back to a
-  daily tick (re-measure `total_count` first). `truncated: true` in the report means
-  "more to do, re-run".
+  **≥225,000 runs** older than 7 days, each carrying its artifacts and logs. At ~19k
+  runs/day the drain converges in **~12 days**; after that a pass is a handful of API calls
+  and finishes in seconds, and the cadence should drop back to a daily tick (re-measure
+  `total_count` first). `truncated: true` in the report means "more to do, re-run".
+  **A `user`-scoped PAT would raise the budget 5× and cut this to ~2 days** — an owner
+  decision (the same credential is what §7.2 needs to read the billing line items).
 - Cache eviction is **largest-STALE-first, not LRU**, and that is a measurement: the LRU
   tail of this repo is a churn of per-run `pytest-lastfailed-*` caches ~88 KB each, so an
   oldest-first sweep freed **8.8 MB across 100 deletions** while the overage was **1.03
@@ -125,8 +131,8 @@ Contract, because a cleanup that can cancel CI is worse than the bill:
   `2` is how a renamed flag becomes a drain that reports success and deletes nothing —
   the same trap `tools/gh_write_preflight.py` records.
 
-`.github/workflows/ci-storage-retention.yml` runs `runs` + `caches` with `--apply` daily
-at 05:23 UTC and on dispatch, and **uploads no artifact of its own** — a retention sweep
+`.github/workflows/ci-storage-retention.yml` runs `runs` + `caches` with `--apply` every
+30 minutes (`:23,:53`) and on dispatch, and **uploads no artifact of its own** — a retention sweep
 that minted a 90-day artifact per run would be the defect it exists to fix. Its report is
 the job summary.
 
