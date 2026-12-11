@@ -433,14 +433,11 @@ def evaluate(issue: int, repo: str | None) -> Decision:
             "compared — " + ("; ".join(scope_notes) or "`read_scope` returned no scope"))
     flagged: list[tuple[int, lint.Finding]] = []
     for pr in closing:
-        found, stats = lint.classify_partial_close(pr.body, pr.number, scope, repo)
-        if stats.get("unread"):
-            # The belt to the braces above: the same condition measured on the classification's own
-            # counters rather than on the scope dict, so a future change to `read_scope`'s return
-            # shape cannot re-open the hole quietly.
-            raise lint.Unmeasurable(
-                f"PR #{pr.number} closed issue #{issue} but the issue could not be read for the "
-                f"row comparison (unread=1) — no verdict was reached")
+        # ⛔ ONE ARM, NOT TWO. The reader's `unread` counter is the SAME condition this scope check
+        # reads (`classify_partial_close` sets it from `scope_by_issue.get(issue) is None`), so a second
+        # guard over it would be dead weight with no mutant that could redden it alone — the shape the
+        # review of this very file has now flagged twice. `stats` is discarded deliberately.
+        found, _stats = lint.classify_partial_close(pr.body, pr.number, scope, repo)
         flagged.extend((pr.number, f) for f in found)
     if not flagged:
         # `clean`, `abstained` and `ambiguous` all land here ON PURPOSE: an issue that declares no
