@@ -1199,9 +1199,9 @@ try {
 // drift from the code under test.
 //
 // ⛔ THE REPO ROOT IS PUT ON `sys.path`, AND THAT IS NOT OPTIONAL (#15708). The
-// module is EXECUTED package-less, but it is not DEPENDENCY-FREE: `tortoise/
-// record_projection.py` imports its own package (`tortoise.alias_policy`) on the
-// plan path, and a `-c` script's `sys.path[0]` is the CWD — which is
+// module is EXECUTED package-less, but it is not DEPENDENCY-FREE: it imports
+// its own package (`tortoise.alias_policy`) on the plan path, and a `-c`
+// script's `sys.path[0]` is the CWD — which is
 // `supabase/tests/pglite`, not the repo root, because the workflow `cd`s here
 // before `npm run validate`. Measured on 1d8a2f23: the drill died with
 // `ModuleNotFoundError: No module named 'tortoise'` at `record_projection.py`'s
@@ -1220,9 +1220,9 @@ try {
 //               a props key (STORAGE-ARCHITECTURE §2.0/§17.5).
 const PROJECTION_PY = `
 import importlib.util, json, os, sys
-# The tree that CONTAINS `tortoise/`, derived from the module path: the module
-# imports its own package on the plan path (see the note above), and `-c` puts
-# the CWD on sys.path rather than the repo root.
+# The tree that CONTAINS the package dir, derived from the module path: the
+# module imports its own package on the plan path (see the note above), and a
+# -c script puts the CWD on sys.path rather than the repo root.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))))
 spec = importlib.util.spec_from_file_location("record_projection", sys.argv[1])
 rp = importlib.util.module_from_spec(spec)
