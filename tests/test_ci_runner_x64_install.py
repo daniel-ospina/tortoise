@@ -3877,7 +3877,7 @@ def test_every_runbook_citation_in_this_file_lands_on_what_it_names():
         # 8h-bis quotes the label-contract table for the pre-mitigation absolute it pins: the two
         # rows a comment about what the pool CLAIMS must land on (the pair, and `:26` alone).
         25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
-        26: r"^\| `ubuntu-24\.04` \| 10 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
+        26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
     }
 
     ref = re.compile(r"docs/ops/ci-runner-x64\.md:(\d+)(?:-(\d+))?")
@@ -3992,7 +3992,7 @@ _TOOLS_CITING_THE_RUNBOOK = (
 _TOOLS_RUNBOOK_ANCHORS: dict[int, str] = {
     13: r"^# x86_64 CI runners",
     25: r"\*\*GitHub-hosted, plus — as a temporary mitigation",
-    26: r"^\| `ubuntu-24\.04` \| 10 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
+    26: r"^\| `ubuntu-24\.04` \| 11 \| \*\*GitHub-hosted, plus — as a temporary mitigation",
     90: r"still does \*\*not\*\* claim any",
     95: r"DROPS the whole class on re-registration",
     1018: r"^\| `40986603502`",

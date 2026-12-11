@@ -162,11 +162,11 @@ measured ~15-minute delivery rate (33 % of intent). Cutting its cadence to save 
 minutes would trade free minutes for outage-detection latency — the wrong trade, and minutes
 are free here. Its offload target is a zero-cost external check, tracked as remaining work.
 
-**Runner pool (measured 2026-12-11 via `/actions/runners`): 10 of 19 `pi-runner-*` are
-OFFLINE** — all five ARM64 VMs (`pi-runner-vm-2..6`), `pi-runner-c2-x64-3`,
+**Runner pool (measured 2026-12-11 via `/actions/runners`): 9 of 19 `pi-runner-*` are OFFLINE**
+— all five ARM64 VMs (`pi-runner-vm-2..6`), `pi-runner-c2-x64-1`, `pi-runner-c2-x64-3`,
 `pi-runner-cell4-x64-1`, `pi-runner-x64-5` — and **no runner advertises `ubuntu-24.04`**,
-which is the label 10 jobs use, so those 10 are GitHub-hosted by construction (and
-`ubuntu-latest`, 82 jobs, spills to hosted whenever the 9 online runners are saturated).
+which is the label 11 jobs use, so those 11 are GitHub-hosted by construction (and
+`ubuntu-latest`, 83 jobs, spills to hosted whenever the 10 online runners are saturated).
 This is an **ops** repair, not a repo change: `docs/ops/ci-runner-x64.md` owns the label
 contract, and the gate is `scripts/ci_runner_gate.sh` (`--fallback on|off` attaches/detaches
 `ubuntu-latest`; `tools/runner_autoscale.py --repair-labels` re-attaches `ubuntu-24.04`
