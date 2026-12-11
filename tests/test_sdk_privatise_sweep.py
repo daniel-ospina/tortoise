@@ -3199,12 +3199,25 @@ def test_a_baseline_blob_is_classified_by_the_baseline_s_own_approval_list(tmp_p
 
     # the RENAME lands in the working tree; the base commit keeps `old_name`. The file MOVES so
     # `baseline_rows` measures its BASE blob instead of seeding it from the measured rows.
+    # ⛔ The fixture's `tortoise/__all__.py` is the BASELINE's declaration and nothing else:
+    # `DECLARATION` is frozen at import, so `approved_methods()` keeps reading the REAL tree and
+    # rewriting this file cannot stand in for the working-tree arm. The measured side therefore
+    # states its list EXPLICITLY — that is the "working tree" this arm means, and it is the WRONG
+    # one for the baseline by construction (`new_name` is absent from the base commit).
     decl.write_text('__all__ = ("Tortoise", "new_name", "create_point")\n', encoding="utf-8")
     svc.write_text(svc.read_text(encoding="utf-8") + "# moved\n", encoding="utf-8")
-    assert "old_name" not in privatise.approved_methods(), (
-        "premise: the working tree's list is the WRONG one for this baseline")
+    working_tree_approved = {"new_name", "create_point"}
+    assert "old_name" not in working_tree_approved, (
+        "premise: the measured side's list is the WRONG one for this baseline")
 
-    measured = {"svc.py": privatise.edits_for(repo / "svc.py", rmap).residue}
+    measured = {
+        "svc.py": privatise.edits_for(
+            repo / "svc.py", rmap, approved=working_tree_approved
+        ).residue
+    }
+    assert measured["svc.py"].get("FakeSDK.update") == 1, (
+        "premise: classified by the WRONG list the stand-in falls below the two-name threshold, "
+        f"so its typed access is residue: {measured}")
     base, base_files, _sites = privatise.baseline_rows("HEAD", rmap, measured)
     assert sum(base.values()) == 0, (
         "the baseline blob's stand-in must be classified by ITS OWN approval list, so "
@@ -3223,11 +3236,27 @@ def test_the_revision_reader_refuses_a_declaration_it_cannot_read_literally():
     """
     literal = '__all__ = ("Tortoise", "a", "b")\n'
     assert privatise._declaration_names_from_source(literal, origin="<assert>") == {"a", "b"}
+    # an annotation WITH a value is a legal literal binding; one with NO value binds nothing
+    assert privatise._declaration_names_from_source(
+        '__all__: tuple = ("Tortoise", "a")\n', origin="<assert>") == {"a"}
+    assert privatise._declaration_names_from_source(
+        '__all__: tuple\n__all__ = ("Tortoise", "a")\n', origin="<assert>") == {"a"}
     for src in (
         '_BASE = ["b"]\n__all__ = ["a", *_BASE]\n',
         '__all__ = ("a", SOME_NAME)\n',
         '__all__ = tuple(["a"])\n',
         'OTHER = ["a"]\n',
+        # ⛔ A SECOND BINDING IS THE FAIL-OPEN THIS ARM EXISTS FOR. A single-pass read keeps the
+        # FIRST one — MEASURED answering `{'a'}` for a file that declares `{'a','b'}` — so the
+        # approved set silently shrinks (growing the map, and handing the ratchet baseline
+        # residue via the stand-in threshold). All three shapes below were measured answered.
+        '__all__ = ("Tortoise", "a")\n__all__ = ("Tortoise", "a", "b")\n',
+        '__all__ = ("Tortoise", "a")\n__all__ += ("Tortoise", "b")\n',
+        '__all__ = ("Tortoise", "a")\n__all__ = __all__ + ("Tortoise", "b")\n',
+        # a mutation, a star import, and the dynamic family — no identifier node to catch
+        '__all__ = ["a"]\n__all__.append("b")\n',
+        '__all__ = ("a",)\nfrom _surface import *\n',
+        '__all__ = ("a",)\nglobals()["__all__"] = ["a", "c"]\n',
     ):
         with pytest.raises(SystemExit) as excinfo:
             privatise._declaration_names_from_source(src, origin="<assert>")

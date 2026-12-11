@@ -2472,36 +2472,107 @@ def approved_methods(rev: str | None = None) -> set[str]:
 
 
 def _declaration_names_from_source(src: str, origin: str) -> set[str]:
-    """`__all__` as `src` declares it — parsed, and REFUSING anything it cannot read literally.
+    """`__all__` as `src` declares it — ONE literal binding, and REFUSED for anything else.
 
-    ⛔ EVERY ELEMENT MUST BE A LITERAL `str`, not merely sit inside a literal sequence. A
-    `Starred` (`__all__ = ["a", *BASE]`) or a bare `Name` passes a container-only check and is
-    then silently DROPPED by a filtered comprehension — which hides the one shape where the
-    approval list cannot be derived from this source at all. The refusal matters more than it
-    looks: a dropped approved name grows the map, so the loud symptom would be
-    `VACUOUS CHECK … re-pin SWEEP_BASE / SWEEP_NAMES` — the re-pin-treadmill message this arm
-    exists to remove, pointing the next lane at the wrong object.
+    ⛔ THE POLICY IS "ONE LITERAL BINDING, OR A REFUSAL" — NOT "replay Python". The answer is
+    consumed in two places, and a PARTIAL answer is worse than none in both: `rename_map` grows
+    when the approved set SHRINKS, and `approved_or_none` → `sdk_standin_classes` drops a baseline
+    stand-in below the `>= 2` threshold, turning its typed accesses into BASELINE residue —
+    headroom a grow-only ratchet never reclaims. MEASURED before this arm existed: a rebind, an
+    `+=`, and a self-referencing rebind each answered a strict SUBSET (`{'a'}` for a file declaring
+    `{'a','b'}`), because a single pass kept the FIRST binding; and `__all__: tuple = (...)` was
+    REFUSED with the factually wrong message "carries no `__all__` assignment".
+
+    ✓ READ: exactly one `__all__ = [|( <str literals> ]`, or `__all__: T = [...]` — an annotation
+    WITH a value is a legal literal binding, and one with NO value binds nothing and is skipped,
+    exactly as `exec` would.
+    ✗ REFUSED: a second binding (replay would need source-order semantics this reader does not
+    have), any `Starred`/`Name`/computed element, and any other top-level mention of the name —
+    an `import … as __all__`, a `global`/`nonlocal` declaration, a `__all__` subscript key, or a
+    `globals`/`exec`/`eval`/`setattr`/`vars`/`locals`/`__import__` call.
 
     `origin` names the tree the text came from so the refusal says WHERE to look.
     """
+    bound: list[str] | None = None
     for node in ast.parse(src).body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        target_is_all = (
+            any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+            if isinstance(node, ast.Assign)
+            else isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "__all__")
+        if target_is_all:
+            if isinstance(node, ast.AnnAssign) and node.value is None:
+                continue  # an annotation alone binds no value — `exec` keeps the later one
+            if bound is not None:
+                raise SystemExit(
+                    f"{origin} binds `__all__` more than once — a single-pass read would answer "
+                    "the FIRST binding, a strict SUBSET of the declared surface; refused rather "
+                    "than answered partially")
+            bound = _literal_str_sequence(node.value, origin)
+            continue
+        if _mentions_all(node):
+            raise SystemExit(
+                f"{origin} touches `__all__` in a statement this reader cannot replay "
+                f"({type(node).__name__}) — refused rather than answered partially")
+    if bound is None:
+        raise SystemExit(
+            f"{origin} carries no `__all__` assignment — refusing to answer from an empty "
+            "approved set")
+    return set(bound) - {"Tortoise"}
+
+
+#: Callables that can bind or mutate the name WITHOUT a `__all__` identifier node. A top-level
+#: call to one of these is refused, because the reader would otherwise answer the earlier binding.
+_DYNAMIC_NAMES = frozenset({"globals", "exec", "eval", "setattr", "vars", "locals", "__import__"})
+
+
+def _literal_str_sequence(value: ast.expr | None, origin: str) -> list[str]:
+    """The `str` elements of a literal tuple/list — otherwise a REFUSAL, never a filtered subset.
+
+    ⛔ EVERY ELEMENT MUST BE A LITERAL `str`. A container-only check is what let
+    `__all__ = ["a", *BASE]` through: the `Starred` was then dropped by a filtered comprehension,
+    so the approved set shrank and the map grew — the loud symptom being
+    `VACUOUS CHECK … re-pin SWEEP_BASE / SWEEP_NAMES`, which points the next lane at the wrong
+    object entirely.
+    """
+    if not isinstance(value, (ast.Tuple, ast.List)):
+        raise SystemExit(
+            f"{origin} no longer declares `__all__` as a literal sequence — the approved set "
+            "cannot be derived from it; re-pin SWEEP_BASE deliberately")
+    elts = value.elts
+    if not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elts):
+        raise SystemExit(
+            f"{origin} declares `__all__` with a non-literal element (a `*spread`, a name, or a "
+            "computed value) — the approved set cannot be read literally, so it is REFUSED "
+            "rather than read as a subset")
+    return [e.value for e in elts]
+
+
+def _mentions_all(node: ast.AST) -> bool:
+    """Could this top-level statement bind or mutate `__all__` in a way the reader cannot replay?"""
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.Name,)) and sub.id == "__all__":
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "__all__":
+            return True
+        if isinstance(sub, ast.alias) and "__all__" in (sub.name, sub.asname):
+            return True
+        if isinstance(sub, (ast.Global, ast.Nonlocal)) and "__all__" in sub.names:
+            return True
+        if isinstance(sub, ast.Constant) and sub.value == "__all__":
+            return True
+        # A star import rebinds the module namespace wholesale, `__all__` included, with no
+        # identifier node naming it — the one binding form that is invisible to every check above.
+        if isinstance(sub, ast.ImportFrom) and any(a.name == "*" for a in sub.names):
+            return True
+        if (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Name)
+            and sub.func.id in _DYNAMIC_NAMES
         ):
-            if not isinstance(node.value, (ast.Tuple, ast.List)):
-                raise SystemExit(
-                    f"{origin} no longer declares `__all__` as a literal sequence — the approved "
-                    "set cannot be derived from it; re-pin SWEEP_BASE deliberately")
-            elts = node.value.elts
-            if not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elts):
-                raise SystemExit(
-                    f"{origin} declares `__all__` with a non-literal element (a `*spread`, a "
-                    "name, or a computed value) — the approved set cannot be read literally, so "
-                    "it is REFUSED rather than read as a subset")
-            return {e.value for e in elts} - {"Tortoise"}
-    raise SystemExit(
-        f"{origin} carries no `__all__` assignment — refusing to answer from an empty "
-        "approved set")
+            return True
+    return False
 
 
 def approved_or_none(rev: str) -> set[str] | None:
