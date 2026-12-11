@@ -1395,11 +1395,16 @@ def _resolve_count_sdk(sdk, sdk_factory, *, org_id, resource):
 #: that does not move when the LIVE graph is evicted cannot be repaired by
 #: evicting it (#13989's measured 796 MB against a 102 MB cap).
 #:
-#: The hook is behind ``TORTOISE_PROJECTION_EVICTION_ARMED`` (default "0") and
-#: needs the request's own SDK — the store the write lands in — so a door with
-#: no handle gets the meter's ledger fallback and NO eviction, which is exactly
-#: the pre-#15822 behaviour. Both are lazy imports: this module is imported by
-#: the gate's callers before the gate itself in several lanes.
+#: The hook is behind TWO flags (review cycle 12, P3 — this named one):
+#: ``TORTOISE_PROJECTION_EVICTION_ARMED`` (default "0") for the eviction itself,
+#: AND ``TORTOISE_LIVE_GRAPH_METER`` (default ON) because a pass can only move
+#: the figure the gate READS — with the live meter off the gate refuses on the
+#: durable ledger, which eviction provably cannot move, so arming there would be
+#: a destructive no-op. It also needs the request's own SDK — the store the write
+#: lands in — so a door with no handle gets the meter's ledger fallback and NO
+#: eviction, which is exactly the pre-#15822 behaviour. Both are lazy imports:
+#: this module is imported by the gate's callers before the gate itself in
+#: several lanes.
 #:
 #: ⛔ ``org_quota_state`` MUST NOT use this hook. It is a READ-ONLY report, and
 #: an eviction is a mutation: a health probe that deletes nodes on every poll is

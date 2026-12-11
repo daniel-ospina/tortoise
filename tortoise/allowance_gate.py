@@ -1022,7 +1022,16 @@ def cached_graph_storage_usable(reading: MeterReading | None) -> bool:
     calling a COLD cache unmeasured for a tier whose cap is `0` and therefore
     can never bind.
     """
-    if reading is None:
+    # ⛔ ``ABSENT`` IS A SENTINEL, NOT A READING (review cycle 12, P2). The
+    # ledger meter returns it verbatim when the live meter is switched off, and
+    # `_stale` dereferences ``measured_at`` — so an org with no ledger row (every
+    # new tenant, and every tenant at each billing boundary) raised AttributeError
+    # out of a health report whose contract is "never raises; an unreadable shape
+    # is `unknown`". It is the SAME fact as ``None`` here: the gate treats an
+    # absent row on a dimension that declares ``absent_is_zero`` as
+    # ``unmeasured_is_unarmed`` (SERVED), so the report must say unmeasured too.
+    # `read_dimension` guards it identically, for the same reason.
+    if reading is None or reading is ABSENT:
         return False
     dimension = next(
         (d for d in DIMENSIONS if d.dimension == "graph_storage"), None)
@@ -2449,8 +2458,13 @@ def enforce_allowances(
             :data:`ALLOWANCE_GATED_RESOURCES` are checked (a key mint cannot move
             a storage meter).
         meters: optional per-dimension meter overrides, keyed by DECLARED
-            dimension name. The production path passes nothing and uses the
-            instruments; D11/D12's "a reading supplied" is this seam.
+            dimension name. ⛔ THE PRODUCTION WRITE DOOR SUPPLIES ONE (review
+            cycle 12, P3 — this said the opposite): `quota.enforce_org_limit`
+            passes `make_live_graph_storage_meter(sdk)` for `graph_storage`, and
+            `org_quota_state` passes a pre-computed reading, so `meters=` is BOTH
+            the production path for that dimension and the seam a non-gating
+            reader uses (D11/D12's "a reading supplied"). A dimension not named
+            here still resolves its own instrument.
         truth_carried: the CALLER's statement that this write reaches the record
             (the journal is its commit point, ``#7951``) BEFORE any derived store
             is touched, so an over-cap reading on a ``derived_layer`` dimension
