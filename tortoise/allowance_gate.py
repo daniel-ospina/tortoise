@@ -1866,8 +1866,14 @@ def unarmed_served_counts() -> dict[tuple[str, str], int]:
 
 def reset_signal_state_for_tests() -> None:
     """Clear the throttle and the counters (test seam)."""
+    global _PROJECTION_ATTACH_WARNING_EMITTED
     _SERVED_UNMEASURED.clear()
     _LAST_SIGNAL.clear()
+    # ⛔ THE ATTACH-FAILURE LATCH IS PROCESS-WIDE STATE TOO (review cycle 7, P3):
+    # leaving it set makes "one warning per process" untestable — the assertion
+    # would depend on whether an earlier test in the same process happened to
+    # provoke the failure first.
+    _PROJECTION_ATTACH_WARNING_EMITTED = False
 
 
 def _signal_allowed(org_id: str, dim: AllowanceDimension, signal: str) -> bool:

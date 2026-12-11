@@ -419,7 +419,7 @@ def test_a_second_replay_declaration_site_carries_the_closure():
 
     class _StubGraph:
         def query(self, statement, params=None):
-            seen.append({
+            entry = {
                 "write": statement.lstrip().startswith("MERGE"),
                 # ⛔ BOTH QUESTIONS, read at the SAME instant inside the write
                 # (review of #15822): the handle-only closure keeps the raw lane
@@ -429,7 +429,18 @@ def test_a_second_replay_declaration_site_carries_the_closure():
                 # the journal it is replaying.
                 "replay_window_open": replay_window_open(),
                 "raw_permit": _raw_query_lane_permit(),
-            })
+            }
+            # ⛔ THE DISCRIMINATING HALF (review cycle 7, P3). `raw_permit` alone
+            # cannot fail here: `_raw_query_lane_permit()` also answers None when
+            # the innermost lane is ITSELF handle-only, so a bare
+            # `_cache_write_authorized(_REPLAY_WRITE_LANE)` would satisfy it. The
+            # closure's actual property is that a NON-handle-only lane NESTED
+            # inside this window still cannot re-open the raw lane — that is what
+            # `_RAW_QUERY_CLOSED_DEPTH` carries — so it is observed from one.
+            with _cache_write_authorized("pre-wipe-restore: nested probe (#9391)"):
+                entry["nested_permit"] = _raw_query_lane_permit()
+                entry["nested_replay_open"] = replay_window_open()
+            seen.append(entry)
             if "max(e.seq)" in statement:
                 return SimpleNamespace(result_set=[(None, None)])
             if "max(m.last_seq)" in statement:
@@ -450,6 +461,13 @@ def test_a_second_replay_declaration_site_carries_the_closure():
             "`reestablish_watermark` opens the lane WITHOUT marking a REPLAY "
             "window — a producer-side door inside it would append to the "
             "journal it is replaying")
+        assert entry["nested_permit"] is None, (
+            "a non-handle-only lane NESTED inside the watermark's window "
+            "re-opened the raw-query lane — the window carries the lane name "
+            "but NOT the closure depth (#9391)")
+        assert entry["nested_replay_open"] is True, (
+            "the replay window is not INHERITED by a nested lane — an inner "
+            "scope must not clear the outer window's answer")
 
 
 # ── the engine that opened the window ────────────────────────────────────

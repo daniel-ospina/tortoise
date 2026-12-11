@@ -519,8 +519,14 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
 # tuning knob to maximise deletes with.
 
 #: The flag that lets `quota.enforce_org_limit` pass a `make_room` hook at all.
-#: ⛔ DEFAULT OFF (the `#13103` arming decision is measured, not assumed): with
-#: it unset the gate behaves byte-identically to the pre-#15822 path.
+#: ⛔ DEFAULT OFF (the `#13103` arming decision is measured, not assumed). ⛔ TWO
+#: FLAGS, and only one of them is this one: with it unset the gate passes NO hook
+#: at all, but the FIGURE it refuses on is still the live meter, whose own switch
+#: is `TORTOISE_LIVE_GRAPH_METER` (default ON) — so `ARMED=0` removes the
+#: EVICTION, not the live reading. `TORTOISE_LIVE_GRAPH_METER=0` is what restores
+#: the pre-#15822 LEDGER meter, and it is the pair that is byte-identical to the
+#: old behaviour (review cycle 7, P3 — this comment claimed the single flag did
+#: it, which would have misled an operator rolling back).
 EVICTION_ARMED_ENV = "TORTOISE_PROJECTION_EVICTION_ARMED"
 
 #: Upper bound on ONE pass, in seconds. Must stay inside `_graph_offload`'s wait
