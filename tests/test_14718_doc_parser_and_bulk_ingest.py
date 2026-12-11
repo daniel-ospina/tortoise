@@ -63,7 +63,7 @@ SOURCE_PREFIX = f"corpus://{CORPUS_NAME}/"
 
 
 def _sdk() -> TortoiseSDK:
-    return TortoiseSDK(harness.make_db(), namespace="issue-14718")
+    return TortoiseSDK(harness.make_db(), namespace="test-issue-14718")
 
 
 @pytest.fixture()

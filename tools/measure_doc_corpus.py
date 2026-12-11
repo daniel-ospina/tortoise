@@ -45,10 +45,20 @@ them IS the answer a cost estimate needs. See ``RANGES``.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below — a module-level
+# 3.11+-only import would fail first, before a later guard could run (D9 shape).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/measure_doc_corpus.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/measure_doc_corpus.py`"
+    )
+
 import argparse
 import io
 import json
-import sys
 import zipfile
 import zlib
 from pathlib import Path
