@@ -168,8 +168,18 @@ jobs:
                 f"cutoff={runs.get('cutoff')} truncated={runs.get('truncated')}")
           print(f"cache usage={caches.get('usage_bytes')} after={caches.get('projected_bytes')} "
                 f"evicted={caches.get('evicted')}")
-          if runs.get("truncated"):
+          # ⛔ `deadline_hit` FIRST. `truncated` alone makes this say "run cap reached", and
+          # an operator diagnosing a non-converging drain then raises `--max-deletes` —
+          # spending more of the repo token's 1,000 req/h bucket — when the binding limit is
+          # TIME. The two causes need different remedies, so they need different messages.
+          if runs.get("deadline_hit"):
+              print("::notice::the CLOCK bound ended the drain (--max-seconds) — the next "
+                    "tick continues; do NOT raise --max-deletes")
+          elif runs.get("truncated"):
               print("::notice::run cap reached — the next tick continues the drain")
-          if caches and not caches.get("under_target") and caches.get("projected_bytes", 0) > caches.get("target_bytes", 0):
+          if caches.get("deadline_hit") or caches.get("under_target") is None:
+              print("::warning::the cache arm was NOT MEASURED this pass (the clock ended "
+                    "the drain before it ran) — this is not 'under target'")
+          elif not caches.get("under_target") and (caches.get("projected_bytes") or 0) > (caches.get("target_bytes") or 0):
               print("::warning::cache still above its target after the sweep")
           PY

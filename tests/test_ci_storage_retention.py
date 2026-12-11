@@ -199,6 +199,7 @@ class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
                                     "id": 7,
                                     "status": "completed",
                                     "created_at": "2026-01-01T00:00:00Z",
+                                    "head_sha": "sha-not-a-pr",
                                 }
                             ]
                         },
@@ -353,14 +354,17 @@ def gateway(monkeypatch):
     return install
 
 
-def _run(run_id: int, status: str, created_at: str, head_sha: str | None = None) -> dict:
+def _run(run_id: int, status: str, created_at: str, head_sha: str = "sha-not-a-pr") -> dict:
+    # `head_sha` is DEFAULTED, not optional: a real run always carries one, and the drain
+    # now SKIPS a row without it rather than defaulting to "" (which would silently bypass
+    # the open-PR exemption — the one fail-open on the destructive path).
     return {
         "id": run_id,
         "status": status,
         "created_at": created_at,
         "name": "Python CI",
         "head_branch": "main",
-        **({"head_sha": head_sha} if head_sha else {}),
+        "head_sha": head_sha,
     }
 
 
@@ -473,7 +477,7 @@ class TestRunsDrain:
             if "/pulls" in url:
                 return _Resp(200, [])
             if req.get_method() == "DELETE":
-                advance(20.0)  # one mutation costs real wall clock
+                advance(34.0)  # one throttled mutation costs real wall clock
                 return _Resp(204, {})
             return _Resp(
                 200,
@@ -492,7 +496,7 @@ class TestRunsDrain:
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             rc = P.main(
-                ["--repo", "o/r", "--scope", "runs", "--apply", "--json", "--max-seconds", "70"]
+                ["--repo", "o/r", "--scope", "runs", "--apply", "--json", "--max-seconds", "71"]
             )
         assert rc == 0, "the pass that HONOURED its bound must not red (exit 1) or warn (3)"
         body = json.loads(buffer.getvalue())
@@ -542,6 +546,24 @@ class TestRunsDrain:
             f"{len(gw.deletes())} deletions for a 250 s bound at 100 s each — the clock is "
             "being consulted between pages instead of between rows"
         )
+
+    def test_request_refuses_an_attempt_that_would_begin_past_the_deadline(self, monkeypatch):
+        """⛔ The guard itself, pinned DIRECTLY. `DeadlineReached` must be raised by
+        `_request`, not merely handled at the call sites: reverted to the pre-fix
+        `return 0, {...}` a mutation beginning past the bound is classified "not in
+        (200, 204, 404)", recorded as a fabricated API refusal, and the tick exits 1 —
+        and on a READ it surfaces as `Unmeasured (HTTP 0)`, telling an operator to
+        re-mint a credential. A call-site-only pin cannot see either: it never reaches
+        this branch."""
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(P, "_now", lambda: clock["t"])
+        monkeypatch.setattr(
+            P.urllib.request,
+            "urlopen",
+            lambda *a, **k: pytest.fail("an attempt was made past the deadline"),
+        )
+        with pytest.raises(P.DeadlineReached):
+            P._request("GET", "/x", token="t", deadline=clock["t"] - 1)
 
     def test_the_report_render_survives_a_partial_scope_report(self, capsys):
         """⛔ The RENDER must never crash on a shape it did not build. A scope that returns
