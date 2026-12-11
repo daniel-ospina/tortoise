@@ -137,11 +137,17 @@ class TestTheIdentityGuardIsOrdered:
             # A unit marker is part of the value: `5%` is not `5`, `$5` is not `5`.
             ("growth was 5%", "growth was 5"),
             ("cost was $5", "cost was 5"),
+            # A quantity MODIFIER is part of the value: "about five" and "give or take five"
+            # are not "exactly five", and folding the glyph away made them the same claim.
+            ("growth was ~5%", "growth was 5%"),
+            ("the reading is \u00b15", "the reading is 5"),
+            ("it is <5 units", "it is 5 units"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
              "double-spaced-sign", "fraction-only", "fraction-paren",
-             "fraction-signed", "percent-unit", "currency-unit"],
+             "fraction-signed", "percent-unit", "currency-unit",
+             "tilde-modifier", "plus-minus-modifier", "less-than-modifier"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:

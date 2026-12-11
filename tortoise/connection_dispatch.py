@@ -2244,6 +2244,9 @@ _CROSS_SOURCE_PROVENANCE = (
 #: measured), a currency glyph and a percent sign RIDE WITH the value (``5%`` is not ``5``
 #: and ``$5`` is not ``5``), and a decimal comma is a point.
 _NUMBER = re.compile(
+    # a quantity MODIFIER rides with the value too: `~5` (about five) and `±5` (give or take)
+    # are not `5`, and folding the glyph away made them the same statement (measured).
+    r"(?:[~\u00b1\u2248\u2264\u2265<>]\s*)?"
     r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*)?"
     r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?"
 )
