@@ -6299,6 +6299,15 @@ surfaces:
   - test_11609_sources_containers.py
   # #15761 Slice 1: `tortoise_ingest_knowledge` / `sdk.ingest_knowledge` (row 16)
   - test_15761_ingest_knowledge.py
+  # #15761 Slice 3: the tabular arm of the same door (`content_base64=`+`filename=`
+  # for .csv/.tsv/.xlsx, plus inline CSV via `text=`+`filename=`). REGISTERED on
+  # `core` alone for the same reason as the Slice 1 entry directly above: its
+  # subjects are `tortoise/sdk.py`, `tortoise/mcp_server.py` and
+  # `tortoise/tool_registry.py`, each of which selects the FULL matrix
+  # (`ci_selection.py --changed-files tortoise/sdk.py` → `"full": true`), so no
+  # arm of its own could catch anything `core` does not. `--integrity` also
+  # requires every test file to be classified, which this entry satisfies.
+  - test_15761_tabular_ingest.py
   # #9206 (§17.1 write-lane DECLARATION, the APPLY-FIRST lane): the SDK doors
   # whose cache write IS the commit point, driven on a REAL ARMED handle, plus
   # the census-driven record-completeness pins. REGISTERED on `core` alone, for

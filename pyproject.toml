@@ -119,6 +119,7 @@ dependencies = [
     # silently. The [crypto] extra is required for ES256/RS256 JWKS verify
     # (cryptography is already pinned via joserfc/backups).
     "pyjwt[crypto]>=2.13,<3",
+    "openpyxl>=3.1",
 ]
 
 [project.scripts]
