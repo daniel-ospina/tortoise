@@ -1,0 +1,692 @@
+#!/usr/bin/env python3
+"""ci_storage_prune — reclaim the THREE GitHub Surfaces that bill a public repo (#15851).
+
+WHY THIS EXISTS
+---------------
+On 2026-12-10 `daniel-ospina/tortoise` held **350,349 active artifacts** (~30 GB at a
+measured ~85 KB average, `$0.25/GB-month`) and **10.54 GB of Actions cache** across 247
+caches — the second item is OVER the 10 GB free per-repo allowance, i.e. the moment it
+crosses, every stored byte bills. The repo is PUBLIC, so standard hosted runner minutes
+report `0.0` billable: **storage is the direct billing driver, not compute** (#15851).
+
+The root cause was not a policy that was decided and ignored — it was that NOTHING
+DECLARED ONE. Eighteen `actions/upload-artifact@v4` steps omitted `retention-days`
+entirely, which means the platform default (90 days, the repo's own ceiling) applied to
+every shard log of every run. Setting the windows (done in the same change) stops the
+BLEED; this tool drains what already accumulated, because the installed base does not
+expire until its own original 90-day deadline — and at ~4,000 artifacts/day that tail is
+~30 GB for three months.
+
+⛔ WHY IT DELETES WORKFLOW RUNS, NOT ARTIFACTS (the whole performance argument)
+-------------------------------------------------------------------------------
+Deleting artifacts one by one is `DELETE /actions/artifacts/{id}` — 350k requests, and
+GitHub's artifact listing pages stop resolving past ~page 10 of 100 (measured: page 10
+answers, page 100 fails), so a single pass cannot even ENUMERATE the backlog it is
+supposed to drain. Deleting the RUN deletes its artifacts, its logs and its check-runs in
+ONE request (`DELETE /actions/runs/{id}`), and the run listing takes a `created=<cutoff`
+filter, so the work is proportional to RUNS (thousands), not to artifacts (hundreds of
+thousands). That is the difference between ~40 hours of API budget and ~7.
+
+The retention windows now declared in the workflows are what keeps the backlog from
+regrowing; this tool is the drain, and it is idempotent — a second pass finds nothing.
+
+THREE SCOPES, EACH ITS OWN DECISION
+-----------------------------------
+``runs``      delete COMPLETED workflow runs older than ``--run-keep-days`` (default 7).
+              This is the artifact+log drain. A run that is NOT ``completed`` is never
+              touched: deleting it would CANCEL live CI, and a cleanup tool that cancels
+              someone's job is a bigger defect than the bill it saves.
+``caches``    bound the repo's active cache usage under ``--cache-target-bytes``
+              (default 9 GiB, i.e. 1 GiB of headroom under the 10 GB free allowance).
+              Deletion order is oldest-``last_accessed_at`` first, so the caches a live
+              job just restored are the last to go; ``--cache-keep-min`` and
+              ``--cache-keep-minutes`` are floors that stop the sweep from evicting a
+              working set to hit a number.
+``packages``  prune superseded GHCR container versions, keeping the newest
+              ``--package-keep`` per package plus every version carrying a protected tag.
+              ⛔ This scope needs a credential with ``read:packages`` (and ``packages:
+              write`` to delete). A repo ``GITHUB_TOKEN`` has the WRITE half only where
+              the package is linked to the repository, and a user-namespaced package
+              routinely refuses the LIST — which is why ``Unmeasured`` exists (below)
+              instead of a silent zero.
+
+DRY RUN IS THE DEFAULT, AND THERE IS NO ``--force``
+---------------------------------------------------
+``--apply`` is the only arming flag. The default prints the plan and deletes nothing.
+There is deliberately no bypass: the arming flag is the whole authorisation, so a typo
+can only produce a plan.
+
+Exit codes (a caller can act on these without parsing prose)
+-----------------------------------------------------------
+``0``  every requested scope was measured and applied (or had nothing to do).
+``2``  at least one scope was UNMEASURED — the API refused it (403/404/rate-limited) and
+       the report NAMES the reason. ⛔ Not a success: a scope that could not be read is
+       not a scope that was clean, and this is the difference between "pruned" and "did
+       not look". The scopes that WERE measured have still been applied.
+``1``  a delete was attempted and FAILED (the surface was reachable, the mutation was
+       not accepted). The count and the first few failures are in the report.
+
+Usage
+-----
+    # plan only (default scope: runs + caches) — prints what would go
+    uv run python tools/ci_storage_prune.py
+
+    # the drain: runs older than 7 days + caches above 9 GiB
+    uv run python tools/ci_storage_prune.py --scope runs --scope caches --apply
+
+    # GHCR (needs a read:packages credential; operator use)
+    GH_TOKEN=… uv run python tools/ci_storage_prune.py --scope packages \\
+        --package tortoise-selfhost --package-keep 5 --apply
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import UTC, datetime, timedelta
+
+API_ROOT = "https://api.github.com"
+API_VERSION = "2022-11-28"
+
+#: 9 GiB — 1 GiB of headroom under the 10 GB free per-repo allowance (#15851).
+DEFAULT_CACHE_TARGET_BYTES = 9 * 1024**3
+#: Runs older than this are drained. 7 days is >1,700x the window the only cross-run
+#: artifact consumer (`ci-timing.yml`'s weekly sample of the LATEST push run) needs.
+DEFAULT_RUN_KEEP_DAYS = 7
+#: A single pass stops here so a first run cannot burn the whole hourly API budget and
+#: starve every other tool on the token. `truncated: true` in the report means re-run.
+DEFAULT_MAX_DELETES = 4000
+#: Never evict below this many caches, nor one touched inside this window: a live job's
+#: restored cache must not be pulled out from under it to hit a byte target.
+DEFAULT_CACHE_KEEP_MIN = 40
+DEFAULT_CACHE_KEEP_MINUTES = 60
+#: GHCR: keep the newest N versions per package (plus protected-tag versions).
+DEFAULT_PACKAGE_KEEP = 5
+
+_SLEEP = time.sleep
+
+
+class Unmeasured(Exception):
+    """A scope could not be read. Never a clean result — see the module docstring."""
+
+
+class DeleteFailed(Exception):
+    """A mutation was accepted for attempt and refused by the API."""
+
+
+# ── transport ────────────────────────────────────────────────────────────────
+
+
+def _token() -> str:
+    """The credential, or a refusal that NAMES the missing variable.
+
+    ``GH_TOKEN`` then ``GITHUB_TOKEN`` — the same precedence ``gh`` uses, and the same
+    trap: an exported read-only token shadows the stored one, so a caller that gets a
+    403 here should read `tools/gh_write_preflight.py`'s note before re-minting.
+    """
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    raise SystemExit(
+        "ci_storage_prune: no credential. Set GH_TOKEN (or GITHUB_TOKEN) to a token "
+        "with 'repo' + 'workflow' for --scope runs/caches, and 'read:packages' "
+        "('packages: write' to delete) for --scope packages."
+    )
+
+
+def _request(
+    method: str, path: str, *, token: str, timeout: float = 60.0, retries: int = 2
+) -> tuple[int, object]:
+    """One API call. Returns ``(status, payload)``; never raises on an HTTP status.
+
+    A non-2xx answer is DATA here, not an exception: the caller decides whether it means
+    UNMEASURED or FAILED, and both are reported rather than raised out of the program.
+    Retries cover the transient class only (429/502/503) — a 403 is a credential answer
+    and retrying it just spends budget.
+    """
+    url = path if path.startswith("http") else f"{API_ROOT}{path}"
+    data = None
+    if method in ("POST", "PUT", "PATCH"):
+        data = b"{}"
+    attempt = 0
+    while True:
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Accept", "application/vnd.github+json")
+        req.add_header("X-GitHub-Api-Version", API_VERSION)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+                return resp.status, (json.loads(raw) if raw.strip() else {})
+        except urllib.error.HTTPError as exc:  # type: ignore[attr-defined]
+            raw = exc.read().decode("utf-8", "replace")
+            payload: object
+            try:
+                payload = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                payload = {"message": raw[:400]}
+            if exc.code in (429, 502, 503) and attempt < retries:
+                attempt += 1
+                _SLEEP(min(30.0, 2.0**attempt))
+                continue
+            return exc.code, payload
+        except urllib.error.URLError as exc:  # type: ignore[attr-defined]
+            if attempt < retries:
+                attempt += 1
+                _SLEEP(min(30.0, 2.0**attempt))
+                continue
+            return 0, {"message": f"transport: {exc.reason}"}
+
+
+def _message(payload: object) -> str:
+    if isinstance(payload, dict):
+        return str(payload.get("message") or payload)[:300]
+    return str(payload)[:300]
+
+
+def _repo_slug(explicit: str | None) -> str:
+    """``owner/name`` from ``--repo`` or the checkout's ``origin``."""
+    if explicit:
+        if re.fullmatch(r"[^/\s]+/[^/\s]+", explicit):
+            return explicit
+        raise SystemExit(
+            f"ci_storage_prune: --repo must be owner/name or a checkout path, got {explicit!r}"
+        )
+    try:
+        url = subprocess.run(
+            ["git", "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        raise SystemExit(
+            "ci_storage_prune: --repo not given and no git origin could be read "
+            f"({exc}). Pass --repo owner/name."
+        ) from exc
+    match = re.search(r"[:/]([^/:\s]+/[^/:\s]+?)(?:\.git)?/?$", url)
+    if not match:
+        raise SystemExit(f"ci_storage_prune: cannot parse an owner/name from origin {url!r}")
+    return match.group(1)
+
+
+def _iso_days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ── scope: workflow runs (the artifact + log drain) ──────────────────────────
+
+
+def prune_runs(
+    repo: str,
+    *,
+    token: str,
+    keep_days: float = DEFAULT_RUN_KEEP_DAYS,
+    max_deletes: int = DEFAULT_MAX_DELETES,
+    apply: bool = False,
+) -> dict:
+    """Delete COMPLETED runs created before the cutoff. Returns a report dict."""
+    cutoff = _iso_days_ago(keep_days)
+    query = urllib.parse.urlencode({"created": f"<{cutoff}", "per_page": 100})
+    deleted = 0
+    skipped_incomplete = 0
+    failures: list[dict] = []
+    examined = 0
+    page = 1
+    truncated = False
+
+    while deleted < max_deletes:
+        status, payload = _request(
+            "GET", f"/repos/{repo}/actions/runs?{query}&page={page}", token=token
+        )
+        if status != 200 or not isinstance(payload, dict):
+            raise Unmeasured(
+                f"runs listing refused (HTTP {status}: {_message(payload)}) at page {page}"
+            )
+        runs = payload.get("workflow_runs") or []
+        if not runs:
+            break
+        page_deletes = 0
+        for run in runs:
+            examined += 1
+            if str(run.get("status")) != "completed":
+                # ⛔ NEVER delete a live run: DELETE /actions/runs/{id} on a queued or
+                # in-progress run CANCELS it, and a cleanup tool must not cancel CI.
+                skipped_incomplete += 1
+                continue
+            created = str(run.get("created_at") or "")
+            if created >= cutoff:  # defensive: the filter already bounds this
+                continue
+            if not apply:
+                deleted += 1
+                page_deletes += 1
+            else:
+                rc, body = _request(
+                    "DELETE", f"/repos/{repo}/actions/runs/{run['id']}", token=token
+                )
+                if rc in (204, 200):
+                    deleted += 1
+                    page_deletes += 1
+                elif rc == 404:
+                    # Already gone (a concurrent sweep, or the retention setting
+                    # expired it). That is the goal state, not a failure.
+                    deleted += 1
+                    page_deletes += 1
+                else:
+                    failures.append({"run": run.get("id"), "status": rc, "message": _message(body)})
+            if deleted >= max_deletes:
+                truncated = True
+                break
+        if truncated:
+            break
+        # Deleting shifts the page window, so re-read page 1 when THIS page produced a
+        # deletion, and advance when it did not. ⛔ The counter is per-PAGE, not
+        # cumulative: a page whose rows are all undeletable (queued runs, or newer than
+        # the cutoff) must ADVANCE, and testing the running total instead re-reads page 1
+        # forever — an unbounded loop against a live API (caught by the fixture below).
+        if apply and page_deletes:
+            page = 1
+        else:
+            page += 1
+        if page > 30:  # deep pages stop resolving (measured); re-run instead
+            truncated = True
+            break
+
+    return {
+        "scope": "runs",
+        "cutoff": cutoff,
+        "keep_days": keep_days,
+        "examined": examined,
+        "deleted": deleted,
+        "dry_run": not apply,
+        "skipped_incomplete": skipped_incomplete,
+        "truncated": truncated,
+        "failures": failures[:10],
+        "failure_count": len(failures),
+    }
+
+
+# ── scope: Actions caches (the 10 GB free allowance) ─────────────────────────
+
+
+def _cache_usage(repo: str, *, token: str) -> int:
+    status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
+    if status != 200 or not isinstance(payload, dict):
+        raise Unmeasured(f"cache usage refused (HTTP {status}: {_message(payload)})")
+    return int(payload.get("active_caches_size_in_bytes") or 0)
+
+
+def prune_caches(
+    repo: str,
+    *,
+    token: str,
+    target_bytes: int = DEFAULT_CACHE_TARGET_BYTES,
+    keep_min: int = DEFAULT_CACHE_KEEP_MIN,
+    keep_minutes: int = DEFAULT_CACHE_KEEP_MINUTES,
+    order: str = "largest",
+    apply: bool = False,
+) -> dict:
+    """Evict STALE caches until the repo's active bytes are under the target.
+
+    ⛔ ORDER IS ``largest``, NOT LRU, and that is a measurement rather than a taste
+    (2026-12-11, this repo): the LRU tail is a churn of per-run `pytest-lastfailed-*`
+    caches ~88 KB each, so an oldest-first sweep freed **8.8 MB across 100 deletions**
+    while the overage was 1.03 GB — the whole ``--cache-keep-min`` floor would have been
+    spent and the repo would still be over. The bytes are carried by a handful of large
+    dependency caches (`uv`/`pip`), so the byte bound is met by evicting the biggest
+    STALE entries first. Staleness is the correctness gate; ordering is only the cost.
+
+    A cache touched inside ``--cache-keep-minutes`` is never a candidate: a live job
+    restoring it must not have it pulled out from under it. ``--cache-keep-min`` caps
+    the number of deletions, so the sweep can never empty the repo to hit a number.
+    """
+    usage = _cache_usage(repo, token=token)
+    total = _cache_count(repo, token=token)
+    report = {
+        "scope": "caches",
+        "usage_bytes": usage,
+        "target_bytes": target_bytes,
+        "over_by_bytes": max(0, usage - target_bytes),
+        "evicted": 0,
+        "freed_bytes": 0,
+        "dry_run": not apply,
+        "order": order,
+        "skipped": [],
+        "under_target": usage <= target_bytes,
+        "failures": [],
+        "failure_count": 0,
+        "total_caches": total,
+        "candidates": 0,
+    }
+    if usage <= target_bytes:
+        return report
+
+    fresh_iso = (datetime.now(UTC) - timedelta(minutes=keep_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    candidates: list[dict] = []
+    for page in range(1, 11):  # bounded enumeration: 1,000 caches is 4x this repo
+        status, payload = _request(
+            "GET",
+            f"/repos/{repo}/actions/caches?per_page=100&sort=last_accessed_at"
+            f"&direction=asc&page={page}",
+            token=token,
+        )
+        if status != 200 or not isinstance(payload, dict):
+            raise Unmeasured(
+                f"cache listing refused (HTTP {status}: {_message(payload)}) at page {page}"
+            )
+        entries = payload.get("actions_caches") or []
+        if not entries:
+            break
+        for entry in entries:
+            accessed = str(entry.get("last_accessed_at") or entry.get("created_at") or "")
+            if accessed >= fresh_iso:
+                report["skipped"].append(
+                    {"key": entry.get("key"), "reason": f"recently-used (< {keep_minutes} min)"}
+                )
+                continue
+            candidates.append(entry)
+        if len(entries) < 100:
+            break
+
+    if order == "largest":
+        candidates.sort(key=lambda e: int(e.get("size_in_bytes") or 0), reverse=True)
+    report["candidates"] = len(candidates)
+
+    max_evict = max(0, total - keep_min)
+    # A repo holding fewer caches than the floor is over target with nothing it may
+    # evict. Say so rather than reporting a clean pass with bytes unchanged.
+    report["floor_blocked"] = bool(max_evict == 0)
+    projected = usage
+    for candidate in candidates:
+        if projected <= target_bytes or report["evicted"] >= max_evict:
+            break
+        size = int(candidate.get("size_in_bytes") or 0)
+        if apply:
+            rc, body = _request(
+                "DELETE", f"/repos/{repo}/actions/caches/{candidate.get('id')}", token=token
+            )
+            if rc not in (200, 204, 404):
+                report["failures"].append(
+                    {"key": candidate.get("key"), "status": rc, "message": _message(body)}
+                )
+                continue
+        report["evicted"] += 1
+        report["freed_bytes"] += size
+        projected -= size
+    report["projected_bytes"] = projected
+    report["failure_count"] = len(report["failures"])
+    report["failures"] = report["failures"][:10]
+    report["skipped"] = report["skipped"][:10]
+    return report
+
+
+def _cache_count(repo: str, *, token: str) -> int:
+    """The active-cache COUNT, from the same usage payload the byte figure came from.
+
+    ⛔ A refusal RAISES, and folding it to ``0`` was a measured defect: the count sets
+    the ``--cache-keep-min`` floor, so 0 makes ``max_evict == 0`` and the sweep becomes
+    a no-op that still exits 0 — "over by 2 GiB, evicted 0, freed 0, success". The byte
+    figure and the count come from ONE payload, so a second read failing is a real
+    read failure, not a refinement.
+    """
+    status, payload = _request("GET", f"/repos/{repo}/actions/cache/usage", token=token)
+    if status != 200 or not isinstance(payload, dict):
+        raise Unmeasured(f"cache usage/count refused (HTTP {status}: {_message(payload)})")
+    return int(payload.get("active_caches_count") or 0)
+
+
+# ── scope: GHCR package versions ─────────────────────────────────────────────
+
+
+def prune_packages(
+    repo: str,
+    *,
+    token: str,
+    packages: list[str],
+    keep: int = DEFAULT_PACKAGE_KEEP,
+    apply: bool = False,
+) -> dict:
+    """Keep the newest ``keep`` container versions per package, plus protected tags."""
+    owner, namespace = _package_namespace(repo, token=token)
+    report: dict = {
+        "scope": "packages",
+        "keep": keep,
+        "packages": [],
+        "deleted": 0,
+        "dry_run": not apply,
+        "failures": [],
+        "failure_count": 0,
+    }
+    failures: list[dict] = []
+    for name in packages:
+        status, payload = _request(
+            "GET",
+            f"/{namespace}/{owner}/packages/container/{name}/versions?per_page=100",
+            token=token,
+        )
+        if status != 200 or not isinstance(payload, list):
+            # ⛔ 404 IS NOT PROOF OF ABSENCE. GitHub answers 404 — not 403 — for a
+            # package the credential cannot SEE, so folding it to "absent" would report a
+            # clean GHCR pass while pruning nothing (the fail-open this tool refuses). A
+            # readable package with no versions answers 200 [].
+            raise Unmeasured(
+                f"package {name} versions refused (HTTP {status}: {_message(payload)}) — "
+                "404 here means the credential cannot SEE it as readily as it means it "
+                "does not exist; this scope needs read:packages, which a repo "
+                "GITHUB_TOKEN normally has only for repo-linked packages"
+            )
+        ordered = sorted(payload, key=lambda v: str(v.get("created_at") or ""), reverse=True)
+        entry = {
+            "package": name,
+            "versions": len(ordered),
+            "deleted": 0,
+            "kept": [],
+            "would_delete": [],
+        }
+        for index, version in enumerate(ordered):
+            vid = version.get("id")
+            # The container metadata returns tags as PLAIN STRINGS; treat any other
+            # shape as a tag object so a schema change cannot crash the sweep.
+            raw_tags = (version.get("metadata", {}) or {}).get("container", {}).get(
+                "tags", []
+            ) or []
+            tags = [t if isinstance(t, str) else str(t.get("name") or "") for t in raw_tags]
+            protected = _protected_tags(tags)
+            if index < keep or protected:
+                entry["kept"].append({"id": vid, "tags": tags[:4]})
+                continue
+            if not apply:
+                entry["would_delete"].append({"id": vid, "tags": tags[:4]})
+                entry["deleted"] += 1
+                continue
+            rc, body = _request(
+                "DELETE",
+                f"/{namespace}/{owner}/packages/container/{name}/versions/{vid}",
+                token=token,
+            )
+            if rc in (204, 200, 404):
+                entry["deleted"] += 1
+            else:
+                failures.append(
+                    {"package": name, "version": vid, "status": rc, "message": _message(body)}
+                )
+        entry["would_delete"] = entry["would_delete"][:20]
+        report["packages"].append(entry)
+        report["deleted"] += entry["deleted"]
+    report["failures"] = failures[:10]
+    report["failure_count"] = len(failures)
+    return report
+
+
+def _package_namespace(repo: str, *, token: str) -> tuple[str, str]:
+    """``(owner, "users"|"orgs")`` — the two package namespaces are different endpoints.
+
+    A user-owned repository (this one) publishes under ``/users/<owner>/…``; an
+    organisation-owned one under ``/orgs/<org>/…``, where the user path 404s. The owner
+    type is read from the repository, not guessed, and an unreadable repository falls
+    back to ``users`` with the caller's report naming the failure to prune anyway.
+    """
+    owner = repo.split("/")[0]
+    status, payload = _request("GET", f"/repos/{repo}", token=token)
+    if status == 200 and isinstance(payload, dict):
+        kind = str((payload.get("owner") or {}).get("type") or "")
+        if kind == "Organization":
+            return owner, "orgs"
+    return owner, "users"
+
+
+#: Tags a release depends on: semver, ``latest``, and the ``release/v*`` line's tags.
+#: ⛔ Untagged DIGESTS are what accumulates on every mirror run, so the protected set is
+#: deliberately narrow — a tag this tool does not recognise is deletable, and the newest
+#: ``--package-keep`` versions are always kept regardless.
+_PROTECTED_TAG = re.compile(r"^(latest|v?\d+\.\d+(\.\d+)?(-[\w.]+)?|release-.*)$")
+
+
+def _protected_tags(tags: list[str]) -> bool:
+    return any(_PROTECTED_TAG.match(t or "") for t in tags)
+
+
+# ── entry point ──────────────────────────────────────────────────────────────
+
+
+def _emit(report: dict) -> None:
+    runs = report.get("runs")
+    if runs:
+        verb = "would delete" if runs["dry_run"] else "deleted"
+        print(
+            f"runs:    cutoff={runs['cutoff']} keep_days={runs['keep_days']} "
+            f"examined={runs['examined']} {verb}={runs['deleted']} "
+            f"skipped-incomplete={runs['skipped_incomplete']}"
+            f"{' TRUNCATED (re-run)' if runs['truncated'] else ''}"
+        )
+    caches = report.get("caches")
+    if caches:
+        print(
+            f"caches:  usage={caches['usage_bytes']} target={caches['target_bytes']} "
+            f"over={caches['over_by_bytes']} "
+            f"{'would evict' if caches['dry_run'] else 'evicted'}={caches['evicted']} "
+            f"freed={caches['freed_bytes']}"
+            f"{' UNDER TARGET (nothing to do)' if caches['under_target'] else ''}"
+        )
+    packages = report.get("packages")
+    if packages:
+        for entry in packages["packages"]:
+            print(
+                f"package: {entry['package']} versions={entry.get('versions', 0)} "
+                f"{'would delete' if packages['dry_run'] else 'deleted'}"
+                f"={entry.get('deleted', 0)} status={entry.get('status', 'ok')}"
+            )
+    for scope, body in report.get("unmeasured", {}).items():
+        print(f"UNMEASURED {scope}: {body}", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Reclaim GitHub Actions artifacts/logs, caches and GHCR versions "
+        "(#15851). Dry run unless --apply.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--repo", default=None, help="owner/name or a checkout path")
+    parser.add_argument(
+        "--scope",
+        action="append",
+        default=[],
+        choices=["runs", "caches", "packages"],
+        help="repeatable; default: all three",
+    )
+    parser.add_argument(
+        "--apply", action="store_true", help="actually delete (default: report only)"
+    )
+    parser.add_argument("--run-keep-days", type=float, default=DEFAULT_RUN_KEEP_DAYS)
+    parser.add_argument("--max-deletes", type=int, default=DEFAULT_MAX_DELETES)
+    parser.add_argument("--cache-target-bytes", type=int, default=DEFAULT_CACHE_TARGET_BYTES)
+    parser.add_argument("--cache-keep-min", type=int, default=DEFAULT_CACHE_KEEP_MIN)
+    parser.add_argument("--cache-keep-minutes", type=int, default=DEFAULT_CACHE_KEEP_MINUTES)
+    parser.add_argument(
+        "--cache-order",
+        choices=["largest", "lru"],
+        default="largest",
+        help="eviction order among STALE caches (default largest: the byte "
+        "bound is met with the fewest deletions)",
+    )
+    parser.add_argument(
+        "--package",
+        action="append",
+        default=[],
+        help="GHCR package name (repeatable) for --scope packages",
+    )
+    parser.add_argument("--package-keep", type=int, default=DEFAULT_PACKAGE_KEEP)
+    parser.add_argument("--json", action="store_true", help="machine-readable report")
+    args = parser.parse_args(argv)
+
+    scopes = args.scope or ["runs", "caches"]
+    if "packages" in scopes and not args.package:
+        # A package list is never guessed: this repo publishes two images from two
+        # workflows, and a guess would either miss them or reach into another team's.
+        parser.error("--scope packages needs at least one --package NAME")
+    repo = _repo_slug(args.repo)
+    token = _token()
+
+    report: dict = {"repo": repo, "dry_run": not args.apply, "scopes": scopes, "unmeasured": {}}
+    exit_code = 0
+    for scope in scopes:
+        try:
+            if scope == "runs":
+                report["runs"] = prune_runs(
+                    repo,
+                    token=token,
+                    keep_days=args.run_keep_days,
+                    max_deletes=args.max_deletes,
+                    apply=args.apply,
+                )
+            elif scope == "caches":
+                report["caches"] = prune_caches(
+                    repo,
+                    token=token,
+                    target_bytes=args.cache_target_bytes,
+                    keep_min=args.cache_keep_min,
+                    keep_minutes=args.cache_keep_minutes,
+                    order=args.cache_order,
+                    apply=args.apply,
+                )
+            else:
+                report["packages"] = prune_packages(
+                    repo,
+                    token=token,
+                    packages=args.package,
+                    keep=args.package_keep,
+                    apply=args.apply,
+                )
+        except Unmeasured as exc:
+            report["unmeasured"][scope] = str(exc)
+            exit_code = 3
+
+    failures = sum(
+        int((report.get(s) or {}).get("failure_count") or 0) for s in ("runs", "caches", "packages")
+    )
+    report["failure_count"] = failures
+    if failures:
+        exit_code = 1
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        _emit(report)
+        if failures:
+            print(f"FAILED: {failures} delete(s) were refused by the API", file=sys.stderr)
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

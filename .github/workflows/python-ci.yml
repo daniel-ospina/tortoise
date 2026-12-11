@@ -1812,6 +1812,15 @@ jobs:
             ${{ runner.temp }}/step_wall.txt
             ${{ runner.temp }}/canary-producer.json
           if-no-files-found: ignore
+          # #15851: 3 days, not the 90-day repo default. This repo sat at
+          # 350,349 active artifacts (~30 GB @ $0.25/GB-month) because every
+          # shard uploaded logs unconditionally and nothing declared a window.
+          # The ONLY cross-run consumer is `ci-timing.yml`'s weekly sample of
+          # the latest completed push run (hours old) — same-run consumers
+          # (canary-streak, the gate) are unaffected. Do NOT switch this to
+          # `if: failure()`: ci-timing needs GREEN shard logs for per-file
+          # durations (`docs/ops/ci-storage-retention.md`).
+          retention-days: 3
 
       - name: Upload canary-producer artifacts (producer shard only, #6135)
         # The canary-streak job consumes ONE shard's junit + expected-nodeids +
@@ -1832,6 +1841,8 @@ jobs:
             ${{ runner.temp }}/step_wall.txt
             ${{ runner.temp }}/canary-producer.json
           if-no-files-found: ignore
+          # #15851: consumer is `canary-streak` in THIS run. 3 days.
+          retention-days: 3
 
       - name: "Skip-fail guard: live-FalkorDB tests must run, never skip (#1436)"
         # The falkordb services above make the live-required tests RUN in the
@@ -2848,6 +2859,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90). See the fast matrix's upload.
+          retention-days: 3
 
       - name: Stop FalkorDB services (#6673)
         if: always()
@@ -3087,6 +3100,8 @@ jobs:
           # than from a job-level `env:` block (see the #6253 note on test-slow).
           path: ${{ runner.temp }}/pytest.log
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       - name: Validate docker-compose.yml (ports + header edits)
         # T1 Step 6 ships with zero other verification — no workflow validates
         # compose today. ubuntu-latest has docker + the repo checked out.
@@ -3337,6 +3352,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
       - name: Stop FalkorDB services (#6673)
         if: always()
@@ -3902,6 +3919,8 @@ jobs:
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/expected-nodeids.txt
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
   test-d14-hosted-api:
     # #2188: the D14 (embedded_only) keepalive regression guards in
@@ -4086,6 +4105,8 @@ jobs:
             ${{ runner.temp }}/pytest-d14.log
             ${{ runner.temp }}/junit-d14.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
 
   canary-streak:
     # Epic #1647 Task 9 Step 6 (D-3=A): the instrumented canary-drop streak.
@@ -4206,6 +4227,11 @@ jobs:
           name: testdb-canary-streak
           path: config/testdb-canary-streak.json
           if-no-files-found: error
+          # #15851: this is the ONE artifact with a cross-run consumer — the
+          # next post-merge run walks the 5 most recent push runs for it. 7
+          # days is ~5 orders of magnitude more headroom than that walk needs
+          # on an active repo; the 90-day default was billing, not continuity.
+          retention-days: 7
       - name: Post canary-streak summary
         run: |
           {
@@ -5257,6 +5283,8 @@ jobs:
             ${{ runner.temp }}/record-postgres/pytest.log
             ${{ runner.temp }}/record-postgres/junit.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       # ── #13337: the cache-graph declaration's END-TO-END legs ───────────────
       #
       # ⛔ WHY THEY ARE HERE AND NOT ON A SURFACE LANE (PR #14068 review, finding
@@ -5330,6 +5358,8 @@ jobs:
             ${{ runner.temp }}/record-postgres/pytest-13337.log
             ${{ runner.temp }}/record-postgres/junit-13337.xml
           if-no-files-found: ignore
+          # #15851: 3 days (repo default was 90).
+          retention-days: 3
       - name: Stop Postgres (#9551)
         if: always()
         uses: ./.github/actions/postgres-teardown

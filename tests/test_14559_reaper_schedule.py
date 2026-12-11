@@ -90,12 +90,17 @@ class TestScheduleShape:
         triggers = _doc()[True]  # `on:` parses as the boolean True under YAML 1.1
         assert set(triggers) == {"schedule", "workflow_dispatch"}, sorted(map(str, triggers))
 
-    def test_the_cadence_is_15_minutes(self):
+    def test_the_cadence_is_30_minutes(self):
         """The stated cadence is the leak's own arithmetic: a measured burst banks
-        ~1.2 graphs/min, so 15 min bounds a run's batch at ~18 graphs ≈ 26 MB,
-        while hourly would bank ~70 graphs ≈ 100 MB against a 1 GB instance."""
+        ~1.2 graphs/min, so 30 min bounds a run's batch at ~36 graphs ≈ 53 MB —
+        ~5.5x under the 200-graph / 292 MB band this workflow enforces — while
+        hourly would bank ~70 graphs ≈ 100 MB against a 1 GB instance that
+        already carried 138. #15851 halved the original 15-minute tick because
+        the extra ~8 MB of headroom cost a hosted-runner wake every quarter
+        hour; the 30-minute value is the deliberate midpoint, not the cheapest
+        tick."""
         triggers = _doc()[True]
-        assert triggers["schedule"] == [{"cron": "*/15 * * * *"}]
+        assert triggers["schedule"] == [{"cron": "*/30 * * * *"}]
 
     def test_a_tick_is_never_cancelled(self):
         """A cancelled tick reports nothing while having deleted something, and the
@@ -224,7 +229,11 @@ class TestNoWidener:
         upload = [s for s in _doc()["jobs"]["reap"]["steps"]
                   if str(s.get("uses", "")).startswith("actions/upload-artifact")]
         assert len(upload) == 1
-        assert upload[0]["with"]["retention-days"] == 90
+        # #15851: 7 days, not 90 — a */30 cron yielding three JSON reports per
+        # run was ~4,300 artifacts of pure billing at the repo default. The
+        # window is NOT the durability path: anything a human must act on is
+        # filed as an issue by the verdict step.
+        assert upload[0]["with"]["retention-days"] == 7
         assert "reaper-plan.json" in upload[0]["with"]["path"]
         # ⛔ `warn` here is a fail-OPEN: the artifact IS the durable record, so a run
         # that uploaded NOTHING must not stay green.

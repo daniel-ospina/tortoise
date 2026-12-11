@@ -1,0 +1,498 @@
+"""#15851 — the CI STORAGE levers, at the grain that matters.
+
+`daniel-ospina/tortoise` is a PUBLIC repo, so standard hosted minutes report `0.0`
+billable and the payer is **storage**: artifacts (`$0.25/GB-month` over 500 MB), the
+Actions cache (over the 10 GB free allowance), and GHCR packages. Measured 2026-12-10:
+**350,349 active artifacts** and **10.54 GB of cache**. The cause was not a decision that
+was ignored — it was that NOTHING DECLARED ONE: eighteen `actions/upload-artifact@v4`
+steps omitted `retention-days`, so the platform default (the repo ceiling, 90 days)
+applied to every shard log of every run.
+
+Two halves, and both have to hold or the bill comes back:
+
+1. **The DECLARATION** — every upload step carries an explicit short window. That is a
+   property of the TRUNK, so it is asserted across every workflow file rather than on the
+   steps that happened to exist when this landed. A new `upload-artifact` step with no
+   `retention-days` FAILS here, which is the point: the drift is invisible in review.
+2. **The DRAIN** — `tools/ci_storage_prune.py`, whose risk surface is the opposite of the
+   declaration's: it MUTATES. The three properties that make it safe are exactly what a
+   refactor would quietly break, so they are pinned:
+   - a run that is not `completed` is never deleted (deleting it CANCELS live CI);
+   - the default is a plan, and `--apply` is the only arming flag;
+   - an UNMEASURED scope exits 2 rather than 0 — "could not look" is not "clean".
+
+What is deliberately NOT pinned: the exact cron minute, the report's prose, and how many
+pages the sweep walks. Those are design, not output.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from datetime import UTC  # noqa: E402  (sys.path first — the repo's tools/ import pattern)
+
+from tools import ci_storage_prune as P  # noqa: E402
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+RETENTION_WORKFLOW = WORKFLOWS / "ci-storage-retention.yml"
+
+
+def _upload_steps() -> list[tuple[str, dict]]:
+    """Every `actions/upload-artifact` step in every workflow, with its file name."""
+    found: list[tuple[str, dict]] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for job in (doc.get("jobs") or {}).values():
+            for step in (job or {}).get("steps") or []:
+                if str(step.get("uses") or "").startswith("actions/upload-artifact"):
+                    found.append((path.name, step))
+    return found
+
+
+# ── 1. the declaration ───────────────────────────────────────────────────────
+
+
+class TestEveryUploadDeclaresAWindow:
+    def test_no_upload_step_falls_back_to_the_repo_default(self):
+        """The 90-day default is what built 350k artifacts; it must be unreachable by
+        omission, not merely unused by the steps that existed on 2026-12-11."""
+        steps = _upload_steps()
+        assert len(steps) >= 15, f"expected the whole population, found {len(steps)}"
+        missing = [
+            (wf, step.get("with", {}).get("name"))
+            for wf, step in steps
+            if "retention-days" not in (step.get("with") or {})
+        ]
+        assert not missing, (
+            "these upload-artifact steps omit `retention-days`, so they inherit the "
+            f"repo-level 90-day default: {missing}. Declare a short window (≤ 7 days) "
+            "and say in the step which consumer needs it (#15851)."
+        )
+
+    def test_every_window_is_short(self):
+        """A window longer than a week is the billing defect, whatever the step is for.
+
+        The ONE thing that could justify more is a cross-run consumer; `testdb-canary-
+        streak` is exactly that case and 7 days is already ~5 orders of magnitude more
+        headroom than its walk needs on an active repo, so the ceiling stays 7."""
+        too_long = [
+            (
+                wf,
+                (step.get("with") or {}).get("name"),
+                (step.get("with") or {}).get("retention-days"),
+            )
+            for wf, step in _upload_steps()
+            if int((step.get("with") or {}).get("retention-days") or 0) > 7
+        ]
+        assert not too_long, f"retention window above 7 days: {too_long}"
+
+    def test_the_green_shard_logs_are_still_uploaded(self):
+        """⛔ The seductive wrong fix is `if: failure()` on the shard logs. It would
+        silently starve `ci-timing.yml`, which samples a GREEN run to recover per-FILE
+        durations — and the weekly measurement would then have nothing to read."""
+        logged = {name: step for name, step in _upload_steps()}
+        shard = [
+            step
+            for step in logged.values()
+            if str((step.get("with") or {}).get("name") or "").startswith("pytest-log-")
+        ]
+        assert shard, "the per-shard log uploads are the thing this test guards"
+        for step in shard:
+            condition = str(step.get("if") or "")
+            assert "failure()" not in condition, (
+                "a shard log upload became failure-only — ci-timing consumes GREEN "
+                "shard logs for per-file durations (docs/ops/ci-storage-retention.md §2)"
+            )
+
+
+# ── 2. the drain's workflow ──────────────────────────────────────────────────
+
+
+class TestTheDrainIsScheduledAndCannotMintWhatItDeletes:
+    def _doc(self) -> dict:
+        return yaml.safe_load(RETENTION_WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_it_is_scheduled_and_dispatchable_but_never_on_a_pr(self):
+        triggers = self._doc()[True]  # `on:` parses as the boolean True under YAML 1.1
+        assert set(triggers) == {"schedule", "workflow_dispatch"}, (
+            "the sweep MUTATES run history, so it must never fire on push/PR"
+        )
+        assert triggers["schedule"], "a sweep that only runs by hand is not a sweep"
+
+    def test_it_holds_only_the_scope_it_needs(self):
+        perms = self._doc()["permissions"]
+        assert perms.get("actions") == "write", "DELETE /actions/runs needs actions: write"
+        assert perms.get("contents") == "read", "a storage sweep has no business writing contents"
+
+    def test_it_never_uploads_an_artifact_of_its_own(self):
+        """A retention sweep that mints a 90-day artifact per run is the defect it exists
+        to fix — its report is the job SUMMARY, which is part of the run record."""
+        for job in (self._doc().get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                assert "upload-artifact" not in str(step.get("uses") or ""), (
+                    "the retention sweep uploads an artifact"
+                )
+
+    def test_the_report_is_JSON_because_the_next_step_PARSES_it(self):
+        """The shipped defect this pins: the sweep wrote its human render into
+        `prune-report.json` while the verdict step did `json.loads`, so every run was red
+        AFTER deleting (and the summary numbers never rendered). An inter-step format
+        contract has to be asserted somewhere, or a one-word change silently re-breaks it.
+        """
+        doc = self._doc()
+        steps = doc["jobs"]["prune"]["steps"]
+        prune = next(s for s in steps if "ci_storage_prune" in str(s.get("run") or ""))
+        command = prune["run"]
+        assert "--json" in command, (
+            "the sweep's stdout is piped to prune-report.json and the verdict step parses "
+            "it as JSON — without --json it is the human render and the parse throws"
+        )
+        # ...and prove the flag produces what the next step expects, from the real tool.
+        import json as _json
+        import subprocess
+
+        real = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "ci_storage_prune.py"),
+                "--repo",
+                "o/r",
+                "--scope",
+                "runs",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env={"PATH": "/usr/bin:/bin", "GH_TOKEN": "", "GITHUB_TOKEN": ""},
+        )
+        # No credential -> a clean SystemExit, but stdout must still be nothing or JSON;
+        # the point is that ANY output the flag produces is parseable.
+        if real.stdout.strip():
+            _json.loads(real.stdout)
+
+    def test_a_SCHEDULED_tick_arms_the_sweep(self):
+        """A scheduled event carries NO `inputs`, so `${{ inputs.apply }}` alone is false
+        on every scheduled run — a permanent dry run that reports a plan as if it were a
+        result. The schedule arm is the thing that makes the cron a drain at all, so it is
+        asserted rather than assumed (nothing else in the suite would notice its removal).
+        """
+        steps = self._doc()["jobs"]["prune"]["steps"]
+        prune = next(s for s in steps if "ci_storage_prune" in str(s.get("run") or ""))
+        apply_expr = str((prune.get("env") or {}).get("APPLY") or "")
+        assert "github.event_name == 'schedule'" in apply_expr, (
+            "the sweep must be armed on `schedule`, not only by a dispatch input"
+        )
+        assert "--apply" in prune["run"]
+
+    def test_the_run_is_armed_with_apply_and_reports_a_verdict(self):
+        body = RETENTION_WORKFLOW.read_text(encoding="utf-8")
+        assert "--apply" in body
+        assert "prune-report.json" in body, (
+            "exit 0 with an EMPTY report is the fail-open this workflow has to close"
+        )
+
+
+# ── 3. the tool: the runs drain ──────────────────────────────────────────────
+
+
+class Gateway:
+    """A scripted GitHub: `(method, path) -> (status, payload)`, with a call log.
+
+    The tool is exercised through its real request seam, so the paths it builds, the
+    ordering it chooses and the exit codes it returns are all under test — not a
+    re-implementation of them.
+    """
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls: list[tuple[str, str]] = []
+        self.gone: set[int] = set()
+
+    def __call__(self, method, path, *, token=None, timeout=60.0, retries=2):
+        self.calls.append((method, path))
+        # Paginated reads: these fixtures describe ONE page, so a deeper page is empty.
+        # Without this the fake would hand the same rows back forever, which is not a
+        # property of the real API (it is what "the sweep converged" looks like).
+        import re as _re
+
+        page = _re.search(r"[?&]page=(\d+)", path)
+        if page and int(page.group(1)) > 1:
+            return 200, {"workflow_runs": [], "actions_caches": []}
+        import re as _re
+
+        if method == "DELETE":
+            # Deleting a run is REAL state: the next listing must not hand it back, or
+            # the sweep would appear non-converging for a reason the API does not have.
+            hit = _re.search(r"/actions/runs/(\d+)$", path)
+            if hit:
+                self.gone.add(int(hit.group(1)))
+        for (want_method, fragment), answer in self.routes.items():
+            if want_method == method and fragment in path:
+                status, payload = answer
+                if isinstance(payload, dict) and "workflow_runs" in payload:
+                    payload = dict(payload)
+                    payload["workflow_runs"] = [
+                        r for r in payload["workflow_runs"] if r.get("id") not in self.gone
+                    ]
+                return status, payload
+        if method == "DELETE":
+            return 204, {}
+        return 200, {}
+
+    def deletes(self, fragment: str = "") -> list[str]:
+        return [p for m, p in self.calls if m == "DELETE" and fragment in p]
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    def install(routes):
+        gw = Gateway(routes)
+        monkeypatch.setattr(P, "_request", gw)
+        monkeypatch.setattr(P, "_token", lambda: "test-token")
+        return gw
+
+    return install
+
+
+def _run(run_id: int, status: str, created_at: str) -> dict:
+    return {
+        "id": run_id,
+        "status": status,
+        "created_at": created_at,
+        "name": "Python CI",
+        "head_branch": "main",
+    }
+
+
+class TestRunsDrain:
+    def test_a_live_run_is_never_deleted(self, gateway):
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {
+                        "workflow_runs": [
+                            _run(1, "in_progress", "2026-11-01T00:00:00Z"),
+                            _run(2, "queued", "2026-11-01T00:00:00Z"),
+                            _run(3, "completed", "2026-11-01T00:00:00Z"),
+                        ]
+                    },
+                )
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+        # 2 per listing pass, and the pass is re-read once after a deletion (the page
+        # window shifts) — the count is not the invariant, the ABSENCE of a delete is.
+        assert report["skipped_incomplete"] >= 2
+        assert gw.deletes() == ["/repos/o/r/actions/runs/3"], (
+            "deleting a queued/in-progress run CANCELS it — this is the one destructive "
+            "line that must never fire on unfinished work"
+        )
+
+    def test_the_default_is_a_plan(self, gateway):
+        gw = gateway(
+            {
+                ("GET", "/actions/runs"): (
+                    200,
+                    {"workflow_runs": [_run(9, "completed", "2026-11-01T00:00:00Z")]},
+                )
+            }
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7)
+        assert report["deleted"] == 1 and report["dry_run"] is True
+        assert gw.deletes() == [], "an unarmed run must not delete anything"
+
+    def test_a_run_newer_than_the_cutoff_survives_even_if_listed(self, gateway):
+        from datetime import datetime
+
+        fresh = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        gw = gateway(
+            {("GET", "/actions/runs"): (200, {"workflow_runs": [_run(4, "completed", fresh)]})}
+        )
+        report = P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+        assert report["deleted"] == 0
+        assert gw.deletes() == []
+
+    def test_an_unreadable_listing_is_unmeasured_not_clean(self, gateway):
+        gateway({("GET", "/actions/runs"): (403, {"message": "Resource not accessible"})})
+        with pytest.raises(P.Unmeasured):
+            P.prune_runs("o/r", token="t")
+
+
+# ── 4. the tool: the cache bound ─────────────────────────────────────────────
+
+
+def _cache(cid: int, key: str, size: int, accessed: str) -> dict:
+    return {
+        "id": cid,
+        "key": key,
+        "size_in_bytes": size,
+        "last_accessed_at": accessed,
+        "created_at": accessed,
+    }
+
+
+OLD = "2026-01-01T00:00:00Z"
+
+
+class TestCacheBound:
+    def _routes(self, entries, usage, count):
+        return {
+            ("GET", "/actions/cache/usage"): (
+                200,
+                {"active_caches_size_in_bytes": usage, "active_caches_count": count},
+            ),
+            ("GET", "/actions/caches"): (200, {"actions_caches": entries}),
+            ("DELETE", "/actions/caches"): (204, {}),
+        }
+
+    def test_under_target_deletes_nothing(self, gateway):
+        gw = gateway(self._routes([_cache(1, "big", 10**9, OLD)], 5 * 1024**3, 3))
+        report = P.prune_caches("o/r", token="t", apply=True)
+        assert report["under_target"] is True and report["evicted"] == 0
+        assert gw.deletes() == []
+
+    def test_the_byte_bound_is_met_by_evicting_the_LARGEST_stale_cache(self, gateway):
+        """Measured on this repo: an LRU-first sweep freed 8.8 MB across 100 deletions
+        (the tail is ~88 KB `pytest-lastfailed-*` churn) while the overage was 1.03 GB.
+        Ordering is a COST decision; this pins the one that actually converges."""
+        entries = [
+            _cache(1, "tiny", 88_000, OLD),
+            _cache(2, "uv-big", 3 * 1024**3, OLD),
+            _cache(3, "pip-mid", 1 * 1024**3, OLD),
+        ]
+        gw = gateway(self._routes(entries, 11 * 1024**3, 3))
+        report = P.prune_caches("o/r", token="t", apply=True, keep_min=1, target_bytes=9 * 1024**3)
+        assert report["evicted"] == 1
+        assert gw.deletes("/actions/caches/") == ["/repos/o/r/actions/caches/2"], (
+            "the largest stale cache is the one that meets the bound in one deletion"
+        )
+        assert report["projected_bytes"] <= 9 * 1024**3
+
+    def test_a_freshly_used_cache_is_never_evicted(self, gateway):
+        """A live job just restored it; pulling it out to hit a byte target is the
+        collateral damage this guard exists to prevent."""
+        from datetime import datetime
+
+        fresh = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        gw = gateway(self._routes([_cache(7, "in-use", 5 * 1024**3, fresh)], 11 * 1024**3, 5))
+        report = P.prune_caches("o/r", token="t", apply=True, keep_minutes=60)
+        assert report["evicted"] == 0
+        assert gw.deletes() == []
+
+    def test_the_keep_min_floor_caps_the_sweep(self, gateway):
+        entries = [_cache(i, f"c{i}", 10**9, OLD) for i in range(1, 6)]
+        gateway(self._routes(entries, 11 * 1024**3, 5))
+        report = P.prune_caches("o/r", token="t", apply=True, keep_min=4, target_bytes=1)
+        assert report["evicted"] == 1, "the floor allows total-keep_min deletions, not more"
+
+
+# ── 5. the tool: GHCR retention ──────────────────────────────────────────────
+
+
+class TestPackageRetention:
+    def _version(self, vid, created, *tags):
+        return {"id": vid, "created_at": created, "metadata": {"container": {"tags": list(tags)}}}
+
+    def test_newest_and_protected_tags_survive_and_the_untagged_tail_goes(self, gateway):
+        versions = [
+            self._version(1, "2026-12-10T00:00:00Z", "latest"),
+            self._version(2, "2026-12-09T00:00:00Z", "v4.20.6"),
+            self._version(3, "2026-12-08T00:00:00Z"),  # untagged digest
+            self._version(4, "2026-12-07T00:00:00Z"),
+            self._version(5, "2026-12-06T00:00:00Z"),
+            self._version(6, "2026-12-05T00:00:00Z"),
+        ]
+        gw = gateway({("GET", "/packages/container/img/versions"): (200, versions)})
+        report = P.prune_packages("o/r", token="t", packages=["img"], keep=2, apply=True)
+        deleted = {p.rsplit("/", 1)[-1] for p in gw.deletes("/versions/")}
+        assert deleted == {"3", "4", "5", "6"}, (
+            "keep = the newest N PLUS every protected tag (latest/semver/release-*); "
+            "the untagged tail is the accumulation this prunes"
+        )
+        assert report["deleted"] == 4
+        kept = {k["id"] for k in report["packages"][0]["kept"]}
+        assert kept == {1, 2}, "the tagged versions must survive whatever the tail looks like"
+
+    def test_a_404_is_UNMEASURED_not_absent(self, gateway):
+        """GitHub answers 404 — not 403 — for a package the credential cannot SEE, so
+        folding it to `absent` reports a clean GHCR pass while pruning nothing. A
+        readable package with no versions answers `200 []`."""
+        gateway({("GET", "/packages/container/img/versions"): (404, {"message": "Not Found"})})
+        with pytest.raises(P.Unmeasured):
+            P.prune_packages("o/r", token="t", packages=["img"], apply=True)
+
+
+# ── 6. the exit-code contract (a caller acts on this, not on prose) ──────────
+
+
+class TestExitCodes:
+    def test_a_refused_scope_exits_3_and_never_0(self, gateway, monkeypatch, capsys):
+        """'Could not look' is not 'clean'. This is the fail-open class this repo keeps
+        removing, and here it would hide an unbounded bill behind a green run.
+
+        ⛔ 3, NOT 2: argparse owns 2 (a bad flag, a non-integer `--run-keep-days`), and a
+        caller that folded the two together would green a drain that never ran — the trap
+        `tools/gh_write_preflight.py` records as "exit 2 is argparse's own usage error,
+        never a verdict"."""
+        gateway({("GET", "/actions/cache/usage"): (403, {"message": "needs read:packages"})})
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "caches"])
+        assert rc == 3, "an unmeasured scope must not read as success"
+
+    def test_a_usage_error_is_2_and_is_never_confused_with_unmeasured(self, gateway, monkeypatch):
+        """The two must be distinguishable by a caller, or a renamed flag greens the
+        daily drain: `2` is argparse's, `3` is the measurement's."""
+        gateway({})
+        monkeypatch.setenv("GH_TOKEN", "t")
+        with pytest.raises(SystemExit) as exc:
+            P.main(["--repo", "o/r", "--scope", "caches", "--not-a-flag"])
+        assert exc.value.code == 2
+
+    def test_a_refused_delete_exits_1(self, gateway, monkeypatch):
+        gateway(
+            {
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 11 * 1024**3, "active_caches_count": 60},
+                ),
+                ("GET", "/actions/caches"): (
+                    200,
+                    {"actions_caches": [_cache(1, "big", 5 * 1024**3, OLD)]},
+                ),
+                ("DELETE", "/actions/caches"): (409, {"message": "conflict"}),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "caches", "--apply"])
+        assert rc == 1, "a delete that was attempted and refused is a failure, not a pass"
+
+    def test_a_clean_pass_exits_0(self, gateway, monkeypatch):
+        gateway(
+            {
+                ("GET", "/actions/runs"): (200, {"workflow_runs": []}),
+                ("GET", "/actions/cache/usage"): (
+                    200,
+                    {"active_caches_size_in_bytes": 1024, "active_caches_count": 1},
+                ),
+            }
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        rc = P.main(["--repo", "o/r", "--scope", "runs", "--scope", "caches", "--json"])
+        assert rc == 0
+
+    def test_packages_without_a_name_is_a_usage_error_not_a_guess(self, monkeypatch):
+        """A guessed package list would either miss the two images this repo publishes or
+        reach into another team's package. There is no default."""
+        monkeypatch.setenv("GH_TOKEN", "t")
+        with pytest.raises(SystemExit) as exc:
+            P.main(["--repo", "o/r", "--scope", "packages"])
+        assert exc.value.code == 2

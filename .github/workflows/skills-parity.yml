@@ -85,4 +85,6 @@ jobs:
           name: skills-parity-report
           path: skills-parity-report.md
           if-no-files-found: ignore
-          retention-days: 14
+          # #15851: 7 days (failure-only upload; the 90-day default billed a
+          # daily cron for a report nobody reads after the red run is fixed).
+          retention-days: 7

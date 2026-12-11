@@ -94,8 +94,12 @@ EMPTY non-gating lane and would report those files as gating — a wrong premise
 THE WINDOW, NAMED
 -----------------
 The bound is GitHub's own artifact retention, not a preference: the repo's
-``artifact-and-log-retention`` is 90 days (measured — ``GET
-/repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention``). Older runs exist,
+``artifact-and-log-retention`` was **90 days** when this was written and is **7 days**
+since #15851 (measured — ``GET
+/repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention``; that change also
+drains runs older than 7 days, which takes their artifacts with them). ``DEFAULT_DAYS``
+stays the MAXIMUM window; the EFFECTIVE window is now ~7 days, and the sample is
+reported as truncated when the bound cuts it — never quietly shrunk. Older runs exist,
 but their JUnit artifacts do not, so a red there can never be attributed. The window is
 therefore "the newest ``--max-pr-runs`` PR runs and ``--max-push-runs`` push runs created
 within ``--days``", and the API work is bounded by ``--max-api-calls``. When a bound
