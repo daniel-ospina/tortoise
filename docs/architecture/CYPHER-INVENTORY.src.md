@@ -106,8 +106,8 @@ population: every tracked `tortoise/**/*.py` except `tortoise/test_*.py`
 door predicate   : re.compile(r"\.(?:ro_)?(?:query|execute)\s*\(")
 verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 
-1,714 occurrences of the door predicate across 121 files
-2,546 occurrences of the verb predicate across 165 files   (upper-bound shape, see below)
+1,716 occurrences of the door predicate across 121 files
+2,547 occurrences of the verb predicate across 165 files   (upper-bound shape, see below)
 
 1,716  regex door-pattern occurrences
   −61  occurrences on a line carrying NO door call (comments and docstrings)
@@ -117,14 +117,10 @@ verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 = 1,376  classified Cypher statements + 279 non-Cypher door calls
 ```
 
-⚠️ **The DOOR half of this block is re-cut to the head you are reading; the VERB half is a DATED reading.** `1,716 / 121`, `−61`, `1,655 / 1,655` and `1,376 + 279` are `--json`'s own `rg_totals` at this head, so the closing line agrees with §0's `1,376` sites, its `279` non-Cypher door calls and the `ast_door_calls` anchor (`1,655`). The `2,522 / 163` verb figure above is NOT this head's — the tool reads `2,547 / 165` (`lines_match_or_merge` / `files_match_or_merge`) — and it is left as the dated reading the wider §1 verb deck belongs to, tracked as `#15610`, rather than re-cut half-way and made to disagree with the bullets below it.
+⚠️ **BOTH halves of this block are re-cut to the head you are reading.** `1,716 / 121`, `−61`, `1,655 / 1,655`, `1,376 + 279` and `2,547 / 165` are `--json`'s own `rg_totals` at this head (`lines_door_calls`, `files_door_calls`, `door_occurrences_without_a_call`, `door_occurrences_on_call_lines`, `lines_match_or_merge`, `files_match_or_merge`), so the closing line agrees with §0's `1,376` sites, its `279` non-Cypher door calls and the `ast_door_calls` anchor (`1,655`), and the verb line agrees with the bullet below it. ⛔ An earlier spelling of these notes called the verb half a DATED reading of `2,522 / 163`, a pair that no longer appears in the block at all — tracked as `#15610`. Both halves are re-cut here rather than half-way, because a block whose rows and narrative quote different trees is the `#14624` false PASS this file exists to refuse.
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
-⛔ **THE DOOR ROWS ARE RE-DERIVED AT THIS HEAD; THE VERB ROW IS NOT.** The verb pair
-(`2,522 / 163`) is THAT cut's dated reading and is deliberately not re-cut on every fold — this
-section's own standing convention, recorded with `#15658` — so it does NOT describe this tree: at
-the head `#15822` re-cut the door rows on, `uv run python tools/cypher_inventory.py --json` reads
-`lines_match_or_merge` **2,547** over **165** files and the `rg -io` half measures **2,533 / 164**
+⛔ **BOTH THE DOOR ROWS AND THE VERB ROW ARE RE-DERIVED AT THIS HEAD.** `uv run python tools/cypher_inventory.py --json` reads `lines_match_or_merge` **2,547** over **165** files and the `rg -io` half measures **2,533 / 164**
 over the same 339 files. The 14-occurrence, one-file gap the paragraph below derives is UNCHANGED
 by that move, which is the check that the two halves are still the same instrument. ⛔ Re-run the
 verb pair rather than quoting it, and do not read a stale verb figure as a drift this document
@@ -133,9 +129,9 @@ The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 339 files>` → **1,714** across **121** files: exactly the
-tool's number. A bare `rg … tortoise/` gives **1,720 / 122**, the 6 extra occurrences living in
-the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,714 / 121** on
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 339 files>` → **1,716** across **121** files: exactly the
+tool's number. A bare `rg … tortoise/` gives **1,722 / 122**, the 6 extra occurrences living in
+the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,716 / 121** on
 this tree, because
 every excluded test module here is TOP LEVEL, so the glob's scope and `TEST_MODULE`'s scope coincide
 — they would diverge if a nested `tortoise/**/test_*.py` ever appeared.
@@ -174,18 +170,18 @@ restated here: it moved once already, and `grep -oiE '\b(MATCH|MERGE)\s*\('` on 
 reading). They are
 a new instance of the upper-bound class this paragraph exists to name, enumerated by
 `rg -in '\b(MATCH|MERGE)\s*\('` on that one module.
-(A bare case-sensitive `rg` gives **2,211**, and `-i` without the exclusion **2,628** — ⛔ both over
+(A bare case-sensitive `rg` gives **2,212**, and `-i` without the exclusion **2,629** — ⛔ both over
 `tortoise/` with **no type filter**, which is not the population this row is about and is why the
 number beside it was un-reproducible before `#13098`'s review asked for the predicate. Over the 339
-`.py` files the same two predicates read **2,208** and **2,532**; with `-t py` and the test-module
-exclusion dropped they read **2,210** and **2,535**. The 93-occurrence 2,535→2,628 gap is entirely
+`.py` files the same two predicates read **2,209** and **2,533**; with `-t py` and the test-module
+exclusion dropped they read **2,211** and **2,536**. The 93-occurrence 2,536→2,629 gap is entirely
 `*.ts` / `*.mjs` / `*.sh` — enumerated, it is `tortoise/pi-hooks/tortoise-volunteer.test.ts` 50,
 `tortoise/pi-hooks/tortoise-capture.test.ts` 37, `tortoise/pi-hooks/store-sync.test.mjs` 3,
 `tortoise/pi-hooks/tortoise-capture.ts` 1, `tortoise/openclaw-plugin/index.test.mjs` 1,
 `tortoise/claude-hooks/volunteer-turn.sh` 1 — so a bare `rg -o` that reads as one number is THREE, and the population decides which.)
 ⛔ **RE-DERIVED at this commit's own tree (main `0802c9836a`) rather than carried, and RE-VERIFIED at the rebase onto `e525e5995dd` where every figure in this paragraph reproduces EXACTLY (2,463 / 2,449 / 2,141 / 2,545 / 2,138 / 2,140 / 2,452 — re-run at that tree, not carried):** every verb figure in the two paragraphs above was **5 lower** in the spelling this commit replaces — the deck read 2,458, `rg -io` 2,444, the no-type-filter pair 2,136 / 2,540, the `.py`-population pair 2,133 / 2,444, and the `-t py` pair 2,135 / 2,447 — and those are on this commit's own `-` lines, so the history is re-derivable rather than asserted. No pin could catch the move, because the verb total is not one of the 25. Each figure above is `rg`'s or the tool's own output at THIS tree, re-measured here rather than carried from the earlier `#13094` re-cut, and the next lane re-runs the commands above rather than quoting these. The 14-occurrence whole-text gap and the 93-occurrence non-`.py` gap are UNCHANGED by the re-cut (2,463 − 2,449 = 14; 2,545 − 2,452 = 93), which is the check that this was a re-measurement and not an arithmetic carry.
 
-The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−59** and
+The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−61** and
 the **= 1,655 on a door-call line** are both counts, not differences.⛔ The **residual** row is
 the only derived one — it is the gap between the regex's own line-based count and the AST's node
 count, printed so a reader can see the arithmetic close, and a NON-zero there is the signal that the
@@ -264,9 +260,9 @@ and it then still read `882` / `read=595` with `unresolved` **105** while §0, t
 anchors and this branch's own narrative had already been re-cut to `884` / `597` / `103`
 by `#15117`'s two re-classifications, which this branch carries. Every row above is now
 the tool's own `shape_matrix` at this tree (`--json`), and the same reading the 25 pins
-carry: `plain` **902** (`read` **615** + `write` **287**), `adjacency` **312** (211/101),
+carry: `plain` **903** (`read` **615** + `write` **288**), `adjacency` **312** (211/101),
 `ep` **32** (21/11), `ddl` **18**, `traversal` **3**, `fulltext` **2**, `unresolved`
-**105** — which sums to **1,374** = `sites`, as a shape table must.
+**106** — which sums to **1,376** = `sites`, as a shape table must.
 ⛔ **AND IT WAS RE-CUT ONCE MORE AT THIS HEAD, by THIS PR (`#15597`) — the movement is the
 branch's OWN and it is ENUMERATED rather than differenced.** The class ledger CLOSES against the
 pins, one row per class: `tortoise/projection/__init__.py` consolidated the fulltext-flag Cypher
