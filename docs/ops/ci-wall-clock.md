@@ -257,14 +257,14 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
 this merge head, worst shard **905.8 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
-THIS TERM: both parents already emitted 31 m.** Measured by packing each parent's OWN manifest
-(`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`; the control is the same call
-on this tree, which returns 12 shards / 905.8 s / every row 31 m — identical to `--emit-push-matrix`):
-`origin/main` `3a26cbbe140a3` (`#15805` merged) **922.3 s → 31 m**, its parent `3a26cbbe140a3^`
-**941.3 s → 32 m**, and this branch's pre-merge head `64dfdcb4d416f` **924.3 s → 31 m**. So `#15805`'s
-wave-2 deletions took main's 32 m tree back to 31 m, this branch's nine deleted pin suites left its
-own parent at 31 m, and the union re-packs below BOTH — **905.8 s**, i.e. **16.5 s** under
-`origin/main`'s 922.3 s and **18.5 s** under this branch's 924.3 s — without crossing a minute. ⛔ The
+THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
+each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
+the control is the same call on this tree, which returns 12 shards / 905.8 s / every row 31 m —
+identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
+delta against it is **0.0 s**, and the `32 m → 31 m` step in the history below is `#15805`'s — its
+merge commit `3a26cbbe140a3` (a durable cite: an ancestor of `main`) packed **922.3 s → 31 m**,
+where its own parent `3a26cbbe140a3^` packed **941.3 s → 32 m**. The wave-2 deletions took main's
+32 m tree back to 31 m, and this branch's nine deleted pin suites left the pack where it was. ⛔ The
 `930.4 s` / `32 m` pairing an earlier cut of this paragraph carried matches NO tree in either
 ancestry — do not restore it. It read **32 m** at the 2026-12-07 head too (the sweep re-packed the
 worst shard from 27 m, and the pre-phase watchdog 10 m → 5 m is what keeps the SUM where it was); the last re-cut recorded

@@ -11481,8 +11481,8 @@ surfaces:
   # the second made `--integrity` red on `main`: `67518b2a4e94f` (`#15817`) added the row
   # this block explains, then `e74c5ffa14be0` (`#15795`, the `#15007` path-filter) folded
   # in a SECOND row at this site — `--integrity` reads
-  # `duplicate entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]
-  # (lines 4190, 11367)` — ⛔ THAT IS THE DUPLICATE SAME-SURFACE ENTRY CLASS, **not** a duplicate
+  # `duplicate entry 'test_15691_props_door_marks_dirty.py' at .surfaces.core[]` (then the two
+  # line numbers, which rot with every insert above — read them off `--integrity`) — ⛔ THAT IS THE DUPLICATE SAME-SURFACE ENTRY CLASS, **not** a duplicate
   # mapping key: the message comes from `tools/registry_integrity.py::_walk`'s SEQUENCE branch
   # (`duplicate entry … at .surfaces.core[]`), reached through
   # `ci_selection.duplicate_mapping_key_issues()`, while that module's MAPPING branch emits a
