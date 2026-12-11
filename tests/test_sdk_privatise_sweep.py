@@ -3257,6 +3257,13 @@ def test_the_revision_reader_refuses_a_declaration_it_cannot_read_literally():
         '__all__ = ["a"]\n__all__.append("b")\n',
         '__all__ = ("a",)\nfrom _surface import *\n',
         '__all__ = ("a",)\nglobals()["__all__"] = ["a", "c"]\n',
+        # ⛔ THE BINDERS WHOSE NAME IS A BARE `str`, invisible to an `ast.Name` walk — every one of
+        # these was MEASURED answering the earlier literal set while `exec` rebinds the name.
+        '__all__ = ["a"]\ndef __all__():\n    pass\n',
+        '__all__ = ["a"]\nasync def __all__():\n    pass\n',
+        '__all__ = ["a"]\nclass __all__:\n    pass\n',
+        '__all__ = ["a"]\nmatch 1:\n    case __all__:\n        pass\n',
+        '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass\n',
     ):
         with pytest.raises(SystemExit) as excinfo:
             privatise._declaration_names_from_source(src, origin="<assert>")

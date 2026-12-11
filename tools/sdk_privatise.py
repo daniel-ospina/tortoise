@@ -2488,8 +2488,13 @@ def _declaration_names_from_source(src: str, origin: str) -> set[str]:
     exactly as `exec` would.
     ✗ REFUSED: a second binding (replay would need source-order semantics this reader does not
     have), any `Starred`/`Name`/computed element, and any other top-level mention of the name —
-    an `import … as __all__`, a `global`/`nonlocal` declaration, a `__all__` subscript key, or a
+    an `import … as __all__`, a `global`/`nonlocal` declaration, a `__all__` subscript key, a
+    `def`/`class`/`case`/`except … as` binder of the name, a star import, or a
     `globals`/`exec`/`eval`/`setattr`/`vars`/`locals`/`__import__` call.
+
+    STATED RESIDUAL: an ALIASED dynamic builtin (`_e = eval; _e("__all__.append(1)")`) is not
+    decidable statically and still reads the earlier binding. The policy answers for declaration
+    SHAPES, not for a program that hides a namespace write behind a rebound callable.
 
     `origin` names the tree the text came from so the refusal says WHERE to look.
     """
@@ -2550,7 +2555,14 @@ def _literal_str_sequence(value: ast.expr | None, origin: str) -> list[str]:
 
 
 def _mentions_all(node: ast.AST) -> bool:
-    """Could this top-level statement bind or mutate `__all__` in a way the reader cannot replay?"""
+    """Could this top-level statement bind or mutate `__all__` in a way the reader cannot replay?
+
+    ⛔ THE NAME IS NOT ALWAYS AN `ast.Name`. `def __all__`, `async def __all__`, `class __all__`,
+    `match … case __all__` and `except … as __all__` carry it as a plain `str` on the node, so
+    `ast.walk` never yields an `ast.Name` for them and a walk-only check answers the EARLIER
+    literal set — MEASURED, all four shapes answered `{'a'}` while `exec` leaves `__all__` as the
+    function/class/match-target/exception object. Those node types are listed explicitly below.
+    """
     for sub in ast.walk(node):
         if isinstance(sub, (ast.Name,)) and sub.id == "__all__":
             return True
@@ -2559,6 +2571,14 @@ def _mentions_all(node: ast.AST) -> bool:
         if isinstance(sub, ast.alias) and "__all__" in (sub.name, sub.asname):
             return True
         if isinstance(sub, (ast.Global, ast.Nonlocal)) and "__all__" in sub.names:
+            return True
+        # the binders that carry the name as a bare `str`, invisible to the `ast.Name` arm above
+        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                and sub.name == "__all__":
+            return True
+        if isinstance(sub, (ast.MatchAs, ast.MatchStar)) and sub.name == "__all__":
+            return True
+        if isinstance(sub, ast.ExceptHandler) and sub.name == "__all__":
             return True
         if isinstance(sub, ast.Constant) and sub.value == "__all__":
             return True
