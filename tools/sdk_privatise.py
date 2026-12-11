@@ -2465,7 +2465,17 @@ DECLARATION = ROOT / "tortoise" / "__all__.py"
 #: `exec("__all__ = [...]")` carries the whole statement inside a string, so no literal-value
 #: check on the argument can see it. Refused WHOLESALE rather than analysed (#15860).
 _DYNAMIC_NAMES = frozenset(
-    {"exec", "eval", "setattr", "delattr", "globals", "locals", "vars", "__import__"}
+    {
+        "exec",
+        "eval",
+        "setattr",
+        "delattr",
+        "getattr",
+        "globals",
+        "locals",
+        "vars",
+        "__import__",
+    }
 )
 
 
@@ -2509,11 +2519,13 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     `from _surface import *` binds every name in that module's `__all__`, `"__all__"`
     included, and produces no `__all__` node at all — so it is refused too (#15860 review).
 
-    ⛔ THE ONE THING THIS CANNOT CLOSE, stated rather than claimed away: a mention that never
-    appears in the source text — an `exec` of a string assembled at runtime (`"__al" + "l__"`)
-    — is undecidable by static reading. That is why the exact literal `"__all__"` is refused
-    wholesale: the decidable half of the dynamic family is closed, and what remains requires
-    the declaration to hide the name deliberately (#15860).
+    ⛔ THE PART THIS CANNOT CLOSE, stated rather than claimed away: a mention that never appears
+    in the source text as an AST shape — an attribute NAME assembled at runtime — is undecidable
+    by static reading. `getattr(m, "__al" + "l__")` IS refused (every member of the dynamic
+    family is), but `builtins.__dict__["get" "attr"]` is not, and no reader can close that. It is
+    also the reason this is not a live exposure: `tortoise/__all__.py` is the TRUSTED input by
+    design (#4282 — hand-maintained on purpose), so anyone who can obfuscate a name in it can
+    equally edit the list, which no reader grades (#15860).
 
     ``ast.literal_eval`` keeps the replay literal-only. It raises ``ValueError`` (among
     others) on a computed value, and that must surface as this tool's own ``SystemExit``
@@ -2560,6 +2572,13 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             bound = [t for t in targets if isinstance(t, ast.Name) and t.id == "__all__"]
             if node.value is not None and bound:
                 names, bound_kind = _literal(node.value, "the assigned value")
+                replayed.extend(bound)
+            elif bound and isinstance(node, ast.AnnAssign):
+                # `__all__: list[str]` alone binds NO value, so `exec` keeps whatever a later
+                # assignment sets — replaying it as a no-op is the faithful reading. Refusing
+                # it instead was a FALSE RED on the required `surface-guard` job for an
+                # ordinary annotation-then-assign idiom, i.e. the blast radius of #15860 in
+                # the opposite direction.
                 replayed.extend(bound)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and (
             node.target.id == "__all__"
