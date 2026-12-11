@@ -2588,10 +2588,11 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     or annotation-only handling it cannot replay; the exact string literal `"__all__"`; and every
     member of `_DYNAMIC_NAMES` reached by name or through one hop of aliasing, whatever computed
     name is handed to it. ⛔ NOT EVERY ARM HAS A ROW, and this paragraph is not a coverage claim:
-    the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms are reached only by a
-    shape a declaration would never contain, and they are UNGRADED — deleting all five leaves the
-    suite green (measured by mutation attribution), which is why they are tracked in #15881 rather
-    than asserted here.
+    the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` and `global`/`nonlocal` arms are reached
+    only by a shape a declaration would never contain, and they are UNGRADED — deleting all five
+    leaves the suite green (MEASURED by mutation attribution; `keyword` is NOT in that set, it has
+    a row in `test_the_refusal_names_what_the_offending_line_actually_holds`). They are tracked in
+    #15881 rather than asserted here.
 
     ⛔ Deliberately NOT a list of the escape shapes. Three successive spellings of this paragraph
     were each falsified by a shape the previous one had not imagined — `__builtins__["exec"](…)`,

@@ -238,8 +238,8 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # Found by mutation attribution, not by a failing test.
         #
         # Do NOT read this as "the walk is now fully pinned". It is NOT: measured at the same
-        # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` / `keyword` arms also have
-        # no row (low value — each needs a shape a declaration would never contain), and
+        # head, the `MatchAs` / `MatchStar` / `MatchMapping` / `arg` and `global`/`nonlocal` arms
+        # also have no row (low value — each needs a shape a declaration would never contain), and
         # `ast.Attribute` had none until the third row below, which is the one that mattered:
         # `sys.modules[__name__].__all__ = […]` is the direct sibling of the `__setattr__`
         # spelling and was silently answered from a stale binding. Remaining ungraded arms:
