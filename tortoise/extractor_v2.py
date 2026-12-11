@@ -1338,12 +1338,17 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
-    ``#14198``'s hybrid seam, **two consecutive runs** of the one command — the row the
-    README holds, quoted as it holds it: **13-15/17 disagreements caught, 11/11
-    replacements, 4-6 false alarms of 55, 0 held, 124-125 calls, $0.0087 priced,
-    61-66 s**. ⛔ THOSE NUMBERS ARE PER-RUN RANGES, NOT AN AGGREGATE: an earlier cut of
-    this paragraph said "four consecutive runs" and quoted ``74-76/83 = 89-92 %``, which
-    is not in the README and which no single run produced. ⛔ THE CALL AND COST FIGURES
+    ``#14198``'s hybrid seam, **two consecutive runs of the SHIPPED provenance wording**
+    — the row the README holds, quoted as it holds it: **16/17 disagreements caught,
+    11/11 replacements, 4-5 false alarms of 55, 0 held, 117-119 calls,
+    $0.0084-0.0085 priced, 85-86 s**. ⛔ THOSE NUMBERS ARE PER-RUN RANGES, NOT AN
+    AGGREGATE: an earlier cut of this paragraph said "four consecutive runs" and quoted
+    ``74-76/83 = 89-92 %``, which is not in the README and which no single run produced.
+    ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
+    cross-source provenance sentence used to order ``contradiction`` for EVERY
+    ``author: different`` pair, including the report-vs-world class the ``#14924``
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm
+    list and moved recall to ``16/17``. ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
@@ -1352,8 +1357,10 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
-    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world;
-    ``report-015`` is record-vs-record; ``report-021`` (INTERMITTENT) is a
+    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
+    and **NO LONGER FIRES** at this head — it is carried because it is the measurement that
+    proves the provenance fix; ``report-015`` is ONE record naming which of two people is
+    paid (a swapped OBJECT, not two witnesses); ``report-021`` (INTERMITTENT) is a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
     update cue is on A, but the label is positional, so a ``replacement`` there names the
     FRESH value superseded; and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over

@@ -2209,6 +2209,25 @@ TRIAGE_LABELS: tuple[str, ...] = ("contradiction", "replacement", "entailment", 
 #: ``replacement``'s record-side name — the labels that may MINT A WRITE.
 _PROMPT_SUPERSEDE = "replacement"
 
+#: The provenance sentence BOTH cross-source arms carry (:func:`_provenance_line`).
+#: ⛔ ONE constant, because the failing shape was two shipped prompts answering the same
+#: class differently: this hint said *"if incompatible, choose contradiction"* for EVERY
+#: cross-source pair, while `llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 2 says a
+#: report against an unattributed world fact is `neutral` — and 14 of the eval's 25
+#: `author: different` cases are `want: nothing` (`report-004/005/011/012/014/018/019/
+#: 022-027/029/030`). An unconditional contradiction order therefore steered the model
+#: into the exact class the `#14924` ruling's boundary excludes (`evals/claim-relations/
+#: README.md`, *"it does not reach hedges, reports of what someone said … those stay
+#: nothing"*). What is stated is the RULING, split into the class it names and the class
+#: it excludes; the hard invariant (never a replacement across sources) is enforced in
+#: code by Guard 5, so nothing here is load-bearing on its own.
+_CROSS_SOURCE_PROVENANCE = (
+    "DIFFERENT authors/sources: never replacement — one party cannot update another "
+    "party's claim. Two IMPERSONAL standing records disagreeing on one factual slot is "
+    "`contradiction`; a person's report, or a record set against an unattributed world "
+    "fact, is `neutral`."
+)
+
 
 def _ordered_identity(text: object) -> str:
     """A statement folded to the form two IDENTICAL statements share.
@@ -2236,20 +2255,27 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     has no room to work it out, and it is ENFORCED in code below (:func:`_triage_one`'s
     Guard 4): a prompt is a hint, a hard invariant is a gate.
 
+    ⛔ **The conflict half is SCOPED to the class the ruling names — two impersonal
+    standing records disagreeing on one slot — and the excluded class is named beside it
+    (a person's report, or a record against an unattributed world fact, is `neutral`,
+    which is `llm_choice`'s confirm rule 2).** The previous wording ended
+    *"if incompatible, choose contradiction"*, which ordered a contradiction for every
+    cross-source dialogue pair; 14 of the eval's 25 `author: different` cases are
+    `want: nothing`, so the hint was steering the model into the `#14924` boundary the
+    ruling excludes (`report-005`'s report-vs-world pair among them).
+
     The three shapes are named apart because two of them are measurements and one is an
     assumption (:func:`_same_source`'s both-unstated arm). A caller whose items carry no
     source identity is not told "same source" — it is told that nothing distinguishes
     the sides, which is what the code then relies on.
     """
     if scope.get("same_author") is False:
-        return ("DIFFERENT authors/sources (never replacement; if incompatible, "
-                "choose contradiction).")
+        return _CROSS_SOURCE_PROVENANCE
     src_a, src_b = a.get("source_ref"), b.get("source_ref")
     if src_a and src_b and str(src_a) == str(src_b):
         return "SAME standing source/conversation."
     if src_a or src_b:
-        return ("DIFFERENT authors/sources (never replacement; if incompatible, "
-                "choose contradiction).")
+        return _CROSS_SOURCE_PROVENANCE
     return ("No source identity distinguishes the two sides (treat them as one "
             "conversation; a replacement still needs an explicit update cue).")
 

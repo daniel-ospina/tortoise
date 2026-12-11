@@ -154,6 +154,26 @@ class TestTheUnifiedQuestion:
             "the same-source and cross-source questions carry the SAME provenance "
             "sentence, so the model is not told the fact Guard 5 enforces")
 
+    def test_the_cross_source_hint_does_NOT_order_a_contradiction(self) -> None:
+        """The hint must not over-extend the `#14924` ruling past its own boundary.
+
+        ⛔ The defect this pins: the cross-source sentence ended *"if incompatible,
+        choose contradiction"*, appended to EVERY `author: different` pair — while 14 of
+        the eval's 25 such cases are `want: nothing` (`report-004/005/011/012/014/018/
+        019/022-027/029/030`) and `llm_choice`'s confirm rule 2 says a person's report, or
+        a record against an unattributed world fact, is `neutral`. So the hint ordered
+        the one class the ruling excludes, measurably (`report-005`).
+
+        Wording is pinned only where the DEFECT lives: the invariant Guard 5 enforces is
+        stated, the excluded class is named, and no unconditional contradiction order is
+        present. A reworded hint that keeps those three properties stays green.
+        """
+        across = self._offered("capture-a", "capture-b")
+        prose = across["text"].split("Provenance:", 1)[1].lower()
+        assert "never replacement" in prose, prose
+        assert "neutral" in prose, prose
+        assert "if incompatible" not in prose, prose
+
     @staticmethod
     def _offered(source_a: str, source_b: str) -> dict:
         """The ONE `nli:` question `dispatch_connections` asked, as the stub saw it."""
