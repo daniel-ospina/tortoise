@@ -1545,9 +1545,23 @@ def _run_production_pass(
         # its own unit tests.
         _logger.info(
             "projection eviction: the org holds %0.1f MB against its own target "
-            "%0.1f MB — nothing to shed, refusing to sweep %s/%s",
+            "%0.1f MB — nothing to shed for %s/%s",
             org_used_mb, org_target_mb, org_id, graph_name)
-        return False
+        # ⛔ ``True`` HERE MEANS "THE RE-READ IS WORTH TAKING", NOT "I FREED
+        # SOMETHING" (review cycle 6, P2). The hook's own word never authorises a
+        # write — the gate re-reads the meter and decides on that figure — but a
+        # ``False`` return means the gate's contained re-read NEVER RUNS
+        # (`allowance_gate._make_room` returns ``None`` for anything but ``True``),
+        # so the gate would refuse on the very figure this hook just proved stale.
+        # That state is reachable in production and is the premise of the branch
+        # above: the gate's read is ``measure_org_live_storage`` WITHOUT a forced
+        # refresh (``allowance_gate.py``), so it can serve a per-graph cache entry
+        # up to ``LIVE_STORAGE_CACHE_TTL_S`` old while this hook forced a refresh
+        # of the target graph — and the force-refresh has just REPLACED that cache
+        # entry (`graph_storage._live_cache`), so the gate's re-read is guaranteed
+        # to see this measurement rather than the stale one. Nothing was deleted,
+        # which is exactly what the re-read will show.
+        return True
     target_mb = shed_target_mb(graph_mb, org_used_mb, org_target_mb)
     if target_mb is None:
         _logger.info(

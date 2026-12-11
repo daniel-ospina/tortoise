@@ -801,6 +801,13 @@ def _measured_spread(reading: Mapping[str, Any], used: float) -> float | None:
 #: graph, on the hot points/sessions door. That is the trade the plan chose.
 LIVE_GRAPH_METER_ENV = "TORTOISE_LIVE_GRAPH_METER"
 
+#: One WARNING per process for the DEPLOYMENT-WIDE "the projection cannot be
+#: opened" condition. `enforce_org_limit` runs on every gated write of every org
+#: and nothing caches the failure, so an unlatched line is a WARNING *with a
+#: traceback* per write fleet-wide — the same reasoning `quota.py`'s
+#: `_USAGE_SIGNAL_WARNING_EMITTED` states for its own signal (review cycle 6, P3).
+_PROJECTION_ATTACH_WARNING_EMITTED = False
+
 
 def meter_is_live() -> bool:
     """Is the LIVE graph-storage meter in force? (``TORTOISE_LIVE_GRAPH_METER``)"""
@@ -852,10 +859,27 @@ def make_live_graph_storage_meter(
                 try:
                     attach()
                 except Exception:
-                    _logger.warning(
-                        "live graph-storage meter: could not open the "
-                        "projection, so this gate reads the durable ledger — "
-                        "team=%s", org_id, exc_info=True)
+                    # ⛔ ONE WARNING PER PROCESS, per-attempt detail at DEBUG
+                    # (review cycle 6, P3). Nothing caches the failure —
+                    # `_get_proj` leaves `_proj` `None` — so a wedged or
+                    # unreachable engine would otherwise emit a WARNING WITH A
+                    # TRACEBACK on EVERY gated write of EVERY tenant, on the hot
+                    # path, and drown the signal it exists to give. That is the
+                    # measured reasoning the sibling latch in `quota.py`
+                    # (`_USAGE_SIGNAL_WARNING_EMITTED`) states.
+                    global _PROJECTION_ATTACH_WARNING_EMITTED
+                    if not _PROJECTION_ATTACH_WARNING_EMITTED:
+                        _PROJECTION_ATTACH_WARNING_EMITTED = True
+                        _logger.warning(
+                            "live graph-storage meter: could not open the "
+                            "projection, so this gate reads the durable ledger "
+                            "— team=%s (reported once per process)",
+                            org_id, exc_info=True)
+                    else:
+                        _logger.debug(
+                            "live graph-storage meter: the projection still "
+                            "cannot be opened for %s — ledger fallback",
+                            org_id, exc_info=True)
         try:
             from .graph_storage import (
                 LIVE_STORAGE_CACHE_TTL_S,

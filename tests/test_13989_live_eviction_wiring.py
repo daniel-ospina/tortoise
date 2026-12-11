@@ -972,9 +972,63 @@ def test_an_org_already_UNDER_its_target_is_never_swept(wiring, monkeypatch):
 
     # The org reads 110 MB (see the fixture) against an allowance of 200 MB, so
     # `org_target_mb = min(200, 300 * 0.90) = 200` — under the target.
-    assert hook(SimpleNamespace(dimension="graph_storage"), ORG, 200.0, 300.0) is False
+    moved = hook(SimpleNamespace(dimension="graph_storage"), ORG, 200.0, 300.0)
     assert graph.deleted == [], (
         "the pass deleted nodes for a budget nobody exceeded")
+    # ⛔ AND IT REPORTS True: the hook's word never authorises a write — the gate
+    # re-reads the meter and decides on that figure — but the gate only TAKES that
+    # re-read when the hook answers True (`allowance_gate._make_room` returns
+    # ``None`` for anything else, skipping the refresh). A ``False`` here leaves
+    # the gate refusing on the very figure this hook just proved stale — the
+    # stale-cache case the docstring above describes (review cycle 6, P2).
+    assert moved is True, (
+        "an under-target org must send the gate to its own re-read; False "
+        "suppresses that read and the gate refuses on a stale figure")
+
+
+def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
+        monkeypatch):
+    """⛔ The stale-cache divergence, end to end through the REAL gate (P2).
+
+    The gate's read is the live meter WITHOUT a forced refresh, so it can serve a
+    per-graph cache entry up to `LIVE_STORAGE_CACHE_TTL_S` old; the hook forces a
+    refresh of the target graph. This test is that divergence: the gate's first
+    figure is over the stop, the hook's own reset figure is under the target. The
+    write must be ADMITTED — nothing was deleted, and the gate's re-read is the
+    authority.
+
+    The instrument is `enforce_allowances` with a counter-shaped meter standing in
+    for the live one, so what is measured is the GATE's behaviour (does it re-read
+    and admit?) rather than the hook's internals.
+    """
+    from tortoise.allowance_gate import MeterReading, enforce_allowances
+
+    reads = {"n": 0}
+
+    def _meter(_org):
+        reads["n"] += 1
+        # First read: the stale, over-stop figure. Every later read: the
+        # re-measured, under-target one.
+        used = 500.0 if reads["n"] == 1 else 5.0
+        return MeterReading(used=used, measured_at=NOW.isoformat())
+
+    hook_calls = []
+
+    def _make_room(_dim, _org, _allowance, _refuse_at):
+        hook_calls.append(_org)
+        return True
+
+    # A refusal would raise; a served write returns normally.
+    enforce_allowances(
+        _limits(max_graph_storage_mb=100),
+        resource="points",
+        meters={"graph_storage": _meter},
+        make_room=_make_room)
+
+    assert hook_calls == [ORG], "the gate never consulted the make-room hook"
+    assert reads["n"] >= 2, (
+        "the gate called the hook and then did NOT re-read the meter — the "
+        "refusal would fire on the stale figure the hook exists to replace")
 
 
 def test_the_PARTIAL_marker_lands_BEFORE_the_between_pass_measurement():
@@ -1014,3 +1068,47 @@ def test_the_PARTIAL_marker_lands_BEFORE_the_between_pass_measurement():
     assert coverage_at_each_reading[1:], "the pass took no post-delete reading"
     assert all(value == "partial" for value in coverage_at_each_reading[1:]), (
         f"the marker lagged the deletes: {coverage_at_each_reading}")
+
+
+# ── 9. the graph the door writes is IN the population the total sums ────────
+
+
+def test_the_org_total_never_omits_the_graph_the_door_writes(monkeypatch):
+    """⛔ An understated cap input is a silent fail-open (review cycle 6, P2).
+
+    The population comes from the CONTROL PLANE's active rows; the write lands in
+    `proj.graph_name`. When the two disagree — a measured class in this repo
+    (#669's silent no-op, #15138's phantom scheme) — a total summed over the
+    enumerated names OMITS the very graph about to grow, so the cap under-binds
+    and nothing refuses. The measurement therefore ADDS the live graph when the
+    enumeration does not list it, and reports the divergence once.
+
+    The instrument is the real `measure_org_live_storage` over a fake engine, so
+    what is measured is the total it returns, not the guard's wording.
+    """
+    from tortoise.graph_storage import measure_org_live_storage
+
+    listed = _FakeGraph({"Point": ["a", "b"]}, name=f"{ORG}_listed")
+    live = _FakeGraph({"Point": ["a", "b", "c", "d"]}, name=f"{ORG}_live")
+    db = _FakeDB({listed.name: listed, live.name: live})
+
+    class _SDK:
+        _proj = _FakeProj(live, db)
+
+    # The control plane lists the OTHER graph only — the divergence.
+    monkeypatch.setattr("tortoise.graph_storage._active_graph_names",
+                        lambda _source, _org: [listed.name])
+    # One measurement path for both graphs: the fake engine's own reading.
+    monkeypatch.setattr(
+        "tortoise.graph_storage.measure_projection_storage",
+        lambda ns: db.graphs[ns.graph_name].reading())
+
+    combined, per_graph = measure_org_live_storage(ORG, sdk=_SDK())
+
+    assert combined is not None and combined.ok, combined
+    assert live.name in per_graph, (
+        "the total omitted the graph the door writes — the cap under-binds "
+        "silently on a figure that provably excludes the graph about to grow")
+    assert per_graph[live.name] == live.reading().total_mb
+    assert combined.total_mb >= live.reading().total_mb + listed.reading().total_mb, (
+        "the combined org total must be the sum INCLUDING the live graph")
