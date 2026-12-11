@@ -68,6 +68,13 @@ permissions:
   contents: read
   # DELETE /actions/runs/{id} and DELETE /actions/caches/{id}.
   actions: write
+  # ⛔ GET /repos/{repo}/pulls is the drain's FIRST call (`_open_pull_request_heads`,
+  # which prune_runs makes before deleting anything) — it builds the set of open-PR
+  # heads whose runs are never touched. An explicit `permissions:` key sets every
+  # unlisted scope to `none`, so omitting this grant would refuse that read and skip
+  # the ENTIRE run drain on every tick, leaving the primary lever a permanent no-op
+  # behind a single ::warning::. Fail-closed, but silently useless.
+  pull-requests: read
 
 concurrency:
   # Serialise, never cancel: two sweeps at once would each read the same page window and

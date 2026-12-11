@@ -416,8 +416,9 @@ SOURCE_PATTERNS = {
     # every `tools/longmem_eval/`-style `eval` diff. It would NOT close the
     # #1349/#3332 silent-drop class for other tools either — their own suites are
     # registered on `core`, not here.
-    # #15851: `tools/ci_storage_prune.py` DECIDES what gets deleted (up to 900 workflow
-    # runs per pass, plus caches and GHCR versions). `tools/` is in NON_PYTHON_PREFIXES, so
+    # #15851: `tools/ci_storage_prune.py` DECIDES what gets deleted (up to 400 workflow
+    # runs per pass — `DEFAULT_MAX_DELETES`; the figure here is the shipped cap, not an
+    # aspiration, plus caches and GHCR versions). `tools/` is in NON_PYTHON_PREFIXES, so
     # a tool-only diff selected NO surface at all — measured:
     # `--changed-files tools/ci_storage_prune.py` → `surfaces []`, and its safety suite
     # (live-run protection, dry-run default, exit codes, cache floor) never ran. Same
