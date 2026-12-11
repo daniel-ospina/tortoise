@@ -720,12 +720,13 @@ def main(argv: list[str] | None = None) -> int:
         # successful reopen: the old sentence told the operator the issue was untouched when it was
         # open, and the run log is the only place that says so.
         print(f"partial_close_guard: UNMEASURED — {exc}", file=sys.stderr)
-        if wrote:
-            done = ("the issue WAS REOPENED and the explanatory comment FAILED, so no marker is on "
-                    "it — a later run will not see this decision" if wrote == ["reopened"] else
-                    "the issue was reopened and the comment was posted; a later step still failed")
-        else:
-            done = "nothing was written"
+        # ⛔ ONE ARM, AND IT IS THE REACHABLE ONE (review P3, #15887). `act()` is the last statement
+        # in the `try`, and it appends "commented" only AFTER its `gh` call returns — so the only
+        # state a raise can leave behind is `["reopened"]`. An `else` for "reopened AND commented"
+        # was unreachable text, the same arm-with-no-mutant this file deleted for the rows read.
+        done = ("the issue WAS REOPENED and the explanatory comment FAILED, so no marker is on it — "
+                "a later run will not see this decision" if wrote == ["reopened"]
+                else "nothing was written")
         print(f"::error title=partial-close-guard UNMEASURED::issue #{args.issue} — {exc}; {done}",
               file=sys.stderr)
         return RC_UNMEASURED

@@ -34,10 +34,10 @@ and only ONLINE runners are counted — an offline runner cannot be handed a job
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
 static label set at all (see *Verify it*); it counted 93 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
+comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SEVEN jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`), and the two #14733 selfhost pins (`publish-selfhost.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+(`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), and the #13946 partial-close guard's `guard` (departure 6 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
