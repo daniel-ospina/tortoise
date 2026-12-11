@@ -3782,3 +3782,40 @@ def test_the_dead_ratchet_notice_survives_every_spelling_of_its_own_base():
             f"`{spelling}` names this commit; the notice must fire")
     assert privatise._is_own_base("HEAD~5") is False, "an older rev is NOT this commit"
     assert privatise._is_own_base("no-such-rev") is False, "an unresolvable rev is not a crash"
+
+
+def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
+    """⛔ The approved side must be read from the SAME TREE as the class (#15886).
+
+    The map is `public methods at SWEEP_BASE` minus `approved names`, and the second side used
+    to come from the WORKING TREE. A surface RENAME then reads as a new off-surface method: PR
+    #15842 renamed the approved row `mine_knowledge_from_session` -> `ingest_knowledge`, so the
+    OLD spelling — still public at the pinned base, gone from today's approval list — entered
+    the map as a 67th name, and `--check`'s non-vacuity guard failed EVERY invocation (on
+    `main` as much as on a PR) with exit 2. The sweep would then have rewritten surviving
+    references to a private spelling that no tree ever defined.
+
+    Both halves are driven here: the same-tree derivation (the fix) and the mixed-tree
+    derivation the same seam produces without it, so a revert reds this arm rather than
+    silently reintroducing the phantom name.
+    """
+    wrong_decl = tmp_path / "__all__.py"
+    wrong_decl.write_text('__all__ = ("Tortoise", "keep", "new_name")\n', encoding="utf-8")
+    monkeypatch.setattr(privatise, "DECLARATION", wrong_decl)
+    base_sdk = (
+        "class TortoiseSDK:\n"
+        "    def keep(self):\n        pass\n"
+        "    def old_name(self):\n        pass\n"
+    )
+    monkeypatch.setattr(privatise, "_sdk_source", lambda rev=None: base_sdk)
+    monkeypatch.setattr(
+        privatise, "_declaration_source",
+        lambda rev: '__all__ = ("Tortoise", "keep", "old_name")\n')
+
+    assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
+        "the base's own approval list names `old_name`, so nothing was privatised there — a "
+        "map entry here is the phantom name that reds every `--check`")
+    assert "old_name" in privatise.off_surface_names(base_sdk, rev=None), (
+        "this is the pre-fix shape: the base CLASS against today's approval list invents "
+        "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
+        "two derivations apart")
