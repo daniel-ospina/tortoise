@@ -40,6 +40,7 @@ import tortoise.mcp_server as ms
 import tortoise.sdk as sdk_mod
 from tortoise.sdk import TortoiseSDK
 from tortoise.tabular_ingest import (
+    MAX_BRIEF_BYTES,
     MAX_BRIEF_CHARS,
     MAX_SHEETS,
     MAX_TABULAR_BYTES,
@@ -415,6 +416,30 @@ def test_thousand_row_numeric_csv_stays_bounded(monkeypatch, tmp_path):
         # (The provenance edges are covered by the small-CSV case above, which
         # reads them through `explore_connections`.)
         assert len(result["point_ids"]) == result["points"] <= 50
+
+        # F6: bottom-of-sheet labelled summary rows past row 120 must still be
+        # retained in Layer 2 instead of silently dropped by MAX_RETAINED_ROWS.
+        with_bottom_total = csv_body.rstrip("\n") + "\nTotal revenue,999000,420000,579000\n"
+        parsed_with_total = parse_tabular_payload(with_bottom_total.encode(), "model-totals.csv")
+        assert "Total revenue" in parsed_with_total.brief_markdown
+
+        # F7: a text-dominated Assumptions tab with >50 rows is carried in full
+        # (not truncated at MAX_PROSE_ROWS=40).
+        assumptions_csv = "Topic,Rationale\n" + "\n".join(
+            f"Assumption {i},Detailed qualitative rationale number {i}"
+            for i in range(1, 81)
+        ) + "\n"
+        parsed_assumptions = parse_tabular_payload(assumptions_csv.encode(), "assumptions.csv")
+        assert parsed_assumptions.classification == "qualitative_or_assumptions"
+        assert "Assumption 80" in parsed_assumptions.brief_markdown
+
+        # F5: non-ASCII (CJK) briefs are bounded in UTF-8 BYTES, staying well
+        # under MAX_INGEST_TEXT_BYTES even when 1 char = 3 bytes.
+        cjk_csv = "項目,説明\n" + "\n".join(
+            f"仮定{i}," + ("あ" * 400) for i in range(1, 100)
+        ) + "\n"
+        parsed_cjk = parse_tabular_payload(cjk_csv.encode("utf-8"), "cjk.csv")
+        assert len(parsed_cjk.brief_markdown.encode("utf-8")) <= MAX_BRIEF_BYTES
     finally:
         ms._transport_mode.reset(tok)
 
@@ -442,11 +467,25 @@ def test_tabular_secret_redaction_across_cell_header_sheet_and_filename(
         payload = _minimal_xlsx([(f"creds {secret}", rows)])
         filename = f"export-{secret}.xlsx"
 
+        # Discriminating spy: prove filename is scrubbed BEFORE reaching the parser.
+        import tortoise.tabular_ingest as ti_mod
+        seen_filenames: list[str] = []
+        orig_parse = ti_mod.parse_tabular_payload
+
+        def _spy_parse(raw_bytes, fname):
+            seen_filenames.append(fname)
+            return orig_parse(raw_bytes, fname)
+
+        monkeypatch.setattr(ti_mod, "parse_tabular_payload", _spy_parse)
+
         result = ms.tortoise_ingest_knowledge(
             content_base64=base64.b64encode(payload).decode("ascii"),
             filename=filename,
         )
         assert not isinstance(result, ms._SafeError), result
+        assert seen_filenames and all(secret not in f for f in seen_filenames), (
+            f"raw secret reached parse_tabular_payload in filename: {seen_filenames}"
+        )
         assert result["capture_redactions"] >= 1, result
 
         # The secret must not survive in the receipt, in the DURABLE RECORD, or
@@ -550,6 +589,33 @@ def test_tabular_refusals_are_named_and_never_silent(monkeypatch, tmp_path):
         # An empty CSV body is a refusal, not an empty source.
         empty = ms.tortoise_ingest_knowledge(text="   \n  ", filename="empty.csv")
         assert isinstance(empty, ms._SafeError), empty
+
+        # F3: a header-only CSV (0 data rows) is refused, matching XLSX.
+        header_only = ms.tortoise_ingest_knowledge(text="a,b,c\n", filename="headers.csv")
+        assert isinstance(header_only, ms._SafeError), header_only
+        assert header_only["code"] == ms.ERR_INVALID
+        assert "0 data rows" in header_only["error"]
+
+        # F4: binary bytes renamed .csv are refused rather than decoded as mojibake.
+        binary_csv = ms.tortoise_ingest_knowledge(
+            content_base64=base64.b64encode(b"%PDF-1.4\n\x00\x01\x02\x03binary").decode(),
+            filename="fake.csv",
+        )
+        assert isinstance(binary_csv, ms._SafeError), binary_csv
+        assert binary_csv["code"] == ms.ERR_INVALID
+
+        # F8: hosted HTTP wire-cap refusal (between MAX_BODY and encoded_bound).
+        from tortoise import mcp_auth as _auth_limits
+        wire_cap = _auth_limits.RequestBodySizeMiddleware.MAX_BODY
+        wire_over = ms.tortoise_ingest_knowledge(
+            content_base64="A" * (wire_cap + 64),
+            filename="over-http.csv",
+        )
+        assert isinstance(wire_over, ms._SafeError), wire_over
+        assert wire_over["code"] == ms.ERR_QUOTA
+        assert wire_over["transport_body_cap_bytes"] == wire_cap
+        assert str(wire_cap) in wire_over["error"] or f"{wire_cap:,}" in wire_over["error"]
+        assert f"{MAX_TABULAR_BYTES:,}" in wire_over["error"]
 
         # `filename=` is the PARSER SELECTOR: a name this door cannot parse is
         # refused rather than silently ingested as plain text, which would tell

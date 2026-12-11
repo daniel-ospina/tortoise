@@ -36,9 +36,9 @@ Untrusted input
 ---------------
 The workbook is hostile input, so the zip container is measured **before**
 ``openpyxl`` opens it (``zipfile.ZipFile.infolist()``: entry count, summed
-``file_size``, compression ratio). ``defusedxml`` is a declared dependency for
-the entity-expansion class the container bounds cannot see: a 1 KB sheet XML
-can expand to gigabytes of entities, so the size guard alone is not a bound.
+``file_size``, compression ratio). XML entity-expansion defence relies on
+CPython's built-in Expat limits (``XML_BLAP_ACT_THRES`` / ``XML_AT_MAX_AMP``);
+no separate ``defusedxml`` dependency is declared.
 
 Formulas are read from a **second, ``data_only=False`` pass** (the Split 3 plan
 on #15761). ``data_only=True`` yields the cached evaluated value, which is what
@@ -82,10 +82,13 @@ MAX_SHEETS = 25
 #: the brief. Above it, or numerically dominated, it is a numeric model.
 SMALL_TABLE_ROW_LIMIT = 50
 
-#: Bound on the generated brief. Must stay well under
-#: ``tortoise.quota.MAX_INGEST_TEXT_BYTES`` (100 KB) because the brief is what
-#: the extractor seam ingests — a brief at the cap would be refused downstream.
-MAX_BRIEF_CHARS = 48_000
+#: Hard byte bound on the generated brief. Must stay well under
+#: ``tortoise.quota.MAX_INGEST_TEXT_BYTES`` (100 KB UTF-8 bytes) because the
+#: brief is what the extractor seam ingests — enforcing bytes rather than
+#: characters guarantees non-ASCII (e.g. CJK) briefs never breach the 100 KB
+#: downstream cap.
+MAX_BRIEF_BYTES = 48_000
+MAX_BRIEF_CHARS = MAX_BRIEF_BYTES
 
 #: Summed uncompressed size of every zip entry, checked before ``openpyxl``
 #: sees the workbook.
@@ -340,16 +343,22 @@ def parse_tabular_payload(raw_bytes: bytes, filename: str) -> TabularParseResult
 
 
 def _decode_text(raw: bytes, filename: str) -> str:
-    """UTF-8 (with BOM) first, then latin-1 — never a silent truncation."""
+    """UTF-8 (with BOM) first, then latin-1 for genuine text — refuse binary."""
+    if b"\x00" in raw:
+        raise TabularIngestError(
+            f"cannot decode {filename!r} as text: payload contains NUL bytes "
+            "(appears to be binary, not CSV/TSV)")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    try:
-        return raw.decode("latin-1")
-    except UnicodeDecodeError as exc:  # unreachable for latin-1, kept explicit
+    sample = raw[:4096]
+    control = sum(1 for b in sample if b < 0x20 and b not in (9, 10, 13))
+    if sample and (control / len(sample)) > 0.10:
         raise TabularIngestError(
-            f"cannot decode {filename!r} as UTF-8 or latin-1: {exc}") from exc
+            f"cannot decode {filename!r} as UTF-8 or latin-1 text: payload "
+            "contains excessive binary control bytes")
+    return raw.decode("latin-1")
 
 
 def _sniff_delimiter(sample: str, ext: str) -> str:
@@ -387,6 +396,9 @@ def _parse_delimited(raw: bytes, filename: str, ext: str) -> TabularParseResult:
             f"{filename!r} contains no readable rows after parsing "
             f"(delimiter {delimiter!r})")
     stats, body, _empty = sheet
+    if stats.rows == 0:
+        raise TabularIngestError(
+            f"{filename!r} contains a header row only (0 data rows) — nothing to ingest")
     brief = _build_brief(kind=ext.lstrip("."), filename=filename,
                          sheets=[(stats, body, [])])
     return TabularParseResult(
@@ -725,7 +737,10 @@ def _accumulate_rows(
     non_empty = 0
     empty = 0
     numeric = 0
-    retained: list[list[str]] = []
+    retained_signal: list[list[str]] = []
+    retained_other: list[list[str]] = []
+    omitted_signal = 0
+    omitted_other = 0
     truncated = False
     cells_scanned = 0
     # Per-column (min, max, sum, count) for the first MAX_SUMMARY_COLUMNS
@@ -775,20 +790,39 @@ def _accumulate_rows(
                 bucket[1] = max(bucket[1], value)
                 bucket[2] += value
                 bucket[3] += 1
-        if len(retained) < MAX_RETAINED_ROWS:
-            retained.append(cells)
+        label = next((c for c in cells if c), "").lower()
+        is_signal = any(token in label for token in _SIGNAL_ROW_TOKENS)
+        if is_signal:
+            if len(retained_signal) < MAX_RETAINED_ROWS:
+                retained_signal.append(cells)
+            else:
+                omitted_signal += 1
+        else:
+            if len(retained_other) < MAX_RETAINED_ROWS:
+                retained_other.append(cells)
+            else:
+                # Only count dropped rows that carry prose (not pure numeric
+                # period rows like "2026-01, 1000"), so the retention notice
+                # reflects genuinely omitted content.
+                if any(
+                    cell and not _looks_numeric(cell) and not _is_label_like(cell)
+                    for cell in cells
+                ):
+                    omitted_other += 1
 
-    if not headers and not retained:
+    if not headers and not retained_signal and not retained_other:
         return None
 
     text_ratio = 0.0
     if non_empty:
         text_ratio = (non_empty - numeric) / non_empty
     data_rows = rows
+    # Classify text-dominated sheets as qualitative/assumptions so an
+    # Assumptions/Notes tab (>50 rows) is carried in full (up to the retention
+    # and brief byte bounds) rather than clipped at MAX_PROSE_ROWS.
     classification = (
         CLASSIFICATION_QUALITATIVE
-        if data_rows <= SMALL_TABLE_ROW_LIMIT
-        and text_ratio >= TEXT_RATIO_QUALITATIVE
+        if text_ratio >= TEXT_RATIO_QUALITATIVE
         else CLASSIFICATION_NUMERIC
     )
     stats = SheetStats(
@@ -801,7 +835,14 @@ def _accumulate_rows(
         classification=classification,
         truncated=truncated,
     )
-    body = _render_sheet_body(stats, retained, column_stats)
+    body = _render_sheet_body(
+        stats,
+        retained_signal,
+        retained_other,
+        column_stats,
+        omitted_signal=omitted_signal,
+        omitted_other=omitted_other,
+    )
     return stats, body, uncached
 
 
@@ -810,12 +851,17 @@ def _accumulate_rows(
 
 def _render_sheet_body(
     stats: SheetStats,
-    retained: list[list[str]],
+    retained_signal: list[list[str]],
+    retained_other: list[list[str]],
     column_stats: list[list[float]] | None = None,
+    *,
+    omitted_signal: int = 0,
+    omitted_other: int = 0,
 ) -> str:
-    """The per-sheet body: every row for a qualitative table, signal rows only
-    for a numeric model, plus labelled keys and text cells in both cases."""
-    if not retained:
+    """The per-sheet body: every retained row for a qualitative/assumptions
+    sheet, signal rows (preferentially retained across the full scan) plus note
+    cells for a numeric model."""
+    if not retained_signal and not retained_other:
         return ""
     header = stats.headers or ()
     lines: list[str] = []
@@ -831,36 +877,39 @@ def _render_sheet_body(
         return "- " + "; ".join(pairs)
 
     if stats.classification == CLASSIFICATION_QUALITATIVE:
-        for cells in retained:
+        for cells in (*retained_signal, *retained_other):
             lines.append(quote(cells))
+        omitted_total = omitted_signal + omitted_other
+        if omitted_total:
+            lines.append(
+                f"- ({omitted_total:,} further rows omitted at the "
+                f"{MAX_RETAINED_ROWS}-row retention bound)")
         return "\n".join(lines)
 
-    # Numeric model: keep the row's own label when it is a signal row, and keep
-    # rows that actually carry PROSE. Bulk unlabelled numeric rows are
-    # deliberately dropped — that omission IS the point of the layer (they would
-    # otherwise become one Point per row), and so are label-plus-figures rows
-    # ("month: 2026-01; revenue: 1000"), which are a period key, not a claim.
-    signal: list[list[str]] = []
-    prose: list[list[str]] = []
-    for cells in retained:
-        label = next((c for c in cells if c), "").lower()
-        if any(token in label for token in _SIGNAL_ROW_TOKENS):
-            signal.append(cells)
-        elif any(
+    # Numeric model: keep signal rows retained anywhere in the scanned sheet
+    # (so bottom Total/Runway/ARR rows survive), plus rows that carry PROSE.
+    prose = [
+        cells for cells in retained_other
+        if any(
             cell and not _looks_numeric(cell) and not _is_label_like(cell)
             for cell in cells
-        ):
-            prose.append(cells)
-    if signal:
+        )
+    ]
+    if retained_signal:
         lines.append("Labelled assumptions, totals and drivers:")
-        lines.extend(quote(c) for c in signal)
+        lines.extend(quote(c) for c in retained_signal)
+        if omitted_signal:
+            lines.append(
+                f"- ({omitted_signal:,} further labelled rows omitted at the "
+                f"{MAX_RETAINED_ROWS}-row retention bound)")
     if prose:
         lines.append("")
         lines.append("Text / note cells:")
         lines.extend(quote(c) for c in prose[:MAX_PROSE_ROWS])
-        if len(prose) > MAX_PROSE_ROWS:
+        dropped_prose = max(0, len(prose) - MAX_PROSE_ROWS) + omitted_other
+        if dropped_prose:
             lines.append(
-                f"- ({len(prose) - MAX_PROSE_ROWS} further text rows omitted "
+                f"- ({dropped_prose:,} further text rows omitted "
                 "at the brief's bound)")
     summary = _render_column_summary(header, column_stats)
     if summary:
@@ -938,18 +987,20 @@ def _build_brief(
         out.append("")
 
     text = "\n".join(out).strip() + "\n"
-    if len(text) > MAX_BRIEF_CHARS:
-        cut = text[:MAX_BRIEF_CHARS]
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_BRIEF_BYTES:
+        notice = (
+            f"\n\n(brief truncated at the {MAX_BRIEF_BYTES:,}-byte "
+            "bound; the remaining sheets/rows are registered in the source's "
+            "schema summary but were not distilled)\n"
+        )
+        budget = max(0, MAX_BRIEF_BYTES - len(notice.encode("utf-8")))
+        cut = encoded[:budget].decode("utf-8", errors="ignore")
         # Cut on a line boundary so a quoted row is never half-stated.
         newline = cut.rfind("\n")
-        if newline > MAX_BRIEF_CHARS // 2:
+        if newline > len(cut) // 2:
             cut = cut[:newline]
-        text = (
-            cut.rstrip()
-            + f"\n\n(brief truncated at the {MAX_BRIEF_CHARS:,}-character "
-              "bound; the remaining sheets/rows are registered in the source's "
-              "schema summary but were not distilled)\n"
-        )
+        text = cut.rstrip() + notice
     return text
 
 
