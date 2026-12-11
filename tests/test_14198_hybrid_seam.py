@@ -470,6 +470,25 @@ class TestTheTwoStageJudge:
         assert answer is None, (
             "an unparseable confirmation fell back to the proposed write")
 
+    def test_the_seam_and_the_judge_agree_on_the_FOUR_labels(self) -> None:
+        """⛔ The Stage-2 confirm is armed by comparing the CALLER's offered set against
+        `llm_choice.NLI_OFFERED` — a SECOND copy of the four labels, in another module.
+        Nothing else pins the two equal, and the failure is silent: measured at this
+        head, dropping `neutral` from `TRIAGE_LABELS` makes `is_nli_choice` False, the
+        question falls to the generic pair prompt, and a `contradiction` comes back from
+        ONE call with no confirmation, no stat and no warning — the same fail-open shape
+        the spelling and escape-label axes closed, one dimension over. A rename or a
+        dropped label in either module has to red HERE, not disarm confirm-on-write for
+        every write the capture mints. (Adding the escape label is already covered: it
+        is the one extra set `is_nli_choice` accepts.)
+        """
+        assert set(llm_choice.NLI_OFFERED) == set(TRIAGE_LABELS), (
+            "the seam's offered labels and the judge's trigger set have diverged — the "
+            "four-way question no longer arms Stage 2, so every proposed write is "
+            "minted UNCONFIRMED")
+        assert llm_choice.is_nli_choice(TRIAGE_LABELS), (
+            "the producer's own offer does not arm the judge")
+
     def test_a_three_label_question_keeps_the_single_call(self) -> None:
         """⛔ Only the FOUR-label NLI question is a two-stage question — every other
         shape (``impl``, the legacy three-label set, a unit-test stub) is unchanged."""
