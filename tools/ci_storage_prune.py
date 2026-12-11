@@ -544,9 +544,18 @@ def prune_runs(
                 skipped_incomplete += 1
                 continue
             created = str(run.get("created_at") or "")
+            head_sha = str(run.get("head_sha") or "")
+            # ⛔ The ONLY guards standing between this loop and a wrong delete are these two
+            # fields, so a row missing either must be SKIPPED, never defaulted: `"" >= cutoff`
+            # is False (the row would proceed to delete) and `"" `is never in the open-PR set
+            # (the exemption would silently not apply). Every other read in this file refuses
+            # schema drift rather than folding it — these two must too.
+            if not created or not head_sha:
+                skipped_incomplete += 1
+                continue
             if created >= cutoff:  # defensive: the filter already bounds this
                 continue
-            if str(run.get("head_sha") or "") in open_pr_heads:
+            if head_sha in open_pr_heads:
                 skipped_open_pr += 1
                 continue
             if not apply:
@@ -716,22 +725,28 @@ def prune_caches(
         # (which runs `--scope packages` WITHOUT `--json`) a crash in the reporting path
         # reds a job that had honoured its own bound, losing the report the bound exists
         # to preserve.
+        # ⛔ `None`, never 0/True. This arm was NEVER MEASURED — the pass hit its clock
+        # before the first read. Reporting `usage_bytes: 0` and `under_target: True` printed
+        # "caches: usage=0 … UNDER TARGET (nothing to do)" every 30 minutes for a cache that
+        # was never looked at, and `ci-storage-retention.yml`'s "cache still above its
+        # target" warning is gated on `not under_target`, so it could never fire on this
+        # path. Could-not-look must not render as converged.
         return {
             "scope": "caches",
-            "usage_bytes": 0,
+            "usage_bytes": None,
             "target_bytes": target_bytes,
-            "over_by_bytes": 0,
+            "over_by_bytes": None,
             "evicted": 0,
             "freed_bytes": 0,
             "dry_run": not apply,
             "order": order,
             "skipped": [],
-            "under_target": True,
+            "under_target": None,
             "failures": [],
             "failure_count": 0,
             "total_caches": 0,
             "candidates": 0,
-            "projected_bytes": 0,
+            "projected_bytes": None,
             "deadline_hit": True,
         }
     report = {
