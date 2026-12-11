@@ -97,12 +97,27 @@ Usage
 
 from __future__ import annotations
 
+import sys
+
+# ⛔ THE #5128 ENTRY-POINT CONTRACT: refuse an old interpreter BEFORE every other import.
+# `from datetime import UTC` below is 3.11+, and a module-level import raises ImportError on an
+# older interpreter before a LATER guard could ever run — so the guard has to be the first
+# statement, not merely an early one. `tests/test_entry_point_python_guard.py` pins the exact
+# preamble for every `tools/*.py`, and this file is one of them (#15851).
+if sys.version_info < (3, 12):  # noqa: UP036 -- intentional RUNTIME guard
+    print(
+        f"tools/ci_storage_prune.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/ci_storage_prune.py`",
+        file=sys.stderr,
+    )
+    raise SystemExit(70)
+
 import argparse
 import json
 import os
 import re
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse

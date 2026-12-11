@@ -1254,8 +1254,8 @@ contended box — holds the fold's required legs PENDING with nothing to answer 
 `docs/ops/ci-runner-x64.md` records for every pool-only departure (`:939-950`); and the pool is
 MEASURABLY slower than hosted, in both of its architectures. On the x64 box, `test-slow (a)` over the
 same 365 nodeids took **1352.5 s against 246.5 s hosted — 5.49×** (`docs/ops/ci-runner-x64.md:208`); the
-ARM64 VMs resolve `ubuntu-latest` to a **~2× slower** class (`python-ci.yml:2093`) and one of them
-killed the canary at its **27m shard watchdog**, a 32m12s job wall (`python-ci.yml:2160`) — the same
+ARM64 VMs resolve `ubuntu-latest` to a **~2× slower** class (`python-ci.yml:2104`) and one of them
+killed the canary at its **27m shard watchdog**, a 32m12s job wall (`python-ci.yml:2171`) — the same
 failure this section cites as the reason the `canary_producer` row is exempt. A priority mechanism
 that routes a fold onto a slower or stalled class makes the fold slower, which is the opposite of its
 purpose. Declare the class
@@ -1278,7 +1278,7 @@ comparison of runner classes — the failure measured 2026-10-27..30, when run `
 `5a2ae6aa1`) had `test (i)`, the canary, taken by `pi-runner-vm-5` (ARM64): the shard's own watchdog
 fired at 27 m and the job wall reached 32 m 12 s (`docs/ops/ci-runner-x64.md:1018`). The 20 m budgets
 on the surrounding rows (`:1017`, `:1060`) are OTHER legs' derived budgets for OTHER runs — this
-shard's was 27 m (`python-ci.yml:2160` records it), so do not borrow one from them. A fold gets
+shard's was 27 m (`python-ci.yml:2171` records it), so do not borrow one from them. A fold gets
 priority on the legs that carry the wall; the producer stays where the streak expects it.
 
 ⛔ **The class does not buy PARALLEL legs.** `strategy.max-parallel: 3` (#6744) is a bare literal on
