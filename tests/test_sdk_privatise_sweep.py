@@ -212,6 +212,15 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         '__all__ = ["a", "b"]\nexec("__all__ = [\\"a\\", \\"c\\"]")',
         '__all__ = ["a", "b"]\neval("__all__")[1] = "c"',
         '__all__ = ["a", "b"]\ngetattr(None, "__all__")[1] = "c"',
+        # one hop of aliasing around the dynamic family — an `ast.alias` or a Name is the same
+        # escape as the direct callee, and each was measured answering a stale set that is
+        # count-preserving against the right one
+        '__all__ = ["a", "b"]\n_e = exec',
+        '__all__ = ["a", "b"]\nfrom builtins import exec as _e',
+        '__all__ = ["a", "b"]\nimport builtins\n_f = builtins.exec',
+        # a chained assignment leaves a SECOND handle on the same list, which this reader
+        # cannot follow: `_alias[0] = "z"` gives exec `{"z"}` where the replay answers `{"a"}`
+        '__all__ = _alias = ["a"]',
     ]
     for src in unreadable:
         with pytest.raises(SystemExit) as excinfo:
