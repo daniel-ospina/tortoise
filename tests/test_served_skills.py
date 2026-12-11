@@ -252,6 +252,16 @@ INGEST_DOC_SKILLS = (
     os.path.join(SERVED, "tortoise-decide", "SKILL.md"),        # upstream mirror
 )
 
+#: The door AS THE AGENTS IN SCOPE ARE TAUGHT TO CALL IT: the name followed by its
+#: `text=` arm, which may wrap onto the next line (how-to-use-tortoise's
+#: "One document at a time" section does exactly that). ⛔ The ARM is half the
+#: property, not decoration: `text=` is a common token in these files (11
+#: occurrences in how-to-use-tortoise, 5 of them on lines that never mention the
+#: door), so asserting the two separately passes on a skill that names the door
+#: and shows only `conversation=`/`items=` — the #15852 defect in a new spelling.
+INGEST_DOC_CALL = re.compile(r"tortoise_ingest_knowledge\(\s*text\s*=")
+
+
 def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
     """#15852 — a served skill must name `tortoise_ingest_knowledge(text=...)`.
 
@@ -262,7 +272,7 @@ def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
     """
     for path in INGEST_DOC_SKILLS:
         text = _read(path)
-        assert "tortoise_ingest_knowledge(" in text and "text=" in text, (
+        assert INGEST_DOC_CALL.search(text), (
             f"{os.path.relpath(path, REPO_ROOT)} must name the document ingest "
             "door `tortoise_ingest_knowledge(text=...)` — agents file documents "
             "by hand otherwise")
