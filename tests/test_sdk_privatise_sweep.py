@@ -89,7 +89,8 @@ def test_the_pinned_base_still_derives_the_whole_batch():
     """The map is derived from `SWEEP_BASE`, so it cannot drift with `origin/main`.
 
     A grep-able count, not a vibe: 66 off-surface methods was the batch at the rev the sweep was
-    applied, and it is what the PR body, `tortoise/sdk_retired.py` and the manifest claim. The
+    applied, and it is what `tortoise/__all__.py` records ("off-surface 66 -> 0", "Those 66
+    off-surface methods") and what the PR body quotes. The
     pin is 67 today because #15842 retired `mine_knowledge_from_session` from the declaration
     AFTER the base was cut, so that still-public `def` now derives as off-surface (#15860) — the
     count moved, the batch did not.

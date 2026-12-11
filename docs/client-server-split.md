@@ -184,9 +184,10 @@ pattern).** Both dists carry the same version number at release
   lone `/client` bump stays a reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server). **No CI leg COMPARES the two pins** — the client's own gates read *its*
+  server). **No CI leg COMPARES the two pins** — the client's own gates act on *its*
   pin (`tests/test_client_surface.py` pins *where* the literal may appear,
-  `client/verify_client_transport.py` drives the declared extra, and
+  `client/verify_client_transport.py` exercises the declared extra against the
+  *installed* `fastmcp` fork rather than reading the pin, and
   `validation/check-license-surface.py` reads it for its SPDX string), and none of
   them resolves the engine's. Separately, `.github/dependabot.yml`
   UPDATES that `pyproject.toml` without naming the path (its `directory` is

@@ -116,9 +116,12 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: off-surface method existing at the base. That is #15842 (`de5de0f83f39d`), which widened row 16
 #: from `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`: the method
 #: still exists as a public `def` at `28ca66878d7c`, so it now derives as off-surface — 67.
-#: This is NOT a weakened check: the extra row is a real public spelling the declaration no longer
-#: approves, and the typed-reference arm catches every call site still reaching it (the five
-#: evidence scripts + the retirement assertion, re-pointed in the same commit). The alternative —
+#: This is NOT a weakened check: the extra row is a real public spelling the declaration no
+#: longer approves, and the typed-reference arm catches every CALL SITE still reaching it — the
+#: five evidence scripts were re-pointed to `ingest_knowledge` in the same commit. (One other
+#: reference, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was rewritten to
+#: `operator.attrgetter`, which is a real attribute lookup but not a shape that arm reads; it is
+#: not counted as evidence that the arm ran.) The alternative —
 #: deriving the declaration at `SWEEP_BASE` too — would make the map purely historical and would
 #: silently stop catching exactly this class of post-base retirement.
 SWEEP_NAMES = 67
