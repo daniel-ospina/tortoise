@@ -3651,13 +3651,14 @@ def test_a_SILENTLY_swallowed_owner_lookup_is_reported_as_logged_NOWHERE(caplog)
 # ── #15822: the notice reads the figure the GATE now refuses on ─────────────
 
 
-def _live_reading(total_mb: float) -> object:
+def _live_reading(total_mb: float, measured_at: str | None = None) -> object:
     from tortoise.graph_storage import GraphStorageReading
 
     return GraphStorageReading(
         graph_name=ORG_ID, total_mb=total_mb, indices_mb=0.0, samples=1,
         repeats=1, readings_mb=(total_mb,), min_mb=total_mb, max_mb=total_mb,
-        spread_mb=0.0, measured_at=datetime.now(UTC).isoformat(), ok=True,
+        spread_mb=0.0,
+        measured_at=measured_at or datetime.now(UTC).isoformat(), ok=True,
         error=None)
 
 
@@ -3702,4 +3703,28 @@ def test_a_cold_live_cache_is_no_reading_and_never_the_old_ledger(monkeypatch):
 
     notice, reason = cn.evaluate(ORG_ID)
 
+    assert (notice, reason) == (None, "no-reading")
+
+
+def test_a_complete_1h_snapshot_notifies_but_a_25h_one_is_stale(monkeypatch):
+    """⛔ The ONLY age bound is the dimension's own `stale_after_seconds` (24 h).
+
+    The notice sweep runs every 6 h while the write cache re-measures every 60 s;
+    an equal-to-the-cache-age bound (60 s) made the notice fire only if the org
+    wrote in the last minute of its slot — never for the tenant that has STOPPED
+    writing, which is the population the email exists for (review cycle 5, P1).
+    A complete snapshot inside 24 h must notify; beyond it, nothing is sent.
+    """
+    monkeypatch.setattr("tortoise.quota.resolve_org_limits",
+                        lambda org: _limits(102))
+    recent = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (_live_reading(110.0, recent), {"g": 110.0}))
+    notice, reason = cn.evaluate(ORG_ID)
+    assert reason is None and notice.threshold == 100
+
+    stale = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    monkeypatch.setattr("tortoise.graph_storage.peek_org_live_storage",
+                        lambda org: (_live_reading(110.0, stale), {"g": 110.0}))
+    notice, reason = cn.evaluate(ORG_ID)
     assert (notice, reason) == (None, "no-reading")

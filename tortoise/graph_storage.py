@@ -517,6 +517,17 @@ def combine_graph_storage_readings(
         for k, v in (getattr(r, "node_attributes_mb", None) or {}).items():
             merged_nodes[k] = merged_nodes.get(k, 0.0) + float(v)
     first = ok[0]
+    # ⛔ THE COMBINED FIGURE IS ONLY AS FRESH AS ITS OLDEST INPUT (review cycle 5,
+    # P1). Taking `ok[0]`'s stamp let a stale sibling masquerade as fresh: the
+    # sum includes bytes measured hours ago, and a consumer that ages the
+    # READING (the capacity notice's `stale_after_seconds`) would accept an
+    # out-of-date total as current. The oldest stamp is the honest age of the
+    # sum. Unparseable/absent stamps sort as the OLDEST, so a missing stamp can
+    # never make a reading look newer than it is.
+    measured_at = min(
+        (str(getattr(r, "measured_at", "") or "") for r in ok),
+        default="",
+    )
     return GraphStorageReading(
         graph_name=graph_name or str(getattr(first, "graph_name", "")),
         total_mb=total,
@@ -530,7 +541,7 @@ def combine_graph_storage_readings(
         node_attributes_mb=merged_nodes,
         ok=True,
         error=None,
-        measured_at=str(getattr(first, "measured_at", "")),
+        measured_at=measured_at,
         estimated=True,
         excludes=tuple(getattr(first, "excludes", EXCLUDED_OVERHEAD)),
         precision_note=str(getattr(first, "precision_note", PRECISION_NOTE)),
@@ -921,20 +932,31 @@ def _cached_active_graph_names(
     return list(entry[1])
 
 
-#: The engine's own "this graph does not exist" replies, the family
-#: ``projection.is_missing_graph_error`` names. A control-plane row whose Redis
-#: key was never created answers this to ``GRAPH.MEMORY USAGE``; it holds ZERO
-#: bytes, not a failure (review cycle 4, P3).
-_MISSING_GRAPH_MARKERS = (
-    "graph not found", "no such graph", "does not exist", "unknown graph",
-    "invalid graph operation", "empty key",
-)
+#: Which ``(org, graph)`` pairs have already emitted their zero-substitution
+#: warning. One warning per pair, not per write: a control plane holding a name
+#: the engine never minted would otherwise log on every gated write.
+_zero_substitution_logged: set[tuple[str, str]] = set()
 
 
 def _is_missing_graph_reading(reading: GraphStorageReading) -> bool:
-    """True when a failed reading says the graph does not exist (not a fault)."""
-    text = str(getattr(reading, "error", "") or "").lower()
-    return any(marker in text for marker in _MISSING_GRAPH_MARKERS)
+    """True when a failed reading says the graph does not exist (not a fault).
+
+    ⛔ ONE PREDICATE, NOT A THIRD COPY (review cycle 5, P3): the canonical
+    matcher is :func:`tortoise.projection.is_missing_graph_error`. Restating its
+    marker list here would let the two drift — the same tuple already lives in
+    `tests/_embedded.py` by necessity, and a product-side third copy has no such
+    excuse. An import fault answers False (fail-closed: do NOT substitute a zero
+    for a reading we could not classify).
+    """
+    text = str(getattr(reading, "error", "") or "")
+    if not text:
+        return False
+    try:
+        from .projection import is_missing_graph_error
+
+        return is_missing_graph_error(Exception(text))
+    except Exception:  # pragma: no cover — a broken install must not guess
+        return False
 
 
 def _zero_reading(graph_name: str) -> GraphStorageReading:
@@ -964,25 +986,34 @@ def peek_org_live_storage(
     refuses on, and since #15822 that figure is this live meter — which needs a
     projection the sweep does not have and must not open. This answers from the
     cache the write door already populated, so the notice and the gate read the
-    same reading; a COLD or PARTIAL snapshot answers ``(None, {})``, because a
-    sum missing one active graph UNDERSTATES the account and the notice's own
-    contract is "nothing is sent, never a guessed figure".
+    same reading.
+
+    ⛔ AGE IS NOT CHECKED HERE (review cycle 5, P1): the notice sweep runs every
+    6 h while the write cache re-measures every 60 s, so demanding a 60 s-fresh
+    snapshot made the notice fire only for an org that happened to write in the
+    last minute of its slot — effectively never, and NEVER for the population
+    the email exists for (a tenant that has stopped writing). The snapshot is
+    served when it is COMPLETE, and the consumer's own age bound decides:
+    `read_dimension` applies the dimension's `stale_after_seconds`, and the
+    combined reading carries the OLDEST input's stamp
+    (:func:`combine_graph_storage_readings`).
+
+    A PARTIAL snapshot still answers ``(None, {})``: a sum missing one active
+    graph UNDERSTATES the account, and the notice's own contract is "nothing is
+    sent, never a guessed figure".
     """
     if not org_id:
         return None, {}
     org = str(org_id)
-    now = time.monotonic()
     with _live_cache_lock:
         names_entry = _live_names_cache.get(org)
-        if (names_entry is None
-                or names_entry[0] + LIVE_STORAGE_CACHE_TTL_S <= now):
+        if names_entry is None:
             return None, {}
         names = list(names_entry[1])
         readings: list[GraphStorageReading] = []
         for name in names:
             entry = _live_cache.get((org, name))
-            if (entry is None
-                    or entry[0] + LIVE_STORAGE_CACHE_TTL_S <= now):
+            if entry is None:
                 return None, {}
             readings.append(entry[1])
     if not readings:
@@ -1129,6 +1160,19 @@ def measure_org_live_storage(
             # whole org if any input fails) disabled the live meter for the org
             # for ever — silently, via the ledger fallback (review cycle 4, P3).
             # Every OTHER fault still fails closed below.
+            # ⛔ AND IT IS NOT SILENT (review cycle 5, P3): a name whose engine
+            # key is GONE (not merely never minted) also matches this family, and
+            # there the org total genuinely understates. Say so once per pair so
+            # the substitution is visible in the log rather than inferred.
+            if (org, name) not in _zero_substitution_logged:
+                if len(_zero_substitution_logged) > 4096:
+                    _zero_substitution_logged.clear()
+                _zero_substitution_logged.add((org, name))
+                _logger.warning(
+                    "live storage: %s/%s answered as a MISSING graph (%s) — "
+                    "counting it as 0 bytes; if this graph should hold data, "
+                    "the control plane and the engine disagree about its name",
+                    org, name, getattr(reading, "error", ""))
             reading = _zero_reading(name)
         readings[name] = reading
         with _live_cache_lock:

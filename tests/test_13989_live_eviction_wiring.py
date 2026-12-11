@@ -495,7 +495,12 @@ def test_a_real_projection_evicts_under_the_ENFORCING_handle_guard(monkeypatch):
         from tortoise.graph_storage import GraphStorageReading
 
         def measure() -> GraphStorageReading:
-            count = int(proj.g.query("MATCH (n) RETURN count(n)").result_set[0][0])
+            # ⛔ COUNT THE DATA POPULATION (`:Point`), not every node: the #15546
+            # residency marker is a `:Meta` node this pass may create, and a
+            # whole-graph count makes the byte target depend on the marker's
+            # timing rather than on what the pass deleted.
+            count = int(proj.g.query(
+                "MATCH (n:Point) RETURN count(n)").result_set[0][0])
             total = float(count) * 40.0
             return GraphStorageReading(
                 graph_name=proj.graph_name, total_mb=total, indices_mb=0.0,

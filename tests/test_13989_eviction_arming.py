@@ -156,7 +156,13 @@ def _by_node_count(proj, per_node_mb: float):
     """
 
     def measure() -> GraphStorageReading:
-        rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
+        # ⛔ COUNT THE DATA POPULATION, not every node. The residency marker
+        # (#15546) is a `:Meta` node the pass itself may create, and a
+        # whole-graph count made the byte target depend on whether the marker had
+        # been written yet — the marker was declared mid-pass to close a real
+        # read-side window, and this meter must not turn that fix into a failed
+        # target. The pass under test moves `:Point` nodes.
+        rows = proj.g.query("MATCH (n:Point) RETURN count(n)").result_set
         count = int(rows[0][0]) if rows else 0
         total = count * per_node_mb
         return GraphStorageReading(
