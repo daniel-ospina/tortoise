@@ -1909,8 +1909,6 @@ def test_the_zero_job_floor_is_past_the_measured_queue_wait():
         "wait (81.9 min) — a run flagged there is the measured-NORMAL pre-start state")
 
 
-
-
 def test_a_run_at_the_measured_median_queue_wait_is_not_cancelled():
     """The population pin in the direction that matters: 29.9 min, zero jobs.
 
