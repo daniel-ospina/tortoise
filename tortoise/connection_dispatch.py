@@ -2243,12 +2243,26 @@ _CROSS_SOURCE_PROVENANCE = (
 #: by ANY whitespace (``-  5`` from a justified PDF kept only one space and lost its sign,
 #: measured), a currency glyph and a percent sign RIDE WITH the value (``5%`` is not ``5``
 #: and ``$5`` is not ``5``), and a decimal comma is a point.
+#: A quantity MODIFIER — the family, declared once, like :data:`_DASHES`. `~5` (about five),
+#: `±5` (give or take), `>=60%` (at least) and `5+` (more than) are NOT `5`, and every one of
+#: them folded onto `5` when its glyph was left to the punctuation fold: Guard 1 then answered
+#: `entailment` — a positive claim of EQUALITY — over an inequality, with the rung never asked.
+#: ⛔ A family, not the spellings someone happened to test: the ASCII digraphs come first so
+#: `<=` is not read as a bare `<`, and the Unicode siblings (`∼` U+223C, `⩽`/`⩾` U+2A7D/2A7E,
+#: `≦`/`≧`, `≲`/`≳`, `≅`, `∓`) are the same concept in the glyph a PDF or a model emits.
+_QTY_MODIFIER = (
+    r"(?:[<>!]=|~=|"
+    r"[~\u00b1\u2213\u2248\u2245\u223c\u2264\u2265\u2a7d\u2a7e\u2266\u2267"
+    r"\u2272\u2273<>\uff1c\uff1e])"
+)
+
+#: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
+#: postfix), a currency glyph and a unit marker riding inside it.
 _NUMBER = re.compile(
-    # a quantity MODIFIER rides with the value too: `~5` (about five) and `±5` (give or take)
-    # are not `5`, and folding the glyph away made them the same statement (measured).
-    r"(?:[~\u00b1\u2248\u2264\u2265<>]\s*)?"
+    r"(?:" + _QTY_MODIFIER + r"\s*)?"
     r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*)?"
-    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?"
+    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?\s?"
+    r"(?:" + _QTY_MODIFIER + r"|\+|~)?"
 )
 
 #: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR

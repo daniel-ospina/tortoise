@@ -142,12 +142,27 @@ class TestTheIdentityGuardIsOrdered:
             ("growth was ~5%", "growth was 5%"),
             ("the reading is \u00b15", "the reading is 5"),
             ("it is <5 units", "it is 5 units"),
+            # The rest of the MODIFIER FAMILY, and the POSTFIX position: a bound or a
+            # "more than" read as an equality is the same silent-agreement harm, and `5+`
+            # years is everyday business copy.
+            ("the team has 5+ years of runway", "the team has 5 years of runway"),
+            ("the plan covers 60%+ of the budget", "the plan covers 60% of the budget"),
+            ("the latency is <=5ms", "the latency is 5ms"),
+            ("the budget is >=60% of plan", "the budget is 60% of plan"),
+            ("the p value is !=0.05", "the p value is 0.05"),
+            # The Unicode siblings of the same glyph — what a PDF or a model emits.
+            ("the budget is \u223c60%", "the budget is 60%"),
+            ("the budget is \u2a7d60%", "the budget is 60%"),
+            ("the budget is \uff1c60%", "the budget is 60%"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
              "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
              "double-spaced-sign", "fraction-only", "fraction-paren",
              "fraction-signed", "percent-unit", "currency-unit",
-             "tilde-modifier", "plus-minus-modifier", "less-than-modifier"],
+             "tilde-modifier", "plus-minus-modifier", "less-than-modifier",
+             "postfix-plus", "postfix-pct-plus", "digraph-le", "digraph-ge",
+             "digraph-ne", "unicode-tilde-sibling", "unicode-le-sibling",
+             "fullwidth-lt"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:
