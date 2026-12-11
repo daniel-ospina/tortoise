@@ -19595,7 +19595,15 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         # and is certified.
         calls = list(re.finditer(r"\bcancelled\s*\(", gate, re.IGNORECASE))
         if not calls:
-            if re.search(r"\b(?:success|failure)\s*\(", gate, re.IGNORECASE):
+            # Only the UNSAFE status spellings, (#15865 cycle 9, P3, measured). Bare
+            # `success()` is STRICTLY NARROWER than GitHub's implicit default on a
+            # cancelled run — refusing it was an over-block on the safest spelling
+            # there is, and it told the author about `!success()`/`failure()` hazards
+            # that were not in their expression (the #12069 class). `!success()` is
+            # true on a cancelled run, and bare `failure()` is true on the
+            # failed-then-cancelled shape, so both stay refused.
+            if (re.search(r"\bfailure\s*\(", gate, re.IGNORECASE)
+                    or re.search(r"!\s*\(*\s*success\s*\(", gate, re.IGNORECASE)):
                 return "no-cancelled-term"
             return None
         # Polarity is counted ACROSS parentheses, NEVER by adjacency. A juxtaposed
@@ -19700,21 +19708,67 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
                 # even negation count, which is the same truth value.
                 return "not-negated"
             # ⛔ `!` BINDS TIGHTER THAN EVERY COMPARISON AND RELATIONAL OPERATOR, so a
-            # comparison on EITHER side binds to the negated call and can invert it.
-            # Checking only the right side was still a fail-open (#15865 cycle 7, P1,
-            # measured GREEN): `false == !cancelled()` is `false == false` — TRUE
-            # exactly when the run IS cancelled — and `!cancelled() < true` likewise.
-            # The LEFT test uses the consumed head; the RIGHT test uses `neg_end` (the
-            # end of the negated operand), NOT the post-enclosing-group cursor —
-            # `(!cancelled() == false)` is a fail-open and must stay RED. A `&&`/`||`
-            # boundary ends each search, which is why the shipped gates
-            # (`… == 'pull_request'`, `… != 'true'`) stay certified.
+            # comparison binding to the negated term can invert it. THREE cursors must
+            # all be tested, and this is the arm that keeps getting traded off
+            # (#15865 cycles 7-9, each measured):
+            #   * LEFTMOST — the consumed head, for `false == !cancelled()`;
+            #   * `neg_end` — the end of the NEGATED OPERAND, for `!cancelled() == false`
+            #     and `(!cancelled() == false)`;
+            #   * `closes` — the end of any ENCLOSING GROUP, for `(!cancelled()) == false`.
+            # Cycle 8 moved the right-hand test from `closes` to `neg_end` to fix the
+            # `(!cancelled() && X)` false red and SILENTLY LOST the grouped case; cycle
+            # 9 testing both loses neither. A `&&`/`||` boundary ends each search, which
+            # is why the shipped gates (`… == 'pull_request'`, `… != 'true'`) stay
+            # certified.
             if (re.search(_CMP + r"\s*$", gate[:leftmost].rstrip())
-                    or re.match(_CMP, gate[
-                        neg_end if neg_end is not None else close_idx + 1
-                    :].lstrip())):
+                    or any(re.match(_CMP, s.lstrip())
+                           for s in (gate[(neg_end if neg_end is not None
+                                           else close_idx + 1):], gate[closes:]))):
                 return "comparison"
         return None
+
+    # ⛔ THE ARMS THIS GUARD KEEPS TRADING OFF, PINNED (#15865 cycles 7-9). Each of the
+    # last three cycles fixed one spelling by breaking another, and NOTHING in the file
+    # noticed: the census below only exercises the workflow's own three gates, so a
+    # regression in any OTHER spelling stayed invisible until a fresh reviewer found it
+    # (cycle 8 lost the grouped-comparison arm while fixing a false red; cycle 9 measured
+    # `(!cancelled()) == false` certifying GREEN, which is the #15856 hazard itself).
+    # One table, coarse grain, every arm represented — this pins BEHAVIOUR (which
+    # spellings are certified), not the walk's implementation.
+    for _gate, _certified in (
+        # CERTIFIED — spellings an author may legitimately write.
+        ("!cancelled()", True),
+        ("!cancelled() && github.event_name == 'pull_request'", True),
+        ("!cancelled() && steps.uv-cache.outputs.cache-hit != 'true'", True),  # != on ANOTHER term
+        ("!cancelled() && steps.install-extras.outcome == 'success'", True),
+        ("!(cancelled())", True),
+        ("!((cancelled()))", True),
+        ("(!cancelled() && steps.x.outcome == 'failure')", True),      # enclosing group
+        ("github.event_name == 'push' && !cancelled()", True),
+        ("success()", True),      # strictly narrower than the implicit default
+        ("startsWith(github.ref, 'refs/heads/')", True),
+        # REFUSED — every one of these is TRUE on a cancelled run, except the two the
+        # census refuses as HOUSE RULES (`always()`, `||`), which are marked below.
+        ("cancelled()", False),
+        ("!!cancelled()", False),
+        ("!(!cancelled())", False),
+        ("failure()", False),        # true on the failed-then-cancelled shape
+        ("!success()", False),
+        ("always() && !cancelled()", False),   # house rule, safe, one spelling only
+        ("!cancelled() || failure()", False),  # house rule: a disjunction cannot be certified
+        ("!cancelled() == false", False),      # comparison AFTER the term
+        ("false == !cancelled()", False),      # comparison BEFORE the term
+        ("(!cancelled()) == false", False),    # comparison on an ENCLOSING GROUP
+        ("(!cancelled() == false)", False),    # comparison INSIDE the group
+        ("!(cancelled() && x)", False),        # `!` wraps a CONJUNCTION
+        ("!(cancelled() == false)", False),    # `!` wraps a COMPARISON
+    ):
+        _verdict = _cancel_guarded(_gate)
+        assert (_verdict is None) is _certified, (
+            f"cancel-guard census regression on `{_gate}`: expected "
+            f"{'CERTIFIED' if _certified else 'REFUSED'}, got {_verdict!r}. Each row of "
+            "this table was a MEASURED fail-open or a MEASURED false-red in review "
+            "cycles 7-9; repairing one arm must not drop another (#15856).")
 
     # The refusal texts, keyed by the token `_cancel_guarded` returns. Each one names the
     # ACTUAL cause of that refusal, so the reader is sent to the right repair (#15865
