@@ -267,7 +267,8 @@ symbol pair this guard does check: the writers' retired-key allowlist
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
 returns that one line — ⛔ THE GREP IS THE POINTER AND NO NUMBER IS STATED HERE, deliberately:
 that declaration has been re-pinned seven times (`1584` at `4f68a2aa7`, then `2257`, `2297`,
-`2313`, `2343`, `2363` (`#14596`), `2379` (`#14567`)) because this module keeps growing above
+`2313`, `2343`, `2363` (`#14596`), `2379` (`#14567`), `2383` — the value `origin/main`
+carried before this cut) because this module keeps growing above
 it on commits that touch nothing on this map, so a number written here is stale by the next
 merge. The assertion that used to red on that drift is GONE under the owner's 2026-12-03 test
 ruling (“a test that reads a doc, a citation, a line number … reddens on any unrelated commit,

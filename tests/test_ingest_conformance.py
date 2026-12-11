@@ -385,7 +385,14 @@ def test_skill_markers_contract():
     # and `tortoise_update_point` survives only as a compat shim whose own `sdk_method` is
     # `update_knowledge` — `tortoise/tool_registry.py`). Pinning the retired spelling here made a
     # skill that teaches the right door RED, which is the gate mis-grading the artifact it grades.
-    assert "tortoise_update_knowledge" in text, "the interim promotion entry"
+    # ⛔ THE MARKER NAMES THE ROUTE, NOT THE VERB (#15867 review, P2). `tortoise_update_knowledge`
+    # is also named in the skill's tool TABLE, so a bare `in text` stayed GREEN when the
+    # promotion-routes bullet was deleted outright — the marker outlived the thing it names.
+    # MEASURED: deleting served `SKILL.md:632-636` left this arm at `1 passed`. The section is
+    # required to exist AND to teach the door inside it, so the deletion now reds.
+    routes = text.split("The sanctioned promotion routes:", 1)
+    assert len(routes) == 2, "the skill must carry a promotion-routes section"
+    assert "tortoise_update_knowledge" in routes[1], "the interim promotion entry"
     assert "resubmit" in text.lower() or "idempotent" in text.lower()
     assert "retry" in text.lower()
     assert "decision" in text.lower(), "decision-table marker"
