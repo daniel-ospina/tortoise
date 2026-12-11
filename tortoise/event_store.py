@@ -809,7 +809,8 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
         _cache_write_authorized,
         _handle_only_write_scope,
     )
-    scope = (_handle_only_write_scope(_REPLAY_WRITE_LANE) if not restore_reason
+    scope = (_handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)
+             if not restore_reason
              else _cache_write_authorized(restore_reason))
     with scope:
         rows = proj.g.query(

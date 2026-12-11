@@ -104,6 +104,7 @@ from tortoise.projection import (
     _prewipe_synthetic_write_scope,
     _raw_query_lane_permit,
     _replay_write_scope,
+    replay_window_open,
 )
 
 # ── fixtures ──────────────────────────────────────────────────────────────
@@ -297,6 +298,14 @@ def test_the_narrowing_is_declared_and_named_by_the_scope():
         assert _CACHE_WRITE_AUTHORIZED.get() == _REPLAY_WRITE_LANE, (
             "the scope's reason is not the literal the set names, so the "
             "narrowing would silently stop applying")
+    # ... while a REPLAY window still answers the replay question, and still
+    # answers it under a nested lane that shadows the reason.
+    with _replay_write_scope():
+        assert replay_window_open() is True, (
+            "a replay window no longer reports itself as one")
+        with _graph_metadata_write_scope("schema-ddl"):
+            assert replay_window_open() is True, (
+                "a lane nested inside the replay window hid the replay")
 
     # ⛔ THE EVICTION LANE (#15822, review P3) — declared a writer so the guarded
     # HANDLE accepts make_room's DELETEs, and therefore a member here so it does
@@ -322,6 +331,16 @@ def test_the_narrowing_is_declared_and_named_by_the_scope():
             assert _raw_query_lane_permit() is None, (
                 "a lane nested inside the eviction window re-opened the "
                 "PUBLIC raw-query lane")
+        # ⛔ AND AN EVICTION IS NOT A REPLAY. `replay_window_open()` answers "did
+        # this write come FROM the journal?"; the doors that consult it
+        # (`note_live_write_target`, `edges.py`'s structural-edge recorder,
+        # `embeddings.py`'s fold budget) SUPPRESS a recording decision on a True,
+        # and an eviction appends nothing — a record written there would be lost.
+        assert replay_window_open() is False, (
+            "an eviction window reported itself as a replay window")
+        with _graph_metadata_write_scope("schema-ddl"):
+            assert replay_window_open() is False, (
+                "a lane nested inside the eviction window reported a replay")
 
 
 def test_the_lane_name_branch_narrows_without_a_window(armed_sdk, monkeypatch):
@@ -387,10 +406,16 @@ def test_a_second_replay_declaration_site_carries_the_closure():
     from tortoise.event_store import reestablish_watermark
 
     source = inspect.getsource(reestablish_watermark)
-    assert "_handle_only_write_scope(_REPLAY_WRITE_LANE)" in source, (
+    # ⛔ BOTH FLAGS, and they answer different questions (`review` of #15822):
+    # the handle-only closure keeps the raw lane shut (including under a nested
+    # lane, #9391), and `replay=True` keeps `replay_window_open()` TRUE — a
+    # journaling door that consulted it and read `False` inside a replay would
+    # append to the journal it is replaying.
+    assert "_handle_only_write_scope(_REPLAY_WRITE_LANE, replay=True)" in source, (
         "`reestablish_watermark` declares the replay lane WITHOUT the "
-        "handle-only closure — a lane nested inside its window would re-open "
-        "the raw-query lane (#9391)")
+        "handle-only closure or without marking a REPLAY window — a lane "
+        "nested inside it would re-open the raw-query lane (#9391), or a "
+        "producer-side door would append to the journal it is replaying")
 
 
 # ── the engine that opened the window ────────────────────────────────────

@@ -37,6 +37,7 @@ from __future__ import annotations
 import os
 import tempfile
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -601,6 +602,29 @@ def test_org_quota_state_is_strictly_read_only_even_when_armed(wiring,
         # The refused FIGURE is the cached one (110 MB: both active graphs), which
         # is what proves the report read the cache rather than guessing.
         assert report.get("dimension_used") == 110.0, report
+
+        # ⛔ A TIER WHOSE CAP IS `0` (`free`/`anon`) IS UNARMED, NOT UNMEASURED.
+        # `zero_means_unarmed` makes the cap unable to bind, so naming the
+        # dimension would caveat every poll for a limit that does not exist.
+        free_tier = org_quota_state(_limits(max_graph_storage_mb=0), "points",
+                                    sdk=cold)
+        assert free_tier.get("dimension_unmeasured") is None, free_tier
+
+        # ⛔ A STALE SNAPSHOT IS UNMEASURED TOO — and that was the other half of
+        # the false green: `peek` no longer TTL-checks (a 6-hourly sweep must be
+        # able to read the write cache), so the age is the consumer's job, and
+        # the gate's own bound for this dimension is 24 h. Without this arm the
+        # report published a day-old figure as measured.
+        stale = (NOW - timedelta(hours=25)).isoformat()
+        for active in live_graphs:
+            gs._live_cache[(ORG, active.name)] = (
+                time.monotonic(), replace(active.reading(), measured_at=stale))
+        stale_report = org_quota_state(_limits(max_graph_storage_mb=70),
+                                       "points", sdk=cold)
+        assert cold.opened == 0, "the report opened a projection on a stale cache"
+        assert stale_report["state"] == "open", stale_report
+        assert stale_report.get("dimension_unmeasured") == "graph_storage", (
+            stale_report)
     finally:
         gs._live_cache.clear()
         gs._live_names_cache.clear()

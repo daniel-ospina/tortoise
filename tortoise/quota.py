@@ -2137,6 +2137,7 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
         # declared answer when it holds no reading — rather than a borrowed
         # figure from an instrument the gate no longer acts on.
         from .allowance_gate import (
+            cached_graph_storage_usable,
             enforce_allowances,
             make_cached_graph_storage_meter,
         )
@@ -2160,9 +2161,19 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
     # SERVED. Reporting `open` alone would read as a measured green, which is the
     # false PASS this report exists to remove (#12426), so the dimension is named
     # in the payload instead of being silently absent.
+    # ⛔ ARMED AND UNUSABLE, not merely "no object" (`review` of #15822). The
+    # gate's test is `_enforce_each_dimension`'s armed check plus `_stale`, so:
+    #   * a tier whose cap is `0` (`free`/`anon` carry 0 in `product/pricing.json`)
+    #     is UNARMED via `zero_means_unarmed` — the cap can never bind, and
+    #     naming it unmeasured would caveat every poll for a limit that does not
+    #     exist;
+    #   * a STALE cached reading (the gate's bound for this dimension is 24 h) is
+    #     unmeasured too — the `open` that comes back is the gate's
+    #     `unmeasured_is_unarmed`, not a measured green.
+    cap_mb = limits.get("max_graph_storage_mb")
+    armed_cap = cap_mb is not None and cap_mb != 0
     dimension_unmeasured = None
-    if (storage_reading is None
-            and limits.get("max_graph_storage_mb") is not None):
+    if armed_cap and not cached_graph_storage_usable(storage_reading):
         dimension_unmeasured = _GRAPH_STORAGE_DIMENSION
 
     def _finish(payload: dict) -> dict:
