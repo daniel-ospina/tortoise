@@ -5965,7 +5965,7 @@ def tortoise_mitigate_operator(id: str, reason: str,
     # (`tortoise_adjust_relationship`): that door accepts `strength` again, but
     # only as a DEPRECATED DAMPENING alias that resolves to the closed pair
     # (direction preserved, no boost path) and never forwards a number down to
-    # here. A bare uninterpreted `strength` is offered by this RETIRED door alone,
+    # here. A bare uninterpreted `strength` is offered by the RETIRED doors alone,
     # on the compatibility surface only, exactly as `tortoise_operator_action`
     # and the `tortoise_delete` shim already are.
     if strength is not None and (charge is not None or magnitude is not None):
@@ -9485,9 +9485,12 @@ def _safe_strength_repr(value: Any) -> str:
     BEFORE that range guard, so it needs the same discipline: a value too big to
     render is reported by its TYPE and bit length, never stringified.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 1:
-        return f"<int of {abs(value).bit_length()} bits>"
     try:
+        # `abs()` is inside the guard on purpose: an `int` SUBCLASS can override
+        # `__abs__` (or a caller its `__repr__`), and a refusal must not be
+        # constructible only for well-behaved types.
+        if isinstance(value, int) and not isinstance(value, bool) and abs(value) > 1:
+            return f"<int of {abs(value).bit_length()} bits>"
         return repr(value)
     except Exception:  # rendering must never be the failure
         return f"<{type(value).__name__}>"
@@ -9527,7 +9530,8 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
     if isinstance(strength, bool) or not isinstance(strength, (int, float)):
         raise _StrengthAliasRefusal(
             f"'strength' must be a NUMBER (the deprecated 0-1 dampening amount), "
-            f"got {type(strength).__name__} {strength!r}. The supported spelling "
+            f"got {type(strength).__name__} {_safe_strength_repr(strength)}. "
+            "The supported spelling "
             "is magnitude= (slight/moderate/strong/decisive) with charge="
             "(increase/decrease).")
     # ⛔ DECIDE THE RANGE ON THE INT, BEFORE ANY CONVERSION. `10 ** 400` is a legal
@@ -9539,12 +9543,25 @@ def _strength_alias_to_modulator(strength: Any) -> tuple[str, str]:
     # is REFUSED. pydantic rejects them on the MCP wire, but every direct caller
     # (tests, embedders, the probe tools) reaches this line. `bit_length()` is exact,
     # cheap, and converts nothing.
-    if isinstance(strength, int) and abs(strength) > 1:
-        raise _StrengthAliasRefusal(
-            f"'strength' is an integer of {abs(strength).bit_length()} bits, "
-            "outside the documented range [0, 1]: its magnitude IS the band, so "
-            "1.0 is the top of the scale. Pass magnitude=/charge= for anything "
-            "else.")
+    if isinstance(strength, int) and not isinstance(strength, bool):
+        # Guarded like `_safe_strength_repr`: an `int` SUBCLASS can override
+        # `__abs__`, and a value the door REFUSES must never be able to make the
+        # refusal itself raise.
+        try:
+            integer_magnitude = abs(strength)
+            integer_bits = integer_magnitude.bit_length()
+        except Exception:  # a subclass whose `__abs__` raises is not a legacy number
+            raise _StrengthAliasRefusal(
+                "'strength' is an integer whose magnitude cannot be read "
+                f"({type(strength).__name__}), so it cannot be graded as a legacy "
+                "dampening amount on [0, 1]. Pass magnitude=/charge= instead."
+            ) from None
+        if integer_magnitude > 1:
+            raise _StrengthAliasRefusal(
+                f"'strength' is an integer of {integer_bits} bits, "
+                "outside the documented range [0, 1]: its magnitude IS the band, "
+                "so 1.0 is the top of the scale. Pass magnitude=/charge= for "
+                "anything else.")
     # Safe now: an int that survived the guard has |v| ≤ 1 (exact), and a float
     # cannot overflow a float conversion.
     value = float(strength)
