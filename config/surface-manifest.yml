@@ -2583,11 +2583,9 @@ rows:
   keyword_rank: 8
   cluster: null
   canonical: null
-  job: 'Review a dedup/temporal candidate — action=merge|reject. Optional target_id (#15708) names the survivor
-    of a USER-FORCED merge; the merged-away name/content is preserved as a searchable alias on that survivor. Wiring
-    deferred to promotion for live priors. WRITES review flags + wires edges. NOT idempotent for every branch: a
-    repeat of a DEDUP review records its event again, so it is visible twice to poll_events (the temporal branch
-    does guard one).'
+  job: 'Review a dedup/temporal candidate — action=merge|reject. Optional target_id (#15708) picks a user-forced
+    merge''s survivor and keeps the merged-away name as a searchable alias. Wiring deferred for live priors. WRITES
+    review flags + wires edges. Not idempotent for DEDUP: a repeat re-records its event.'
   dependency: declares TortoiseSDK.approve_merge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

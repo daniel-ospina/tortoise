@@ -299,7 +299,7 @@ not recorded here has no approval behind it, and the carve-out does not cover it
 
 | Tool | Does | Reaches | Used by | Recomm. | Status and rationale |
 |---|---|---|---|---|---|
-| `tortoise_approve_merge` | Review a dedup/temporal candidate — action=merge/reject. Optional target_id (#15708) names the survivor of a USER-FORCED merge; the merged-away name/content is preserved as a se… | approve_merge | never called, tooling, docs | **keep** | never called — not called over MCP, but used by tooling — removing it would break that |
+| `tortoise_approve_merge` | Review a dedup/temporal candidate — action=merge/reject. Optional target_id (#15708) picks a user-forced merge's survivor and keeps the merged-away name as a searchable alias. W… | approve_merge | never called, tooling, docs | **keep** | never called — not called over MCP, but used by tooling — removing it would break that |
 
 ### mining — 1
 

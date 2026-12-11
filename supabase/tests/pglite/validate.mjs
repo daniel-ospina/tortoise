@@ -1195,8 +1195,20 @@ try {
 // `tortoise/record_projection.py` itself — the harness never restates a mutation,
 // or it would be testing its own copy of the projection rather than the
 // projection. The Python half is spawned with `-c` and loads the module by FILE
-// PATH, so it needs neither a venv nor the `tortoise` package (stdlib only) and
-// cannot drift from the code under test.
+// PATH, so it needs no venv and no third-party package (stdlib only) and cannot
+// drift from the code under test.
+//
+// ⛔ THE REPO ROOT IS PUT ON `sys.path`, AND THAT IS NOT OPTIONAL (#15708). The
+// module is EXECUTED package-less, but it is not DEPENDENCY-FREE: `tortoise/
+// record_projection.py` imports its own package (`tortoise.alias_policy`) on the
+// plan path, and a `-c` script's `sys.path[0]` is the CWD — which is
+// `supabase/tests/pglite`, not the repo root, because the workflow `cd`s here
+// before `npm run validate`. Measured on 1d8a2f23: the drill died with
+// `ModuleNotFoundError: No module named 'tortoise'` at `record_projection.py`'s
+// snapshot arm, i.e. the one leg this job exists to run. The root is derived
+// from `sys.argv[1]` (the module path) rather than spelled, so it follows the
+// checkout. The package chain that import pulls in is stdlib-only (verified with
+// `python3 -S`), which is what keeps this harness's no-venv property true.
 //
 // Three assertions, one per Interface A clause:
 //   TOTAL     — every record type in the fixture materialized (the fixture
@@ -1207,7 +1219,11 @@ try {
 //               `version`, `content_hash`) are stored NOWHERE, as a column or as
 //               a props key (STORAGE-ARCHITECTURE §2.0/§17.5).
 const PROJECTION_PY = `
-import importlib.util, json, sys
+import importlib.util, json, os, sys
+# The tree that CONTAINS `tortoise/`, derived from the module path: the module
+# imports its own package on the plan path (see the note above), and `-c` puts
+# the CWD on sys.path rather than the repo root.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))))
 spec = importlib.util.spec_from_file_location("record_projection", sys.argv[1])
 rp = importlib.util.module_from_spec(spec)
 # Register BEFORE exec: dataclasses resolves the defining module through

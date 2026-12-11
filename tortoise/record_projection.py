@@ -373,6 +373,17 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # for the registry reason this tuple's header states — an index-only file
     # still has to reach the wheel and the reverse-direction pin.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15708 — the alias MIRROR's record-side index: `public.object` /
+    # `public.subject` / `public.point` gain a GIN index over their props'
+    # `_aliasText` (the flat string `alias_policy.derive_alias_text` produces),
+    # so the record leg's text read reaches a captured alias (`#15597` retired the
+    # graph index on a record-backed store, so this index IS the answering
+    # surface). It contributes no COLUMN and no refusal — two expression indexes
+    # and nothing else — and it is listed for the registry reason this tuple's
+    # header states: `pyproject.toml`'s `*_record_*.sql` glob ships it, so an
+    # unlisted file is read by nobody and the reverse direction of
+    # `tests/test_9231_record_migrations_trigger.py` reds on it.
+    "20261210000001_record_text_aliases.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -5618,9 +5629,16 @@ def _op_dispatch_statements(
         # by `supabase/tests/pglite/validate.mjs` as a PACKAGE-LESS module, so a
         # relative import anywhere on the plan path raises `ImportError` and kills
         # the schema drill — the exact hazard the allocator note below records
-        # (measured again here: `#7969 record projection` died on it). The package
-        # is on `sys.path` (the drill runs at the repo root and the tree is
-        # installed), so the absolute form resolves under BOTH loads.
+        # (measured again here: `#7969 record projection` died on it). The absolute
+        # form resolves under BOTH loads ONLY because the harness puts the repo
+        # root on `sys.path` for it: ⛔ THIS COMMENT STOOD HERE CLAIMING "the drill
+        # runs at the repo root and the tree is installed", AND BOTH HALVES WERE
+        # FALSE (measured on 1d8a2f23 — the workflow `cd`s into
+        # `supabase/tests/pglite` before `npm run validate`, so `-c`'s `sys.path[0]`
+        # was that directory and this line raised `ModuleNotFoundError: No module
+        # named 'tortoise'`, redding `schema-drill`). The premise is now carried by
+        # code, not by a sentence: `PROJECTION_PY` inserts the tree above
+        # `tortoise/` at `sys.path[0]` before it execs this file.
         from tortoise.alias_policy import derive_alias_text
 
         _derived_text = derive_alias_text(_state.get("aliases"))
