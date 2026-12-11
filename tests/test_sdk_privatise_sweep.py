@@ -202,10 +202,14 @@ def test_the_static_declaration_reader_answers_what_exec_would_and_refuses_the_r
         # binding, count-preservingly
         '__all__ = ["a", "b"]\nfrom _surface import __all__',
         '__all__ = ["a", "b"]\nfrom _surface import x as __all__',
-        '__all__ = ["a"]\nfrom _surface import *',
         '__all__ = ["a"]\ntry:\n    pass\nexcept Exception as __all__:\n    pass',
         '__all__ = ["a"]\ndef __all__():\n    pass',
         '__all__ = ["a"]\nclass __all__:\n    pass',
+        # ⛔ NOT a stale-binding row: a star import is refused because WHICH names it binds is
+        # undecidable here (only this file is parsed) — CPython binds the target's `__all__`
+        # name only when the target exports `"__all__"`, so on a target that does not, the
+        # replay's own answer is the correct one. The refusal is about indeterminacy.
+        '__all__ = ["a"]\nfrom _surface import *',
         '__all__ = ["a"]\ndef _f():\n    global __all__\n    __all__ = ["a", "b"]',
         # the dynamic family: the exact string literal is refused wholesale
         '__all__ = ["a", "b"]\nglobals()["__all__"] = ["a", "c"]',

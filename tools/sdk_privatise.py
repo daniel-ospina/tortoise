@@ -2515,9 +2515,16 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
     demand the sweep of a name that IS approved and stay silent about a public name that is
     not — a false PASS, not a re-pin red. Fail closed on the shape, not on a list.
 
-    A star import is the other shape that rebinds the global WITHOUT naming it here:
-    `from _surface import *` binds every name in that module's `__all__`, `"__all__"`
-    included, and produces no `__all__` node at all — so it is refused too (#15860 review).
+    A star import is the other shape that can rebind the global WITHOUT naming it here:
+    `from _surface import *` binds whatever names the target module's `__all__` supplies —
+    which MAY include `"__all__"` itself — and produces no `__all__` node at all. ⛔ THE HAZARD
+    IS INDETERMINACY, NOT AN UNCONDITIONAL REBIND: CPython binds the target's `__all__` NAME
+    only when the target lists `"__all__"` among the names it exports (measured on 3.12: a
+    target exporting `["b"]` leaves the importer's own binding intact, `["b", "__all__"]`
+    replaces it with `['b', '__all__']`). `tortoise/__all__.py` is the ONLY file this reader
+    parses, so which of the two happens is not statically determinable HERE — and a reader
+    that cannot decide must refuse rather than answer from the binding it happens to hold.
+    (`del` of an imported name is refused by the `ast.Name` arm above, not by this one.)
 
     ⛔ WHAT THIS REFUSES IS A CLOSED SET; WHAT IT CANNOT CLOSE IS NOT ENUMERATED HERE.
     Refused (each pinned by a row in `tests/test_sdk_privatise_sweep.py`): every non-`ast.Name`
@@ -2614,8 +2621,9 @@ def _declaration_names_from_source(src: str, *, origin: str) -> set[str]:
             _refuse_mention(origin, node.lineno, "a reference")
         elif (
             (isinstance(node, ast.alias) and (node.asname or node.name) == "__all__")
-            # A star import binds every name in the target module's `__all__`
-            # (including `__all__` itself) without naming `__all__` here.
+            # A star import can bind `__all__` without naming it here, and WHICH names it binds
+            # depends on a module this reader does not parse — an undecidable answer is refused
+            # rather than guessed from the binding in hand (#15860 review).
             or (isinstance(node, ast.alias) and node.name == "*")
             or (isinstance(node, ast.ExceptHandler) and node.name == "__all__")
             or (isinstance(node, ast.MatchAs) and node.name == "__all__")
