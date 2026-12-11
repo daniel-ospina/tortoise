@@ -256,7 +256,10 @@ plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed s
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
 `test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **905.3 s** against the 930.0 s boundary. BOTH parents moved this term
+this merge head, worst shard **905.3 s** against the 930.0 s boundary. ⚠️ **UNGRADED since
+`#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with
+the documentation-measuring pin family, so re-read the emission before quoting the number —
+nothing reds when it rots. BOTH parents moved this term
 and the union lands a minute BELOW either side's own re-cut: `origin/main`'s `#14948` wave 2
 (`#15805`) deleted 256.3 s of census/documentation-pin suites and added ~18 s of survivors, which
 packed the worst shard at **930.4 s → 32 m on that side alone** — one BOUNDARY decision, not a

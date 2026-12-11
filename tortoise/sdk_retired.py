@@ -212,9 +212,9 @@ RETIRED_SDK_METHODS: dict[str, str] = {
     #     the decorator argument is the door's name in the write-lane census
     #     (`@_declares_apply_first_write_lane("update_point")` on `def _update_point`),
     #     and the batch privatised the `def` without renaming the claim it makes. The
-    #     three gate suites that pin that census by name
-    #     (`tests/test_9124_declared_live_doors.py`, `test_9397_about_edge_properties.py`,
-    #     `test_10047_record_every_lane.py`) were re-keyed to the `def` names in the same
+    #     gate suites that pin that census by name
+    #     (`tests/test_9124_declared_live_doors.py`, `test_10047_record_every_lane.py`)
+    #     were re-keyed to the `def` names in the same
     #     batch — that re-key is what makes this a rename rather than a write-lane change.
     #   * The capability is NOT deleted: every body is still there behind its private
     #     name, so a caller that needs the precision / instant-free arm reaches
