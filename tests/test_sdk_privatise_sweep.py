@@ -3939,7 +3939,13 @@ def test_a_forward_rename_is_not_a_privatisation(tmp_path, monkeypatch):
     assert [e.name for e in privatise.rename_map(rev="BASE")] == [], (
         "the base's own approval list names `old_name`, so nothing was privatised there — a "
         "map entry here is the phantom name that reds every `--check`")
-    assert "old_name" in privatise.off_surface_names(base_sdk, rev=None), (
+    assert "old_name" in privatise.off_surface_names(rev=None), (
         "this is the pre-fix shape: the base CLASS against today's approval list invents "
         "`old_name` as off-surface. If this stops holding, this arm can no longer tell the "
         "two derivations apart")
+    # ⛔ THE MIXED DERIVATION IS NOT SPELLABLE AS ARGUMENTS ANY MORE, and that is the fix: the
+    # signature takes `rev` alone, so `off_surface_names(src=<base>, rev=None)` — the call this
+    # arm used to make — is a TypeError rather than a silent two-era comparison. The shape remains
+    # REACHABLE only through the working-tree path (`rev=None`), which is what the assert above
+    # drives: the patched `_sdk_source` is the base class while `approved_methods()` executes the
+    # patched `DECLARATION`, exactly the two-era input that produced row 67 on `main` (#15886).

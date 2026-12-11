@@ -2673,21 +2673,25 @@ def approved_methods(rev: str | None = None) -> set[str]:
     `rename_map(rev=SWEEP_BASE)` compares `sdk.py` and `__all__.py` from the SAME
     commit rather than mixing `SWEEP_BASE`'s class with the live working tree's
     declaration (which breaks whenever a later PR renames an approved method).
+
+    ⛔ THE TWO SIDES OF `off_surface_names` MUST COME FROM THE SAME TREE (#15886). The
+    subtraction is `public methods on TortoiseSDK at SWEEP_BASE` minus `approved names`, and
+    reading the second side from the WORKING TREE made a surface RENAME look like a new
+    off-surface method — PR #15842 renamed the approved row `mine_knowledge_from_session` ->
+    `ingest_knowledge`, so the OLD spelling (still public at the pinned base, no longer on
+    today's approval list) entered the map as a 67th name, and the non-vacuity guard then
+    failed EVERY `--check`, on `main` as much as on a PR, with exit 2. A rename is not a
+    privatisation, and the sweep's rewrite would have pointed callers at a private spelling
+    (`_mine_knowledge_from_session`) that no tree has ever defined. The invariant now lives in
+    `off_surface_names`' SIGNATURE rather than in a caller's discipline: it takes `rev` alone.
     """
     if rev is not None:
-        out = subprocess.run(
-            ["git", "show", f"{rev}:tortoise/__all__.py"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if out.returncode != 0:
-            raise SystemExit(
-                f"cannot read tortoise/__all__.py at {rev!r}: {out.stderr.strip()}"
-            )
+        # ⛔ ONE `git show` FOR THE BLOB, IN `_declaration_source` (#15886, #15862): a caller that
+        # needs to drive this arm — `test_a_forward_rename_is_not_a_privatisation` does — patches
+        # ONE seam. A second inline read here would leave that test green over a derivation it no
+        # longer controlled, which is worse than red.
         return _declaration_names_from_source(
-            out.stdout, origin=f"{rev}:tortoise/__all__.py"
-        )
+            _declaration_source(rev), origin=f"{rev}:tortoise/__all__.py")
 
     import importlib.util
 
