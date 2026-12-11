@@ -1344,6 +1344,17 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "missing_types": [],
         "missing_event_ids": 0,
         "extra_event_ids": 0,
+        # ⛔ PUBLISHED FROM THE START, not only on the full path (`#15857` review
+        # round 6, P1). `reordered_event_ids` used to be set only in the final
+        # `verdict |=` block, so it was ABSENT from every EARLY return — the five
+        # no-verdict arms (empty graph, empty record, unreadable `graph_total`,
+        # `total > len(rows)`, unorderable `seq`). A consumer that reads a key the
+        # contract only sometimes carries is one `KeyError` away from crashing, and
+        # the cutover tool did exactly that: `strip --execute` on an already-stripped
+        # or fresh tenant raised `KeyError: 'reordered_event_ids'` instead of the
+        # refusal the operator needed. No verdict HAS no reorder evidence, and 0 is
+        # that absence stated rather than omitted.
+        "reordered_event_ids": 0,
         "type_mismatched": 0,  # filled by the single record pass below
         "reason": None,
     }

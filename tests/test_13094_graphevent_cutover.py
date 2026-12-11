@@ -1383,6 +1383,51 @@ def test_graphevent_cutover_cli_refuses_short_strip_and_completes_backfill_then_
 
 
 # ── 6. review-cycle findings: the retry, the type arm, the two write guards ─
+def test_a_no_verdict_census_refuses_the_strip_instead_of_crashing(store, monkeypatch,
+                                                                   tmp_path):
+    """A tenant with NOTHING to cover is refused by name, never crashed.
+
+    `#15857` review round 6, P1: `compare()` published `reordered_event_ids` only
+    on its full path, so every EARLY return left the key ABSENT — and the strip's
+    refusal reads it. An already-stripped or mis-addressed tenant (the empty-graph
+    arm, where a re-run or a wrong `--graph-id` lands) therefore raised `KeyError`
+    instead of naming the reason, and `main()` then reported *"a store could not be
+    read"* about two stores it had read perfectly.
+
+    The behaviour asserted is the operator's: every no-verdict shape publishes the
+    key, and the strip exits 2 with ZERO deletes on such a tenant.
+    """
+    # Both early-return arms, not just the one this test drives: the whole class
+    # (empty graph, empty record, unreadable total, unorderable seq) was reachable.
+    empty_graph = er.compare([], [], graph_total=0)
+    empty_record = er.compare(
+        [{"seq": 1, "event_id": "ev-1", "type": "PointAdded", "ts": TS}], [])
+    for census in (empty_graph, empty_record):
+        assert census["verdict"] == er.NO_VERDICT
+        assert census["reordered_event_ids"] == 0, (
+            "a no-verdict census has no reorder EVIDENCE, and 0 states that "
+            "absence rather than omitting the key for a consumer to trip over")
+
+    graph = _Graph(meta_last_seq=0, meta_first_seq=0)
+    _seed(store, graph, [], [])
+    cutover = _cutover_module(monkeypatch, store, graph)
+    common = ["--graph-uri", "redis://127.0.0.1:6379", "--graph", "cutover-graph",
+              "--record-dsn", "postgresql://u:p@127.0.0.1:5432/record",
+              "--org-id", ORG, "--graph-id", GRAPH_ID]
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
+    er.reset_coverage_cache()
+
+    plan_path = str(tmp_path / "plan.json")
+    assert cutover.main(["strip", "--plan", plan_path, *common]) == 0
+    token = json.loads(Path(plan_path).read_text())["digest"]
+    graph.queries.clear()
+    assert cutover.main(["strip", "--execute", "--plan", plan_path,
+                         "--confirm-plan-digest", token, *common]) == 2, (
+        "an empty graph proves nothing about coverage, so the strip must REFUSE — "
+        "exit 2 with a named reason, never a KeyError")
+    assert not [q for q in graph.queries if "DETACH DELETE e" in q]
+
+
 def test_the_live_write_race_is_retried_once_and_a_mid_feed_gap_is_not(store, monkeypatch):
     """The tail-only retry, EXECUTED (`#15857` review, non-blocking note).
 
