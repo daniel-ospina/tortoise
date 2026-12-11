@@ -109,39 +109,36 @@ SWEEP_BASE = "28ca66878d7c617a2f28a8025ddaa40352adfcb2"
 #: derived a different number is answering about a different tree. A count that silently went to
 #: zero is the vacuous pass again, one level up.
 #:
-#: ⛔ RE-PINNED 66 → 67 DELIBERATELY (#15860 / #15877), because the map's two halves come from two
-#: eras and the APPROVED half moved. `rename_map(rev=SWEEP_BASE)` reads `tortoise/sdk.py` at the
-#: pinned rev but `approved_methods()` reads `tortoise/__all__.py` from the WORKING TREE, so a
-#: name RETIRED from the declaration after the base was cut enters the map without any new
-#: off-surface method existing at the base. That is #15842 (`de5de0f83f39d`), which widened row 16
-#: from `mine_knowledge_from_session` to `ingest_knowledge` in `tortoise/__all__.py`: the method
-#: still exists as a public `def` at `28ca66878d7c`, so it now derives as off-surface — 67.
-#: This is NOT a weakened check: the extra row is a real public spelling the declaration no
-#: longer approves, and the typed-reference arm catches every call site written as an ATTRIBUTE
-#: ACCESS or a `getattr`-family literal (it does not see `operator.attrgetter`, a non-literal
-#: `getattr`, or a direct `__getattribute__`/dunder call — the untyped-receiver ratchet is what
-#: covers the receivers it cannot type). The five evidence scripts that reached the name were
-#: re-pointed to `ingest_knowledge` in the same commit.
-#: ⛔ THE COMPETING FIX, NAMED: #15862 (`fix/15860-sdk-privatise-rev`) makes
-#: `approved_methods()` read `tortoise/__all__.py` at the rev too, so its map stays at 66 and its
-#: test asserts this name must NOT be in the map; #15840 carries a second copy of that same fix.
-#: Only one may land. THIS one wins, because it also repairs the call sites #15871 records as
-#: reaching a door that now raises `AttributeError` at runtime — five evidence scripts plus that
-#: issue's sixth entry, this tree's retirement assertion — where the historical map leaves them
-#: broken and silent. Whichever lands second DROPS its copy rather than hand-resolving: keeping 67
-#: on top of a rev-reading `approved_methods()` re-reds the vacuity guard at 66, and keeping 66 on
-#: top of this map re-reds it at 67.
-#: ⛔ THE 67th ROW'S PRIVATE SPELLING IS NOMINAL, unlike the other 66. `rename_map` derives a
-#: target mechanically as `_<name>`, and `_mine_knowledge_from_session` exists nowhere: the door was
-#: retired FORWARD into `ingest_knowledge` (the registry shim names it), with the body at
-#: `_capture_session`. So `--apply` is never the remedy for this row — the remedy is re-pointing the
-#: call site at `ingest_knowledge`, which is what the same commit does for the five EVIDENCE scripts.
-#: (The sixth site, `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
-#: `operator.attrgetter` rather than re-pointed: re-pointing it would delete the assertion that the
-#: retired spelling is gone.)
-#: The alternative — deriving the declaration at `SWEEP_BASE` too — would make the map purely
-#: historical and would silently stop catching exactly this class of post-base retirement.
-SWEEP_NAMES = 67
+#: ⛔ TWO FIXES FOR #15860 LANDED, AND THIS CONSTANT IS WHERE THEY COLLIDED. Both say: whichever
+#: lands SECOND **DROPS its copy**, because keeping both halves re-reds this vacuity guard. The
+#: map's two halves are `public methods on TortoiseSDK` and `the approved declaration`, and there
+#: are two ways to make them agree with each other:
+#:
+#:   1. read BOTH at `SWEEP_BASE` ("a rename is not a privatisation") — the map is then purely
+#:      historical and holds the 66 that base defines. Landed FIRST, in `35e7eddebf30` (#15886).
+#:   2. read the declaration from the WORKING TREE and re-pin this floor to 67, so a name RETIRED
+#:      from the declaration after the base was cut (that is #15842, `de5de0f83f39d`, widening row
+#:      16 from `mine_knowledge_from_session` to `ingest_knowledge`) still derives as off-surface.
+#:      Landed SECOND, in `aa31e7de365b` (#15869) — and it kept its copy on top of (1).
+#:
+#: (2) on top of (1) is measured RED on `main`: with `approved_methods(rev)` reading the
+#: declaration at the rev too, the derived map holds 66, so `--check` exits 2 with
+#: `VACUOUS CHECK ... holds 66 name(s), expected exactly 67` — the `surface-guard` outage #15860
+#: exists to end, re-created by the reconciliation. So (2)'s copy is dropped here, per (2)'s own
+#: instruction, and this floor returns to the 66 the landed mechanism derives.
+#:
+#: ⛔ WHAT DROPPING THIS COSTS, STATED RATHER THAN CLAIMED AWAY: the map is now historical, so a
+#: name retired from the declaration AFTER `SWEEP_BASE` stops being the sweep's business. The
+#: post-base fallout #15842 left behind is repaired by the commits that landed with (2) and is NOT
+#: recovered by this count: the five EVIDENCE scripts that reached the name were re-pointed to
+#: `ingest_knowledge` (`docs/evidence/*/run_ingest.py|run_tiers.py`), and the sixth site,
+#: `tests/test_15761_ingest_knowledge.py`'s retirement assertion, was RESHAPED to
+#: `operator.attrgetter` rather than re-pointed — re-pointing it would delete the assertion that
+#: the retired spelling is gone. `_mine_knowledge_from_session` exists in no tree (the door was
+#: retired FORWARD into `ingest_knowledge`, body at `_capture_session`), which is why `--apply` was
+#: never the remedy for that row; a follow-up that restores the post-base arm must do it by
+#: deriving both halves from the SAME era deliberately, not by re-pinning this count.
+SWEEP_NAMES = 66
 
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that

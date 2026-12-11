@@ -1,0 +1,185 @@
+name: CI storage retention
+
+# #15851 — the DRAIN for the surfaces that bill a public repo.
+#
+# The repo is PUBLIC, so standard hosted runner-minutes report `0.0` billable: what
+# actually bills is STORAGE (artifacts at $0.25/GB-month, Actions cache above the 10 GB
+# per-repo allowance, GHCR container storage). Measured 2026-12-10: **350,349 active
+# artifacts** (~30 GB at a measured ~85 KB average) and **10.54 GB of cache** across 247
+# caches. The workflows now declare short `retention-days` so the backlog stops GROWING;
+# the installed base does not expire until its own original 90-day deadline, so this is
+# the sweep that drains it.
+#
+# ⛔ IT DELETES RUNS, NOT ARTIFACTS (the whole reason this is affordable). Deleting a
+# workflow run deletes its artifacts, its logs and its check-runs in ONE request, and the
+# run listing takes a `created=<cutoff` filter — so the work is proportional to RUNS
+# (thousands) rather than to artifacts (hundreds of thousands). One artifact at a time
+# would be ~350k requests AND could not even enumerate the backlog: the artifact listing
+# stops resolving past ~page 10 (measured — page 10 answers, page 100 does not).
+#
+# ⛔ IT UPLOADS NO ARTIFACT OF ITS OWN. A retention sweep that minted a 90-day artifact
+# per run would be the defect it exists to fix. Its report is the job SUMMARY, which is
+# part of the run record and costs nothing.
+#
+# ⛔ IT NEVER TOUCHES A LIVE RUN. `ci_storage_prune.py` skips anything whose status is not
+# `completed`: `DELETE /actions/runs/{id}` on a queued or in-progress run CANCELS it, and a
+# cleanup that cancels CI is worse than the bill.
+#
+# `schedule` / `workflow_dispatch` ONLY: this MUTATES run history, so it must never run on
+# a PR or a push. A red scheduled run is a NON-CODE event — the merge rail's
+# `NON_CODE_EVENTS` set excludes `schedule`, so it can never gate a merge.
+
+on:
+  schedule:
+    # ⛔ EVERY 30 MINUTES WHILE THE BACKLOG EXISTS — a THROUGHPUT decision, not a habit.
+    # The measured population is >=2,500 runs/day for >=90 days (the run listing's
+    # `total_count` caps at 2,500 per window, so that is a FLOOR) ⇒ ~225,000 runs older
+    # than 7 days, each carrying its artifacts and logs.
+    #
+    # ⛔ THE BUDGET IS 1,000 REQUESTS/HOUR PER REPOSITORY, which is `GITHUB_TOKEN`'s
+    # documented limit (5,000/hour is a PAT figure, and this job deliberately uses the repo
+    # token). That is why `--max-deletes` is 400 and not the whole hour: 400 x 2 ticks ≈
+    # 800 requests/hour ≈ 80 % of the bucket, leaving the rest for every other job in the
+    # repo that draws on `github.token`. ⛔ That 800 counts RUN deletions only: a tick also
+    # issues the cache arm's paced DELETEs (ceiling `total − keep_min`, 207 on the measured
+    # tree) plus ~40 listing reads, so the pass CEILING is ~650 requests/tick ≈ 1,300/hour —
+    # over the bucket. It is not reachable in the measured state (`would evict=1`), and
+    # `--max-seconds` now bounds a tick under the job timeout, but the numbers here are a
+    # run-deletion budget and must not be read as the pass's whole cost. At ~19k runs/day the backlog drains in ~12 days —
+    # slower than a PAT would, and STATED rather than assumed. A `user`-scoped PAT secret
+    # would raise the budget 5x and cut that to ~2 days; it is an owner decision (the same
+    # credential also unlocks the billing line-item split #15851 still cannot read).
+    #
+    # The pass is paced at the documented >=1 s between mutations, so a CLEAN pass of 400
+    # is ~7 min. ⛔ That is the non-retried class only: a rate-limit 403/429 or a 5xx is
+    # retried, so one counted attempt costs several requests plus backoff and the pass can
+    # outrun `timeout-minutes: 30` — and a run KILLED at the timeout writes no report at
+    # all, losing every counter. The tool therefore carries a wall-clock bound
+    # (`--max-seconds`, default 1200 s) that RETURNS the report with `truncated` set
+    # instead of dying silently. Once `total_count` is small a pass is a handful of calls
+    # and finishes in seconds; drop the cadence back to daily then.
+    - cron: '23,53 * * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Delete (true) or report only (false)."
+        type: boolean
+        default: true
+      max_deletes:
+        description: "Per-run cap on run deletions. The repo token allows 1,000 requests/hour per repository; 400 x 2 ticks keeps ~80% utilisation so other jobs on github.token are not starved."
+        required: false
+        default: "400"
+      run_keep_days:
+        description: "Keep runs newer than this many days."
+        required: false
+        default: "7"
+
+permissions:
+  contents: read
+  # DELETE /actions/runs/{id} and DELETE /actions/caches/{id}.
+  actions: write
+  # ⛔ GET /repos/{repo}/pulls is the drain's FIRST call (`_open_pull_request_heads`,
+  # which prune_runs makes before deleting anything) — it builds the set of open-PR
+  # heads whose runs are never touched. An explicit `permissions:` key sets every
+  # unlisted scope to `none`, so omitting this grant would refuse that read and skip
+  # the ENTIRE run drain on every tick, leaving the primary lever a permanent no-op
+  # behind a single ::warning::. Fail-closed, but silently useless.
+  pull-requests: read
+
+concurrency:
+  # Serialise, never cancel: two sweeps at once would each read the same page window and
+  # halve each other's effective cap.
+  group: ci-storage-retention
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # `gh`-shaped precedence, and the only credential this job needs: the repo token
+      # already carries `actions: write`. GHCR is deliberately NOT pruned here — a user-
+      # namespaced package refuses a repo token's LIST, and the publish workflows (which
+      # hold `packages: write` natively) prune their own package instead.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prune old runs and bound the cache
+        env:
+          # One spelling of "arm it", resolved by the expression engine rather than by a
+          # shell test on a union of two expressions: a scheduled tick is always live, a
+          # dispatch obeys its own input.
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          KEEP_DAYS: ${{ inputs.run_keep_days || '7' }}
+          MAX_DELETES: ${{ inputs.max_deletes || '400' }}
+        # ⛔ `|| rc=$?` then an explicit branch: a bare `|| true` would make a REFUSED
+        # sweep (exit 3 — the API would not let us look) read as a clean one, which is the
+        # fail-open this repo keeps rediscovering. Exit 3 is a warning ONLY because the
+        # tick would otherwise red forever on a credential the workflow cannot mint; the
+        # report names the scope and the summary carries the reason. ⛔ Exit 2 is NOT a
+        # verdict — it is argparse's usage code (a bad flag, a non-integer
+        # `run_keep_days`), so it must RED, not warn: greening it is how a renamed flag
+        # becomes a silent no-op that reports success.
+        run: |
+          set -uo pipefail
+          flag=""
+          if [ "${APPLY}" = "true" ]; then flag="--apply"; fi
+          rc=0
+          python3 tools/ci_storage_prune.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --scope runs --scope caches \
+            --run-keep-days "$KEEP_DAYS" --max-deletes "$MAX_DELETES" \
+            $flag --json > prune-report.json 2> prune-report.err || rc=$?
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat prune-report.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ -s prune-report.err ]; then
+            echo '### stderr' >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            head -40 prune-report.err >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # ⛔ THE ARMS ARE THE TOOL'S CONTRACT, and they were inverted here once: `3` is
+          # UNMEASURED (a refusal to look — warn), `2` is argparse's USAGE code (a bad
+          # flag — RED, because greening it is how a renamed flag becomes a drain that
+          # reports success and deletes nothing), `1` is a refused delete.
+          case "$rc" in
+            0) echo "storage retention: complete" ;;
+            3) echo "::warning::storage retention could not MEASURE a scope — see the summary (not a clean pass)" ;;
+            *) echo "::error::storage retention failed (exit $rc) — see the summary"; exit "$rc" ;;
+          esac
+
+      - name: Assert the sweep reported a verdict
+        # A report that parsed to nothing is not a clean sweep. This is the second half of
+        # the fail-open guard above: exit 0 with an EMPTY body would otherwise pass.
+        run: |
+          set -euo pipefail
+          if [ ! -s prune-report.json ]; then
+            echo "::error::the sweep produced no report — it did not run"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, pathlib, sys
+          report = json.loads(pathlib.Path("prune-report.json").read_text())
+          runs = report.get("runs") or {}
+          caches = report.get("caches") or {}
+          print(f"runs deleted={runs.get('deleted')} examined={runs.get('examined')} "
+                f"cutoff={runs.get('cutoff')} truncated={runs.get('truncated')}")
+          print(f"cache usage={caches.get('usage_bytes')} after={caches.get('projected_bytes')} "
+                f"evicted={caches.get('evicted')}")
+          # ⛔ `deadline_hit` FIRST. `truncated` alone makes this say "run cap reached", and
+          # an operator diagnosing a non-converging drain then raises `--max-deletes` —
+          # spending more of the repo token's 1,000 req/h bucket — when the binding limit is
+          # TIME. The two causes need different remedies, so they need different messages.
+          if runs.get("deadline_hit"):
+              print("::notice::the CLOCK bound ended the drain (--max-seconds) — the next "
+                    "tick continues; do NOT raise --max-deletes")
+          elif runs.get("truncated"):
+              print("::notice::run cap reached — the next tick continues the drain")
+          if caches.get("deadline_hit") or caches.get("under_target") is None:
+              print("::warning::the cache arm was NOT MEASURED this pass (the clock ended "
+                    "the drain before it ran) — this is not 'under target'")
+          elif not caches.get("under_target") and (caches.get("projected_bytes") or 0) > (caches.get("target_bytes") or 0):
+              print("::warning::cache still above its target after the sweep")
+          PY
