@@ -356,6 +356,39 @@ def _run(run_id: int, status: str, created_at: str) -> dict:
 
 
 class TestRunsDrain:
+    def test_a_truncated_open_PR_listing_refuses_rather_than_deleting_a_live_PR_s_run(
+        self, monkeypatch
+    ):
+        """The open-PR set is the ONE enumeration whose truncation makes the drain delete an
+        OPEN PR's runs — taking their check-runs with them, which the module docstring calls
+        a bigger defect than the bill it saves. At its 10-page cap with a FULL last page the
+        set is short, so the read is refused instead of returning a set it cannot vouch
+        for. (Same refusal this file already makes for `workflow_runs`/`actions_caches`, and
+        the same class as the `truncated` flag on the 30-page run cap.)
+
+        Exposure today is nil — this repo has ~21 open PRs — so this pins the bound, not an
+        incident."""
+        pages = {"n": 0}
+
+        def always_a_full_page(method, path, *, token=None, timeout=60.0, retries=2):
+            if "/pulls" in path:
+                pages["n"] += 1
+                # A faithful shape: the repo has MORE than 10 pages of open PRs, so the
+                # cap is reached with a full last page. Beyond the cap the real API answers
+                # empty — which is exactly what makes a silent `break` look like
+                # convergence instead of truncation.
+                if pages["n"] > P._OPEN_PR_PAGE_CAP:
+                    return 200, []
+                return 200, [{"head": {"sha": f"sha{pages['n']}-{i}"}} for i in range(100)]
+            return 200, {"workflow_runs": []}
+
+        monkeypatch.setattr(P, "_request", always_a_full_page)
+        monkeypatch.setattr(P, "_token", lambda: "t")
+        with pytest.raises(P.Unmeasured) as exc:
+            P.prune_runs("o/r", token="t", keep_days=7, apply=True)
+        assert "truncated" in str(exc.value)
+        assert pages["n"] == P._OPEN_PR_PAGE_CAP
+
     def test_a_live_run_is_never_deleted(self, gateway):
         gw = gateway(
             {

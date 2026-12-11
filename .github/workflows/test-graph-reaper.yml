@@ -30,7 +30,8 @@ name: test-graph-reaper
 # the tool's docstring). That is ~5.5x under the 200-graph / 292 MB resident band
 # this workflow enforces, i.e. the band is reached by under 3 hours (200 ÷ 1.2
 # graphs/min ≈ 167 min) of UNBROKEN burst, not by one skipped tick. The original 15-minute cadence (96 runs/day,
-# ~18 graphs) bought ~8 MB of additional headroom and cost a hosted-runner wake
+# ~18 graphs) bought ~26 MB of additional headroom (18 graphs x 1.46 MB) and cost a
+# hosted-runner wake
 # every quarter hour — #15851 measured 642 runs in 7 days and moved every internal
 # housekeeping cron UP one tick to take the free half. Hourly was rejected on the
 # same arithmetic (~70 graphs ≈ 100 MB against a 1 GB instance that already
