@@ -125,9 +125,23 @@ class TestTheIdentityGuardIsOrdered:
             # `($5)`). Without this row a tidy-up that deletes `_DASHES` keeps the whole
             # suite green over the guard's one SILENT wrong answer.
             ("The delta is ($\u22125).", "The delta is ($5)."),
+            # Two spaces is what a justified PDF or an OCR pass emits, and `\s?` kept only
+            # one — so the sign folded away and the pair read as agreement again.
+            ("The delta is -  5 units.", "The delta is 5 units."),
+            # The integer part is OPTIONAL before the point: `.5` rendered as `5` made these
+            # the same statement, and `.5` is a spelling this repo's own corpus uses
+            # (`constraint_incompatibility.extract_quantities` documents it).
+            ("5 units is the delta", ".5 units is the delta"),
+            ("(.5 units)", "(5 units)"),
+            ("Delta (\u2212.5) here", "Delta (5) here"),
+            # A unit marker is part of the value: `5%` is not `5`, `$5` is not `5`.
+            ("growth was 5%", "growth was 5"),
+            ("cost was $5", "cost was 5"),
         ],
         ids=["decimal-pct", "decimal", "negative-sign", "hyphen-range",
-             "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached"],
+             "unicode-minus", "em-dash-minus", "spaced-sign", "unicode-minus-attached",
+             "double-spaced-sign", "fraction-only", "fraction-paren",
+             "fraction-signed", "percent-unit", "currency-unit"],
     )
     def test_two_DIFFERENT_NUMBERS_are_not_the_same_statement(
             self, a: str, b: str) -> None:

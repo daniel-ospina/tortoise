@@ -2237,7 +2237,16 @@ _CROSS_SOURCE_PROVENANCE = (
 
 #: A number, with its sign and decimal point: stashed WHOLE before punctuation folding so
 #: that ``-5``/``5`` and ``1.5``/``15`` cannot collide (see :func:`_ordered_identity`).
-_NUMBER = re.compile(r"[-+]?\s?\d+(?:[.,]\d+)?")
+#: ⛔ A NUMBER IS ONE TOKEN — every spelling of one, and nothing that is not one.
+#: The integer part is OPTIONAL before the point (``.5`` is a number; rendering it as ``5``
+#: made ``5 units`` and ``.5 units`` the same statement, measured), the sign may be followed
+#: by ANY whitespace (``-  5`` from a justified PDF kept only one space and lost its sign,
+#: measured), a currency glyph and a percent sign RIDE WITH the value (``5%`` is not ``5``
+#: and ``$5`` is not ``5``), and a decimal comma is a point.
+_NUMBER = re.compile(
+    r"[-+]?\s*(?:[$\u00a3\u00a5\u20ac]\s*)?"
+    r"(?:\d+(?:[.,]\d+)?|[.,]\d+)\s?%?"
+)
 
 #: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR
 #: extraction and model output emit ``\u2212`` for a negation, and an en/em dash is a sign
@@ -2282,7 +2291,10 @@ def _ordered_identity(text: object) -> str:
     kept: list[str] = []
 
     def _stash(m: re.Match[str]) -> str:
-        kept.append(m.group(0))
+        # ⛔ WHITESPACE INSIDE THE TOKEN IS NOT PART OF THE NUMBER: ``-  5`` and ``-5`` are
+        # the same value spelled differently, so they must fold equal to each other — and
+        # both must stay different from ``5``.
+        kept.append(re.sub(r"\s+", "", m.group(0)))
         return f" zk{len(kept) - 1}z "
 
     marked = _NUMBER.sub(_stash, _DASHES.sub("-", str(text or "").lower()))
