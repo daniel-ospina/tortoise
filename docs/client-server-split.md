@@ -119,9 +119,10 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   **without** the server extra (uvicorn/websockets/cyclopts) and without
   fastapi/numpy/scipy/falkordb. The pin is NOT required to equal the server's:
   `tortoise-graph` moved to fastmcp 4 / `mcp` 2 in the `mcp-server-stack` bump
-  (#15311) and this dist followed it in #15310, so the two agree today — that is
-  the batch, not a rule, and "lockstep" must not be read into them. Interop is a
-  PROTOCOL question and it holds: `mcp-types` 2.3.0's
+  (#15311) and this dist followed it in #15310. That the two happened to agree there
+  is the batch, not a rule — each dist owns its pin in its own `pyproject.toml`, and
+  "lockstep" must not be read into them. Interop is a PROTOCOL question and it
+  holds: `mcp-types` 2.3.0's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS`
   (`('2024-11-05','2025-03-26','2025-06-18','2025-11-25')`) — not an attribute of the
   `mcp` package itself — still carries the version `mcp` 1.30 speaks, so a 3.x client
@@ -154,10 +155,13 @@ pattern).** Both dists carry the same version number at release
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
 - The dist VERSIONS stay coupled (this section's decision); the PROTOCOL dependency
-  pins are NOT required to match. They last matched at #15281 (both on the 3.x line);
-  #15311 then moved the engine alone to fastmcp 4 / `mcp` 2, and #15310 re-matched
-  them, so today both dists carry the same one — that is the batch, not a rule, and
-  "lockstep" is not the claim. Interop is a PROTOCOL question, and it is a shared
+  pins are NOT required to match. Each dist owns its pin in its own `pyproject.toml`
+  and the two move independently: #15281 matched them, #15311 then moved the engine
+  alone to fastmcp 4 / `mcp` 2, #15310 re-matched them, and a bump on either side can
+  separate them again — each of those is a batch in that history, not a rule, and
+  "lockstep" is not the claim. This section therefore tracks the RULE and not the
+  current relation: naming a version, or asserting the pins are equal, is what keeps
+  going stale across the next bump. Interop is a PROTOCOL question, and it is a shared
   VERSION LIST rather than a shared package: `mcp-types` 2.3's
   `mcp_types.version.HANDSHAKE_PROTOCOL_VERSIONS` — not an attribute of the `mcp`
   package itself — still carries `2025-11-25`. The 3.x line speaks it too: in the
@@ -180,13 +184,12 @@ pattern).** Both dists carry the same version number at release
   lone `/client` bump stays a reviewer's decision rather than a gap in the config.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server). **No CI leg COMPARES the two pins.** Measured at this head, as a
-  snapshot — `git grep -ln 'client/pyproject'` returns exactly
-  `client/tortoise/__init__.py`, `docs/client-server-split.md`,
-  `docs/license-notes.md`, `tests/test_client_surface.py` and
-  `validation/check-license-surface.py`, and of those only two READ it: the test,
-  which pins *where* the literal may appear, and the license checker, which reads it
-  for its SPDX string. Separately, `.github/dependabot.yml`
+  server). **No CI leg COMPARES the two pins** — the client's own gates act on *its*
+  pin (`tests/test_client_surface.py` pins *where* the literal may appear,
+  `client/verify_client_transport.py` exercises the declared extra against the
+  *installed* `fastmcp` fork rather than reading the pin, and
+  `validation/check-license-surface.py` reads it for its SPDX string), and none of
+  them resolves the engine's. Separately, `.github/dependabot.yml`
   UPDATES that `pyproject.toml` without naming the path (its `directory` is
   `/client`) and, by its own header, cannot span package managers. None of these
   reads either pin to check it against the other, and the `/client` legs build,
