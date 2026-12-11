@@ -3,7 +3,7 @@
 **Source:** the oracle run (`kind-oracle.json`) — the model classified the **source sentence itself**, with the
 48-kind menu and every definition. A block whose gold kind is a declared
 kind is a **taxonomy/judgement disagreement, not an extraction loss**; a block whose gold is `—` is
-an UNRATED row — a recall question, listed here because it has no kind to rule on. 14 in-vocabulary misses. Counted apart from those, so every reason stays named: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
+an UNRATED row — a recall question, listed here because it has no kind to rule on. 14 in-vocabulary misses, counted against the CURRENT vocabulary (78 claim kinds — the run was scored against the 48-kind menu it records, so the two figures are not the same score). Counted apart from those, so every reason stays named: 0 out-of-vocabulary rows (no declared kind shares the gold's word — a vocabulary question, not a model one), 0 ambiguous rows (the gold word is declared on two kinds), and 11 unrated rows (no gold kind at all, `—` — a recall question).
 
 **On the similarity numbers:** they are low in absolute terms because a kind definition is one
 line — read the ORDER, not the value. A rival at 0.09 out of a 48-kind menu is the near one.
@@ -184,13 +184,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — The plan extends the canonical subjects schema with coordinator-specific fields additively, so the existing fields still conform.
 - **classified as** — `architectureDoc`
-  - *definition:* *(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
+  - *definition:* *(a DOCUMENT kind — `dev:architectureDoc` labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
   - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `dev:code` (sim 0.07) — Source code that implements features
+  - `dev:code` (sim 0.06) — Source code that implements features
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -198,14 +198,14 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 ## missed 13 — row 32 (lane C)
 
 - **raw data** — A Kanban card's Role and Domain are derived from the assignee's `github_login` through a four-step chain (webhook → subjects YAML match → role slug → display name), with an unmatched login leaving the field unset.
-- **classified as** — `workflow`
-  - *definition:* *(ambiguous — two or more declared kinds share this word)*
+- **classified as** — `product-strategy:workflow`
+  - *definition:* A reusable procedural sequence (core kind; chain step 4)
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
+  - `core:workflow` (sim 0.43) — A reusable procedural sequence
+  - `core:other` (sim 0.09) — No fitting kind - the explicit uncertain bucket
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `product-strategy:valueProposition` (sim 0.06) — Why a customer segment should choose this product over alternatives
-  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -244,7 +244,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Activity detection is engineered to stay under 5 API calls per cycle regardless of issue count, by a bulk GitHub `since` query plus one Slack `conversations.history` call per team instead of 3×N calls.
 - **classified as** — `architectureDoc`
-  - *definition:* *(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
+  - *definition:* *(a DOCUMENT kind — `dev:architectureDoc` labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
 - **gold set proposed** — `core:target`
   - *definition:* A target state (commitment-state family)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -259,7 +259,7 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Gate detection is coordinator-cycle emoji-reaction scanning rather than a Slack Events subscription, chosen to avoid subscription complexity in Phase 1.
 - **classified as** — `architectureDoc`
-  - *definition:* *(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
+  - *definition:* *(a DOCUMENT kind — `dev:architectureDoc` labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
 - **gold set proposed** — `core:decision`
   - *definition:* A commitment event — a choice made with reasons that resolves confidence
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
@@ -274,13 +274,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Agent state has one home — the bridge `/status` — and the coordinator's state file is a persistence layer, not a copy of agent state.
 - **classified as** — `architectureDoc`
-  - *definition:* *(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
+  - *definition:* *(a DOCUMENT kind — `dev:architectureDoc` labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
 - **gold set proposed** — `agent-ops:rule`
   - *definition:* An operational rule — a durable directive governing agent behavior (confusable with a generic standard; a rule carries the why)
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
-  - `dev:code` (sim 0.07) — Source code that implements features
   - `core:standard` (sim 0.07) — A standard, spec, or canonical reference
-  - `core:other` (sim 0.06) — No fitting kind - the explicit uncertain bucket
+  - `pm:card` (sim 0.06) — A generic work unit on a board (supertype of issue)
+  - `dev:code` (sim 0.06) — Source code that implements features
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---
@@ -289,13 +289,13 @@ missing*. A run of "both defensible" on the same pair is a **merge or disambigua
 
 - **raw data** — Kanban population debounces 5 s and batches into one GraphQL mutation capped at 50 items.
 - **classified as** — `architectureDoc`
-  - *definition:* *(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
+  - *definition:* *(a DOCUMENT kind — `dev:architectureDoc` labels a whole `:Source`, so #14936's ruling keeps it out of the claim menu. Not a vocabulary gap.)*
 - **gold set proposed** — `—`
   - *definition:* *(no gold kind — an unrated row, a recall question)*
 - **confusion set** (kinds competing with EITHER side, by vocabulary overlap):
   - `core:other` (sim 0.10) — No fitting kind - the explicit uncertain bucket
   - `product-strategy:workflow` (sim 0.08) — A reusable procedural sequence (core kind; chain step 4)
-  - `dev:code` (sim 0.07) — Source code that implements features
+  - `dev:code` (sim 0.06) — Source code that implements features
 - **what research says** — *(pending: the ontology-research lane; this line will carry its verdict on this pair, or stay empty if it turns out not to earn its place)*
 
 ---

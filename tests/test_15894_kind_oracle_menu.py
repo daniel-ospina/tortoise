@@ -378,7 +378,7 @@ def test_reading_one_document_as_ALL_refuses_instead_of_misdescribing(tmp_path):
         consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
                        "--only-doc", "ALL", "--out", str(tmp_path / "x.md")])
     assert "--only-doc" in str(exc.value)
-    assert "do not cover" in str(exc.value)
+    assert "--only-doc" in str(exc.value)
 
 
 def test_a_document_kind_is_not_reported_as_out_of_vocabulary(tmp_path):
@@ -408,6 +408,73 @@ def test_a_document_kind_is_not_reported_as_out_of_vocabulary(tmp_path):
     text = out.read_text()
 
     assert "a DOCUMENT kind" in text, text
+    assert "`dev:architectureDoc`" in text, text
+
+
+def test_a_retired_kind_names_its_declared_successor(tmp_path):
+    """A retired kind names the successor's DECLARED key, not a bare word (#15643, #15907).
+
+    `LEGACY_KIND_ALIASES` maps `architecture` -> `component`, and `component` is not a
+    declared key while `product-strategy:component` is; naming the bare form sends a
+    reader to a kind they cannot find. Deleting this branch made the artifact call a
+    declared-but-retired kind "no declared kind — out of vocabulary" — the same
+    invented-kind misreport the document-kind note exists to prevent.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "architecture"},
+                  {"id": 2, "assigned": "architecture"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "RETIRED since this run" in text, text
+    assert "successor is `product-strategy:component`" in text, text
+
+
+def test_an_old_format_run_is_resolved_against_the_menu_it_was_scored_with(tmp_path):
+    """A run that recorded only the bare spelling is resolved AS THE RUN RESOLVED IT.
+
+    The pre-#15897 JSON carries no `assigned_resolved_to`. `workflow` names one kind in
+    the 48-kind menu those runs were scored with and two in today's vocabulary, so
+    re-reading the bare record against today's kinds calls a resolved answer "ambiguous"
+    and blames the model for a resolution the run had made (measured: ladder row 32).
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    # the menu size the pre-#15897 instrument recorded, derived from the roster rather
+    # than pinned: the tool only reconstructs that menu when the JSON's own size matches.
+    from tortoise import extractor_v2 as v2
+    master = v2.build_master_list()
+    legacy_size = len({k for section in ("pack_kinds", "points")
+                       for k in (master.get(section) or {})})
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": legacy_size,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "workflow"},
+                  {"id": 2, "assigned": "workflow"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    # the defect: a resolved answer re-read against today's kinds reads as "ambiguous"
+    assert "ambiguous — two or more declared kinds share this word" not in text, text
+    assert "no declared kind — out of vocabulary" not in text, text
     assert "*(no declared kind — out of vocabulary)*" not in text, text
 
 

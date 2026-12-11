@@ -131,13 +131,15 @@ def main(argv=None) -> int:
         """The declared definition for a resolution, or WHY there is none."""
         if key and key in kinds:
             return kinds[key]
-        if kind_oracle.resolve_kind(spelling, doc_kinds, doc_index)[0]:
-            return ("*(a DOCUMENT kind — labels a whole `:Source`, so #14936's ruling keeps it "
-                    "out of the claim menu. Not a vocabulary gap.)*")
-        # the table's successor is a BARE-ish spelling (`component`), and this document's
-        # promise is that every kind name it prints is a declared key — so resolve it, or
-        # the reader is sent to `component`, which is nowhere in the vocabulary, while
-        # `product-strategy:component` is.
+        # name the declared key, not the spelling the model happened to use: the reader is
+        # checking a resolution, and `architectureDoc` is only findable as `dev:architectureDoc`.
+        doc_key = kind_oracle.resolve_kind(spelling, doc_kinds, doc_index)[0]
+        if doc_key:
+            return (f"*(a DOCUMENT kind — `{doc_key}` labels a whole `:Source`, so #14936's "
+                    "ruling keeps it out of the claim menu. Not a vocabulary gap.)*")
+        # the table's successor is a BARE-ish spelling (`component`), which is not a declared
+        # key — so resolve it, or the reader is sent to a name that appears nowhere in the
+        # vocabulary while `product-strategy:component` does.
         succ_key = successor_key(spelling, key)
         if succ_key:
             # name the RESOLVED key and nothing more: the note is read by a human ruling on
@@ -169,12 +171,17 @@ def main(argv=None) -> int:
     # pure (no model, no I/O). So a run that predates the stored counts is re-split
     # here rather than disclaimed — a re-run is not required, and on a cell with no
     # provider key it is not even possible.
-    # ⚠️ `items[].assigned` is the BARE spelling (`score_rows` stores `said`), so feeding
-    # it back strips the namespace a second time: `workflow` and `issue` are each declared
-    # on two kinds, so a row the run RESOLVED correctly comes back "ambiguous" and
-    # surfaces as a phantom miss — a correct classification rendered as a misfile. The
-    # resolved key is recorded beside it; prefer it, and fall back for the older format
-    # that predates it.
+    # The menu the run was SCORED against is recoverable too (the pre-#15897 instrument
+    # built it from `pack_kinds` + `points`, and the JSON records its size): a run that
+    # recorded only the bare spelling can still be resolved AS THE RUN RESOLVED IT, which
+    # is otherwise unanswerable today — `workflow` names one kind in that 48-kind menu
+    # and two in the current 78, so the bare record re-reads as "ambiguous" and blames
+    # the model for a resolution the run had actually made (measured: ladder row 32).
+    run_menu = {k: d for section in ("pack_kinds", "points")
+                for k, d in (master.get(section) or {}).items() if isinstance(d, str)}
+    if data.get("menu_size") != len(run_menu):
+        run_menu = None
+    run_index = kind_oracle.kind_index(run_menu) if run_menu else None
     by_id = {it.get("id"): (it.get("assigned_resolved_to") or it.get("assigned", ""))
              for it in (data.get("items") or [])}
     census = None
@@ -217,8 +224,10 @@ def main(argv=None) -> int:
     n_in_vocab = len(census["misses"]) if census is not None else len(misses)
     if counts is not None:
         exclusion = (
-            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}. Counted apart from those, "
-            "so every reason stays named: "
+            f"{n_in_vocab} in-vocabulary miss{'es' if n_in_vocab != 1 else ''}, counted against the "
+            f"CURRENT vocabulary ({len(kinds)} claim kinds — the run was scored against the "
+            f"{data.get('menu_size', '?')}-kind menu it records, so the two figures are not the same "
+            "score). Counted apart from those, so every reason stays named: "
             f"{counts['oov_rows']} out-of-vocabulary rows (no declared kind shares the gold's word — a "
             "vocabulary question, not a model one), "
             f"{counts.get('ambiguous_rows', '?')} ambiguous rows (the gold word is declared on two kinds), "
@@ -280,6 +289,12 @@ def main(argv=None) -> int:
         got_key, got_how = m.get("assigned_resolved_to"), None
         if got_key is None:
             got_key, got_how = kind_oracle.resolve_kind(m["assigned"], kinds, index)
+            if got_key is None and run_menu is not None:
+                # the run recorded only the bare spelling: resolve it against the menu the
+                # RUN was scored with, then name the current key that spelling resolves to
+                run_key, _ = kind_oracle.resolve_kind(m["assigned"], run_menu, run_index)
+                if run_key:
+                    got_key, got_how = kind_oracle.resolve_kind(run_key, kinds, index)[0], "alias"
         # an unresolved spelling is shown as the ladder/model wrote it, with the REASON
         # it resolves to nothing — better than a definition belonging to another kind
         gold_full = gold_key or clean(row["kind"])
