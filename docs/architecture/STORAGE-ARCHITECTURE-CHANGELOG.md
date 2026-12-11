@@ -1498,7 +1498,9 @@ What did NOT move with the retirement is the measured property finding (`#9397`/
 `aboutObject` edge is **not** property-free — `confidence` is ORIGINATED by two writers
 (`session_link.link_entity`, `subject_binding.bind_point_subjects`) and `idx` is re-materialized
 in an inline pattern map by `cache_projection.relation_statement`. The wider census changed the
-count, not that measurement, and `tests/test_9397_about_edge_properties.py` still pins it.
+count, not that measurement, and `tests/test_9397_about_edge_properties.py` pinned it until `#14948`
+retired that census — so `STORAGE-ARCHITECTURE.md` §13's writer and population figures are
+hand-measured prose now, and nothing reds them.
 
 ## §17.1's replay permit is HANDLE-ONLY, and the raw-query lane sits behind its own answer (`#9391`, 2026-10-22)
 
@@ -1620,8 +1622,9 @@ than derived — the declared-false-positive count in every spelling, and the in
 (`total + 1`) — are now derived from the tables, and the VOCABULARY all three are written in is itself
 checked: no marker may be a spelling `_flat` cannot produce
 (`test_no_marker_is_written_in_a_spelling_the_flattener_cannot_produce`, review round 2). The count is
-over the four tests that ship (`tests/test_9397_about_edge_properties.py`, legs 33–36 in its pin
-index), not over the three the first form of this entry described.
+over the four tests that shipped (`tests/test_9397_about_edge_properties.py`, legs 33–36 in its pin
+index), not over the three the first form of this entry described. ⚠️ **That module was retired by
+`#14948`, so this is the record of what it pinned, not a live gate.**
 
 **That third class of sentence was still live in a design document.** `EXTRACTOR-V4-ARCHITECTURE.md`
 §13.8 q2 carried the pre-`#9417` world: *"**not** `supersede_point` … so neither carries a property on an
@@ -1750,8 +1753,8 @@ a COUNTED map-form writer: the composition is **2 originating + 5 re-materializi
 census sees (3 NAMED + 4 MAP)**, and zero declared false positives. The five transfer keys are named in
 ONE place (`projection/edges.py::DIRECT_EDGE_ATTR_KEYS`) instead of a literal tuple at each emission
 and replay site — the drift this row was one change away from, since the live and rebuilt halves each
-had their own copy. Pinned by `tests/test_8398_aboutobject_replay.py` (the replay, behaviourally) and
-`tests/test_9397_about_edge_properties.py` (the census).
+had their own copy. Pinned by `tests/test_8398_aboutobject_replay.py` (the replay, behaviourally); the census half,
+`tests/test_9397_about_edge_properties.py`, is the one `#14948` retired.
 
 **2026-10-30 — `#10139` / `#10303` review P1 — the RECORD route carries them too.** The pass-2b
 fold above was only ONE of the two rebuild routes, and the other one
