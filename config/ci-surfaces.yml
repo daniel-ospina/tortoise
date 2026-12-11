@@ -4472,6 +4472,7 @@ surfaces:
   # overviews), the corpus's byte-identity to #14592's fixture for doc-01..doc-05, and the
   # scorer staying artifact-only.
   - test_14691_noise_evidence.py
+  - test_public_repo_hygiene.py
   # #14907 (new file, this PR): the `record` verb's on/off surface —
   # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
   # and the installer seams it calls in `tortoise/capture_install.py`. Every test
