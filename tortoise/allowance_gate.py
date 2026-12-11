@@ -827,12 +827,23 @@ def make_live_graph_storage_meter(
     ``combine_graph_storage_readings`` — ⛔ the ORG-WIDE total, because #11758
     keeps this allowance per-account.
 
-    FALLS BACK CLEANLY to :func:`_graph_storage_mb` (the durable ledger gauge)
-    whenever the live read is unavailable, for the reason the whole dimension
-    declares ``unmeasured_is_unarmed``: the live read needs an SDK/engine, and a
-    write door must not be refused because OUR instrument could not run. The
-    fallback is the SAME reader the gate used before #15822, so a deployment
-    with no engine still behaves exactly as it did.
+    FALLS BACK to :func:`_graph_storage_mb` (the durable ledger gauge) whenever
+    the live read is unavailable, so a deployment with no engine still behaves
+    exactly as it did before #15822.
+
+    ⛔ THE FALLBACK IS ENFORCED, AND SAYING SO IS THE POINT. A ledger reading is
+    READABLE and stamped, so it is neither absent nor stale — `_stale` is what
+    gives this dimension ``unmeasured_is_unarmed``, and a fallback reading does
+    not take that path. A broken live read therefore REFUSES on the up-to-24 h
+    ledger gauge (which still counts retired graphs): the `#13989` over-refusal
+    returns, ~796 MB against a 102 MB cap measured (`hard_stop=153`). That is the
+    intended trade — the pre-#15822 path restored exactly, the live meter
+    removing the failure mode rather than the fallback hiding it — and
+    `TORTOISE_LIVE_GRAPH_METER=0` chooses it deliberately. ⚠️ An earlier spelling
+    of this paragraph claimed a write door "must not be refused because OUR
+    instrument could not run", which the code has NEVER done; measured by review
+    and pinned by
+    `tests/test_13989_live_eviction_wiring.py::test_a_broken_live_read_enforces_the_ledger_it_falls_back_to`.
 
     ⛔ ``sdk=None`` (a door that cannot hand over its handle) is an UNAVAILABLE
     live read, not a zero: it falls back, byte-identically to the old path.
