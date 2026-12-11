@@ -183,6 +183,29 @@ def test_a_legacy_eventid_only_record_still_folds():
     assert rows == [["legacy-rec", "legacy-rec"]], rows
 
 
+def test_the_heal_watermark_is_not_exported_content():
+    """The heal's watermark is run-time state, so it is not part of a backup.
+
+    Two promises, and the second is the one that costs data: a backup must
+    report the graph's CONTENT (an archive of an empty graph reports zero
+    nodes), and a restore must not plant the marker in the target graph — a
+    restored graph carrying `event_id_canonical_v1` reads as "the heal already
+    ran", so the legacy `eventId`-only nodes the restore just brought in would
+    never be repaired by the pass that exists to repair them.
+    """
+    from tortoise.hosted_backup import dump_graph
+
+    proj = _embedded("watermark.db")
+    proj._heal_event_identity()
+    assert proj._fts_flag(proj._EVENT_ID_HEAL_FLAG), (
+        "the pass under test did not mint its watermark, so this test would "
+        "pass without exercising the exclusion")
+
+    dump = dump_graph(proj.g, "test")
+    assert dump["node_count"] == 0, dump["nodes"]
+    assert not [n for n in dump["nodes"] if "Meta" in n["labels"]], dump["nodes"]
+
+
 # ── 4. The record's key contract, and its parity with the registries ────────
 def test_the_record_key_contract_says_event_keys_on_id():
     """One answer across the DDL, the table map, and the replay key reader.

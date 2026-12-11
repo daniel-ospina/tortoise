@@ -2098,6 +2098,17 @@ def _record_point_vector_keys(keys) -> frozenset[str]:
 _CONFIG_RESET_KEY = "config_reset"
 _CONFIG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+#: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
+#:
+#: Module-level and IMPORTED by the export predicate rather than re-typed there:
+#: it is a RUNTIME watermark (re-derived on projection open, like
+#: `point_fts_v2`), so a backup must neither count it as user content nor
+#: materialise it into a restored graph — a target carrying it would claim to
+#: have run the heal, and the legacy `eventId`-only nodes the restore just
+#: brought in would then never be repaired. Two spellings of this string is how
+#: the second one goes stale silently.
+EVENT_ID_IDENTITY_HEAL_META_KEY = "event_id_canonical_v1"
+
 
 class _ConfigClass(NamedTuple):
     """One authoritative class the config sidecar preserves.
@@ -22606,7 +22617,7 @@ class FalkorProjection(
     #: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
     #: Versioned because the heal is a SHAPE repair: a future shape change ships
     #: a new key rather than editing this one, exactly as the FTS watermarks do.
-    _EVENT_ID_HEAL_FLAG = "event_id_canonical_v1"
+    _EVENT_ID_HEAL_FLAG = EVENT_ID_IDENTITY_HEAL_META_KEY
 
     def _heal_event_identity(self) -> None:
         """Make `id` and `eventId` agree on every `:Event` this graph holds.

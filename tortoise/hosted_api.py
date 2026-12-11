@@ -207,6 +207,7 @@ from tortoise.onboarding import state as _os  # #2001 (W5) canonical FLOW-state 
 # records follow the removes they describe, so a journal-first lane would be a
 # false claim about it.
 from tortoise.projection import (
+    EVENT_ID_IDENTITY_HEAL_META_KEY,
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
@@ -38954,7 +38955,17 @@ _EXPORT_MAX_EVENTS = 5000  # event log is a rolling window (30d retention)
 # 'calibration_milestone'} is DATA (Gate B state, read by the SDK's
 # calibration-milestone marker accessor) and MUST survive backup/restore.
 _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
-_EXPORT_SKIP_META_KEYS = frozenset({"point_fts_v2", "event_fts_v2"})
+# Every key here is a RUNTIME watermark re-derived on projection open, so it is
+# not content: counting it inflates a backup's `node_count`, and restoring it
+# plants a claim in the TARGET graph. `event_id_canonical_v1` (#15734) is the
+# sharp case — a restored graph carrying it reads as "the `:Event` identity heal
+# already ran", so the legacy `eventId`-only nodes the restore just brought in
+# would never be repaired. Imported from its one definition, never re-typed.
+_EXPORT_SKIP_META_KEYS = frozenset({
+    "point_fts_v2",
+    "event_fts_v2",
+    EVENT_ID_IDENTITY_HEAL_META_KEY,
+})
 
 
 def _is_export_skip_node(labels: list[str], props: dict | None) -> bool:
