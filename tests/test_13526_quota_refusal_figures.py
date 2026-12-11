@@ -987,11 +987,16 @@ def _armed_gate(monkeypatch, used: float) -> None:
     import tortoise.allowance_gate as ag
 
     def _gate(limits, *, org_id=None, resource="points", truth_carried=False,
-              meters=None, make_room=None):
+              meters=None, make_room=None, **kwargs):
+        # ⛔ `**kwargs` AND NOT AN ENUMERATED SIGNATURE (`review`): this stands in
+        # for `enforce_allowances`, whose keyword set GROWS (`#15822` added
+        # `silence_served` for the read-only report). An enumerated fake turns
+        # every additive keyword into three unrelated reds here, in a file about
+        # refusal FIGURES — the seam is the call, not its parameter list.
         return enforce_allowances(
             limits, org_id=org_id, resource=resource,
             meters={"graph_storage": _single_sample_meter(used)},
-            truth_carried=truth_carried, make_room=make_room)
+            truth_carried=truth_carried, make_room=make_room, **kwargs)
 
     monkeypatch.setattr(ag, "enforce_allowances", _gate)
     reset_signal_state_for_tests()

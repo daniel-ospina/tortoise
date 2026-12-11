@@ -1918,7 +1918,8 @@ def _signal_allowed(org_id: str, dim: AllowanceDimension, signal: str) -> bool:
     return True
 
 
-def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str) -> None:
+def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str,
+                       *, record: bool = True) -> None:
     """Record + signal that a write was SERVED with this dimension UNARMED.
 
     Called only from a dimension that declares ``unmeasured_is_unarmed``, so it
@@ -1926,6 +1927,16 @@ def _served_unmeasured(dim: AllowanceDimension, org_id: str, reason: str) -> Non
     Never raises: a broken alert subsystem must not convert an unenforced cap into
     a refused write (the whole point of the declaration).
     """
+    if not record:
+        # ⛔ A READ-ONLY REPORT IS NOT A SERVED WRITE (review P2). ``org_quota_state``
+        # asks the gate what it WOULD decide, with a cache-only meter; counting that
+        # as an under-enforcement event made every health poll inflate
+        # ``unarmed_served_counts`` — the instrument #9559 uses to tell a broken
+        # meter from free-tier traffic — and log "the write is SERVED" for a write
+        # that never happened. The DECISION is untouched; only the recording is
+        # silenced, and the report publishes the same fact as
+        # ``dimension_unmeasured``.
+        return
     _SERVED_UNMEASURED[(dim.dimension, reason)] = (
         _SERVED_UNMEASURED.get((dim.dimension, reason), 0) + 1)
     if not _signal_allowed(org_id, dim, "unmeasured"):
@@ -2243,7 +2254,8 @@ def _plan_phrase(limits: Mapping[str, Any]) -> str:
 
 def _reading(dim: AllowanceDimension, org_id: str,
              meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
-             *, observed_only: bool) -> MeterReading | None:
+             *, observed_only: bool,
+             silence_served: frozenset[str] = frozenset()) -> MeterReading | None:
     """Call one dimension's meter. ``observed_only`` swallows every fault.
 
     ``observed_only`` is the UNLIMITED path (a key present with ``None``): the
@@ -2330,7 +2342,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
                 type(reading).__name__, org_id, dim.dimension)
             reading = None
         elif dim.unmeasured_is_unarmed:
-            _served_unmeasured(dim, org_id, "non_reading")
+            _served_unmeasured(dim, org_id, "non_reading",
+                               record=dim.dimension not in silence_served)
             return None
         else:
             _logger.error(
@@ -2373,7 +2386,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
             # the one that did not. The ARMED-tenant regression this signal
             # exists for is untouched: a configured allowance takes
             # ``observed_only=False`` and still counts + logs.
-            _served_unmeasured(dim, org_id, "absent")
+            _served_unmeasured(dim, org_id, "absent",
+                               record=dim.dimension not in silence_served)
         return MeterReading(used=0.0, measured_at=None, estimated=False,
                             note="no usage metered in this window")
     if reading is ABSENT:
@@ -2383,7 +2397,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
         if observed_only:
             return None
         if dim.unmeasured_is_unarmed:
-            _served_unmeasured(dim, org_id, "no_reading")
+            _served_unmeasured(dim, org_id, "no_reading",
+                               record=dim.dimension not in silence_served)
             return None
         _logger.error(
             "allowance unmeasurable (fail-closed): team=%s dimension=%s "
@@ -2400,7 +2415,8 @@ def _reading(dim: AllowanceDimension, org_id: str,
             # would decide from a number we cannot defend, and refusing it turns
             # "the sweep stopped" into "the tenant cannot write" — neither is
             # acceptable, so the cap is UNARMED and the operator is told.
-            _served_unmeasured(dim, org_id, "stale")
+            _served_unmeasured(dim, org_id, "stale",
+                               record=dim.dimension not in silence_served)
             return None
         _logger.error(
             "allowance reading stale (fail-closed): team=%s dimension=%s "
@@ -2418,6 +2434,7 @@ def enforce_allowances(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
         make_room: MakeRoom | None = None,
+        silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
 
@@ -2500,7 +2517,7 @@ def enforce_allowances(
         return _enforce_each_dimension(
             limits, org_id=org_id, resource=resource, meters=meters,
             truth_carried=truth_carried, published=_published,
-            make_room=make_room)
+            make_room=make_room, silence_served=silence_served)
     except BaseException:
         if _published:
             _CACHE_FOLD_DENIED.set(None)
@@ -2594,6 +2611,7 @@ def _enforce_each_dimension(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
         make_room: MakeRoom | None = None,
+        silence_served: frozenset[str] = frozenset(),
 ) -> CacheFoldDenial | None:
     """The dimension loop of :func:`enforce_allowances`.
 
@@ -2623,7 +2641,8 @@ def _enforce_each_dimension(
             # that declares ``zero_means_unarmed`` is the artifact's UNSET
             # sentinel (see ``graph_storage``) and is equally unarmed.
             # Both still METER: unset is not a reason to stop measuring.
-            _reading(dim, org_id, meters, observed_only=True)
+            _reading(dim, org_id, meters, observed_only=True,
+                     silence_served=silence_served)
             continue
         if allowance < 0:
             # ⛔ NEGATIVE IS NOT A SENTINEL (#13102 review, P3). The artifact
@@ -2639,7 +2658,8 @@ def _enforce_each_dimension(
                 f"team limits {dim.limit_key} is negative for dimension "
                 f"{dim.dimension!r} ({allowance!r}) — an unset amount is 0, "
                 f"never a negative figure")
-        reading = _reading(dim, org_id, meters, observed_only=False)
+        reading = _reading(dim, org_id, meters, observed_only=False,
+                     silence_served=silence_served)
         if reading is None:
             # ⛔ REACHED ONLY FOR A DIMENSION THAT DECLARES
             # ``unmeasured_is_unarmed`` (#13102 P0-1). Every other dimension
@@ -2674,7 +2694,8 @@ def _enforce_each_dimension(
                 # fault the ORIGINAL reading stands and enforcement proceeds
                 # exactly as it does today.
                 try:
-                    refreshed = _reading(dim, org_id, meters, observed_only=False)
+                    refreshed = _reading(dim, org_id, meters, observed_only=False,
+                     silence_served=silence_served)
                     if refreshed is not None:
                         new_used = _finite_used(refreshed, dim, org_id)
                         new_stop = _hard_stop(dim, allowance, refreshed)

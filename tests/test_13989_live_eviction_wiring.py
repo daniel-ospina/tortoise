@@ -1288,9 +1288,10 @@ def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
     armed the arm; this pins that it can still FIRE, because a control that cannot
     fire is the class-A defect ("inert enforcer") the arming was for.
 
-    The instrument is the production hook over the `wiring` fakes: a declaration
-    whose gate names an over-budget closure must stop the pass BEFORE it deletes
-    anything.
+    The fake IS a real `PinReading` (review cycle 10, P3): its closure exceeds the
+    RESOLVED budget, so the refusal comes from `over_budget()` and not from a
+    hard-coded string — mutation-verified, deleting `budget=` from
+    `_run_production_pass` reds the behavioural assertion below.
     """
     from types import SimpleNamespace
 
@@ -1328,3 +1329,43 @@ def test_an_over_budget_pin_declaration_refuses_the_sweep(wiring, monkeypatch):
         "the pass deleted nodes while a pin declaration was over budget — "
         "honouring it lets pins take over the fast layer")
     assert graph.node_count == before
+
+
+def test_a_read_only_report_is_not_counted_as_a_SERVED_write(monkeypatch):
+    """⛔ A probe is not a write (review P2).
+
+    `org_quota_state` asks the real gate what it WOULD decide, with a cache-only
+    meter. On a cold cache the dimension is unarmed, so without a report-only seam
+    the gate recorded one `("graph_storage", reason)` in `unarmed_served_counts()`
+    and logged "the write is SERVED" — per poll, for a write that never happened.
+    That counter is #9559's instrument for telling a broken meter from free-tier
+    traffic, and `mcp_server`'s health path calls this report on every probe, so
+    probes would dominate it on any process whose cache is cold for an org.
+
+    The DECISION is unchanged — the report still publishes `dimension_unmeasured` —
+    only the recording is silenced.
+    """
+    from tortoise import graph_storage as gs
+    from tortoise.allowance_gate import unarmed_served_counts
+
+    gs._live_cache.clear()
+    gs._live_names_cache.clear()
+
+    class _ColdSDK:
+        _proj = None
+
+        def _get_proj(self):  # pragma: no cover — it must never be reached
+            raise AssertionError("the read-only report opened a projection")
+
+    before = dict(unarmed_served_counts())
+    for _ in range(3):
+        report = org_quota_state(_limits(max_graph_storage_mb=70), "points",
+                                 sdk=_ColdSDK())
+        assert report["state"] == "open", report
+        assert report.get("dimension_unmeasured") == "graph_storage", report
+    after = dict(unarmed_served_counts())
+
+    assert after == before, (
+        "a health poll moved the under-enforcement counter: "
+        f"{before} -> {after} — that instrument is how #9559 tells a broken "
+        "meter from free-tier traffic")
