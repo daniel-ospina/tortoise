@@ -96,7 +96,9 @@ class TestScheduleShape:
         ~5.5x under the 200-graph / 292 MB band this workflow enforces — while
         hourly would bank ~70 graphs ≈ 100 MB against a 1 GB instance that
         already carried 138. #15851 halved the original 15-minute tick because
-        the extra ~8 MB of headroom cost a hosted-runner wake every quarter
+        the extra ~26 MB of headroom (18 graphs x 1.46 MB, measured by DELETE —
+        the same figure `.github/workflows/test-graph-reaper.yml`'s own cron comment
+        records) cost a hosted-runner wake every quarter
         hour; the 30-minute value is the deliberate midpoint, not the cheapest
         tick."""
         triggers = _doc()[True]

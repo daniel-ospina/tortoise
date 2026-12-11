@@ -42,10 +42,11 @@ therefore a THROTTLING risk, not a billing line.** What bills on a public repo:
 ~340 MB/day, ~31 GB resident. Nothing expires early; it drains on its own only at each
 artifact's own 90-day deadline.
 
-**Root cause — nothing declared a policy.** Eighteen `actions/upload-artifact@v4` steps
-omitted `retention-days` entirely (the platform default is the repo ceiling, 90 days), and
-`test-graph-reaper.yml` — a `*/15` cron — *explicitly* pinned `retention-days: 90`. Every
-green shard of every run uploaded logs forever.
+**Root cause — nothing declared a policy.** The tree holds eighteen `actions/upload-artifact@v4`
+steps, and sixteen of them omitted `retention-days` entirely (the platform default is the repo
+ceiling, 90 days). The two that did declare one did not help: `test-graph-reaper.yml` — a `*/15`
+cron — *explicitly* pinned `retention-days: 90`, the ceiling itself, and `skills-parity.yml`
+carried 14. Every green shard of every run uploaded logs for weeks.
 
 ## 2. Lever 1 — a declared window on every upload
 

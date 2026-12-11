@@ -10,9 +10,10 @@ crosses, every stored byte bills. The repo is PUBLIC, so standard hosted runner 
 report `0.0` billable: **storage is the direct billing driver, not compute** (#15851).
 
 The root cause was not a policy that was decided and ignored — it was that NOTHING
-DECLARED ONE. Eighteen `actions/upload-artifact@v4` steps omitted `retention-days`
-entirely, which means the platform default (90 days, the repo's own ceiling) applied to
-every shard log of every run. Setting the windows (done in the same change) stops the
+DECLARED ONE. Of the tree's eighteen `actions/upload-artifact@v4` steps, sixteen omitted
+`retention-days` entirely — so the platform default (90 days, the repo's own ceiling)
+applied — and the two that declared a window pinned 90 and 14 days. Setting the windows
+(done in the same change) stops the
 BLEED; this tool drains what already accumulated, because the installed base does not
 expire until its own original 90-day deadline — and at ~4,000 artifacts/day that tail is
 ~30 GB for three months.
