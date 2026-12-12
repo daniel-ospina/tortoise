@@ -1342,12 +1342,15 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
     — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
-    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
-    the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
-    carry. On the unlabelled shape this slot really receives, the same command measures
-    ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
-    ``15-16/17`` above is this slot given source identity, and it is NOT the capture's recall
-    until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
+    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
+    ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
+    eval's LABELLED batch stamped a ``source_ref`` the capture batch did not carry, so the same
+    command on the unlabelled shape measured ``11/17`` caught with ``report-005`` back in the
+    false-alarm list. The capture now stamps the item's identity at extraction time
+    (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
+    shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
+    figure for this head is a re-measurement of ``--shape production`` with a live chat-model
+    credential, and no number is claimed here without one.** ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
     single run produced.
@@ -1365,8 +1368,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
     ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES on the `labelled` shape — it STILL FIRES on `production`**, which
-    is the shape this slot really receives (see the shape note above): it is carried because
+    and **NO LONGER FIRES on the `labelled` shape**. It fired on `production` only for as long
+    as that shape was the UNLABELLED one — the two shapes now stamp the same provenance
+    question (#15892), so the same result is expected there, and the row that would confirm it
+    is a re-measurement of `--shape production` with a credential (⛔ no live figure is claimed
+    here without one): it is carried because
     it is the measurement that
     SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
     intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
