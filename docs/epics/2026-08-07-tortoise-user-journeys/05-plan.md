@@ -1111,5 +1111,6 @@ The plan is internally consistent, risks identified with mitigations, and ready 
 
 - Dispatch-infra fix (agent-infra PR #130 — skill_declaration + 660s kill)
 - product/pricing.json + pricing.md (canonical tiers → features → competitive)
-- product/competition/honcho.md (new profile)
+- product/competition/honcho.md (new profile) — **RETIRED from this public repo in #15919**;
+  competitor profiles are private-company material and live in `premise-labs`
 - Follow-ups: #528 (PostHog), #529 (harness onboarding), #557 (sub-tenancy), #524 (MCP OAuth criteria)

@@ -196,6 +196,30 @@ if git diff --cached --name-only -- AGENTS.md 2>/dev/null | grep -q .; then
   fi
 fi
 
+# Public-repo confidentiality gate (#15919) — STAGED files only, deterministic, exits
+# non-zero with the full AX refusal (why / `premise-labs` destination / override).
+#
+# WHY HERE, given CI already runs `--all`: CI sees the tree only after the push, and this
+# repository is public — so a push that round-trips through CI has already PUBLISHED the
+# document, and a later commit deleting it does not unpublish it (it stays readable in the
+# history). The local check is the only one that can refuse before the object leaves the
+# machine, which is why it is not merely a faster copy of the CI job.
+#
+# `--staged` (added/copied/modified/renamed) rather than the staged filenames: deletions
+# cannot publish, and the set is the same one git is about to record. Reuses the same
+# interpreter resolution as the #1429 block above; when neither interpreter is present the
+# check is SKIPPED with a warning rather than blocking the commit — CI runs it over the
+# whole tree, so a missing local interpreter is not a pass for what gets committed. The
+# tool's own non-zero is propagated verbatim: 1 is a refusal, 2 means it could not run.
+if [ -f tools/public_repo_hygiene.py ]; then
+  if [ -z "$PY_TOOL" ]; then
+    echo "[public-repo-hygiene] no Python >=3.12 — the staged confidentiality check did NOT" >&2
+    echo "   run locally. CI runs it over the whole tree." >&2
+  else
+    py_tool tools/public_repo_hygiene.py --staged || exit $?
+  fi
+fi
+
 # Only run lint-staged if this is a Node.js project (has package.json)
 if [ -f package.json ] && command -v npx >/dev/null 2>&1; then
   npx lint-staged

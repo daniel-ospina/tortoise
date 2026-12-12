@@ -670,6 +670,7 @@ _RUNS_ON_SNAPSHOT: dict[str, str] = {
     "python-ci.yml:workflow-lint": 'ubuntu-24.04',
     "redis-guard.yml:redis-guard": ['self-hosted', 'self-hosted-x64'],
     "security.yml:dependencies": 'ubuntu-latest',
+    "security.yml:hygiene": 'ubuntu-latest',
     "security.yml:secrets": 'ubuntu-latest',
 }
 
