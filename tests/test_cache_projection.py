@@ -874,7 +874,14 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             "reads it with NO default (`inner.get(...)`), so `SET e += $props` "
             "REMOVES it: the live node has no such property and this table "
             "would fabricate one (#9721)")
-        assert re.search(rf'"{absent}":\s*inner\.get\("{absent}"\)', fold), (
+        # ⛔ THE TRAILING COMMA IS THE WHOLE PIN (#15937 review cycle 6, P3-1).
+        # Without it the pattern also matches `inner.get("endedAt") or ""` — the
+        # HOUSE STYLE six lines above in the same dict — so a fallback would be
+        # added while this pin stayed green. Verified by execution: the comma
+        # keeps the shipped form matching and reds both `or <default>` and
+        # `inner.get(k, <default>)`. The cost is that a no-op `or None` also
+        # reds, which is the safe direction — the message says re-derive.
+        assert re.search(rf'"{absent}":\s*inner\.get\("{absent}"\),', fold), (
             f"the fold no longer emits `{absent}` as a DEFAULT-FREE entry — if "
             "it grew a fallback, the table must grow the matching default and "
             "this negative pin must move (#9721)")
@@ -887,7 +894,7 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
     # repair's address. Making one of them decidable (a write-side change that
     # gives every writer the same create-time props) is what moves this pin.
     for undecidable in ("subject", "object", "startedAt", "participants",
-                        "classificationLevel", "format"):
+                        "format"):
         assert ("Event", undecidable) not in declared, (
             f"FOLD_ON_CREATE_DEFAULTS declares `Event.{undecidable}`, but a NULL "
             "column cannot tell `_upsert_event` apart from the session capture / "
@@ -898,6 +905,24 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
                          fold), (
             f"the fold no longer reads `{undecidable}` from the payload — "
             "re-derive the residual (#15940) before moving this pin")
+    # ⛔ `classificationLevel` IS DECIDABLE since the fold's `or` sweep, and it
+    # is held out for a DIFFERENT reason than the five above (#15937 review
+    # cycle 6, P3-2 — this pin used to share their message and so stated the
+    # opposite of the declaration block): every record-producing writer supplies
+    # `'internal'` (`_session_event_write`, both corpus arms, `session_indexer`),
+    # so a NULL column names the fold's own default. It stays undeclared because
+    # a table that declares ONE name of a set whose siblings still fabricate is a
+    # rule an editor cannot re-derive from — the honest unit is the fold's whole
+    # `props` map, once every name in it is decidable (#15940).
+    assert ("Event", "classificationLevel") not in declared, (
+        "FOLD_ON_CREATE_DEFAULTS declares `Event.classificationLevel` ahead of "
+        "the rest of the residual — it IS decidable, so re-opening this pin is a "
+        "legitimate change, but it belongs with the five still-undecidable "
+        "names, not before them (#15940)")
+    assert re.search(r'"classificationLevel":\s*inner\.get\("classificationLevel"',
+                     fold), (
+        "the fold no longer reads `classificationLevel` from the payload — "
+        "re-derive the residual (#15940) before moving this pin")
     # ⛔ AND EVERY `:Event` WRITER MUST STILL SUPPLY `eventKind`, or the one
     # declared name stops being decidable: a writer that omitted it would make a
     # NULL column mean "absent on the live node" instead of "the fold wrote ''".
