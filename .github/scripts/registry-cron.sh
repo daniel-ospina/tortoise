@@ -2257,8 +2257,9 @@ fi
 # in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
 # an inert enforcer in place of a bounded measurement (#15957 review).
 # ⛔ THREE shapes, deliberately distinguished (#15957 review): `absent` (no
-# block), `null` (the app's own "no deferral since boot") and `unknown` (a
-# PRESENT age this driver cannot measure — schema drift). The sibling analytics
+# block), `null` (the app's own "no deferral since boot") and `unknown` (an age
+# this driver cannot measure — a PRESENT value it cannot parse, OR a MISSING
+# `age_s` key; schema drift of either kind). The sibling analytics
 # arm above states the rule explicitly — *a shape we cannot compare is NOT the
 # same state as an ABSENT age* — and collapsing them here made a drifted
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
