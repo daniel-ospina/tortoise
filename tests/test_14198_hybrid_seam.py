@@ -1624,6 +1624,44 @@ class TestCaptureProvenanceThreading15892:
             misquoted, escalate=stub_label("replacement"))["supersede_pairs"] == [], (
             "a mis-quoted pair still landed the cross-document replacement")
 
+        # ── ⛔ …BUT A SHARED PHRASE MUST NOT DISCARD A UNIQUE QUOTE. A blanket union threw
+        #: away a RESOLVABLE anchor whenever the item's content held a phrase another
+        #: document also contains — shared boilerplate, a quoted clause, standard terms,
+        #: i.e. ordinary material in the legal/policy corpora this engine targets. Measured
+        #: on two contracts sharing one clause: the doc-A point whose quote is doc-A's unique
+        #: clause went `['doc-a','doc-a'] → ['doc-a', None]`, and the dispatch then recorded
+        #: a NAND between two statements of the SAME document (#16005 review). The quote's
+        #: match set is kept when it is a SUBSET of the content's, so the narrower evidence
+        #: wins and the mis-quote case still becomes unstated.
+        _boiler = "The parties agree to the terms set out in Schedule 1."
+        boiler_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _port + " " + _boiler, "doc_id": "doc-a"},
+            {"role": "user", "content": _spa + " " + _boiler, "doc_id": "doc-b"},
+        ])
+        subset = v2.stamp_batch_source_identity({
+            "points": [{"content": _boiler, "quote": _port,
+                        "about_entities": ["the lease"]}],
+            "events": [],
+        }, boiler_docs, session_id="S1")
+        assert subset["points"][0].get("source_ref") == "doc-a", (
+            "a unique quote was discarded because the content held a clause BOTH documents "
+            f"share, so a resolvable anchor became unstated: {subset['points']}")
+
+        # ── ⛔ AND THE MODEL MAY NOT SEED THE BATCH'S OWN MULTI-SOURCE FACT. `_multi_source`
+        #: is a TOP-LEVEL key that tolerant model output can carry, and the stamper reads it:
+        #: measured, a default ONE-source capture whose JSON said `"_multi_source": true`
+        #: went `['session:s1','session:s1'] → [None,None]` and fabricated a NAND between two
+        #: statements of the same conversation. Fail-closed, but still a model-supplied field
+        #: deciding a write, so the capture path strips it.
+        seeded = v2._without_model_provenance({
+            "points": [{"content": "the lease is annual"},
+                       {"content": "the lease is monthly"}],
+            "events": [], "supersede_pairs": [{"a": 0, "b": 1}],
+            "_multi_source": True,
+        })
+        assert "_multi_source" not in seeded and "supersede_pairs" not in seeded, (
+            f"a model-supplied write channel survived the strip: {sorted(seeded)}")
+
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
         hint = _provenance_line({"content": "a", "about_entities": ["the lease"]},
@@ -1796,12 +1834,16 @@ class TestCaptureProvenanceThreading15892:
         rel_rows = [{"src": "Acme", "dst": "Beta", "predicate": "related"}]
         rel_list = cd._existing_edges({"relations": list(rel_rows)})
         rel_batch = cd._materialised_sections({"relations": (r for r in rel_rows)})
-        assert cd._existing_edges(rel_batch) == rel_list, (
-            "a one-shot `relations` was not materialised, so the first arm consumed it and "
-            f"the second saw nothing: {cd._existing_edges(rel_batch)} vs {rel_list}")
-        assert cd._existing_edges(rel_batch) == rel_list, (
-            "the materialised edge set is not stable across reads, which is exactly what "
-            "`emitted` relies on to avoid re-proposing a stated edge")
+        #: ONE assertion, read TWICE: the first read is the discriminator (before the fix the
+        #: one-shot was unmaterialised, so this returned `set()`), the second is the property
+        #: `emitted` actually relies on — the same set in BOTH dispatch arms. Two separate
+        #: statements of the same expression would be the redundant shape a review round
+        #: already flagged here (#16005 review).
+        _first = cd._existing_edges(rel_batch)
+        _second = cd._existing_edges(rel_batch)
+        assert _first == _second == rel_list and rel_list, (
+            "a one-shot `relations` was not materialised (or the edge set is not stable "
+            f"across reads, which `emitted` relies on): {_first} then {_second} vs {rel_list}")
 
         # ── ⛔ AND MATERIALISING MUST NOT BREAK THE "NEVER RAISES" CONTRACT. The batch is
         #: materialised BEFORE the first reader, and that call sat outside every `try`, so a
@@ -2007,8 +2049,14 @@ class TestCaptureProvenanceThreading15892:
             {"role": "user", "content": "The lease is annual.", "doc_id": "docB"},
         ])
         ambiguous_warn: list[str] = []
+        #: ⛔ `content` is set to text that appears in NEITHER turn, on purpose: a short
+        #: content like `"a"` is a substring of both and would take the ambiguity from the
+        #: CONTENT rather than the quote, so the arm would pass without the quote rule it
+        #: names (#16005 review, measured: the identical `None` + warning appeared with
+        #: `"quote": "zzz no such sentence"`).
         ambiguous = v2.stamp_batch_source_identity(
-            {"points": [{"content": "a", "quote": "The lease is annual.",
+            {"points": [{"content": "nothing from either turn",
+                         "quote": "The lease is annual.",
                          "source_turn_id": 1}], "events": []},
             same_sentence, session_id="sess", warnings=ambiguous_warn)
         assert ambiguous["points"][0].get("source_ref") is None, (

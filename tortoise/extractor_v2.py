@@ -15910,6 +15910,16 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     #: `payload supersessions` held one pair, `receipt supersede_pairs: []`). The state-change
     #: channel is the DISPATCH's verdict, never the model's assertion.
     out.pop("supersede_pairs", None)
+    #: ⛔ AND THE BATCH'S OWN MULTI-SOURCE FACT (#16005 review, measured).
+    #: `stamp_batch_source_identity` reads `_known_multi = bool(embed_list.get("_multi_source"))`,
+    #: and `_multi_source` is a TOP-LEVEL key an unknown-key-tolerant model output can
+    #: carry — so a model could set the fact the guard depends on. Measured on a default
+    #: ONE-source capture whose JSON carried `"_multi_source": true`: both stamps went
+    #: `['session:s1','session:s1'] → [None,None]` and a fabricated NAND appeared between two
+    #: statements of the same conversation. The direction is fail-closed, but a model-supplied
+    #: field deciding a write is the shape this whole seam exists to remove, so it is popped
+    #: here and the stamper writes its own fact after this call.
+    out.pop("_multi_source", None)
     for section in ("points", "events"):
         items = embed_list.get(section)
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
@@ -15945,9 +15955,11 @@ def stamp_batch_source_identity(
     came from, not asked of the model.
 
     **Precedence, in order:** an item that already states an identity keeps it;
-    otherwise the identity of the turn its own verbatim **quote** matches, when those
-    matching turns name exactly ONE source; otherwise the batch's sole source, if it has
-    exactly one; otherwise nothing, and the item stays unstated.
+    otherwise the identity of the turn its own verbatim **quote** — or, when the quote
+    matches nothing or is merely narrower than the **content**, its own verbatim
+    **content** — matches, when those matching turns name exactly ONE source; otherwise the
+    batch's sole source, if it has exactly one; otherwise nothing, and the item stays
+    unstated.
 
     ⛔ **THE ANCHOR IS A UNIQUE VERBATIM MATCH — never the model's ``source_turn_id`` and
     never a similarity band.** Three failure modes were measured and are refused here:
@@ -16066,12 +16078,7 @@ def stamp_batch_source_identity(
         #: decide its item's source: measured, two `doc_id`-labelled turns and an item whose
         #: CONTENT is document B's claim but whose `quote` is document A's sentence stamped
         #: `doc-a` with no warning — the same fail-open as before the strip, with no unusual
-        #: key involved (a misaligned model, not an attacker). Matching the content as well
-        #: closes it: the attack item then matches BOTH sources, which the arm below turns
-        #: into AMBIGUOUS → unstated → refused by the `multi_source` arm, while a control
-        #: whose quote and content agree, and a paraphrased item (content verbatim nowhere),
-        #: are unchanged. The union can only GROW `_matched`, so it moves the answer towards
-        #: AMBIGUOUS (fail-safe) and never towards pinning a different source.
+        #: key involved (a misaligned model, not an attacker).
         _content = _normalise_anchor_text(item.get("content"))
         #: ⛔ VERBATIM-AND-UNIQUE, ONCE BOTH SIDES ARE NORMALISED. "Verbatim" here means
         #: the quote is a SUBSTRING of the turn's text after `_normalise_anchor_text`
@@ -16082,18 +16089,36 @@ def stamp_batch_source_identity(
         #: `source_turn_id` is never consulted (advisory), and no similarity band is used:
         #: both were measured to stamp a second document's point with the FIRST document's
         #: source, which lets the cross-document replacement `#14924` forbids land.
-        _matched: set[str] = set()
+        _quoted: set[str] = set()
         if _quote:
-            _matched = {_src for _text, _src in _turn_texts if _quote in _text}
+            _quoted = {_src for _text, _src in _turn_texts if _quote in _text}
+        _asserted: set[str] = set()
         if _content:
-            _matched |= {_src for _text, _src in _turn_texts if _content in _text}
+            _asserted = {_src for _text, _src in _turn_texts if _content in _text}
+        #: ⛔ A QUOTE THAT IS NARROWER THAN THE CONTENT STILL WINS (#16005 review, measured).
+        #: A blind union threw away a RESOLVABLE anchor whenever an item's content held a
+        #: phrase another document also contains — shared boilerplate, a quoted clause, standard
+        #: terms, i.e. ordinary material in the legal/policy corpora this engine targets.
+        #: Measured on two contracts sharing one clause: the doc-A point whose quote is doc-A's
+        #: unique clause went `['doc-a','doc-a'] → ['doc-a', None]`, and the dispatch then
+        #: recorded a NAND between two statements of the SAME document. So the two sets are
+        #: not simply unioned:
+        #:   * quote matches something and is a SUBSET of the content's match → the quote is the
+        #:     more specific evidence, so it is kept;
+        #:   * otherwise (a genuine disagreement, or nothing quoted) → the union, which the arm
+        #:     below turns into AMBIGUOUS and the `multi_source` arm refuses.
+        #: Both properties hold: a mis-quote still becomes unstated, and a shared phrase no
+        #: longer discards a unique anchor. Neither branch can pin a source the quote did not
+        #: already match on its own.
+        _matched = _quoted if _quoted and _quoted <= _asserted else _quoted | _asserted
         if len(_matched) == 1:
             _resolved = next(iter(_matched))
         elif len(_matched) > 1:
             _warnings.append(
-                "provenance: '" + _excerpt + "' quotes a sentence that appears in "
-                + str(len(_matched)) + " sources — left without a source identity rather "
-                "than pinned to the first match, so a replacement against it is refused")
+                "provenance: '" + _excerpt + "' quotes or asserts a sentence that appears "
+                "in " + str(len(_matched)) + " sources — left without a source identity "
+                "rather than pinned to the first match, so a replacement against it is "
+                "refused")
         if not _resolved:
             _resolved = _fallback_source
             if not _resolved and not _matched:
@@ -19016,17 +19041,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # could never fire on the shipped write path. The identity comes from the TURN each
     # point resolved to (`edus`), determined at extraction time. The model is never asked
     # for a source KEY, because a wrong self-report would decide a write — and the one thing
-    # it does contribute is the `quote`, which is the item's EVIDENCE for that turn. ⚠️ THAT
-    # RESIDUAL IS NOW CLOSED (#16040, measured): a model that quotes document A's sentence
-    # while asserting document B's claim used to be anchored to A, so the multi-source arm
-    # could be defeated by a mis-quote — the item's CONTENT is now matched alongside its
-    # quote, and a content/quote disagreement matches BOTH sources, which the stamper turns
-    # into AMBIGUOUS (unstated) and the multi-source arm refuses. The union can only GROW
-    # the match set, so it moves towards AMBIGUOUS, never towards a different source. What
-    # REMAINS is narrower and is not closable by grounding: a model that makes the quote AND
-    # the content agree on document A while asserting a claim that belongs to B has left no
-    # textual evidence in the item pointing at B. This strip closes the KEY channel, which
-    # needed no new measurement to be a write the model decided.
+    # it does contribute is the `quote` (and its `content`), which is the item's EVIDENCE
+    # for that turn. ⚠️ THE MIS-QUOTE RESIDUAL IS CLOSED (#16040, measured): a model that
+    # quotes document A's sentence while asserting document B's claim used to be anchored to
+    # A, so the multi-source arm could be defeated by a mis-quote — the item's CONTENT is now
+    # matched as well, and a quote that DISAGREES with the content (and is not merely
+    # narrower than it) matches BOTH sources, which the stamper turns into AMBIGUOUS
+    # (unstated) and the multi-source arm refuses. What REMAINS is not closable by grounding:
+    # a model that makes the quote AND the content agree on document A while asserting a
+    # claim that belongs to B has left no textual evidence in the item pointing at B. This
+    # strip closes the KEY channel, which needed no new measurement to be a write the model
+    # decided.
     _stamp_warnings: list[str] = []
     if complete_list:
         #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
