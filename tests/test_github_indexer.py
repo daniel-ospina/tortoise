@@ -2500,6 +2500,110 @@ def test_resolve_repos_falls_back_to_user_repos(sdk):
         loop.close()
 
 
+def test_resolve_repos_personal_account_includes_private_and_paginates(sdk):
+    """#16014: for a personal GitHub account, /orgs/{org}/repos 404s and
+    /users/{org}/repos returns ONLY public repos. resolve_repos must use
+    paginated /user/repos?affiliation=owner when org matches the token login
+    (case-insensitive) so all personal public + private repos appear while
+    preserving the P2-1 org-boundary filter."""
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    seen: list[str] = []
+
+    class _PersonalTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            url = str(request.url)
+            seen.append(url)
+            if "/orgs/" in url:
+                return httpx.Response(404, json={}, request=request)
+            if url.endswith("/user"):
+                return httpx.Response(200, json={"login": "MarcUser"},
+                                      request=request)
+            if "/user/repos" in url and "page=2" not in url:
+                return httpx.Response(
+                    200,
+                    headers={"Link": '<https://api.github.com/user/repos?affiliation=owner&per_page=100&page=2>; rel="next"'},
+                    json=[
+                        {"full_name": "MarcUser/public-1"},
+                        {"full_name": "MarcUser/private-marketing"},
+                        {"full_name": "other-org/not-owned"},
+                    ],
+                    request=request,
+                )
+            if "/user/repos" in url and "page=2" in url:
+                return httpx.Response(
+                    200,
+                    json=[{"full_name": "MarcUser/private-podcast"}],
+                    request=request,
+                )
+            if "/users/" in url:
+                # GitHub's /users/{username}/repos omits private repos
+                return httpx.Response(
+                    200,
+                    json=[{"full_name": "MarcUser/public-1"}],
+                    request=request,
+                )
+            return httpx.Response(404, json={}, request=request)
+
+    indexer = GitHubIndexer("fake-token",
+                            httpx_client=httpx.AsyncClient(
+                                transport=_PersonalTransport()))
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        repos = loop.run_until_complete(indexer.resolve_repos("marcuser"))
+        assert repos == [
+            "MarcUser/public-1",
+            "MarcUser/private-marketing",
+            "MarcUser/private-podcast",
+        ]
+        assert any("affiliation=owner" in u for u in seen)
+        assert not any("/users/marcuser/repos" in u for u in seen)
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+
+def test_resolve_repos_org_paginates_across_pages(sdk):
+    """#16014: org repo resolution follows Link rel=next so orgs with >100
+    repos are not silently truncated to the first page."""
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    class _PagedOrgTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            url = str(request.url)
+            if "/orgs/acme/repos" in url and "page=2" not in url:
+                return httpx.Response(
+                    200,
+                    headers={"Link": '<https://api.github.com/orgs/acme/repos?per_page=100&page=2>; rel="next"'},
+                    json=[{"full_name": "acme/repo1"}],
+                    request=request,
+                )
+            if "/orgs/acme/repos" in url and "page=2" in url:
+                return httpx.Response(
+                    200,
+                    json=[{"full_name": "acme/repo2"}],
+                    request=request,
+                )
+            return httpx.Response(404, json={}, request=request)
+
+    indexer = GitHubIndexer("fake-token",
+                            httpx_client=httpx.AsyncClient(
+                                transport=_PagedOrgTransport()))
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        repos = loop.run_until_complete(indexer.resolve_repos("acme"))
+        assert repos == ["acme/repo1", "acme/repo2"]
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+
 def test_list_branches_returns_names(sdk):
     """#1845: list_branches returns the branch names for a repo (used by
     the docs per-repo branch picker)."""

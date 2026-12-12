@@ -172,6 +172,9 @@ import {
   serializeIssuesScope, serializeDocsScope,
   buildIssuesJobBody, buildDocsJobBody,
   shouldHydrate, shouldPersist, shouldResetBranch,
+  REPO_SCOPE_ALL, REPO_SCOPE_SELECTED,
+  repoScopeMode, isScopePersistable, toggleScopeRepo, canRunScopedIndex,
+  repoScopeSummary, displayedReposCount,
 } from './sourceScope.js'
 // #1765: identity surface — pure predicates + presentational components
 import { bannerShow, shouldRefetchOnFocus } from './identity.js'
@@ -599,10 +602,16 @@ function SettingsTab(props) {
     // the home renders ONE state and the App stays the single owner of it.
     graphs, packs,
   } = props
+  const settingsReposCount = displayedReposCount({
+    reposLoaded: reposCount != null,
+    reposLoadFailed: false,
+    reposListLength: reposCount,
+    statusReposCount: github.repos,
+  })
   const reposNote = githubConnected
-    ? (github.repos != null ? `${github.repos} repos available`
-      : (reposCount != null && reposCount > 0 ? `${reposCount} repos available`
-        : 'repos available'))
+    ? (settingsReposCount != null
+      ? `${settingsReposCount} repo${settingsReposCount === 1 ? '' : 's'} available`
+      : 'repos available')
     : null
   const fmt = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString() } catch { return iso } }
   // #2002 (W6): one captured session is expanded at a time — the open row
@@ -2143,34 +2152,37 @@ function claimIntentInFlight() {
   // persist ordering-independent of React passive-effect flush timing).
   const issuesScopeRef = React.useRef({ repos: [] })
   const docsScopeRef = React.useRef({ repos: [], branches: {} })
+  // #16014: track the last hydrated/persisted wire JSON separately from UI
+  // state so Selected-mode-with-0-repos stays purely local (never overwriting
+  // a persisted selection with []), while switching back to All repos still
+  // detects the real wire diff against the persisted value.
+  const issuesPersistedJsonRef = React.useRef('[]')
+  const docsPersistedJsonRef = React.useRef('[]')
 
   function handleIssuesScopeChange(next) {
-    // #1893: NO DEBOUNCE by design — the persist fires synchronously on
-    // every change so a logout in the REAUTH window (<400ms after a
-    // toggle) can never lose the last selection (the observed production
-    // incident). Timing is untestable at the pure-node layer; covered by
-    // manual clickthrough (documented in the PR body).
-    // #1893 (code-review P2): value-diff guard — a same-value no-op toggle
-    // (e.g. re-clicking the already-checked "All repos" row while the repos
-    // list is still loading) must NOT mark the key touched: the hydration
-    // touched-branch would then persist the un-seeded default over the
-    // stored selection, silently clobbering it.
-    if (JSON.stringify(serializeIssuesScope(next)) ===
-        JSON.stringify(serializeIssuesScope(issuesScopeRef.current))) return
-    scopeTouchedRef.current.issues = true
     issuesScopeRef.current = next
     setIssuesScope(next)
-    if (shouldPersist(scopeReadyRef.current)) persistScope({ github_issues_scope: serializeIssuesScope(next) })
+    if (!isScopePersistable(next)) return
+    const nextJson = JSON.stringify(serializeIssuesScope(next))
+    if (nextJson === issuesPersistedJsonRef.current) return
+    scopeTouchedRef.current.issues = true
+    if (shouldPersist(scopeReadyRef.current)) {
+      issuesPersistedJsonRef.current = nextJson
+      persistScope({ github_issues_scope: serializeIssuesScope(next) })
+    }
   }
 
   function handleDocsScopeChange(next) {
-    // #1893 (code-review P2): value-diff guard — see handleIssuesScopeChange.
-    if (JSON.stringify(serializeDocsScope(next)) ===
-        JSON.stringify(serializeDocsScope(docsScopeRef.current))) return
-    scopeTouchedRef.current.docs = true
     docsScopeRef.current = next
     setDocsScope(next)
-    if (shouldPersist(scopeReadyRef.current)) persistScope({ github_docs_scope: serializeDocsScope(next) })
+    if (!isScopePersistable(next)) return
+    const nextJson = JSON.stringify(serializeDocsScope(next))
+    if (nextJson === docsPersistedJsonRef.current) return
+    scopeTouchedRef.current.docs = true
+    if (shouldPersist(scopeReadyRef.current)) {
+      docsPersistedJsonRef.current = nextJson
+      persistScope({ github_docs_scope: serializeDocsScope(next) })
+    }
   }
   const [wizardSeedDone, setWizardSeedDone] = React.useState(false)
   const [wizardSeeding, setWizardSeeding] = React.useState(false)
@@ -3064,14 +3076,18 @@ function claimIntentInFlight() {
       setIssuesScope(seeded)
       issuesScopeRef.current = seeded  // mirror the ref (code-review P2 —
       // the touched-branch serialize must never read a STALE closure)
-    } else {
+      issuesPersistedJsonRef.current = JSON.stringify(serializeIssuesScope(seeded))
+    } else if (isScopePersistable(issuesScopeRef.current)) {
       // serialize from the ref mirror — never the effect closure (P2)
-      persistScope({ github_issues_scope: serializeIssuesScope(issuesScopeRef.current) })
+      const wire = serializeIssuesScope(issuesScopeRef.current)
+      issuesPersistedJsonRef.current = JSON.stringify(wire)
+      persistScope({ github_issues_scope: wire })
     }
     if (!scopeTouchedRef.current.docs) {
       const seeded = reconcileDocsScope(onboarding.github_docs_scope, reposList)
       setDocsScope(seeded)
       docsScopeRef.current = seeded  // mirror the ref (see the heal effect)
+      docsPersistedJsonRef.current = JSON.stringify(serializeDocsScope(seeded))
       // code-review P2: hydration must load each seeded repo's branch
       // options — loadBranches fires only from the checkbox onChange, so
       // seeded repos would otherwise render a picker with only the
@@ -3079,8 +3095,10 @@ function claimIntentInFlight() {
       // stale persisted branch (it trusts values while no options are
       // loaded). The branchLists effect then reconciles + heals on load.
       seeded.repos.forEach((r) => loadBranches(r))
-    } else {
-      persistScope({ github_docs_scope: serializeDocsScope(docsScopeRef.current) })
+    } else if (isScopePersistable(docsScopeRef.current)) {
+      const wire = serializeDocsScope(docsScopeRef.current)
+      docsPersistedJsonRef.current = JSON.stringify(wire)
+      persistScope({ github_docs_scope: wire })
     }
     scopeTouchedRef.current = { issues: false, docs: false }
     scopeReadyRef.current = true
@@ -5017,6 +5035,7 @@ function claimIntentInFlight() {
 
   async function reindexGithub() {
     if (indexBusy) return
+    if (issuesScope && issuesScope.mode === 'selected' && issuesScope.repos.length === 0) return
     setIndexBusy(true)
     setRowError('issues', '')
     setIndexJob({ status: 'starting' })
@@ -5059,6 +5078,7 @@ function claimIntentInFlight() {
 
   async function indexDocs() {
     if (docsBusy) return
+    if (docsScope && docsScope.mode === 'selected' && docsScope.repos.length === 0) return
     setDocsBusy(true)
     setRowError('docs', '')
     setDocsJob({ status: 'starting' })
@@ -6361,6 +6381,8 @@ function claimIntentInFlight() {
     scopeTouchedRef.current = { issues: false, docs: false }
     issuesScopeRef.current = { repos: [] }
     docsScopeRef.current = { repos: [], branches: {} }
+    issuesPersistedJsonRef.current = '[]'
+    docsPersistedJsonRef.current = '[]'
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
     setReposLoadFailed(false)
     setReposLoaded(false)
@@ -7255,6 +7277,8 @@ function claimIntentInFlight() {
     scopeTouchedRef.current = { issues: false, docs: false }
     issuesScopeRef.current = { repos: [] }
     docsScopeRef.current = { repos: [], branches: {} }
+    issuesPersistedJsonRef.current = '[]'
+    docsPersistedJsonRef.current = '[]'
     setReposLoadFailed(false)
     setReposLoaded(false)
     setReposList([])
@@ -12731,7 +12755,7 @@ function claimIntentInFlight() {
             onResumeSetup={openResumeWizard}
             github={wizardGithub}
             githubConnected={!!(onboarding && onboarding.github_connected)}
-            reposCount={reposLoaded ? reposList.length : null}
+            reposCount={reposLoaded && !reposLoadFailed ? reposList.length : null}
             onConnectGithub={wizardConnectGithub}
             githubError={memoryErrors.issues}
             githubDisconnect={githubDisconnect}
@@ -14486,6 +14510,19 @@ function MemorySources(props) {
   // connectivity: the label is a historical claim about indexing.
   const docsLabel = docsIndexedLabel(state, now)
   const githubLastIndexed = formatRelativeTime(state.github_indexed_at, now)
+  // #16014: derive repo-scope modes, runnable gates, and displayed repo count
+  // from pure helpers so the header count matches the checklist and deselection
+  // never re-selects repos.
+  const issuesMode = repoScopeMode(issuesScope)
+  const docsMode = repoScopeMode(docsScope)
+  const issuesCanRun = canRunScopedIndex(issuesScope)
+  const docsCanRun = canRunScopedIndex(docsScope)
+  const availableReposCount = displayedReposCount({
+    reposLoaded,
+    reposLoadFailed,
+    reposListLength: reposList.length,
+    statusReposCount: github.repos,
+  })
 
   // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
   // that read them: the derivations are only ever consumed by a row, and keeping
@@ -14631,44 +14668,71 @@ function MemorySources(props) {
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
-                {github.repos != null ? `Connected — ${github.repos} repos available. ` : 'Connected. '}
+                {availableReposCount != null ? `Connected — ${availableReposCount} repo${availableReposCount === 1 ? '' : 's'} available. ` : 'Connected. '}
                 {githubLastIndexed ? `Last indexed ${githubLastIndexed}. ` : ''}
-                <button type="button" className="small" onClick={onReindexGithub} disabled={memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
+                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
                   {indexJob && indexJob.status === 'started' ? 'Indexing…' : 'Re-index'}
                 </button>
               </p>
-              {/* #1845: repo-scope selector (multi-select checkboxes, "All
-                  repos" default) — the list comes from GET
-                  /v1/onboarding/github/repos (server-side token), never a
-                  client GitHub call. repos: [] = ALL; a non-empty list =
-                  exactly those repos. */}
+              {/* #1845 / #16014: repo-scope selector (explicit All repos vs
+                  Select specific repos mode — switching to specific repos starts
+                  empty instead of re-selecting all repos, and unchecking every
+                  repo stays honest instead of snapping back to All repos). */}
               {!(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started')) && (
                 <div className="scope-selector">
                   <fieldset className="scope-fieldset">
                     <legend className="dim small">Repos to index</legend>
-                    <label className="scope-option">
-                      <input
-                        type="checkbox"
-                        checked={issuesScope.repos.length === 0}
-                        onChange={(e) => onIssuesScopeChange({ repos: e.target.checked ? [] : [...reposList] })}
-                      />
-                      All repos
-                    </label>
-                    {reposList.map((r) => (
-                      <label key={r} className="scope-option">
+                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub issues repository scope">
+                      <label className="scope-option">
                         <input
-                          type="checkbox"
-                          checked={issuesScope.repos.includes(r)}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? issuesScope.repos.includes(r) ? issuesScope.repos : [...issuesScope.repos, r]
-                              : issuesScope.repos.filter((x) => x !== r)
-                            onIssuesScopeChange({ repos: next })
-                          }}
+                          type="radio"
+                          name="issues-repo-scope-mode"
+                          checked={issuesMode === REPO_SCOPE_ALL}
+                          onChange={() => onIssuesScopeChange({ repos: [] })}
                         />
-                        {r}
+                        All repos{reposLoaded && reposList.length > 0 ? ` (${reposList.length})` : ''}
                       </label>
-                    ))}
+                      <label className="scope-option">
+                        <input
+                          type="radio"
+                          name="issues-repo-scope-mode"
+                          checked={issuesMode === REPO_SCOPE_SELECTED}
+                          onChange={() => onIssuesScopeChange({ repos: issuesScope.repos, mode: REPO_SCOPE_SELECTED })}
+                        />
+                        Select specific repos
+                      </label>
+                    </div>
+                    {issuesMode === REPO_SCOPE_SELECTED && reposList.length > 0 && (
+                      <>
+                        <div className="scope-list-actions">
+                          <button type="button" className="ghost small" onClick={() => {
+                            onIssuesScopeChange({ repos: [...reposList], mode: REPO_SCOPE_SELECTED })
+                          }}>
+                            Select all
+                          </button>
+                          <button type="button" className="ghost small" onClick={() => {
+                            onIssuesScopeChange({ repos: [], mode: REPO_SCOPE_SELECTED })
+                          }}>
+                            Clear
+                          </button>
+                        </div>
+                        <div className="scope-repo-list">
+                          {reposList.map((r) => (
+                            <label key={r} className="scope-option">
+                              <input
+                                type="checkbox"
+                                checked={issuesScope.repos.includes(r)}
+                                onChange={(e) => {
+                                  const next = toggleScopeRepo(issuesScope.repos, r, e.target.checked)
+                                  onIssuesScopeChange({ repos: next, mode: REPO_SCOPE_SELECTED })
+                                }}
+                              />
+                              {r}
+                            </label>
+                          ))}
+                        </div>
+                      </>
+                    )}
                     {reposLoaded && reposList.length === 0 && (
                       reposLoadFailed
                         ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
@@ -14676,9 +14740,12 @@ function MemorySources(props) {
                     )}
                   </fieldset>
                   <span className="dim small" aria-live="polite">
-                    {issuesScope.repos.length
-                      ? `Indexing ${issuesScope.repos.length} selected repo${issuesScope.repos.length > 1 ? 's' : ''}.`
-                      : (reposLoaded && reposList.length > 0 ? `Indexing all ${reposList.length} repos.` : 'Indexing all repos.')}
+                    {repoScopeSummary({
+                      mode: issuesMode,
+                      selectedCount: issuesScope.repos.length,
+                      totalCount: reposList.length,
+                      reposLoaded,
+                    })}
                   </span>
                 </div>
               )}
@@ -14734,75 +14801,100 @@ function MemorySources(props) {
           )}
           {githubConnected && docsOn && !docsJob && (
             <>
-              {/* #1845: repo + branch scope for the docs index — "All repos"
-                  default; when specific repos are picked, each gets its own
-                  branch picker ('' = default main/master fallback,
-                  'all' = every branch, else a real branch from
-                  GET /v1/onboarding/github/branches). */}
+              {/* #1845 / #16014: repo + branch scope for the docs index — explicit
+                  All repos vs Select specific repos mode; when specific repos are
+                  picked, each gets its own branch picker. */}
               <div className="scope-selector">
                 <fieldset className="scope-fieldset">
                   <legend className="dim small">Repos to index</legend>
-                  <label className="scope-option">
-                    <input
-                      type="checkbox"
-                      checked={docsScope.repos.length === 0}
-                      onChange={(e) => {
-                        const repos = e.target.checked ? [] : [...reposList]
-                        onDocsScopeChange({ ...docsScope, repos })
-                      }}
-                    />
-                    All repos
-                  </label>
-                  {reposList.map((r) => {
-                    const checked = docsScope.repos.includes(r)
-                    const repoInfo = Object.prototype.hasOwnProperty.call(branchLists, r)
-                      ? branchLists[r] || { branches: [], defaultBranch: '' }
-                      : { branches: [], defaultBranch: '' }
-                    const branches = repoInfo.branches || []
-                    const defaultBranch = repoInfo.defaultBranch || ''
-                    const currentBranch = docsScope.branches[r] || ''
-                    return (
-                      <div key={r} className="scope-repo-row">
-                        <label className="scope-option">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = e.target.checked
-                                ? docsScope.repos.includes(r) ? docsScope.repos : [...docsScope.repos, r]
-                                : docsScope.repos.filter((x) => x !== r)
-                              onDocsScopeChange({ ...docsScope, repos: next })
-                              if (e.target.checked) onLoadBranches(r)
-                            }}
-                          />
-                          {r}
-                        </label>
-                        {checked && (
-                          <label className="scope-branch">
-                            <span className="dim small">branch</span>
-                            <select
-                              value={currentBranch}
-                              onChange={(e) => onDocsScopeChange({
-                                ...docsScope,
-                                branches: { ...docsScope.branches, [r]: e.target.value },
-                              })}
-                            >
-                              {/* review P2-4: the default option carries the
-                                  repo's API default branch ('' falls back to
-                                  main/master server-side); the seeding effect
-                                  sets branches[r] to that same value so the
-                                  select matches. */}
-                              <option value={defaultBranch || ''}>default ({defaultBranch || 'main'})</option>
-                              <option value="all">all branches</option>
-                              {branches.filter((b) => b !== defaultBranch && b !== '' && b !== 'all').map((b) => (
-                                <option key={b} value={b}>{b}</option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
+                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub docs repository scope">
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="docs-repo-scope-mode"
+                        checked={docsMode === REPO_SCOPE_ALL}
+                        onChange={() => onDocsScopeChange({ ...docsScope, repos: [], mode: REPO_SCOPE_ALL })}
+                      />
+                      All repos{reposLoaded && reposList.length > 0 ? ` (${reposList.length})` : ''}
+                    </label>
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="docs-repo-scope-mode"
+                        checked={docsMode === REPO_SCOPE_SELECTED}
+                        onChange={() => onDocsScopeChange({ ...docsScope, mode: REPO_SCOPE_SELECTED })}
+                      />
+                      Select specific repos
+                    </label>
+                  </div>
+                  {docsMode === REPO_SCOPE_SELECTED && reposList.length > 0 && (
+                    <>
+                      <div className="scope-list-actions">
+                        <button type="button" className="ghost small" onClick={() => {
+                          onDocsScopeChange({ ...docsScope, repos: [...reposList], mode: REPO_SCOPE_SELECTED })
+                          if (reposList.length <= 10) reposList.forEach((r) => onLoadBranches(r))
+                        }}>
+                          Select all
+                        </button>
+                        <button type="button" className="ghost small" onClick={() => {
+                          onDocsScopeChange({ ...docsScope, repos: [], mode: REPO_SCOPE_SELECTED })
+                        }}>
+                          Clear
+                        </button>
                       </div>
-                    )
-                  })}
+                      <div className="scope-repo-list">
+                        {reposList.map((r) => {
+                          const checked = docsScope.repos.includes(r)
+                          const repoInfo = Object.prototype.hasOwnProperty.call(branchLists, r)
+                            ? branchLists[r] || { branches: [], defaultBranch: '' }
+                            : { branches: [], defaultBranch: '' }
+                          const branches = repoInfo.branches || []
+                          const defaultBranch = repoInfo.defaultBranch || ''
+                          const currentBranch = docsScope.branches[r] || ''
+                          return (
+                            <div key={r} className="scope-repo-row">
+                              <label className="scope-option">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const next = toggleScopeRepo(docsScope.repos, r, e.target.checked)
+                                    onDocsScopeChange({ ...docsScope, repos: next, mode: REPO_SCOPE_SELECTED })
+                                    if (e.target.checked) onLoadBranches(r)
+                                  }}
+                                />
+                                {r}
+                              </label>
+                              {checked && (
+                                <label className="scope-branch">
+                                  <span className="dim small">branch</span>
+                                  <select
+                                    value={currentBranch}
+                                    onFocus={() => onLoadBranches(r)}
+                                    onChange={(e) => onDocsScopeChange({
+                                      ...docsScope,
+                                      branches: { ...docsScope.branches, [r]: e.target.value },
+                                    })}
+                                  >
+                                    {/* review P2-4: the default option carries the
+                                        repo's API default branch ('' falls back to
+                                        main/master server-side); the seeding effect
+                                        sets branches[r] to that same value so the
+                                        select matches. */}
+                                    <option value={defaultBranch || ''}>default ({defaultBranch || 'main'})</option>
+                                    <option value="all">all branches</option>
+                                    {branches.filter((b) => b !== defaultBranch && b !== '' && b !== 'all').map((b) => (
+                                      <option key={b} value={b}>{b}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
                   {reposLoaded && reposList.length === 0 && (
                     reposLoadFailed
                       ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
@@ -14810,14 +14902,17 @@ function MemorySources(props) {
                   )}
                 </fieldset>
                 <span className="dim small" aria-live="polite">
-                  {docsScope.repos.length
-                    ? `Indexing ${docsScope.repos.length} selected repo${docsScope.repos.length > 1 ? 's' : ''}.`
-                    : (reposLoaded && reposList.length > 0 ? `Indexing all ${reposList.length} repos.` : 'Indexing all repos.')}
+                  {repoScopeSummary({
+                    mode: docsMode,
+                    selectedCount: docsScope.repos.length,
+                    totalCount: reposList.length,
+                    reposLoaded,
+                  })}
                 </span>
               </div>
               <p className="dim small">Parts you want to keep private stay out — scope the index to the repos you choose.</p>
               <p className="dim small">
-                <button type="button" className="small" onClick={onIndexDocs} disabled={memoryBusy === 'docs'}>
+                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
                   {memoryBusy === 'docs' ? 'Indexing…' : docsIndexed ? 'Re-index docs' : 'Index docs'}
                 </button>{' '}
                 {docsIndexed ? 'to refresh indexed docs.' : 'to bring your repo docs in as memory sources.'}

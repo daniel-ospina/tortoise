@@ -50606,13 +50606,13 @@ def _github_repos_count(token: str) -> int | None:
     try:
         import httpx
         with httpx.Client(timeout=10) as client:
-            r = client.get(f"{_GITHUB_API}/user/repos?per_page=1",
+            r = client.get(f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1",
                            headers={"Authorization": f"Bearer {token}",
                                     "Accept": "application/vnd.github+json"})
             if r.status_code == 200:
                 import re
                 link = r.headers.get("Link", "")
-                m = re.search(r'page=(\d+)>; rel="last"', link)
+                m = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link)
                 repos_count = int(m.group(1)) if m else len(r.json())
     except Exception:
         repos_count = None

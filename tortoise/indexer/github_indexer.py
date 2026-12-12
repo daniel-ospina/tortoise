@@ -598,47 +598,104 @@ class GitHubIndexer:
             return login if isinstance(login, str) and login else None
         return None
 
-    async def resolve_repos(self, org: str,
+    async def _get_paginated_repos(
+        self, client: httpx.AsyncClient, first_url: str, *,
+        max_pages: int = 20,
+    ) -> list[dict] | None:
+        """Fetch paginated GitHub repo list pages (following ``Link: rel="next"``).
+
+        Returns ``None`` when the initial request returns non-200 (e.g. 404 on
+        ``orgs/{org}/repos`` for a personal user account). A non-200 on page 2+
+        is a mid-pagination failure and raises ``GitHubFetchError`` rather than
+        returning truncated page-1 results. Bounded to ``max_pages`` and guards
+        against cyclic ``Link`` headers.
+        """
+        r = await self._get(client, first_url)
+        if r.status_code != 200:
+            return None
+        items: list[dict] = []
+        seen_urls: set[str] = {first_url}
+        pages = 0
+        while True:
+            batch = r.json()
+            if isinstance(batch, list):
+                items.extend(row for row in batch if isinstance(row, dict))
+            pages += 1
+            if pages >= max_pages:
+                break
+            next_url = self._link_header_urls(r.headers.get("Link", "")).get("next")
+            if not next_url or next_url in seen_urls:
+                break
+            seen_urls.add(next_url)
+            r = await self._get(client, next_url)
+            if r.status_code != 200:
+                raise GitHubFetchError(
+                    f"GitHub repo pagination failed ({r.status_code}) on page {pages + 1}")
+        return items
+
+    async def resolve_repos(self, org: str | None,
                             allow_user_fallback: bool = True) -> list[str]:
-        """Resolve repo names for an org (try org, fall back to user).
+        """Resolve repo names for an org (try org, then authenticated user, then public user).
 
-        A non-200 from BOTH (org not found / no access) falls back to the
-        authenticated token's OWN repos (``/user/repos``) — the selector
-        (#1845) must list what the token can actually see even when the
-        stored org is a legacy org_id UUID (the pre-#1845 connect bug) or
-        the org lookup 404s. GitHub returns 200 for a valid-but-empty org,
-        so a 404 genuinely means 'unknown/no access'.
-
-        Review P2-1 (org-boundary integrity): the fallback is BOUNDED to
-        the token user's own repos (``full_name`` starts with the token's
-        login). It never widens an org-wide walk across the boundary into
-        other orgs' private repos.
-
-        Review (deep bug scan): ``allow_user_fallback=False`` (the org-wide
-        WALK paths) RAISES on a 404 org instead of silently walking the
-        token user's personal namespace — the job must fail honestly when
-        the org the user picked no longer resolves (P2, PR #1792). Only the
-        SELECTOR path keeps the fallback. Only when /user/repos ALSO fails
-        (or the login cannot be resolved) does the fallback raise.
+        * Organization accounts: ``GET /orgs/{org}/repos?per_page=100`` (paginated)
+          returns both public and private org repos when the token has ``repo`` scope.
+        * Personal accounts (#16014): ``GET /users/{org}/repos`` only returns PUBLIC
+          repos on GitHub's REST API, hiding every private repo even with a ``repo``
+          token. When ``orgs/{org}/repos`` returns non-200 and ``org`` matches the
+          authenticated token's login (case-insensitive), query
+          ``GET /user/repos?affiliation=owner&per_page=100`` (paginated) and filter
+          to ``{org}/`` so all personal public and private repos are listed while
+          preserving the P2-1 org-boundary invariant.
+        * Fallback: a non-200 from both org and user lookups falls back to the
+          authenticated token's OWN repos (``/user/repos?affiliation=owner``),
+          BOUNDED to the token login's namespace (review P2-1: never widens across
+          the org boundary). ``allow_user_fallback=False`` (the org-wide WALK
+          paths) raises ``GitHubFetchError`` on a 404 org instead of silently
+          walking the token user's personal namespace (P2, PR #1792).
         """
         client = await self._get_client()
-        for kind in ("orgs", "users"):
-            r = await self._get(
-                client, f"{_GITHUB_API}/{kind}/{org}/repos?per_page=100")
-            if r.status_code == 200:
-                return [repo["full_name"] for repo in r.json()]
+        if org:
+            org_rows = await self._get_paginated_repos(
+                client, f"{_GITHUB_API}/orgs/{org}/repos?per_page=100")
+            if org_rows is not None:
+                return [r["full_name"] for r in org_rows if r.get("full_name")]
+
+        # Personal account: /users/{org}/repos omits private repos; use
+        # /user/repos?affiliation=owner when org is the authenticated user.
+        login = await self.current_login()
+        if login and org and login.lower() == org.lower():
+            prefix = f"{org.lower()}/"
+            own_rows = await self._get_paginated_repos(
+                client,
+                f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=100")
+            if own_rows is not None:
+                return [
+                    r["full_name"] for r in own_rows
+                    if isinstance(r.get("full_name"), str)
+                    and r["full_name"].lower().startswith(prefix)
+                ]
+
+        if org:
+            user_rows = await self._get_paginated_repos(
+                client, f"{_GITHUB_API}/users/{org}/repos?per_page=100")
+            if user_rows is not None:
+                return [r["full_name"] for r in user_rows if r.get("full_name")]
+
         if not allow_user_fallback:
             raise GitHubFetchError(
                 f"GitHub org/user {org!r} not found or no access (non-200 on "
                 f"orgs/{org}/repos and users/{org}/repos)")
-        login = await self.current_login()
         if login:
-            r = await self._get(
-                client, f"{_GITHUB_API}/user/repos?per_page=100")
-            if r.status_code == 200:
-                prefix = f"{login}/"
-                return [repo["full_name"] for repo in r.json()
-                        if repo.get("full_name", "").startswith(prefix)]
+            own_rows = await self._get_paginated_repos(
+                client,
+                f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=100")
+            if own_rows is not None:
+                prefix = f"{login.lower()}/"
+                return [
+                    r["full_name"] for r in own_rows
+                    if isinstance(r.get("full_name"), str)
+                    and r["full_name"].lower().startswith(prefix)
+                ]
         raise GitHubFetchError(
             f"GitHub org/user {org!r} not found or no access (non-200 on "
             f"orgs/{org}/repos and users/{org}/repos; token login "

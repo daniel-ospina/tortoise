@@ -95,3 +95,53 @@ export function shouldResetBranch(branch, branchInfo) {
   if (!branchInfo || !Array.isArray(branchInfo.branches) || !branchInfo.branches.length) return false
   return !branchInfo.branches.includes(branch)
 }
+
+// #16014: pure repo-scope selection helpers. Carrying `mode: 'selected'` on
+// the scope object splits UI mode from the persisted wire array (`repos: []`
+// = all repos), preventing the state-aliasing bug where unchecking "All repos"
+// selected every repo and unchecking the last individual repo silently flipped
+// "All repos" back on or overwrote the persisted selection with [].
+export const REPO_SCOPE_ALL = 'all'
+export const REPO_SCOPE_SELECTED = 'selected'
+
+export function repoScopeMode(scope) {
+  if (scope && scope.mode === REPO_SCOPE_SELECTED) return REPO_SCOPE_SELECTED
+  const repos = (scope && Array.isArray(scope.repos)) ? scope.repos : []
+  return repos.length > 0 ? REPO_SCOPE_SELECTED : REPO_SCOPE_ALL
+}
+
+export function isScopePersistable(scope) {
+  const repos = (scope && Array.isArray(scope.repos)) ? scope.repos : []
+  return !(repoScopeMode(scope) === REPO_SCOPE_SELECTED && repos.length === 0)
+}
+
+export function toggleScopeRepo(repos, repo, checked) {
+  const list = Array.isArray(repos) ? repos : []
+  if (checked) return list.includes(repo) ? list : [...list, repo]
+  return list.filter((x) => x !== repo)
+}
+
+export function canRunScopedIndex(scope) {
+  return isScopePersistable(scope)
+}
+
+export function repoScopeSummary({ mode, selectedCount, totalCount, reposLoaded }) {
+  if (mode === REPO_SCOPE_SELECTED) {
+    if (selectedCount <= 0) {
+      return 'No repos selected — pick at least one repo, or switch to All repos.'
+    }
+    return `Indexing ${selectedCount} selected repo${selectedCount === 1 ? '' : 's'}.`
+  }
+  return reposLoaded && totalCount > 0
+    ? `Indexing all ${totalCount} repo${totalCount === 1 ? '' : 's'}.`
+    : 'Indexing all repos.'
+}
+
+// #16014: once the scoped repo list has loaded cleanly, display its length so
+// "Connected — N repos available." never disagrees with the checklist below.
+export function displayedReposCount({ reposLoaded, reposLoadFailed, reposListLength, statusReposCount }) {
+  if (reposLoaded && !reposLoadFailed && typeof reposListLength === 'number') {
+    return reposListLength
+  }
+  return statusReposCount != null ? statusReposCount : null
+}
