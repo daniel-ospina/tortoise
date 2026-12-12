@@ -16,9 +16,11 @@ EVAL_DIR = REPO_ROOT / "evals" / "injection-ax"
 
 
 def _load_mod(name: str):
-    spec = importlib.util.spec_from_file_location(f"_eval_{name}", EVAL_DIR / f"{name}.py")
+    mod_name = f"_eval_{name}"
+    spec = importlib.util.spec_from_file_location(mod_name, EVAL_DIR / f"{name}.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -302,15 +304,59 @@ def test_verdict_weak_oracle_futility_overhead_harm_pass_and_transport_separatio
 
 def test_injection_eval_ladder_workflow_schema():
     """Verifies `.github/workflows/injection-eval-ladder.yml` parses cleanly and wires
-    scheduled/release/policy triggers, least-privilege permissions, and `@daniel-ospina` reopen gate."""
+    scheduled/release/policy/milestone triggers, least-privilege permissions, `@daniel-ospina`
+    reopen gate, and cadenced E1 multi-agent coordination job."""
     wf_path = REPO_ROOT / ".github" / "workflows" / "injection-eval-ladder.yml"
     doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
     assert isinstance(doc, dict)
     on_block = doc.get("on") or doc.get(True)
     assert isinstance(on_block, dict)
-    assert "schedule" in on_block and "release" in on_block and "workflow_dispatch" in on_block
+    assert "schedule" in on_block and "release" in on_block and "milestone" in on_block and "workflow_dispatch" in on_block
     assert doc["permissions"]["issues"] == "write"
+    assert "e1-multi-agent-coordination" in doc["jobs"]
     raw = wf_path.read_text(encoding="utf-8")
     assert "policy-reopen-15816" in raw
     assert "daniel-ospina" in raw
     assert "evals/injection-ax/verdict.py" in raw
+    assert "evals/injection-ax/e1_coordination.py" in raw
+    # Anti-starvation guard: rolling verdict lookup MUST query artifacts by name, never `--limit 5`
+    assert "actions/artifacts?name=injection-eval-verdict" in raw
+    assert "--limit 5" not in raw
+
+
+def test_e1_coordination_shared_graph_archetypes_and_fail_closed_pi():
+    """Verifies E1 shared-graph 2-agent coordination across all 3 CooperBench archetypes
+    (duplicate-work avoidance, mid-flight clash detection with real [challenged]+NAND, and
+    mid-flight goal handoff) alongside mocked GitHub/Linear SoR adapters, plus fail-closed `--transport pi`."""
+    e1 = _load_mod("e1_coordination")
+    assert e1.check() == []
+
+    report = e1.run_e1(transport="scripted")
+    assert report["complete"] is True
+    s1 = report["summary"]["arm1_session_start_pull"]
+    s2 = report["summary"]["arm2_session_start_push"]
+    # Arm 2 proactive Turn-2+ push MUST beat static Turn-0 Arm 1 on ALL 3 interleaved archetypes!
+    assert s2["clash_detection_rate"] > s1["clash_detection_rate"]
+    assert s2["handoff_fidelity_rate"] > s1["handoff_fidelity_rate"]
+    assert s2["duplicate_work_avoidance_rate"] > s1["duplicate_work_avoidance_rate"]
+    assert s2["overall_coordination_rate"] >= 0.85
+
+    # Verify all 3 mid_flight_clash_detection scenarios genuinely surfaced [challenged] + NAND on Turn 2
+    arm2_clashes = [
+        r for r in report["results"]
+        if r["arm"] == "arm2_session_start_push" and r["archetype"] == "mid_flight_clash_detection"
+    ]
+    assert len(arm2_clashes) == 3
+    assert all(r["challenged_nand_surfaced"] for r in arm2_clashes), (
+        f"Every Arm 2 mid-flight clash must surface [challenged] + NAND: {arm2_clashes}"
+    )
+
+    # Fail-closed `--transport pi`: stripped PATH -> non-zero exit + complete=False
+    pi_fail = subprocess.run(
+        [sys.executable, str(EVAL_DIR / "e1_coordination.py"), "--transport", "pi", "--json"],
+        env={"PATH": "", "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert pi_fail.returncode != 0
+    pi_doc = json.loads(pi_fail.stdout)
+    assert pi_doc["complete"] is False and pi_doc.get("error")
