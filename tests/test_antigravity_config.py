@@ -25,11 +25,11 @@ What these tests pin, and why each one is worth a test rather than a comment:
    a non-object ``mcpServers``, a non-UTF-8 file, and an unwritable directory
    each produce a refusal naming the file.
 
-⛔ NOTHING HERE IS EVIDENCE THAT ANTIGRAVITY ACCEPTS THE ENTRY. ``agy`` is not
-installed on the machine this was written on and no Antigravity account exists,
-so the OAuth handshake against our hosted endpoint (unknown #2 on #15607) is
-unproven — these tests prove the FILE SHAPE we write, not the client's
-acceptance of it.
+⛔ NOTHING HERE IS EVIDENCE THAT ANTIGRAVITY ACCEPTS THE ENTRY. The OAuth
+handshake itself is live-verified (#16011 / #16022: it completes against our
+hosted endpoint), but these tests are hermetic — they prove the FILE SHAPE we
+write, not the client's acceptance of it, which needs a real Antigravity
+install.
 """
 from __future__ import annotations
 
