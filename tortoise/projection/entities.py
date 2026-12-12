@@ -72,6 +72,7 @@ from tortoise.sparse import (
 )
 from tortoise.vector_write import (
     clear_embedding,
+    clear_stale_embedding,
     clear_then_set_prefix,
     set_embedding_clause,
 )
@@ -6184,7 +6185,15 @@ class _EntityHandlers:
         # `derived_embedding.encode` / its `encode_for_row` primitive, so each arm gets the same
         # refusals by construction rather than by a second copy here.
         _vector_written = False
+        #: Did an arm actually ATTEMPT an encode? The stale-vector guard below is
+        #: gated on this rather than on `embedding is None`, and the difference is
+        #: `#13610`: on the record-owns-the-vector arm no encode is attempted and
+        #: `embedding` stays None by design, so a guard reading the value alone
+        #: would delete a graph copy that decision says to leave alone ("retires
+        #: the WRITE, not the property").
+        _encode_attempted = False
         if _text_ready and _derived_mirror_required("document"):
+            _encode_attempted = True
             try:
                 from tortoise import derived_embedding
                 embedding = derived_embedding.encode(
@@ -6193,12 +6202,33 @@ class _EntityHandlers:
                 pass
             _vector_written = True
         if _text_ready and not _vector_written and _derived_mirror_required("source"):
+            _encode_attempted = True
             try:
                 from tortoise import derived_embedding
                 embedding = derived_embedding.encode(
                     st, self.required_embedding_dim, bounded=True)
             except Exception:
                 pass
+        # ── #13451: the STALE-vector guard ──
+        # The clause at the bottom of the SET list below preserves a stored vector
+        # against a NULL incoming one, which is right for a re-write that leaves the
+        # text alone and WRONG for one that moves it: a bounded decline inside a cold
+        # window would leave this row holding a vector for `_searchText` it no longer
+        # carries, and `backfill_embeddings.py`'s NULL-only arm (`embedding IS NULL`)
+        # can never collect it — the repair §17.2 names as the reconciliation would
+        # read CLEAN over a live divergence (#13451). So when an encode was attempted,
+        # produced nothing, and the text this vector was encoded from is MOVING, clear
+        # it: NULL is the one state the shipped repair does collect.
+        # ⛔ The predicate needs no `$st IS NOT NULL` guard of its own: the reachability
+        # of this block IS that guard, because `_encode_attempted` is only set by an arm
+        # whose test includes `_text_ready` (a truthy `st`). A re-emit carrying no text
+        # never gets here, and `coalesce($st, s._searchText, s.title)` would have kept the
+        # stored text anyway — pinned by the text-less arm of the "does NOT move" test.
+        if _encode_attempted:
+            clear_stale_embedding(
+                self.g, "(s:Source {url:$id})", "s", {"id": did, "st": st},
+                embedding,
+                moved="coalesce($st, '') <> coalesce(s._searchText, '')")
         # #125 capture fields — use ev.get(field) with NO default so None →
         # Cypher null, letting coalesce fall through to existing on partial
         # updates. CRITICAL: "" is non-null in Cypher — coalesce("", d.f, ...)
@@ -6553,6 +6583,12 @@ class _EntityHandlers:
         # network call on every meeting write/repair/replay; e.embedding stays
         # NULL).
         embedding = inner.get("embedding")
+        #: Did this fold TRY to derive a vector (as opposed to ``#13610``'s
+        #: record-owns-the-vector arm, which deliberately derives none)? The
+        #: stale-vector guard in `_event_plain_merge` is gated on this, not on
+        #: ``embedding is None``, because that arm must leave a stored vector on
+        #: the node untouched ("retires the WRITE, not the property").
+        _encode_attempted = False
         if embedding is None and inner.get("eventKind") != "meeting":
             # Stored vecf32 (#244): the QUERY param must be cast (a plain-list
             # param is rejected there), and the STORED side goes through the
@@ -6577,6 +6613,7 @@ class _EntityHandlers:
             # is rent and `e.embedding` stays as it was (`set_embedding_clause`'s
             # preserve-on-null); the ROW is written either way.
             if event_content.strip() and _derived_mirror_required("event"):
+                _encode_attempted = True
                 # #5008: through the EMBED gate — an identifier-only text earns no vector.
                 try:
                     # ⛔ THE SEAM (#13447) — see `_upsert_subject`. The text is
@@ -6618,7 +6655,8 @@ class _EntityHandlers:
             # write recorded instead of re-stamping a replay clock (#5024's
             # rule for `updatedAt`, applied to the same slot).
             self._event_plain_merge(eid, props, embedding, inner,
-                                    record_ts=event.get("ts"))
+                                    record_ts=event.get("ts"),
+                                    encode_attempted=_encode_attempted)
             # #388: connector Source materialization at the choke point (all
             # connector events flow here via proj.apply; the guarded meeting
             # path never carries connector metadata, so the gate is plain-path
@@ -7065,8 +7103,15 @@ class _EntityHandlers:
 
     def _event_plain_merge(self, eid: str, props: dict, embedding,
                            inner: dict,
-                           record_ts: str | None = None) -> None:
+                           record_ts: str | None = None,
+                           *, encode_attempted: bool = False) -> None:
         """The legacy single-statement Event MERGE (+ edges + extra props).
+
+        ``encode_attempted`` is `_upsert_event`'s own record of whether it TRIED to
+        derive this event's vector (the `#13451` stale-vector guard below is gated on
+        it). It is a separate fact from ``embedding is None``, and the difference is
+        `#13610`: the record-owns-the-vector arm derives nothing ON PURPOSE, so a
+        guard reading the value alone would delete the graph copy that decision keeps.
 
         ``record_ts`` is the JOURNAL RECORD's own instant (``ts`` on the
         envelope, never on the nested payload). It is the transaction-time
@@ -7138,6 +7183,33 @@ class _EntityHandlers:
         # is being written, leaving the ``ELSE e.embedding`` preserve branch
         # untouched.
         clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
+        # ── #13451: the STALE-vector guard ──
+        # The `ON MATCH` clause below hands `set_embedding_clause` a NULL vector inside a
+        # cold window (the bounded encode declined), and that clause PRESERVES the stored
+        # one — correct for a re-write that leaves the text alone, wrong for one that moves
+        # it, because `e += $props` just rewrote `subject`/`eventKind`/`object`, i.e. the
+        # very text the stored vector encodes. Left alone, that row holds a vector for text
+        # it no longer carries AND is invisible to the repair §17.2 names as the
+        # reconciliation (`backfill_embeddings.py`'s default arm selects
+        # `embedding IS NULL`, and this row's embedding is non-NULL) — #13451's false PASS.
+        # Clearing makes the row the state that repair already collects.
+        # ⚠️ COMPARE THE INPUTS, not a re-composed string: a part can move without moving
+        # the join (`['ab']` vs `['a','b']`-style), which costs one re-encode of identical
+        # text and never leaves a stale vector. The opposite bias — missing a move — is the
+        # defect, so the coalesce makes a NULL stored part compare equal to an empty one
+        # (the composition drops both) rather than dropping out of the test.
+        # ⛔ EMITTED ONLY when an encode was ATTEMPTED (see `encode_attempted`), so the
+        # `#13610` retirement arm is untouched, and only on the plain path — the guarded
+        # (meeting) merge writes no embedding clause at all, so it cannot go stale.
+        if encode_attempted:
+            clear_stale_embedding(
+                self.g, "(e:Event {eventId: $eid})", "e",
+                {"eid": eid, "subj": props.get("subject"),
+                 "kind": props.get("eventKind"), "obj": props.get("object")},
+                embedding,
+                moved="coalesce(e.subject, '') <> coalesce($subj, '') "
+                      "OR coalesce(e.eventKind, '') <> coalesce($kind, '') "
+                      "OR coalesce(e.object, '') <> coalesce($obj, '')")
         # ⛔ #15734 — the MERGE KEY is `id`, the Event's CANONICAL identity; the
         # `eventId` in `$props` is the mirrored read alias (`_upsert_event`
         # writes both, and `_heal_event_identity` makes a legacy `eventId`-only

@@ -2494,12 +2494,16 @@ def encode_for_row(
     `embedding` column NULL, and that tool reads graph nodes — it would report
     zero residual over this population. The seam also cannot see whether the row
     already held a vector, so `graph_fold` counts a cold RE-write that stored the
-    SAME text and lost nothing — and, for `Event`/`Document` (whose folds rewrite
-    their text on match), a re-write of CHANGED text leaves a STALE vector that
-    the null-only repair reads CLEAN over (#13451).
+    SAME text and lost nothing — which is why it is an upper bound and not a row
+    count. ⛔ The OTHER limit this paragraph used to state is now closed at the
+    fold (`#13451`): for `Event`/`Document`, whose folds rewrite their text on
+    match, a re-write of CHANGED text used to leave a STALE vector the null-only
+    repair read CLEAN over — those two folds now call
+    `vector_write.clear_stale_embedding`, so the declined encode lands the row at
+    `embedding IS NULL`, which that repair DOES collect.
     `monitoring.DERIVED_EMBED_DECLINE_COUNT` states both limits; its repair
     reading is exact for `embedding IS NULL`, and is NOT a proof of "no
-    divergence here".
+    divergence here" (this seam cannot see the same-text case above).
 
     ⚠️ **Deliberately NOT routed through here**, so the boundary is written
     down rather than inferred: `encode_batch_for_store` (the session TURN
@@ -2543,8 +2547,10 @@ def encode_for_row(
             # `monitoring.metrics()`, and an UPPER BOUND on rows the dense leg is
             # missing rather than a row count (a cold re-write of an
             # already-embedded row with the SAME text counts and loses nothing;
-            # a changed-text re-write leaves a stale vector the null-only repair
-            # reads clean over — #13451); and
+            # a CHANGED-text re-write used to leave a stale vector the null-only
+            # repair read clean over, and since #13451 the two folds that can
+            # move their text clear the vector instead — so that case is now a
+            # NULL the repair collects); and
             # the line below explains once per process PER CAUSE what the two
             # numbers mean — a bulk write must not storm the log with one line
             # per row, and the cause travels with the line so the one entry an
