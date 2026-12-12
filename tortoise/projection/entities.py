@@ -6224,6 +6224,11 @@ class _EntityHandlers:
         # whose test includes `_text_ready` (a truthy `st`). A re-emit carrying no text
         # never gets here, and `coalesce($st, s._searchText, s.title)` would have kept the
         # stored text anyway — pinned by the text-less arm of the "does NOT move" test.
+        # ⚠️ THE COST of that coupling: `suppress_embedding` (the #900 index path) also
+        # makes `_text_ready` False, yet the MERGE below STILL rewrites `_searchText` — so
+        # a suppressed re-index of a row an earlier sweep embedded keeps a vector for the
+        # old text. That arm is #15945 (the fold is meant to leave the row vectorless and
+        # let the sweep produce the vector: see `graph-scripts/backfill_embeddings.py`).
         if _encode_attempted:
             clear_stale_embedding(
                 self.g, "(s:Source {url:$id})", "s", {"id": did, "st": st},
@@ -7201,6 +7206,10 @@ class _EntityHandlers:
         # ⛔ EMITTED ONLY when an encode was ATTEMPTED (see `encode_attempted`), so the
         # `#13610` retirement arm is untouched, and only on the plain path — the guarded
         # (meeting) merge writes no embedding clause at all, so it cannot go stale.
+        # ⚠️ AND `encode_attempted` is False when the composed text is EMPTY, while `props`
+        # below writes "" over the stored parts — so a partial re-emit that WIPES
+        # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
+        # covered here) is that arm; do not read this guard as closing the whole class.
         if encode_attempted:
             clear_stale_embedding(
                 self.g, "(e:Event {eventId: $eid})", "e",

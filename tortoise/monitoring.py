@@ -9525,10 +9525,17 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
     legs have different repairs; see the counter's own docstring for both. The
     repair's ``_residual_missing`` is exact for ``embedding IS NULL`` rows — and
     since #13451 the two folds that rewrite their text on match CLEAR a preserved
-    vector when the text moved, so the changed-text case it used to be blind to
-    now lands in the state that reading collects. Read it as "no NULL vectors
-    here"; for `Event`/`Document` that is also "no vector for text this row no
-    longer holds", because the write now makes the alternative unrepresentable.
+    vector when the text moved, so a COLD-window changed-text re-write now lands
+    in the state that reading collects. Read it as "no NULL vectors here"; for a
+    cold window on `Event`/`Document` that is also "no vector for text this row no
+    longer holds". ⛔ NOT a property of those two labels in general (#15945): the
+    clear is gated on an encode having been ATTEMPTED, so two arms of the same
+    class still keep a stale vector — the index path's `suppress_embedding`
+    document re-write (the fold is meant to leave the row vectorless and let the
+    sweep produce it, `graph-scripts/backfill_embeddings.py`), and an `:Event`
+    re-emit whose composed text becomes EMPTY (`event_content.strip()` gates the
+    encode off). Neither is repaired by the NULL-only arm, so do not read this
+    number as a whole-label guarantee.
 
     ``db`` is the deep-check result ({ok, observed, latency_ms, error}) added
     by #1384 (#3683 added ``observed``); ``falkordb`` keeps the legacy message
