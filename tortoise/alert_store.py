@@ -1198,8 +1198,10 @@ class AlertStore:
             # fires on this branch, so while it persists the ENTIRE app-side alert
             # path is deaf. A persistent search failure (e.g. the search quota
             # exhausting under a per-graph burst) must at least be visible in the
-            # logs; wiring a deferred-filing signal into `/status` + an
-            # ALERTER_DOWN writer is the tracked follow-up.
+            # logs. That follow-up SHIPPED as #3412: the deferral is recorded on
+            # `/status.alert_deferred` below and the DR driver files it as
+            # `ALERTER_DOWN` — this branch no longer has only the log to show for
+            # itself.
             logger.error(
                 "incident search failed for %s/%s (%s): %s — filing DEFERRED "
                 "(a failed search is not 'no incident'; the whole alert path is "

@@ -5338,11 +5338,21 @@ export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
 export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+# Seed the incident AND a streak one short of the window, so a resolve reached
+# from here would close 321 on THIS poll — that PATCH is the discriminating
+# evidence. ⛔ Never assert a `GH … ALERTER_DOWN` pattern here: a resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — …"}` then `GH PATCH …/issues/N`,
+# and NEITHER names the kind, so the pattern cannot fail on the arm this case
+# claims to guard (measured — the same defect 143b documents, left one case
+# above it) (#15957 review).
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(status_body true null null)"
 run_driver
 assert_eq "$RC" 0 "143. an absent alert_deferred block stays healthy"
-assert_not_match "$(cat "$LOG")" "GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN" \
-  "143. an absent block files and resolves nothing"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "143. an absent block must not RESOLVE an open incident"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" \
+  "143. an absent block files nothing"
 assert_contains "$OUT" "alert path NOT MEASURED" \
   "143. the absence is logged as not measured, not fresh"
 
