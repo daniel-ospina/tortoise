@@ -2675,13 +2675,15 @@ def test_repo_pagination_truncation_is_logged_only_when_a_next_page_exists(caplo
     loop = asyncio.new_event_loop()
     try:
         with caplog.at_level(logging.WARNING, logger="tortoise.indexer.github_indexer"):
-            # Cap reached AND a next page exists -> honest truncation warning.
+            # Cap reached AND a next page exists -> one honest warning.
             assert len(loop.run_until_complete(_walk(True, 2))) == 2
-            assert any("TRUNCATED" in r.message for r in caplog.records)
+            assert len([r for r in caplog.records
+                        if r.levelno == logging.WARNING]) == 1
             caplog.clear()
-            # Cap reached with NO next page -> complete, so no warning.
+            # Cap reached with NO next page -> complete, so no warning at all.
             assert len(loop.run_until_complete(_walk(False, 2))) == 1
-            assert not any("TRUNCATED" in r.message for r in caplog.records)
+            assert not [r for r in caplog.records
+                        if r.levelno == logging.WARNING]
     finally:
         loop.close()
 
