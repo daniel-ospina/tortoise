@@ -643,11 +643,11 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
             f"({WORKSPACE_CONFIG_DIR}/{CONFIG_NAME}) is a project file that may "
             "be committed and Antigravity documents no environment-variable "
             "indirection for headers, while the two files would then carry "
-            "DIFFERENT entries and no source states which one wins (the public "
-            "MCP page documents only that an already-running server keeps a "
-            "name both files define) — so the key just pasted could be "
-            "silently inert. Pass --scope global (bearer, global file only) "
-            "or drop --api-key (OAuth form in both)."))
+            "DIFFERENT entries and no source states which one wins (the "
+            "public settings page documents only that an already-running "
+            "server keeps a name both files define) — so the key just pasted "
+            "could be silently inert. Pass --scope global (bearer, global "
+            "file only) or drop --api-key (OAuth form in both)."))
     targets: list[tuple[Path, str | None]] = []
     if scope in ("global", "both"):
         targets.append((global_config_path(home), api_key))
