@@ -459,7 +459,11 @@ class TestModeSelection:
         seen: dict = {}
 
         def fake(model, conversation, **kwargs):
-            seen.update(kwargs)
+            # ⛔ `seen[...] =` and NOT `seen.update(...)`: `tools/sdk_privatise.py
+            # --check` is a RATCHET on untyped `.update(`/`.query(`/`.delete(`
+            # receivers, and a test-local dict named for what it records is
+            # indistinguishable to that walk from a graph receiver.
+            seen["kwargs"] = kwargs
             return {"payload": {"entities": [], "points": [], "events": [],
                                 "operators": []},
                     "errors": [], "warnings": []}
@@ -471,5 +475,5 @@ class TestModeSelection:
             [{"role": "user", "content": "a document"}], "sess-sdk-14936",
             "2026-12-12T00:00:00+00:00",
             extract_mode="document", piece_chars=2500)
-        assert seen["extract_mode"] == "document"
-        assert seen["piece_chars"] == 2500
+        assert seen["kwargs"]["extract_mode"] == "document"
+        assert seen["kwargs"]["piece_chars"] == 2500
