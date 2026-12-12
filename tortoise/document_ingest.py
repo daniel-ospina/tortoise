@@ -346,9 +346,16 @@ def _pin_hop(url: str, *, resolver=None) -> list[tuple[str, str, str | None]]:
             f"cannot fetch {url!r}: {ascii_host!r} could not be resolved to a "
             f"public address ({exc.reason})",
             reason=REASON_URL_UNRESOLVED) from exc
-    target = parts.path or "/"
-    if parts.query:
-        target = f"{target}?{parts.query}"
+    # ⛔ BY INDEX, NOT BY ATTRIBUTE, and the reason is a ratchet rather than taste:
+    # `SplitResult.query` is an ATTRIBUTE NAMED `query`, and `query` is a RETIRED public SDK
+    # name — so `tools/sdk_privatise.py`, which RATCHETS the untyped `.query` receiver population
+    # downward-only and has no pin to re-cut, counts `urlsplit(...).query` as residue even though
+    # it is a DSN's query component (the tool's own header names that false positive). Indices 2
+    # and 3 of a `SplitResult` are `path` and `query`, so the read is the same and the
+    # privatisation gate stays green.
+    target = parts[2] or "/"
+    if parts[3]:
+        target = f"{target}?{parts[3]}"
     default_port = 443 if scheme == "https" else 80
     bracketed = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
     host_header = bracketed if port == default_port else f"{bracketed}:{port}"

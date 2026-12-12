@@ -72,7 +72,10 @@ def _b64(payload: bytes) -> str:
 
 
 def _filed_sources(sdk) -> list[str]:
-    rows = sdk._get_proj().g.query(
+    # `ro_query`, not `query`: BOTH are reads here, but `query` is a RETIRED public SDK name that
+    # `tools/sdk_privatise.py` ratchets downward-only, so a read-only test probe spelled the other
+    # way spends the gate's budget for nothing.
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (s:Source) RETURN s.url").result_set
     return [r[0] for r in rows]
 
@@ -117,7 +120,7 @@ def test_binary_documents_ingest_end_to_end_and_unparseable_ones_file_nothing(
             assert "::" not in res["source_url"]
 
         # Provenance: every extracted Point hangs off its own :Source document.
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
             "WHERE s.url CONTAINS 'docs.example.com' RETURN count(p)").result_set
         assert rows and int(rows[0][0] or 0) > 0, rows
