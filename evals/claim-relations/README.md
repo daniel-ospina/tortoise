@@ -146,13 +146,14 @@ llm-escalate  15-16/17   11/11      3-5/55      0   116-120  0.0083-0.0087  pric
 ```
 
 ⛔ **THE `llm-escalate` ROW ABOVE IS A PRE-`#15835` HEAD** — it is the `before` column of the
-before/after block below, kept because it is the approval's own comparison point. The shipped
-prompt now carries the `NEWER:` direction slot and measures **`17/17` conflicts, `11/11`
-replaced, `3/55` false alarms, `0` held** (3/3 runs at the measured head, re-confirmed at the
-head this doc was last rebased on). ⛔ **Do not read `15-16/17` as the shipped conflict cell of a
-head after `#15835`** — that is the one cell the gate moved, and the block below is where the two
-heads are separated on purpose. The `3-5/55` FALSE-ALARM range is unchanged by the gate (the
-post-gate runs sat at its floor, `3`).
+before/after block below, kept because it is the approval's own comparison point. On the
+combined post-`#15892`+`#15835` head (3 repeats per shape, `deepseek-v4-flash`, `116-119` calls,
+`$0.00915-$0.00946` priced, `85-93 s`), `--shape production` measures **`17/17` conflicts,
+`11/11` replaced, `3/55` false alarms, `0` held** (3/3 runs) and `--shape labelled` measures
+**`16-17/17` conflicts, `11/11` replaced, `3/55` false alarms, `0` held** (3/3 runs). ⛔ **Do
+not read `15-16/17` as the shipped conflict cell of a head after `#15892` + `#15835`** — the
+block below separates each head on purpose. The `3-5/55` FALSE-ALARM range is unchanged by the
+gate (all six post-`#15892`+`#15835` runs sat at its floor, `3`).
 
 ⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
 IT.** The paragraph under this table enumerates the runs the range is built from (`4-5`
@@ -188,40 +189,39 @@ be compared against. ⛔ **THE CONFLICT, FALSE-ALARM AND COST CELLS ALL MOVE RUN
 expected sampling, not a regression — what must NOT move is `replaced`, and the case
 to diff is the `false_alarm` list, which names which rows fired.
 
-⛔ **THE ROW ABOVE IS THE `labelled` SHAPE. AND THE BLOCK BELOW IS A PRE-`#15892` MEASUREMENT,
-KEPT BECAUSE IT IS THE EVIDENCE THE FIX WAS MADE ON — not a description of the current head.**
-This is the single most misleadable number in this document, so its provenance is stated before
-the numbers are used for anything. MEASURED, not argued (`--shape labelled` vs `--shape
-production`, one command, same box, same session, `llm-escalate`), at a head where the capture
-still stamped no source identity — and taken as a BEFORE/AFTER pair across `#15835`, because
-that gate closed `report-021` (3 repeats per cell, 12 runs total, `deepseek-flash` served; the
-provider substitutes its dated build for `deepseek-v4-flash`). ⛔ **BOTH COLUMNS OF THE
-`production` ROWS BELOW ARE PRE-`#15992`** — they measure the direction gate on a batch that
-carried no source identity, which is the one thing `#15999` has since changed:
+⛔ **HOW THE TWO SHAPES COMPARE — BEFORE AND AFTER `#15892` + `#15835`.**
+MEASURED, not argued (`--shape labelled` vs `--shape production`, one command, same box, same
+session, `llm-escalate`, 3 repeats per cell): first as a before/after pair across `#15835` on
+the pre-`#15892` head (where capture carried no source identity), and then on the combined
+post-`#15892`+`#15835` head (`deepseek-v4-flash`, `116-119` calls, `$0.00915-$0.00946` priced):
 
 ```text
-shape        head                        caught  replaced  false alarm  fired
-labelled     before #15835                15-16/17  11/11      3-4/55    subjective-003, subjective-004,
-                                                                        report-015, [report-021 in 2/3]
-             after  #15835 (NEWER gate)   17/17     11/11      3/55      subjective-003, subjective-004,
-                                                                        report-015
-production   before #15835  (PRE-#15992)  12/17     11/11      6/55      subjective-003, subjective-004,
-                                                                        report-005, report-015, report-021,
-                                                                        polarity-001
-             after  #15835 (PRE-#15992)   13-15/17  11/11      4-6/55    subjective-003, subjective-004,
-                                                                        report-005, report-015, and
-                                                                        intermittently report-014 / polarity-001
+shape        head                             caught    replaced  false alarm  fired
+labelled     before #15835                    15-16/17  11/11     3-4/55       subjective-003, subjective-004,
+                                                                               report-015, [report-021 in 2/3]
+             after #15835 (PRE-#15892)        17/17     11/11     3/55         subjective-003, subjective-004,
+                                                                               report-015
+             after #15892 + #15835 (shipped)  16-17/17  11/11     3/55         subjective-003, subjective-004,
+                                                                               report-015
+production   before #15835 (PRE-#15892)       12/17     11/11     6/55         subjective-003, subjective-004,
+                                                                               report-005, report-015, report-021,
+                                                                               polarity-001
+             after #15835 (PRE-#15892)        13-15/17  11/11     4-6/55       subjective-003, subjective-004,
+                                                                               report-005, report-015, and
+                                                                               intermittently report-014 / polarity-001
+             after #15892 + #15835 (shipped)  17/17     11/11     3/55         subjective-003, subjective-004,
+                                                                               report-015
 ```
 
-⛔ **`report-021` is absent from all six post-change runs and present in five of six baseline
-runs** (2/3 `labelled`, 3/3 `production`). `replaced` held 11/11 and `held` 0 in every run of both heads — the direction gate does
-not trade a miss for a write. ⛔ **AND ONE ROW APPEARS.** `report-014` (*"the office is said to
-be in Lisbon"* / *"the office is in Porto"*) fired in 2 of 3 `production` runs after the change
-and 0 of 3 before, and `report-005` — the same passive-report-vs-world class — fires in 3 of 3
-at BOTH heads. It is NOT the direction gate's doing: the gate can only turn a `replacement`
-into a `neutral` or a hold, never mint a `contradiction`. It is the price of the slot's own
-wording in the confirm prompt (a second line the model must reason alongside the label), stated
-here rather than absorbed, on one class the seam was already losing at this head.
+⛔ **`report-021` is absent from all post-`#15835` runs (0/6 on the pre-`#15892` pair and 0/6
+on the combined post-`#15892`+`#15835` head) and was present in five of six baseline runs**
+(2/3 `labelled`, 3/3 `production`). `replaced` held `11/11` and `held` `0` in every run of
+every head — the direction gate does not trade a miss for a write. On the pre-`#15892`
+`production` head, `report-014` (*"the office is said to be in Lisbon"* / *"the office is in
+Porto"*) fired in 2/3 runs and `report-005` in 3/3 runs; once `#15892` (`#15999`) threaded
+capture source identity onto `--shape production`, both `report-005` and `report-014` dropped
+to **0/3** (`0/6` across both shapes), converging `production` (`17/17`, `11/11`, `3/55`, `0`
+held in 3/3 runs) with `labelled` (`16-17/17`, `11/11`, `3/55`, `0` held in 3/3 runs).
 
 **Why they differed.** `batch_for` stamps each point with a `source_ref` carrying the case's
 `author` field, so the labelled shape asks the model with "SAME standing source/conversation."
@@ -235,12 +235,11 @@ them as one conversation; …)"* — a sentence this eval's labelled shape never
 
 **Two consequences it had, both load-bearing, and both now closed by `#15892`:**
 
-1. **Recall on the capture path was `11/17`, not `16/17`** — `conflict-004`, `report-002`,
-   `report-007`, `report-009`, `report-010`, `report-020` were decided `neutral` there (one
-   gained, `serendipity-002`). The `16/17` figure is the seam's recall **given source
-   identity**, which the capture did not supply. ⛔ A `production` row re-measured with a
-   credential is what says whether it now sits with the labelled one; nothing in this file
-   claims it does.
+1. **Recall on the capture path was `11-12/17` before `#15892` (`13-15/17` with `#15835`
+   alone), not `16-17/17`** — `report-002`, `report-007`, `report-009`, `report-010`,
+   `report-020` were decided `neutral` under the unlabelled provenance sentence. On the
+   combined post-`#15892`+`#15835` head, `--shape production` now measures **`17/17`** in 3/3
+   runs, converging with `--shape labelled` (`16-17/17`, 1 run missing `serendipity-002`).
 2. **Guard 5 did not fire on the capture path.** The provenance invariant needs
    `_same_source(...) is False`; the both-unstated arm cannot return it. The invariant held for
    any caller that SUPPLIED a source — which is why the eval could exercise it — and on the
@@ -250,10 +249,10 @@ them as one conversation; …)"* — a sentence this eval's labelled shape never
    cases, `58/58` *SAME standing source/conversation.* on the `author: same` ones, in BOTH
    shapes.
 
-**`report-005` therefore also reappeared on the pre-fix production shape**, which is why the
-paragraph below was corrected: its absence was measured under the labelled sentence. It is a
-PRE-FIX row: whether it returns on the current head is a credentialed re-measurement, not a
-derivation from this text.
+**`report-005` therefore also reappeared on the pre-`#15892` production shape**, which is why
+the paragraph below was corrected: its absence was measured under the labelled sentence. On the
+combined post-`#15892`+`#15835` head, `report-005` is absent in **3/3** `production` runs and
+**3/3** `labelled` runs.
 
 ✅ **The fix landed as `#15999`** — an episode/document identity is threaded onto the capture
 batch's items at extraction time (`extractor_v2.stamp_batch_source_identity`, from the turn
@@ -261,10 +260,9 @@ each point resolved to), so `_same_source` grades real sides on the shipped path
 than taking its both-unstated assumption. `_same_source`'s own docstring used to name that
 threading as deferred ("it is not done here"); it now points at the stamper.
 
-The honest reading of this table, then, is a split: *the seam is sound and measured; the
-`labelled` cells describe it GIVEN the identity; the `production` cells describe the write path
-BEFORE the identity was threaded, and are superseded as measurements by `#15999` — pending a
-credentialed re-run, which no number here anticipates.*
+The honest reading of this table is now converged: *both `production` (`17/17`, `11/11`, `3/55`,
+`0` held) and `labelled` (`16-17/17`, `11/11`, `3/55`, `0` held) grade the same provenance
+question with source identity live.*
 
 ⛔ **THE ROW ABOVE REPLACES `13-15/17` AND `4-6/55`, AND THE REASON IS A FIX, NOT A
 RE-CUT.** Those figures were measured with the cross-source provenance hint that ended
@@ -278,37 +276,29 @@ conflict recall moves from `13-15/17` into `15-16/17`. ⛔ **On the PRE-`#15892`
 shape it came back** (see above): the fix is real, and its reach was the labelled shape until
 `#15999` threaded the identity onto the capture's own batch.
 
-⛔ **AT THE HEAD `#15835` WAS MEASURED ON, THE SHIPPED `labelled` ROW REPRODUCES THE
-OWNER-APPROVED REPLACEMENT NUMBER, SITS AT THE TOP OF THE APPROVED CONFLICT BAND, AND CARRIES A
-SMALLER FALSE-ALARM DELTA THAN BEFORE — STATED HERE, NOT ABSORBED.** The approval (`#14198`
-comment `7597462470`) records the validated mechanism as `15-16/17` conflicts, `10/10`
-replacements and `2-3/56` false alarms (`1-2/55` excluding `report-028`) over 238 pairs and 3
-independent repeats. On the **`labelled`** shape, measured as a before/after pair on the same box
-and session: conflicts `15-16/17` before the direction gate and **`17/17` (3/3 runs) after it** —
-the top of, not below, the approved band; replacements `11/11` at both heads — the approval's
-`10/10` denominator plus `report-028`'s approved fixture update, which moved from `nothing` to
-`replace`; false alarms `3-4/55` before and **`3/55` after (3/3 runs, the SAME three cases each
-time)** — at the approval's own upper bound, on `subjective-003/004` and `report-015`, with the
-reversed-order update `report-021` gone from both. ⛔ **Both arms were measured at the same head
-pair for this reason**: the before/after table above is the artefact, and quoting either head's
-cell alone is the false PASS this paragraph exists to prevent. ⛔ **The `labelled` conflict cell
-has NOT been re-measured since `#15992`/`#15999` landed**, and the two heads' figures are quoted
-here side by side for that reason — `15-16/17` is the pre-gate baseline that main still carries,
-`17/17` is what the post-gate runs recorded; `#15999` touches the `production` shape only, so
-neither cell is superseded by it, and a reader who needs the cell should re-run rather than
-quote. ⛔ **On the `production` shape the conflict cell is `13-15/17`, still under the approved
-`15-16/17` band, and `report-005` fires there** — that gap is the identity-threading issue
-(#15892), not a prompt regression, and both `production` columns above are PRE-`#15992`. ⛔ **The
+⛔ **ON THE COMBINED POST-`#15892`+`#15835` HEAD, BOTH SHAPES EXCEED THE OWNER-APPROVED CONFLICT
+BAND, REPRODUCE THE APPROVED REPLACEMENT NUMBER, AND HOLD A 1-CASE FALSE-ALARM DELTA — STATED
+HERE, NOT ABSORBED.** The approval (`#14198` comment `7597462470`) records the validated
+mechanism as `15-16/17` conflicts, `10/10` replacements and `2-3/56` false alarms (`1-2/55`
+excluding `report-028`) over 238 pairs and 3 independent repeats. On the combined head (3
+repeats per shape): `--shape production` measures **`17/17` conflicts (3/3)**, **`11/11`
+replacements**, **`3/55` false alarms** (`subjective-003/004` and `report-015`), and **`0`
+held**; `--shape labelled` measures **`16-17/17` conflicts**, **`11/11` replacements**,
+**`3/55` false alarms** (the same three cases in every run), and **`0` held**. At `3/55`, false
+alarms sit **1 above** the `1-2/55` approved upper bound (with `subjective-003/004` kept as
+disagreements under `#14924`, leaving `report-015` as the single persistent false alarm) — and
+`report-021`, `report-005`, `report-014`, and `polarity-001` are all `0/6`. ⛔ **The
 false-alarm residual is NOT one cause, and this paragraph does not pretend otherwise** — a
 provider snapshot, a re-cut prompt, or the approval's with/without protocol would each move
 it — so it is NAMED rather than explained away. `#15835` is no longer among it: the reversed-
 order update is closed by a CODE gate, not by prompt credit, and `report-021` is absent from
-all six post-change runs. ⛔ **Read that narrowly, because the gate's scope is exactly this:**
+all post-change runs (0/6 pre-`#15892`, 0/6 post-`#15892`). ⛔ **Read that narrowly, because the gate's scope is exactly this:**
 `_parse_confirm` enforces *label↔declared-direction consistency* — a direction the model
 STATES as reversed is demoted to `neutral` or held. It never reads the statements, so whether
 the model states the RIGHT direction is still prompt credit, and THAT is what the eval
-measures (absent 6/6). A lane that reads "closed by a CODE gate" as "the class cannot recur"
-would retire the measurement and lose the early warning. `#15834` (the jev rung's missing
+measures (absent 12/12 across both post-`#15835` measurement rounds). A lane that reads "closed
+by a CODE gate" as "the class cannot recur" would retire the measurement and lose the early
+warning. `#15834` (the jev rung's missing
 Stage-2 confirm) is untouched here
 and none of these alarms comes from that rung.
 
@@ -320,9 +310,9 @@ runs as well as the count, and that is why the before/after table above lists bo
 | case | shape | what it is |
 |---|---|---|
 | `subjective-003/004` | *"the service is fast" / "slow"* | aesthetic; the `#14924` ruling says these ARE correctly recorded as disagreements |
-| `report-005` | record vs world — **NO LONGER FIRES under the `labelled` shape; on the PRE-`#15892` `production` shape it did** | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. ⛔ It is kept as a row because it is the one measurement that SUPPORTS the provenance fix (not "proves": two post-fix runs of an admittedly intermittent statistic is evidence, and no per-run `false_alarm` list is committed): it was recorded under the old `if incompatible, choose contradiction` hint and is absent from both labelled-shape runs — and ⛔ **present in the `production`-shape run measured against the pre-`#15892` head**, because that shape never emitted the sentence the fix corrected. Whether it returns now that `#15999` stamps the identity is a credentialed re-measurement, not something this table decides |
+| **`report-005` — CLOSED** | record vs world — **0/3 `labelled` and 0/3 `production` after `#15892`** (was 3/3 on pre-`#15892` `production`) | *"the 2026 lease says the office is in Porto"* against *"the office is in Lisbon"* — a report contradicting an unattributed world claim, which the `#14924` ruling's boundary keeps `nothing`. Fired on `production` only while the capture batch carried no source identity; once `#15999` threaded source identity so `_CROSS_SOURCE_PROVENANCE` fires on capture, `report-005` dropped to 0/3 on both shapes |
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
-| `report-014` *(post-`#15835`, intermittent)* | **passive report vs world** — 2 of 3 `production` runs after the change, 0 of 3 before | *"the office is said to be in Lisbon"* / *"the office is in Porto"* — the same class as `report-005`, and NOT the direction gate's doing (the gate can only demote a `replacement`, never mint a `contradiction`): the confirm prompt gained a second line to reason alongside the label, and this pair's reading moved with it |
+| `report-014` *(pre-`#15892` production only; 0/6 after `#15892` + `#15835`)* | **passive report vs world** — 2/3 on pre-`#15892` `production`, **0/3 `production` and 0/3 `labelled`** after `#15892` + `#15835` | *"the office is said to be in Lisbon"* / *"the office is in Porto"* — the same report-vs-world class as `report-005`; disappears once `_CROSS_SOURCE_PROVENANCE` reaches the capture batch |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 | **`report-021` — CLOSED** | **reversed-order update** — was a false alarm, now recorded `neutral` | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, so the positional label ("B updates A") marked the FRESH value superseded. Stage 2 now states the direction (`NEWER: A|B|NONE`) and `_parse_confirm` enforces it in code: `NEWER: A` becomes `neutral`, an absent or ambiguous direction holds the pair |
 

@@ -797,18 +797,16 @@ class TestTheUnifiedQuestion:
         assert [o["op_type"] for o in out["operators"] if o["op_type"] == "NAND"] == []
 
     def test_a_replacement_names_A_as_superseded_and_B_as_its_replacement(self) -> None:
-        """⛔ THE DIRECTION CONTRACT, and the one thing code cannot verify.
+        """⛔ THE DIRECTION CONTRACT for positional `replacement` writes.
 
         The question is asked ``A: … / B: …`` and the label's definition is "B updates
-        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Nothing
-        downstream can see a REVERSED answer: both points share one session window, so a
-        model that answers `replacement` for a pair whose update cue is on A marks the
-        FRESH value superseded and leaves the STALE one live. That residual is measured,
-        not hypothetical — ``report-021`` in ``evals/claim-relations`` ("The lease now
-        says the rent is 1200" / "The lease says the rent is 1000") comes back
-        `replacement` and is counted there as a false alarm. This pins the contract the
-        answer is interpreted under, so a future change to the A/B wiring reds here
-        instead of silently flipping which value the graph treats as current.
+        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Because
+        both points share one session window, nothing downstream of the judge can see a
+        reversed answer — which is why Stage 2 now gates `replacement` on an explicit
+        ``NEWER: B`` direction line (`#15835`, closing ``report-021``; pinned below in
+        :class:`TestTheReplacementDirectionGate`). This test pins the A/B wiring contract
+        the answer is interpreted under, so a future swap in `dispatch_connections` reds
+        here instead of silently flipping which value the graph treats as current.
         """
         calls: list[dict] = []
         out = dispatch_connections(
@@ -973,7 +971,7 @@ class TestTheTwoStageJudge:
         """⛔ The meter is a product instrument, not a debug counter:
         `connection_dispatch.stats.escalate` folds this dict into the capture receipt.
         `confirm_overrides` counted only the label CHANGES, so a model that never emits
-        the two-line format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
+        the confirmation format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
         nothing" for exactly the class where it stopped EVERY write. A HOLD is the
         strongest veto this arm can issue (it writes nothing), so it counts, and
         `confirm_held` names that subset so a broken format stays distinguishable from
@@ -997,6 +995,7 @@ class TestTheTwoStageJudge:
         "I think it is a contradiction.",      # prose, no LABEL line
         "REASON: a contradiction.\nLABEL: maybe",   # an invented label
         "LABEL:",                              # an empty label line
+        "REASON: a contradiction.\nLABEL:\ncontradiction",  # value on next line
     ])
     def test_an_unparseable_confirmation_FAILS_CLOSED(self, reply: str) -> None:
         answer, _stats, model = self._ask([NLI_CONTRADICTION, reply])
@@ -1147,6 +1146,8 @@ class TestTheReplacementDirectionGate:
             f"NEWER: A\nLABEL: {label_line}",
             stage_one=stage_one, offered=offered)
         assert answer is not None, "a reversed direction was HELD instead of corrected"
+        assert answer in offered, (
+            f"returned {answer!r} outside caller's offered set {offered!r}")
         assert llm_choice._canonical_label(answer) == "neutral", (
             f"a reversed direction kept the write: {answer!r}")
         assert stats["confirm_direction_vetoes"] == 1
@@ -1241,7 +1242,7 @@ class TestTheReplacementDirectionGate:
         for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
                         llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
                                                  "replacement")):
-            assert "NEWER:" in message, (
+            assert "\nNEWER:" in message, (
                 "Stage 2 no longer asks for the NEWER line the parser requires, so no "
                 "`replacement` can ever be confirmed")
 

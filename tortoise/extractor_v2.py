@@ -1357,8 +1357,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
-    ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
-    false-alarm list and moved recall to ``15-16/17``. ⛔ THE CALL AND COST FIGURES
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm list
+    on both ``labelled`` and post-``#15892`` ``production`` runs (measured across 3/3 combined
+    ``production`` runs: ``17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms, ``0``
+    held; ``labelled``: ``16-17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms).
+    ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
@@ -1367,20 +1370,15 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
-    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES on the `labelled` shape**. It fired on `production` only for as long
-    as that shape was the UNLABELLED one — the two shapes now stamp the same provenance
-    question (#15892), so the same result is expected there, and the row that would confirm it
-    is a re-measurement of `--shape production` with a credential (⛔ no live figure is claimed
-    here without one): it is carried because
-    it is the measurement that
-    SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
-    intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
-    paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
-    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
-    update cue is on A, but the label is positional, so a ``replacement`` there names the
-    FRESH value superseded (⛔ NOT tagged intermittent: it fired in BOTH shipped-wording
-    runs, and the README's own definition of "intermittent" is "fired in one of the two");
+    ruling says ARE correctly recorded as disagreements; ``report-005`` (**CLOSED by
+    ``#15892``**) is record-vs-world and **NO LONGER FIRES** on either ``labelled`` (0/3) or
+    ``production`` (0/3) now that capture threads source identity onto the batch;
+    ``report-015`` is ONE record naming which of two people is
+    paid (a swapped OBJECT, not two witnesses); ``report-021`` (**CLOSED by ``#15835``**) was a
+    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") where the
+    update cue sits on A — Stage 2 now requires an explicit ``NEWER: A|B|NONE`` line and
+    ``_parse_confirm`` vetoes ``NEWER: A`` to ``neutral`` (failing closed on absent/ambiguous
+    directions), removing ``report-021`` from the false-alarm list;
     and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
     a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
     to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
@@ -1388,9 +1386,7 @@ def _s3_dispatch_escalate_enabled() -> bool:
     paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
     on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
     the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
-    list. ``report-021`` is a measured residual: nothing downstream can see a reversed
-    answer (both points share one session window), and a direction check in the confirm leg
-    is an open product question filed as ``#15835``.
+    list.
 
     The catch figures are runs of one command, not a range invented to cover a miss: the
     slot's TRIAGE asks ONCE per pair, so a non-answer falls closed to ``held``. ⚠️ Earlier
