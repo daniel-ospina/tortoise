@@ -50,16 +50,28 @@ import httpx
 
 from tortoise.incident_kinds import KIND_INVITE_SEND_FAILED
 from tortoise.notify import file_incident, redact_safe
-from tortoise.provider_balance import RESEND_URL
+from tortoise.provider_balance import (
+    DEFAULT_FROM_ADDRESS,
+    RESEND_URL,
+    RESEND_USER_AGENT,
+)
 
 logger = logging.getLogger(__name__)
 
-#: ``RESEND_URL`` is DECLARED in ``tortoise/provider_balance.py`` and imported
-#: here (D5, #16025): the out-of-band balance monitor and this in-process sender
-#: post to the same endpoint, and two literals is how one leg silently moves while
-#: the other keeps posting to the old host. The DRIVERS stay separate on purpose —
-#: this one is async/httpx inside the app, that one is blocking/stdlib on a bare
-#: runner — so only the CONTRACT is shared.
+#: The Resend CONTRACT — endpoint, sender identity and User-Agent — is DECLARED in
+#: ``tortoise/provider_balance.py`` and imported here (D5, #16025): the out-of-band
+#: balance monitor and this in-process sender post to the same endpoint with the
+#: same identity, and separate literals are how one leg silently moves while the
+#: other keeps posting to the old host (the UA in particular is the difference
+#: between delivered and a Cloudflare 403/1010). The DRIVERS stay separate on
+#: purpose — this one is async/httpx inside the app, that one is blocking/stdlib on
+#: a bare runner — so only the contract is shared.
+#: ⛔ ONE RESOLUTION DIFFERENCE, deliberate and stated so it is not "fixed" into a
+#: behaviour change: ``_from_address()`` below consults RESEND_FROM_EMAIL only,
+#: while ``provider_balance.send_resend_email`` also accepts BILLING_FROM_EMAIL.
+#: Transactional invites/OTP/onboarding must keep the shared sender; the billing
+#: leg that may want a different one is ``tortoise/notify.py``, which resolves
+#: ``_from_address`` itself.
 
 # Ops incident kind (the alert_store sink) for a failed invite DELIVERY — not
 # an invite event; see notify.file_incident for the dedup contract. The VALUE is
@@ -82,7 +94,8 @@ def _env(name: str) -> str | None:
 
 
 def _from_address() -> str:
-    return _env("RESEND_FROM_EMAIL") or "noreply@premiselabs.co"
+    """The shared transactional sender — see the DIFFERENCE note above."""
+    return _env("RESEND_FROM_EMAIL") or DEFAULT_FROM_ADDRESS
 
 
 def email_link_base() -> str:
@@ -325,7 +338,7 @@ async def _send_resend(to: str, subject: str, html_body: str, text_body: str,
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "tortoise-api/0.1",
+        "User-Agent": RESEND_USER_AGENT,
     }
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key

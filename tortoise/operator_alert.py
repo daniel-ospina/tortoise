@@ -416,7 +416,7 @@ def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | No
     try:
         api_key, recipients, from_addr = cfg
         from tortoise.email_notify import refund_send_slot, reserve_priority_send_slot
-        from tortoise.provider_balance import send_resend_email
+        from tortoise.provider_balance import send_resend_email, text_to_html
 
         reserved = reserve_priority_send_slot()
         if not reserved:
@@ -439,7 +439,7 @@ def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | No
         subject, text = _billing_email_body(leg, detail)
         try:
             result = send_resend_email(api_key, recipients, subject,
-                                        _text_to_html(text), text,
+                                        text_to_html(text), text,
                                         from_addr=from_addr,
                                         idempotency_key=idempotency_key)
         except Exception:
@@ -461,14 +461,6 @@ def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | No
                                  else _RETRY_WINDOW_S)
                 _ATTEMPT.move_to_end(key)
             _release_locked(gen)
-
-
-def _text_to_html(text: str) -> str:
-    import html
-
-    return ('<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;'
-            'line-height:1.5;">' + html.escape(text).replace("\n", "<br>\n")
-            + "</div>")
 
 
 def _redact(exc: BaseException) -> str:

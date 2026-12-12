@@ -148,11 +148,17 @@ CHANNEL_TELEGRAM = "telegram"
 CHANNEL_EMAIL = "email"
 CHANNELS: tuple[str, ...] = (CHANNEL_TELEGRAM, CHANNEL_EMAIL)
 
-#: A channel that has failed this many times is abandoned for that tier. Bounded
-#: so a permanently broken leg cannot retry for the life of the latched tier (every
-#: 30-minute poll, forever) — the OTHER leg already delivered, and the run's
-#: non-zero exit is what keeps the failure visible.
+#: A channel that has failed this many times stops retrying EVERY poll. Bounded so
+#: a permanently broken leg cannot burn a request every 30 minutes for the life of
+#: the latched tier — the OTHER leg already delivered, and the run stays non-zero
+#: (``_abandoned_channels``), which is what keeps the failure visible.
 MAX_CHANNEL_ATTEMPTS = 6
+#: …but abandonment is NOT terminal: every this-many attempts the channel gets ONE
+#: more try (attempts 6, 12, 18, …), so a repaired credential is noticed within a
+#: few hours instead of waiting for the tier to re-arm — which, for a tier hovering
+#: just under its threshold, could be weeks. The re-probe is one request per window,
+#: not a retry loop.
+ABANDONED_REPROBE_EVERY = MAX_CHANNEL_ATTEMPTS
 
 #: Consecutive DeepSeek failures before the monitor pages about ITSELF being blind.
 FAILURE_ALERT_THRESHOLD = 3
@@ -684,7 +690,64 @@ def read_balance_status(storage: StateStore,
         logger.warning("provider balance state is not an object — re-evaluating "
                        "from scratch")
         return None
-    return parsed
+    return _sanitise_state(parsed)
+
+
+def _as_count(value: object) -> int:
+    """A non-negative int, or 0 — for a field that may be corrupt in R2."""
+    try:
+        return max(0, int(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sanitise_state(state: dict) -> dict:
+    """Coerce a field-level-corrupt state back to a usable one.
+
+    ``json.loads`` only proves the object PARSES, not that its fields mean
+    anything. A tier whose ``initial_balance`` is ``"n/a"`` raises deep inside
+    ``evaluate`` (``Decimal``), and a channel whose ``attempts`` is ``"n/a"``
+    raises in ``int()`` — and because ``main()`` does not wrap ``run()``, that is a
+    traceback instead of the cold-start re-evaluation this module documents, with
+    the corrupt object left in place for ever because nothing ever rewrites it.
+
+    Validation therefore happens ONCE, here, at the read boundary: anything
+    unusable becomes the blank form, which IS the documented cold-start behaviour.
+    """
+    tiers = state.get("tiers")
+    if not isinstance(tiers, dict):
+        state["tiers"] = {}
+        tiers = state["tiers"]
+    for tier in TIER_ORDER:
+        entry = tiers.get(tier)
+        if not isinstance(entry, dict):
+            tiers[tier] = _blank_tier()
+            continue
+        if entry.get("latched") and entry.get("initial_balance") is not None:
+            usable = True
+            try:
+                Decimal(str(entry["initial_balance"]))
+            except (ArithmeticError, ValueError, TypeError):
+                usable = False
+            if not usable:
+                logger.warning("provider balance: tier %s has an unusable "
+                               "initial_balance (%r) — clearing the latch", tier,
+                               entry.get("initial_balance"))
+                entry["latched"] = False
+                entry["initial_balance"] = None
+        channels = entry.get("channels")
+        if not isinstance(channels, dict):
+            channels = {}
+            entry["channels"] = channels
+        for channel in CHANNELS:
+            record = channels.get(channel)
+            if not isinstance(record, dict):
+                channels[channel] = {"sent": False, "attempts": 0}
+            else:
+                record["attempts"] = _as_count(record.get("attempts"))
+    state["episode"] = _as_count(state.get("episode"))
+    state["consecutive_failures"] = _as_count(state.get("consecutive_failures"))
+    return state
 
 
 def write_balance_status(storage: StateStore, state: Mapping[str, object],
@@ -756,6 +819,19 @@ def tier_rearmed(tier: str, balance: ProviderBalance,
     return balance.total_balance >= cushion
 
 
+def _satisfy_channels(entry: dict) -> None:
+    """Mark a tier's channels satisfied without sending (escalation supersede)."""
+    channels = entry.get("channels")
+    if not isinstance(channels, dict):
+        return
+    for channel in CHANNELS:
+        record = channels.get(channel)
+        if not isinstance(record, dict):
+            record = {"sent": False, "attempts": 0}
+            channels[channel] = record
+        record["sent"] = True
+
+
 def _abandoned_channels(state: Mapping[str, object]) -> dict[str, str]:
     """``{channel: tier}`` for latched tiers whose channel ran out of attempts.
 
@@ -774,8 +850,15 @@ def _abandoned_channels(state: Mapping[str, object]) -> dict[str, str]:
             record = channels.get(channel) if isinstance(channels, Mapping) else None
             if not isinstance(record, Mapping) or record.get("sent"):
                 continue
-            if int(record.get("attempts") or 0) >= MAX_CHANNEL_ATTEMPTS:
-                out.setdefault(channel, tier)
+            attempts = int(record.get("attempts") or 0)
+            if attempts <= MAX_CHANNEL_ATTEMPTS:
+                continue
+            # A re-probe is DUE on this poll, so the channel is not sitting
+            # abandoned — it is being given its one chance per window. If that
+            # probe fails, the failure itself reds the run.
+            if attempts % ABANDONED_REPROBE_EVERY == 0:
+                continue
+            out.setdefault(channel, tier)
     return out
 
 
@@ -794,7 +877,12 @@ def _pending_channels(entry: Mapping[str, object],
             continue
         if record.get("sent"):
             continue
-        if int(record.get("attempts") or 0) >= MAX_CHANNEL_ATTEMPTS:
+        attempts = int(record.get("attempts") or 0)
+        # Abandoned is a THROTTLE, never a tombstone: past the cap the channel is
+        # sent to only on every ABANDONED_REPROBE_EVERY-th poll, so a repaired
+        # credential (or an endpoint coming back) is noticed within hours without a
+        # human editing R2 state — which is what a terminal latch would require.
+        if attempts > MAX_CHANNEL_ATTEMPTS and attempts % ABANDONED_REPROBE_EVERY:
             continue
         pending.append(channel)
     return tuple(pending)
@@ -830,10 +918,18 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
              provider: str = PROVIDER_DEEPSEEK) -> Decision:
     """Advance the ratchet one poll. Pure: no clock, no I/O, no globals.
 
-    Order matters and is the whole design: RETRY a tier that still owes a channel
-    first (the payload is frozen, so a retry is the same message), then RE-ARM
-    cleared tiers, then look for a new breach. Doing the re-arm before the breach
-    test is what makes ``$0 → $99.80`` silent instead of a spurious ``warn_100``.
+    Order matters and is the whole design:
+
+    1. RE-ARM cleared tiers — this is what makes ``$0 → $99.80`` silent instead of
+       a spurious ``warn_100``, and it is why a recovered tier never sends a late,
+       no-longer-true page.
+    2. Choose the DEEPEST tier that wants attention: a NEW breach there beats a
+       retry of a shallower tier. (Retrying first — the previous order — meant a
+       ``warn_100`` retry could occupy five polls while the balance was already at
+       ``$0``: a page about a condition that no longer mattered, and the CRITICAL
+       page up to ~2.5 h late. Escalation must not queue behind a retry.)
+    3. Otherwise RETRY the channels a latched tier still owes, with the frozen
+       payload.
     """
     cold_start = state is None
     working = copy.deepcopy(state) if state else empty_state(provider, balance.currency)
@@ -848,19 +944,7 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
         if not isinstance(entry, dict):
             tiers[tier] = _blank_tier()
 
-    # 1. A latched tier that still owes a channel retries FIRST.
-    for tier in TIER_ORDER:
-        entry = tiers[tier]
-        if not entry.get("latched"):
-            continue
-        pending = _pending_channels(entry, available_channels)
-        if pending:
-            frozen = entry.get("initial_balance")
-            amount = Decimal(str(frozen)) if frozen is not None else balance.total_balance
-            return Decision(state=working, alert_tier=tier, alert_balance=amount,
-                            channels=pending, cold_start=cold_start)
-
-    # 2. Re-arm, per tier, independently.
+    # 1. Re-arm, per tier, independently.
     cleared: list[str] = []
     if balance.is_available:
         for tier in TIER_ORDER:
@@ -872,10 +956,33 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
                 cleared.append(tier)
                 working["episode"] = int(working.get("episode") or 0) + 1
 
-    # 3. A new breach pages the DEEPEST tier only; shallower ones are superseded.
+    # 1b. Count THIS poll against every unsatisfied channel, whether or not it is
+    #     sent to: `attempts` is the channel's POLL clock, which is what makes the
+    #     re-probe schedule advance on a poll that deliberately withholds a send —
+    #     otherwise a channel abandoned at attempt 7 would never reach attempt 12
+    #     and the re-probe could never fire (a tombstone by arithmetic).
+    for tier in TIER_ORDER:
+        entry = tiers[tier]
+        if not entry.get("latched") or entry.get("superseded"):
+            continue
+        channels = entry.get("channels")
+        if not isinstance(channels, dict):
+            continue
+        for channel in available_channels:
+            record = channels.get(channel)
+            if not isinstance(record, dict):
+                record = {"sent": False, "attempts": 0}
+                channels[channel] = record
+            if not record.get("sent"):
+                record["attempts"] = int(record.get("attempts") or 0) + 1
+
+    # 2. Pick the target: a NEW breach at the deepest breached tier wins over a
+    #    retry; otherwise a latched tier that still owes a channel retries.
     breached = [tier for tier in TIER_ORDER if tier_breached(tier, balance, thresholds)]
     superseded: list[str] = []
     alert_tier: str | None = None
+    alert_amount = balance.total_balance
+    pending_channels: tuple[str, ...] = ()
     if breached:
         deepest = breached[0]
         if not tiers[deepest].get("latched"):
@@ -883,20 +990,51 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
                 if not tiers[tier].get("latched"):
                     tiers[tier] = _superseded_tier()
                     superseded.append(tier)
+                else:
+                    # An ALREADY-latched shallower tier must not keep owing a page
+                    # the deeper one has just superseded: mark its channels
+                    # satisfied so the operator is not then sent a stale warning
+                    # ("remaining when first detected") AFTER the critical page.
+                    _satisfy_channels(tiers[tier])
             entry = _blank_tier()
             entry["initial_balance"] = str(balance.total_balance)
+            for channel in available_channels:
+                entry["channels"][channel]["attempts"] = 1
             tiers[deepest] = entry
             alert_tier = deepest
-    decision = Decision(
+            pending_channels = tuple(available_channels)
+        else:
+            pending_channels = _pending_channels(tiers[deepest], available_channels)
+            if pending_channels:
+                alert_tier = deepest
+                frozen = tiers[deepest].get("initial_balance")
+                alert_amount = (Decimal(str(frozen)) if frozen is not None
+                                else balance.total_balance)
+    if alert_tier is None:
+        # Nothing was newly breached (or the deepest one is already satisfied).
+        # A latched tier INSIDE its hysteresis band may still owe a channel — the
+        # tier is not breached any more, but it is not re-armed either, so the page
+        # it already sent is still true and the failed leg still needs it.
+        for tier in TIER_ORDER:
+            entry = tiers[tier]
+            if not entry.get("latched"):
+                continue
+            pending_channels = _pending_channels(entry, available_channels)
+            if pending_channels:
+                alert_tier = tier
+                frozen = entry.get("initial_balance")
+                alert_amount = (Decimal(str(frozen)) if frozen is not None
+                                else balance.total_balance)
+                break
+    return Decision(
         state=working,
         alert_tier=alert_tier,
-        alert_balance=balance.total_balance if alert_tier else None,
-        channels=tuple(available_channels) if alert_tier else (),
+        alert_balance=alert_amount if alert_tier else None,
+        channels=pending_channels if alert_tier else (),
         cleared=tuple(cleared),
         superseded=tuple(superseded),
         cold_start=cold_start,
     )
-    return decision
 
 
 def record_delivery(state: dict, tier: str,
@@ -918,7 +1056,9 @@ def record_delivery(state: dict, tier: str,
         if not isinstance(record, dict):
             record = {"sent": False, "attempts": 0}
             channels[channel] = record
-        record["attempts"] = int(record.get("attempts") or 0) + 1
+        # `attempts` is the POLL clock and belongs to `evaluate` (see 1b there):
+        # counting it here as well would advance it twice per delivered poll and
+        # make the re-probe schedule (and `MAX_CHANNEL_ATTEMPTS`) mean nothing.
         if ok:
             record["sent"] = True
     if any(results.values()):
@@ -1116,14 +1256,19 @@ def email_sender_from_env() -> EmailSender | None:
 
     def _send(subject: str, text: str, idempotency_key: str) -> object:
         return send_resend_email(api_key, recipients, subject,
-                                 _text_to_html(text), text,
+                                 text_to_html(text), text,
                                  idempotency_key=idempotency_key)
 
     return _send
 
 
-def _text_to_html(text: str) -> str:
-    """Minimal, escaped HTML — the email is plain operational fact, not a template."""
+def text_to_html(text: str) -> str:
+    """Minimal, escaped HTML — the email is plain operational fact, not a template.
+
+    Declared HERE, beside the shared Resend contract, and imported by
+    ``tortoise/operator_alert.py`` for its billing-exhausted leg: one owner for one
+    invariant, which is the same rule the endpoint/UA constants follow.
+    """
     import html as _html
 
     body = _html.escape(text).replace("\n", "<br>\n")
@@ -1161,7 +1306,14 @@ def _deliver(tier: str, amount: Decimal, balance: ProviderBalance,
     — EPISODE-scoped, not day-scoped. A day-scoped key would let Resend's 24 h
     cache swallow a REAL second page: a tier that re-armed and re-fired on the
     same day is a new episode and must be delivered. A retry keeps the episode
-    (only a re-arm increments it), so a retry reuses the key and cannot double-send.
+    (only a re-arm increments it), so a retry reuses the key.
+
+    ⛔ The BODY is no longer byte-identical across a retry (``retry=True`` relabels
+    the frozen reading as a past one — see ``_telegram_text``), so a retry whose
+    FIRST attempt Resend had actually accepted comes back as HTTP 409
+    ``invalid_idempotent_request``. That is handled as a DELIVERY
+    (``_DedupedResend`` → ``{"deduped": True}``), not retried — so the truthful
+    wording costs nothing but correctness.
     """
     results: dict[str, bool] = {}
     for channel in channels:
@@ -1209,10 +1361,11 @@ def _telegram_text(provider: str, tier: str, amount: Decimal,
 
     ``retry=True`` means this is a SECOND attempt for a tier that already fired,
     so ``amount`` is the reading FROZEN at first detection rather than the current
-    balance (a retry keeps the payload stable so the idempotency key cannot drift
-    into a Resend 409). The wording says so: a present-tense "remaining: $40" sent
-    after a top-up to $500 is a page that asserts something false, which is how an
-    operator learns to ignore the channel (review P3).
+    balance. The wording says so: a present-tense "remaining: $40" printed two
+    polls later is a page asserting something that may no longer be true, which is
+    how an operator learns to ignore the channel. (The frozen amount also keeps the
+    idempotency KEY stable; the body drifting is handled on the Resend side as a
+    409 that reads as "already accepted" — see ``_deliver``.)
     """
     lines = [f"[provider-balance] {_tier_label(tier)}",
              f"provider: {provider}"]
@@ -1484,7 +1637,13 @@ class BalanceMonitor:
                         channel_status[channel] = "sent" if results[channel] else "failed"
                 if any(not ok for ok in results.values()):
                     exit_code = 1
-        for channel, abandoned_tier in _abandoned_channels(working).items():
+        abandoned = _abandoned_channels(working)
+        if abandoned and status != "no_channels":
+            # The published SUMMARY must not read green while a leg is dead —
+            # `status` and `channels` contradicting each other is the same
+            # self-contradiction this module refuses everywhere else.
+            status = "channel_abandoned"
+        for channel, abandoned_tier in abandoned.items():
             # An abandoned channel is a DURABLE fact, not a transient: it must keep
             # EVERY later run red, or the monitor reports green for ever while one
             # of its two legs is dead — the silent-skip class in channel clothing.
