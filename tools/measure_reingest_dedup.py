@@ -147,15 +147,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: on the D12/O4 property, now declared in `coverage.does_not_measure`), and
 #: `exact_different_url_skipped_folds` was graded — the axis published the
 #: primary leg's skipped folds and no metric read them.
-#: 5 — Work Unit 3 REPLACED the transcription (#15700). The ledger no longer
-#: re-implements the rung order and no longer transcribes `sdk._extract_session_v2`'s
-#: inline NOOP filter; it calls `tortoise.dedup_service.resolve_claim`, the one
-#: engine every write-path site now delegates to. A row therefore carries the
-#: service's five-outcome `outcome`/`leg` beside the legacy `decision`, and
-#: `skipped_fold` is structurally always False (the service has no such state —
-#: what it decides, the caller applies). Version 5 keeps a pre-WU3 receipt from
-#: being graded against these rows.
-SCHEMA_VERSION = 5
+#: ⛔ STAYS 4 at #15700 Work Unit 3, and the reason is the guard's own rule: the
+#: version bumps when the GRADED metric surface changes, so that a metric that did
+#: not exist cannot read as one that "improved". Work Unit 3 replaced this
+#: ledger's TRANSCRIPTION of the write path with a CALL into
+#: `tortoise.dedup_service` — the same nine metrics, in the same directions, over
+#: the same four axes. What changed is a row's diagnostic fields (`outcome`,
+#: `leg`) and the FACT that `skipped_fold` can no longer be produced (the service
+#: has no such state), and both are published in `coverage.transcribed_seams` so a
+#: reader cannot take the structural zero for a measured one. Bumping here would
+#: have refused the very comparison Work Unit 5 exists to produce, for a reason
+#: the graded surface does not support.
+SCHEMA_VERSION = 4
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
 
@@ -1154,7 +1157,7 @@ COVERAGE: dict[str, Any] = {
         "outcome changes what this file MEANS without changing the file — "
         "re-measure, do not read the old numbers.",
         "⛔ `exact_minted_id_skipped_folds` and `paraphrase_skipped_folds` are "
-        "STRUCTURALLY zero at schema 5, and that is not a measurement that the "
+        "STRUCTURALLY zero after Work Unit 3, and that is not a measurement that the "
         "product improved: `sdk._extract_session_v2`'s inline NOOP filter "
         "(`reason == \"identical\"` + the `pt_` id prefix + capture provenance on "
         "the `eventId` axis) is DELETED in Work Unit 3, and this ledger's "

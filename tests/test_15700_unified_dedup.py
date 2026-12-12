@@ -382,6 +382,71 @@ def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(
         sdk.close()
 
 
+def test_identical_bytes_at_a_new_location_skip_the_extraction_entirely(
+        sdk_factory, monkeypatch):
+    """The indicator, end to end: +0 claims, +0 extraction calls, +1 Source.
+
+    ⛔ What the service test above cannot show and the receipt cannot either:
+    what the CAPTURE LANE does with a fingerprint hit. The extractor is WRAPPED
+    and called through, so "no LLM re-extraction" is counted rather than
+    asserted, and the graph is read back so "+0 claims" is counted too. The
+    extractor itself is the `TORTOISE_SESSION_LLM_MOCK` seam (#1350), which is
+    what every keyless lane drives — no network, no key.
+
+    Opt-in (`document_fingerprint=True`) because the fast path replaces the
+    extractor's per-capture receipt (money abstention, §4.7 notices): those are
+    produced BY an extractor pass, and the re-capture parity contract is pinned
+    by `test_capture_session.py`. A caller that wants the skip asks for it.
+    """
+    import tortoise.extractor_v2 as ev2
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    calls: list[int] = []
+    real_extract = ev2.extract_session_v2
+
+    def _counting_extract(*args, **kwargs):
+        calls.append(1)
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(ev2, "extract_session_v2", _counting_extract)
+
+    sdk = sdk_factory()
+    try:
+        conversation = [{"role": "user", "content": "we reconcile nightly"}]
+        first = sdk._capture_session(conversation, document_fingerprint=True)
+        assert first["ok"] is True, first
+        # CLAIM count only: the capture also mints a per-session TURN point
+        # (`session_<id>_t<n>`) for the new session, which is the session's
+        # memory layer and not a claim — counting it would read "one new Point"
+        # on a run that minted no claim at all.
+        _claim_count = ("MATCH (n:Point) WHERE n.id STARTS WITH 'pt_' "
+                        "RETURN count(n)")
+        points_after_first = sdk._get_proj().g.query(
+            _claim_count).result_set[0][0]
+
+        second = sdk._capture_session(conversation, document_fingerprint=True)
+        assert second["ok"] is True, second
+        points_after_second = sdk._get_proj().g.query(
+            _claim_count).result_set[0][0]
+
+        assert len(calls) == 1, (
+            f"the second identical capture re-ran the extractor ({len(calls)} "
+            "calls) — Rung 0 must not call it at all")
+        assert points_after_second == points_after_first > 0, (
+            "an identical re-ingest must mint no Point: "
+            f"{points_after_first} -> {points_after_second}")
+        # …and the new location's provenance is ATTACHED to the surviving claim.
+        urls = {str(row[0]) for row in sdk._get_proj().g.query(
+            "MATCH (:Point)-[:extractedFrom]->(s:Source) RETURN s.url"
+        ).result_set}
+        assert len(urls) >= 2, (
+            f"the re-ingest's Source was not attached to the surviving claim: {urls}")
+        assert second["points"], second
+        assert second["points"][0]["dedup"] == "content_hash_hit", second["points"]
+    finally:
+        sdk.close()
+
+
 # ── Rung 1 concurrency: the check-then-create window is serialized ─────────
 
 def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():

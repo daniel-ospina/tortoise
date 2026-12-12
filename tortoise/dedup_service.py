@@ -987,26 +987,27 @@ def check_document_fingerprint(g: Any, fingerprint: str, *,
     source_keys = sorted({str(r[0]) for r in rows if r and r[0]})
     if not source_keys:
         return None
-    point_ids: list[str] = []
+    points: list[dict[str, str]] = []
     prows = g.ro_query(
         "MATCH (s:Source) WHERE s.lastExtractedFingerprint = $fp "
         "WITH s "
         "MATCH (p:Point)-[:extractedFrom]->(s) "
-        "RETURN DISTINCT p.id, p.status",
+        "RETURN DISTINCT p.id, p.status, p.content",
         params={"fp": fingerprint},
     ).result_set
-    for pid, status in prows:
+    for pid, status, content in prows:
         if not pid:
             continue
         # T4: a terminal/retracted/superseded prior is never a fold target — a
         # fingerprint hit must not resurrect a settled claim.
         if str(status or "").strip().lower() in _TERMINAL_STATUSES:
             continue
-        point_ids.append(str(pid))
+        points.append({"id": str(pid), "content": str(content or "")})
     return {
         "fingerprint": fingerprint,
         "source_keys": source_keys,
-        "point_ids": point_ids,
+        "point_ids": [row["id"] for row in points],
+        "points": points,
         "requested_source": source_key,
     }
 

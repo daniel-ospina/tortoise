@@ -8769,6 +8769,30 @@ def _merge_advisories(*payloads: dict) -> dict:
     return {"advisories": merged} if merged else {}
 
 
+def _v2_fingerprint_packs_hash(master: dict | None) -> str:
+    """A stable hash of the ACTIVE pack/kinds surface an extraction ran against.
+
+    #15700 Rung 0: a document fingerprint must cover what READ the bytes, not
+    only the bytes. A changed pack set changes which kinds and lifecycle words
+    the prompts carry, so the same document legitimately yields different claims
+    — and a fingerprint that ignored it would short-circuit that re-extraction.
+
+    Hashed over the SORTED canonical form, so two dict orders of the same master
+    are one input (a fingerprint that moved with iteration order would re-extract
+    at random). Absent master → the empty hash, which is a real state (the
+    default master) rather than an error.
+    """
+    if not master:
+        return ""
+    try:
+        import json as _json
+
+        payload = _json.dumps(master, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def _dedup_folded_advisory(fields: dict, pid: str) -> dict:
     """#15700's AX advisory for a dedup fold at the authored door.
 
@@ -21073,6 +21097,7 @@ class TortoiseSDK:
         *,
         max_turns: int = MAX_SESSION_TURNS,
         harness: str | None = None,
+        document_fingerprint: bool = False,
     ) -> dict:
         """Capture an agent session into the graph (#312 delta 4, #822).
 
@@ -21585,7 +21610,10 @@ class TortoiseSDK:
                 extraction, session_id, now)
         else:
             extracted, meta = self._extract_session_v2(
-                extraction, session_id, now)
+                extraction, session_id, now,
+                # #15700 Rung 0: threaded, and OFF by default — see the
+                # `document_fingerprint` paragraph on `_extract_session_v2`.
+                document_fingerprint=document_fingerprint)
 
         # P1 #1529: the fail-closed assembly consumes the shared contract.
         extraction_errors = list(meta.get("errors") or [])
@@ -22738,6 +22766,9 @@ class TortoiseSDK:
         session_id: str,
         now: str,
         master: dict | None = None,
+        *,
+        force_reextract: bool = False,
+        document_fingerprint: bool = False,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -22798,6 +22829,115 @@ class TortoiseSDK:
                 "TORTOISE_EXTRACTOR_PROVIDER selects the primary, default "
                 "deepseek-direct when both are set, #1530) or "
                 "TORTOISE_SESSION_LLM_MOCK=1")
+        # ── #15700 Rung 0 — the DOCUMENT FINGERPRINT fast-path ─────────────
+        # Identical BYTES have already been extracted; re-running the S1→S5
+        # pipeline over them costs a model call per stage and can only produce
+        # the claims that already exist. So the fingerprint is checked BEFORE
+        # the extractor is even constructed.
+        #
+        # ⛔ It is VERSION-AWARE (`compute_extraction_fingerprint` hashes the
+        # bytes together with the extractor version and the active packs' hash),
+        # because a fingerprint over the bytes alone would short-circuit a
+        # re-extraction the caller genuinely needs after a prompt or pack change
+        # — the stale-cache failure #15700's design question 3 names.
+        # ⛔ And `force_reextract` is the caller's explicit override.
+        # ⛔ The lookup is by FINGERPRINT, never by URL: identical bytes reached
+        # from a NEW location is exactly the case this rung exists for — the
+        # previous extraction's claims already exist, and the only work left is
+        # attaching the new document's Source to them.
+        #
+        # ⛔ SINGLE HOME, on purpose: both capture lanes (hosted
+        # `_capture_session_impl` and self-host `_capture_session`) reach this
+        # method, so one check covers both and neither can drift.
+        #
+        # FAIL-OPEN toward extraction: a fingerprint that cannot be computed, a
+        # lookup that raises, or a hit with no surviving claim all fall through
+        # to the normal pipeline. Rung 0 is an OPTIMISATION — an unstamped or
+        # unreadable fingerprint costs a re-extraction, never a lost capture.
+        # ⛔ OPT-IN, and the default is OFF on purpose. Turning it on by default
+        # would change the CAPTURE RECEIPT of every existing caller — the
+        # per-point money abstention, the §4.7 value-without-instant notice and
+        # the `pt_`-ref meta warnings are all produced by the extractor's own
+        # pass, so a capture that skips the extractor cannot reproduce them, and
+        # three contract tests pin exactly that parity across a re-capture
+        # (`test_capture_money_receipt_is_the_same_on_a_dedup_hit` et al).
+        # A caller that wants "+0 claims, +0 model calls" for a re-ingested
+        # document says so; `force_reextract=True` overrides even that.
+        _fingerprint: str | None = None
+        _fingerprint_hit: dict | None = None
+        if document_fingerprint and not force_reextract and conversation:
+            try:
+                from tortoise.dedup_service import (
+                    apply_document_fingerprint_hit,
+                    check_document_fingerprint,
+                    compute_extraction_fingerprint,
+                    record_document_fingerprint,
+                )
+                from tortoise.write_verb import DEDUP_CONTENT_HASH_HIT
+
+                _doc_text = "\n".join(
+                    f"{m.get('role') or ''}:{m.get('content') or ''}"
+                    for m in conversation if isinstance(m, dict))
+                if _doc_text.strip():
+                    _fingerprint = compute_extraction_fingerprint(
+                        _doc_text,
+                        extractor_version=str(
+                            os.environ.get("TORTOISE_EXTRACT_MODEL", "")
+                            or "v2"),
+                        packs_hash=_v2_fingerprint_packs_hash(master),
+                    )
+                    _hit = check_document_fingerprint(
+                        self._get_proj().g, _fingerprint,
+                        source_key=f"session:{session_id}")
+                    # ⛔ A SAME-SOURCE re-read is NOT this rung's case. When the
+                    # fingerprint is already stamped on THIS session's own
+                    # Source, the capture is an idempotent replay of the same
+                    # document from the same place — the pipeline's existing
+                    # replay/no-op handling owns it, and its receipt (money
+                    # derivation, warnings, per-claim props) is pinned by the
+                    # same-document replay contract. Taking the fast path there
+                    # would swap a documented receipt for a synthetic one to save
+                    # work the replay path was already not doing twice.
+                    # Rung 0 exists for identical bytes reached from a NEW
+                    # location, which is exactly the population this excludes.
+                    if _hit and f"session:{session_id}" not in (
+                            _hit.get("source_keys") or ()):
+                        _fingerprint_hit = _hit
+            except Exception:  # additive: never fails the capture
+                _fingerprint_hit = None
+        if _fingerprint_hit and _fingerprint_hit.get("points"):
+            _folded = apply_document_fingerprint_hit(
+                _fingerprint_hit,
+                new_source_key=f"session:{session_id}",
+                link_source=lambda pid, src: self._fold_source_evidence(
+                    pid,
+                    sorted(_fingerprint_hit.get("source_keys") or ()),
+                    [src]),
+                contains=lambda pid: self._get_proj().g.query(
+                    "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
+                    "MERGE (s)-[:CONTAINS]->(p)",
+                    params={"sid": session_id, "pid": pid}),
+            )
+            _rows = [{
+                "id": row["id"], "kind": "statement",
+                "text": str(row.get("content") or "")[:200],
+                "dedup": DEDUP_CONTENT_HASH_HIT,
+                "extraction": "fingerprint_hit",
+            } for row in _fingerprint_hit["points"]]
+            return _rows, {
+                "provider": "fingerprint", "route": "fingerprint",
+                "failover_used": False, "errors": [],
+                "warnings": [
+                    "document fingerprint hit: identical bytes were already "
+                    f"extracted ({len(_rows)} claim(s)), so no LLM extraction "
+                    "ran; the new source was attached to the surviving claims"],
+                "mode": "fingerprint",
+                "stats": {},
+                "sources_attached": len(_folded.get("sources_attached") or ()),
+                "admission": {}, "connection_dispatch": {},
+                "source_change_notices": [],
+            }
+
         from tortoise.extractor_v2 import extract_session_v2
         if _session_llm_mock_enabled():
             model = _V2SessionMock()
@@ -24049,6 +24189,20 @@ class TortoiseSDK:
             "admission": out.get("admission") or {},
             "connection_dispatch": out.get("connection_dispatch") or {},
         }
+        # ── #15700 Rung 0: STAMP the fingerprint this extraction performed ──
+        # Written only AFTER a successful extraction, so a crashed or refused
+        # run never records an identity that produced no claims — a stamped
+        # fingerprint is a promise that the claims are there. Best-effort:
+        # an unstamped fingerprint costs a re-extraction next time, never a
+        # wrong answer, so a failure here is a warning and not a lost capture.
+        if document_fingerprint and _fingerprint and extracted:
+            try:
+                record_document_fingerprint(
+                    self._get_proj().g, f"session:{session_id}", _fingerprint)
+            except Exception as _fp_exc:  # additive, never fatal
+                warnings.append(
+                    f"{type(_fp_exc).__name__}: document fingerprint not "
+                    "recorded — the next identical ingest will re-extract")
         return extracted, meta
 
     @_declares_apply_first_write_lane("_materialize_session_source")
