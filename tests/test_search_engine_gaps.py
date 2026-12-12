@@ -922,10 +922,15 @@ class TestRunVectorQuery:
         """
         # Every arm must be a label the `#689` predicate actually filters — otherwise
         # the parametrization would silently grade a label with no window to widen.
-        from tortoise.search_engine import _status_vocab_for, entity_label
+        # ⛔ The discrimination is the leak assertion below plus the leg's own
+        # label→filter dispatch — dropping `Event` from `_STATUS_FILTERED_LABELS` reds
+        # the four `event` arms at that assertion. A `_status_vocab_for(label)` probe
+        # was tried here and could not fail: that function has NO raise path (a family
+        # with no arm falls back to the Object vocabulary), and the call's return was
+        # discarded, so it graded nothing while its comment claimed otherwise.
+        from tortoise.search_engine import entity_label
         label = entity_label(entity_type)
         assert label in ("Point", "Object", "Subject", "Event"), label
-        _status_vocab_for(label)  # dispatches, or raises for a family with no arm
 
         def _vectors(trace):
             return [e for e in trace if e.get("leg") == "vector"]
@@ -991,6 +996,32 @@ class TestRunVectorQuery:
         }, f"a fully-eaten window must be declared (entry: {entry})"
         assert not any("vec.euclideanDistance" in c for c in sim.calls), (
             "the declaration must not turn the no-scan verdict into a label scan")
+
+    def test_an_all_terminal_cohort_declares_the_unmeasured_window(self):
+        """#13911: `predicate_ate_all` over a cohort SMALLER than `k`, pinned.
+
+        The zero-survivor branch cannot read a window at all: its evidence is the
+        pre-existing UNFILTERED k=1 probe, which proves the index holds a node for
+        the label — not that rows sit behind the window. So the payload is identical
+        for "the predicate ate a full window" and "the cohort holds three rows and
+        every one is terminal", and `window: None` means UNMEASURED
+        (``VECTOR_SHORTFALL_KEY``'s named exception). Pinned rather than left as prose:
+        if the branch ever grows a real window measurement, this arm must move with it.
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(3, 3, nearest=True))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               entity_type="point", leg_trace=trace)
+        assert out == [], f"every row in this cohort is terminal (got {out})"
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry["reason"] == "ok" and entry["degraded"] is False, (
+            f"the #8429 review-F2 verdict is preserved (entry: {entry})")
+        assert entry.get(VECTOR_SHORTFALL_KEY) == {
+            "asked": 10, "returned": 0, "window": None,
+            "cause": "predicate_ate_all",
+        }, (
+            "an all-terminal cohort cannot be told apart from an eaten window, so "
+            f"the declaration must carry no measured window (entry: {entry})")
 
     def test_a_floor_trimmed_full_window_is_a_relevance_verdict_not_a_shortfall(self):
         """#13911: a `min_similarity` floor over a FULL window is not a corpus shortfall.

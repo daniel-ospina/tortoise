@@ -2552,6 +2552,18 @@ MECHANISM_PGVECTOR = "pgvector"
 #: fill (`_window < fetch`) is the WHOLE COHORT and that short list IS the answer,
 #: so it carries no key; an unreadable window (`_window is None`) proves nothing
 #: and carries no key either (`None` is not `0`, the same rule `_window_size` obeys).
+#:
+#: ⛔ ONE NAMED EXCEPTION, and it is a WEAKER claim than the two above: the
+#: zero-survivor branch (`cause="predicate_ate_all"`, the `#8429` review-F2 path)
+#: never reads a window at all, so it declares with `window: None` — and there
+#: `None` means UNMEASURED, never "the engine filled it". Its only evidence is the
+#: leg's pre-existing UNFILTERED k=1 probe: the label's index holds at least one
+#: node, and this read's predicate excluded every row the window returned. It does
+#: NOT prove that rows sit behind the window (a three-row all-terminal cohort read
+#: at `k=10` produces the identical payload), so a consumer must not read
+#: `predicate_ate_all` as "more rows exist" — only as "the index answered for this
+#: label and nothing it returned survived the predicate". Pinned by
+#: `test_an_all_terminal_cohort_declares_the_unmeasured_window`.
 VECTOR_SHORTFALL_KEY = "shortfall"
 
 #: The dense leg's DEFAULT budget, in ms — ONE home for the number, because two
@@ -4921,16 +4933,24 @@ def run_vector_query(
                     "vector index yielded rows for %s that the label's own "
                     "predicate excluded — the cohort is POPULATED, so this is "
                     "not the #8429 gap (no scan)", label)
-                # ⛔ ...AND THE ZERO ANSWER IS A MEASURED SHORTFALL (`#13911` M1
-                # §4). The probe above just PROVED the engine holds rows for this
-                # label, so a caller asking for `k` and receiving 0 is not "the
-                # cohort holds none" — it is "the `#689` predicate ate the whole
-                # window, and this leg did not look behind it".
+                # ⛔ ...AND THE ZERO ANSWER IS DECLARED (`#13911` M1 §4) — with the
+                # WEAKEST claim in the vocabulary, because that is what the probe
+                # above actually measured. It is an UNFILTERED k=1 query: it proves
+                # the label's index holds at least one node AND that this read's
+                # predicate excluded every row the window returned. It does NOT
+                # prove that rows sit BEHIND the window — a three-row all-terminal
+                # cohort read at `k=10` yields the identical payload — so
+                # `window: None` here means UNMEASURED (`VECTOR_SHORTFALL_KEY`'s
+                # named exception), never "the engine filled it".
                 # — WHAT IS NOT CHANGED: the #8429 review-F2 verdict this branch
                 # implements (populated cohort, predicate excluded it → `ok`/0, NO
                 # scan). No scan is paid, no round trip is added, `degraded` stays
-                # False and the rows stay `[]`; only the DECLARATION is added, so
-                # an operator can tell an empty window from an empty corpus.
+                # False and the rows stay `[]`; only the DECLARATION is added, so an
+                # operator can tell "the index answered for this label and the
+                # predicate excluded all of it" from "the index yielded nothing"
+                # (the `#8429` gap, which pays the scan). It CANNOT tell an empty
+                # window from an empty corpus — that would take a second, WIDER
+                # unfiltered probe, and this path deliberately does not pay one.
                 # — WHAT IS DELIBERATELY LEFT ALONE: WIDENING on this path (which
                 # would recover the `k` rather than merely declare the gap) is a
                 # reopen of that recorded verdict — a cost decision about extra
