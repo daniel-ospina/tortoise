@@ -4035,6 +4035,13 @@ def _hand_built_master() -> dict:
             "core:outcome": "An outcome — the REALISED end state: what actually "
                             "changed and why, as distinct from the goal it was "
                             "intended to reach and the indicator that measures it",
+            # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind —
+            # an atomic, durable operational directive or invariant, distinct
+            # from the `core:standard` it is most often confused with. Mirrored
+            # here for the same reason as `outcome` above.
+            "core:rule": "An atomic, durable operational directive or invariant "
+                         "governing how people, teams, or systems act (distinct "
+                         "from core:standard)",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -8380,14 +8387,20 @@ class TestCompactReferenceClosure:
         quietly widening the gap under a claim of zero. If a future change
         closes the asymmetry (synthesize kindDefs-less declared kinds in the
         catalog loop, as the tenant loop does), this row is the place to update.
+
+        #14936 SHRANK this set: `rule` became a CORE kind, so the agent-ops
+        relation is now `core:rule → agent-ops:rationale` and this helper
+        excludes any relation with a `core:` endpoint (a core kind is always
+        spelled in the brief, so it cannot be the missing half). The
+        asymmetry itself is unchanged — `agent-ops:rationale` is still a
+        declared `pointKind` with no `kindDef` — see the docs note.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
         residual = {e for _, a, b in _declared_pack_relations()
                     for e in (a, b) if e not in pack_kinds}
         assert residual == {
-            "agent-ops:rationale", "dev:api", "dev:database",
-            "marketing:keyword",
+            "dev:api", "dev:database", "marketing:keyword",
         }, (
             "the declared-but-brief-less endpoint set moved. If it GREW, the "
             "\"zero half-offered relations\" claim (extractor_v2 docstring, "
@@ -8412,6 +8425,12 @@ class TestCompactReferenceClosure:
         Two-sided like the metric row: the DOC must name every residual the
         catalog really has, and a NEW residual reds here as well, so "the pin
         reds, the claim does not" cannot happen again.
+
+        #14936 removed the third relation from the POPULATION (not from the
+        prose only): `agent-ops:rule → agent-ops:rationale` became
+        `core:rule → agent-ops:rationale`, which the helper's core-endpoint
+        exclusion drops. That is a measured-set shrink, stated in
+        `docs/EXPANSION_PACKS.md` rather than absorbed silently.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
@@ -8419,16 +8438,17 @@ class TestCompactReferenceClosure:
             (a, b) for _, a, b in _declared_pack_relations()
             if a not in pack_kinds or b not in pack_kinds)
         assert rels == [
-            ("agent-ops:rule", "agent-ops:rationale"),   # half-offered
             ("dev:api", "dev:database"),                 # BOTH endpoints absent
             ("marketing:content", "marketing:keyword"),  # half-offered
         ], rels
         # the class the docs distinguish: half-offered vs wholly unspellable
+        # (one half-offered since #14936 removed the agent-ops pair from the
+        # population — see the docstring and `docs/EXPANSION_PACKS.md`)
         half = [(a, b) for a, b in rels
                 if (a in pack_kinds) != (b in pack_kinds)]
         wholly = [(a, b) for a, b in rels
                   if a not in pack_kinds and b not in pack_kinds]
-        assert len(half) == 2 and wholly == [("dev:api", "dev:database")], (
+        assert len(half) == 1 and wholly == [("dev:api", "dev:database")], (
             half, wholly)
         doc = (Path(__file__).resolve().parents[1]
                / "docs/EXPANSION_PACKS.md").read_text()

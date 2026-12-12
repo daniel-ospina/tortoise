@@ -72,7 +72,8 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
     # like the rest of the §5 object vocabulary. #2727 aligned this set with
     # ONTOLOGY §5 and extractor_v2.CORE_OBJECT_KEYS — the three-way diff is now
-    # empty (17 kinds each). `tag` was the other silent omission; both were
+    # empty (18 kinds each; 17 at #2727, then `rule` at #14936). `tag` was the
+    # other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
     # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an
