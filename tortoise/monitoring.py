@@ -967,15 +967,17 @@ CACHE_LEG_FAILURE_COUNT = Counter(
 #:   `graph-scripts/backfill_embeddings.py` (it recomputes from the row text).
 #: * ``record_derivation`` — the RECORD row's embedding column is NULL. Repair:
 #:   a **live re-write** (re-derivation) through `RecordWriter.write`, which is
-#:   `derived_embedding_columns`' ONLY caller. ⛔ **A journal replay is NOT a
+#:   `derived_embedding_columns`' caller on the LIVE path (its second caller is the
+#:   repair CLI itself, `tools/record_vector_backfill.py`, `#15738`). ⛔ **A journal replay is NOT a
 #:   repair today**, and saying so is the point: `record_projection.replay()`
 #:   re-derives only when its caller passes `derived=`, and the shipped
 #:   `tools/record_runner.py` fold passes none — so a replay leaves the column
 #:   NULL on the rows it creates (`tortoise/record_projection.py` records the
 #:   same limitation at its `DERIVED_COLUMNS` note, and the record migration's
-#:   header states it). There is **no operator CLI for this leg yet**; the graph
-#:   backfill is not one either (it reads graph nodes and would report 0 residual
-#:   over this population).
+#:   header states it). Since `#15738` this leg HAS an operator CLI —
+#:   `tools/record_vector_backfill.py`, which walks the NULL rows and re-derives
+#:   each through `derived_embedding_columns`. The graph backfill is still not
+#:   one (it reads graph nodes and would report 0 residual over this population).
 #:
 #: ``decline`` vocabulary — ``"<leg>:<cause>"``, where ``cause`` is the value
 #: ``EmbeddingModel.await_write_ready_reason`` returned. The four causes need
@@ -1006,8 +1008,9 @@ DERIVED_EMBED_DECLINE_COUNT = Counter(
     "graph_fold is an UPPER BOUND on rows the dense leg lost (an ON MATCH "
     "re-write that stores the SAME text preserves a stored vector and loses "
     "nothing; #13451 made the changed-text case land at NULL instead of leaving "
-    "a stale vector the null-only repair reported clean), record_derivation has "
-    "no operator repair CLI yet, and one live create can decline once per leg.",
+    "a stale vector the null-only repair reported clean), record_derivation is "
+    "repaired by tools/record_vector_backfill.py, and one live create can "
+    "decline once per leg.",
     ["decline"],
 )
 
@@ -3680,9 +3683,9 @@ def record_derived_embed_decline(scope: str, reason: str) -> None:
 
     ``scope`` is the LEG the write belongs to and selects the REPAIR:
     ``graph_fold`` → ``graph-scripts/backfill_embeddings.py``;
-    ``record_derivation`` → a live re-write (re-derivation), NOT a journal
-    replay and NOT the graph backfill — see the Counter's own note for why a
-    replay does not re-derive and why this leg has no operator CLI yet.
+    ``record_derivation`` → `tools/record_vector_backfill.py` (a live
+    re-derivation), NOT a journal replay and NOT the graph backfill — see the
+    Counter's own note for why a replay does not re-derive.
     ``reason`` is the cause
     ``EmbeddingModel.await_write_ready_reason`` returned. They are emitted as
     ONE label value (``"<scope>:<reason>"``) rather than two labels because

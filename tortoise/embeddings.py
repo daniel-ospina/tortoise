@@ -2500,8 +2500,12 @@ def encode_for_row(
     match, a re-write of CHANGED text used to leave a STALE vector the null-only
     repair read CLEAN over — those two folds now call
     `vector_write.clear_stale_embedding`, so the declined encode lands the row at
-    `embedding IS NULL`, which that repair DOES collect.
-    `monitoring.DERIVED_EMBED_DECLINE_COUNT` states both limits; its repair
+    `embedding IS NULL`, which that repair DOES collect. ⛔ Only when an encode was
+    ATTEMPTED: every arm that skips it keeps a stale vector (an index-path
+    `suppress_embedding` document re-write, an `:Event` re-emit whose composed
+    text becomes EMPTY, a guarded/meeting rewrite over an existing one), tracked
+    as `#15945`.
+    `monitoring.DERIVED_EMBED_DECLINE_COUNT` states each of these limits; its repair
     reading is exact for `embedding IS NULL`, and is NOT a proof of "no
     divergence here" (this seam cannot see the same-text case above).
 
