@@ -11462,7 +11462,20 @@ function claimIntentInFlight() {
                               were identical in outcome — a redundant control
                               and a write to state nothing reads. One forward
                               control; Back is the only way out. */}
-                          <button type="button" className="btn-primary" onClick={() => setWizardStep(4)}>Continue →</button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => {
+                              // #16013 (Option 2): persist that the user reviewed Step 4 so
+                              // resumeStep() advances past Additional data sources to Done.
+                              api(`/v1/onboarding/state${onboardingTeamQ()}`, {
+                                method: 'PATCH',
+                                useSession: true,
+                                body: JSON.stringify({ data_sources_reviewed: true }),
+                              }).then(() => refreshOnboarding()).catch(() => {})
+                              setWizardStep(4)
+                            }}
+                          >Continue →</button>
                         </div>
                       </div>
                     </div>

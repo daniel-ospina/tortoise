@@ -135,20 +135,28 @@ export function resumeStep(state, { hasOrg = false, graphMissing = false } = {})
     return RESUME_STEP_FORK
   }
 
-  // Past the fork, the wizard's only remaining human work is the connection.
-  // `harness-connected` is the server-OBSERVED fact (#3428/#2937 moved it off
-  // the click) and is exactly the row the Setup-guide card shows. Agent-side
-  // steps beyond it (first-points-filed, decide-completed) have no wizard
-  // step of their own — the done screen reports the state and the Setup guide
-  // carries the open row — so they must NOT send the user back to connect.
+  // Past the fork, the wizard's remaining human work is the connection and then
+  // Step 4 (Additional data sources). `harness-connected` is the server-OBSERVED
+  // fact (#3428/#2937 moved it off the click) and is exactly the row the
+  // Setup-guide card shows.
   //
-  // #3513: a connected Organization resumes at DONE, not at DATA_SOURCES. The
-  // data-sources step is a forward-flow step with no server-completion edge of
-  // its own (its per-source flags are independently settable and an unset one
-  // is not "unfinished"), so there is no fact a door could key on — inventing
-  // one would be a second representation of the flow DM-1 bans. Re-entering a
-  // connected org at done is the existing, honest behaviour; the grid stays
-  // reachable from Settings → Memory sources at any time.
+  // #16013 (owner decision 2026-12-12, Option 2):
+  // OVERRIDES: #3513 / #14907 where a connected Organization resumed straight
+  // at DONE (skipping Step 4) — live onboarding proved users who connected
+  // their agent externally and reloaded/resumed never saw the Additional data
+  // sources step at all. An active, connected Organization therefore resumes at
+  // DATA_SOURCES until either a data source is configured (GitHub connected or
+  // indexed) or the user explicitly continues past Step 4
+  // (`data_sources_reviewed === true`). Completed/collapsed Organizations still
+  // land on DONE above, and pending agent-side steps (first-points-filed,
+  // decide-completed) still never walk the user back to CONNECT.
   const connected = g.rows.some((r) => r.id === 'harness-connected' && r.done)
-  return connected ? RESUME_STEP_DONE : RESUME_STEP_CONNECT
+  if (!connected) return RESUME_STEP_CONNECT
+  const dataSourcesHandled = Boolean(
+    state?.data_sources_reviewed === true
+    || state?.github_connected === true
+    || state?.github_indexed === true
+    || state?.github_docs_indexed === true
+  )
+  return dataSourcesHandled ? RESUME_STEP_DONE : RESUME_STEP_DATA_SOURCES
 }
