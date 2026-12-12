@@ -128,7 +128,7 @@ note **or a justified skip citing the brief**. Both are **justified skips**, cit
 
 **⛔ Registry statement (required by the architecture review, F3).** C4 builds a **write-path mechanism**
 (A2's attach/resolve half) and `config/v4-mechanisms.yml` — *"the ONE PLACE the declared set lives"* (`#5064`),
-15 rows, read at `d05688df59` (13 when this finding was measured; `#11717` added `mention_record` and `#11794` `declared_pack_relations`), **formerly guarded by** `tests/test_v4_declared_mechanisms.py` — ⛔ that gate was DELETED in `#14948`, so nothing checks this registry now, it is a design record — has **no row for it**. `failure_policy` owns only
+15 rows, read at `d05688df59` (13 when this finding was measured; `#11717` added `mention_record` and `#11794` `declared_pack_relations`), **formerly guarded by** `tests/test_v4_declared_mechanisms.py` — ⛔ that gate was DELETED in `#14948`, so nothing compares this registry against its declaration markers now — its `pins:` / `tests:` / `symbols:` red on nothing (two surviving suites still read ROW TEXT: `tests/test_state_value_verbatim_10360.py` and `tests/test_embed_decision_step_11086.py`), so it is a design record — has **no row for it**. `failure_policy` owns only
 the HOLD half and is `not-implemented`. So after C4 the write path would implement a mechanism the registry
 cannot see: the `#5064` defect running **inverted**, in the epic whose own instrument extends that registry.
 **The scope requires one of two statements in C4's child, not silence:** (a) C4 adds a row (a new `s3_attach`,
