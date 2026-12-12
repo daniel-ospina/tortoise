@@ -764,6 +764,8 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
         "el => el.scrollHeight <= el.clientHeight + 1"
     ), "#15970: Step 5 Engineering prompt must render unclipped without vertical scroll"
     done.get_by_role("button", name="Product: Prioritize next 2 weeks").click()
+    expect(done.locator(".wizard-prompt-text")).to_contain_text(
+        "what we should prioritize over the next two weeks", timeout=5_000)
     assert done.locator(".wizard-prompt-text").evaluate(
         "el => el.scrollHeight <= el.clientHeight + 1"
     ), "#15970: Step 5 Product prompt must render unclipped without vertical scroll"
