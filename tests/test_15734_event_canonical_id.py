@@ -172,6 +172,22 @@ def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
         "MATCH (e:Event {eventId:'legacy-X'}) RETURN count(e)").result_set == [[1]], (
         "the heal must repair the node, never add a second one beside it")
 
+    # Cross-key collision pre-flight (mirrors migration 20261210000005 `dup_ids`):
+    # a graph holding `:Event {id:'dup-X'}` beside `:Event {eventId:'dup-X'}`
+    # must REFUSE rather than converging both onto one canonical `id` and
+    # sealing the watermark over the duplicate.
+    collide = _embedded("heal-collide.db")
+    _raw_write(collide, "CREATE (e:Event {id:'dup-X', eventKind:'decision'})")
+    _raw_write(collide, "CREATE (e:Event {eventId:'dup-X', eventKind:'AgentSession'})")
+    collide._clear_fts_flag(collide._EVENT_ID_HEAL_FLAG)
+    collide._heal_event_identity()
+    assert not collide._fts_flag(collide._EVENT_ID_HEAL_FLAG), (
+        "a collision refusal must leave the watermark unset")
+    id_holders = collide.g.ro_query(
+        "MATCH (e:Event {id:'dup-X'}) RETURN e.id, e.eventId").result_set
+    assert len(id_holders) == 1, (
+        f"heal converged two distinct Events onto one canonical id: {id_holders}")
+
 
 def test_a_legacy_eventid_only_record_still_projects_to_the_record():
     """A PRE-#15734 EventRecorded line carries `eventId` and no `id`, flat OR nested.

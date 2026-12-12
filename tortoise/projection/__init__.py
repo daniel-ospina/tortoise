@@ -20507,7 +20507,7 @@ class FalkorProjection(
         node_count = self._ro_query(
             "MATCH (n:Point) RETURN count(n)"
         ).result_set[0][0]
-        edge_count = self.g.query(
+        edge_count = self._ro_query(
             "MATCH ()-[r]->() RETURN count(r)"
         ).result_set[0][0]
         # #3947: no post-wipe assertion — a failure here would leave the
@@ -22909,10 +22909,34 @@ class FalkorProjection(
         try:
             if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
                 return
+            # Pre-flight collision check (mirrors migration `20261210000005`'s
+            # `dup_ids` gate): if two distinct `:Event` nodes would converge
+            # onto the SAME canonical `id` (e.g. a legacy `{id:'X'}` node beside
+            # `{eventId:'X'}`), REFUSE rather than minting a duplicate canonical
+            # `id` and sealing the watermark over it.
+            collisions = self._ro_query(
+                "MATCH (e:Event) "
+                "WITH CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                "          THEN e.eventId ELSE e.id END AS target_id "
+                "WHERE target_id IS NOT NULL AND target_id <> '' "
+                "WITH target_id, count(*) AS cnt "
+                "WHERE cnt > 1 "
+                "RETURN target_id, cnt "
+                "LIMIT 10"
+            ).result_set
+            if collisions:
+                logger.error(
+                    "event-identity heal REFUSED: %d target canonical id(s) "
+                    "would collide across distinct `:Event` nodes (sample: %r); "
+                    "leaving `:Event` nodes untouched and `%s` watermark unset "
+                    "so no duplicate canonical `id` is minted (#15734).",
+                    len(collisions), collisions, self._EVENT_ID_HEAL_FLAG,
+                )
+                return
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
-                "event-identity heal: could not check the %s watermark, so the "
-                "legacy `:Event` id repair is SKIPPED for this handle: %s",
+                "event-identity heal: could not check the %s watermark/collisions, "
+                "so the legacy `:Event` id repair is SKIPPED for this handle: %s",
                 self._EVENT_ID_HEAL_FLAG, exc)
             return
         try:
@@ -22923,7 +22947,7 @@ class FalkorProjection(
                 # itself so the pass is a single scan — `e.eventId` is read before
                 # either target is compared and the CASEs resolve to the value the
                 # other arm already agrees on, so the assignment ORDER cannot matter.
-                self.g.query(
+                res = self.g.query(
                     "MATCH (e:Event) "
                     "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
                     "       AND (e.id IS NULL OR e.id <> e.eventId)) "
@@ -22932,7 +22956,17 @@ class FalkorProjection(
                     "SET e.id = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
                     "                THEN e.eventId ELSE e.id END, "
                     "    e.eventId = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
-                    "                   THEN e.eventId ELSE e.id END")
+                    "                   THEN e.eventId ELSE e.id END "
+                    "RETURN count(e)")
+                healed_count = (
+                    int(res.result_set[0][0])
+                    if getattr(res, "result_set", None) else 0
+                )
+                if healed_count:
+                    logger.info(
+                        "event-identity heal repaired %d `:Event` node(s) onto "
+                        "canonical `id` (#15734)", healed_count,
+                    )
                 # The watermark rides the same `:Meta{key:…}` seam every other
                 # one-shot sweep uses (`_fts_flag`/`_set_fts_flag`) — the seam
                 # is the `:Meta` idiom, not an FTS-only door, and a second
