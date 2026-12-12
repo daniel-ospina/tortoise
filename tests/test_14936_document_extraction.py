@@ -1,0 +1,392 @@
+"""#14936 — typed bucket routing in S2 + piece-by-piece ``extract_mode="document"``.
+
+THE OWNER RULING THIS PINS (Decision 2 on #14936, 2026-12-12)
+-------------------------------------------------------------
+Ship BOTH halves:
+
+(a) **generic typed bucket routing** in ``S2_TMPL`` — Objects/Subjects route to
+    ``entities[]``, Events to ``events[]``, and ``points[]`` (``statement``) is
+    reserved for rationales / evidence, relations and operators preserved. It is
+    GENERIC: no S1/S3 example is in the prompt, and the block has to reach the
+    core-only render too (that is the render the classify-later pipeline uses).
+(b) **length-bounded piece-by-piece ``extract_mode="document"``** — a prose
+    document is cut at structural boundaries, every piece is mapped directly by
+    S2 (no S1 narrative, so the durable rules the document states are never
+    compressed through a summary first), and the pieces' emit lists are merged
+    with nothing discarded.
+
+WHAT IS ASSERTED, AT THE COARSEST GRAIN
+---------------------------------------
+1. Both S2 renders route items to declared buckets and reserve ``points[]``;
+   the core-only render still carries its pack-domain ("unclassified") rule and
+   still drops chain reasoning.
+2. ``_split_document_pieces`` loses nothing, keeps every piece inside the bound,
+   and keeps a heading with the section it titles.
+3. The document pipeline: S1 never runs, S2 runs ONCE PER PIECE, and the merge
+   carries every bucket — including ``relations`` and ``operators`` — with a
+   repeated entity folded onto one row that keeps its richest ``note`` and whose
+   references agree with the kept spelling. S4 is skipped, the mode and piece
+   count are recorded, and the payload passes Layer-1.
+4. ``"session"`` is unchanged (S1 → S2, no pieces), the argument validation
+   fires, and the SDK forwards the document front.
+
+The tests run the REAL pipeline over a mocked model: no DB, no network.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tortoise import extractor_v2 as v2  # noqa: E402, RUF100
+
+
+#: A model adapter with the ``complete(system=, user=)`` interface — ``responses``
+#: is a ``(system, user) -> str`` callable so one test can answer per PROMPT.
+class MockModel:
+    def __init__(self, responses):
+        self._responses = responses
+        self.calls: list[tuple[str, str]] = []
+        self.last_prompt_tokens = 0
+        self.last_completion_tokens = 0
+
+    def complete(self, *, system: str, user: str,
+                 max_tokens: int | None = None) -> str:
+        self.calls.append((system, user))
+        return self._responses(system, user)
+
+    def stage_calls(self, marker: str) -> list[tuple[str, str]]:
+        return [c for c in self.calls if marker in c[0]]
+
+
+@pytest.fixture(autouse=True)
+def _hermetic(monkeypatch):
+    """No graph (S3 degrades), no ambient pipeline switches, no LLM."""
+    for key in ("TORTOISE_DB_URI", "TORTOISE_API_URL", "TORTOISE_CLASSIFY_LATER",
+                "TORTOISE_S2_DECISION_SEAM", "TORTOISE_REFERENTIALITY",
+                "TORTOISE_EXTRACTOR_PROMPT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+
+
+# ── the document fixture: three headed sections, each its own piece at 500 ──
+
+DOCUMENT = """# Coordination layer
+
+## PART-ONE
+
+The coordinator never spawns an agent; it posts a Slack message to the shared
+channel. Acme Corp owns the routing rule. Every dispatch is a message on the
+shared channel, and that channel is the only coordination surface the fleet has.
+
+## PART-TWO
+
+Acme Corp owns the routing rule and it is the single authority for every dispatch
+decision in the fleet. The rule was adopted after a measured incident in which two
+dispatchers claimed the same unit of work at the same moment, and both started it.
+
+## PART-THREE
+
+The dispatch latency target is two seconds from post to claim, and the team
+measures it every single week without exception. The target is a goal rather than
+a promise, and a miss is a finding rather than a failure, so nobody is punished
+for reporting one.
+"""
+
+#: The three pieces' S2 output. ⛔ Deliberately ACROSS pieces, so a merge that
+#: dropped a section or kept only one piece's rows cannot pass:
+#:   * ``Acme Corp`` is named in pieces 1 and 2 — under two spellings — with a
+#:     shorter note first, so the fold must keep the LONGER note and every
+#:     reference must follow the kept spelling (piece 2's event names the
+#:     lowercase one);
+#:   * the operator in piece 3 wires piece 3's point to piece 2's event, so an
+#:     operator survives only if both pieces' rows did;
+#:   * the relation in piece 1 names two entities that piece 1 emits.
+_PIECE_ONE = {
+    "entities": [
+        {"name": "Acme Corp", "kind": "core:organization",
+         "lifecycle": "created", "note": "owns the routing rule"},
+        {"name": "the coordinator", "kind": "core:role",
+         "lifecycle": "created", "note": "posts to the channel"},
+    ],
+    "events": [],
+    "points": [{
+        "content": "the coordinator posts a Slack message rather than spawning an agent",
+        "pointKind": "statement", "about_entities": ["the coordinator"],
+        "quote": "The coordinator never spawns an agent; it posts a Slack message"}],
+    "relations": [{"src": "Acme Corp", "predicate": "ownedBy",
+                   "dst": "the coordinator"}],
+    "operators": [], "chain_notes": [], "link_before_create": [],
+}
+_PIECE_TWO = {
+    "entities": [
+        {"name": "acme corp", "kind": "core:organization",
+         "lifecycle": "unchanged",
+         "note": "owns the routing rule and it is the single authority for "
+                 "every dispatch decision in the fleet"},
+    ],
+    "events": [{"content": "the team chose a single routing authority",
+                "eventKind": "core:decision", "about_entities": ["acme corp"]}],
+    "points": [],
+    "relations": [],
+    "operators": [],
+    "chain_notes": [{"note": "routing authority has one owner"}],
+    "link_before_create": [{"searched_for": "Acme Corp", "found": False,
+                            "note": "no prior routing authority"}],
+}
+_PIECE_THREE = {
+    "entities": [{"name": "dispatch latency target", "kind": "core:goal",
+                  "lifecycle": "created", "note": "two seconds post to claim"}],
+    "events": [],
+    "points": [{
+        "content": "the dispatch latency target is two seconds",
+        "pointKind": "statement", "about_entities": ["dispatch latency target"],
+        "quote": "The dispatch latency target is two seconds"}],
+    # a single relation as a MAPPING, not a list — the other shape a model emits
+    "relations": {"src": "dispatch latency target", "predicate": "dependsOn",
+                  "dst": "Acme Corp"},
+    "operators": [{"src": "the dispatch latency target is two seconds",
+                   "dst": "the team chose a single routing authority",
+                   "op_type": "IMPL"}],
+    "chain_notes": [], "link_before_create": [],
+}
+
+
+def _document_model():
+    """Answers per PIECE by the marker only that piece carries."""
+    def resp(system: str, user: str) -> str:
+        if "GRAPH MAPPER" in system:
+            for marker, body in (("PART-ONE", _PIECE_ONE),
+                                 ("PART-TWO", _PIECE_TWO),
+                                 ("PART-THREE", _PIECE_THREE)):
+                if marker in user:
+                    return json.dumps(body)
+            raise AssertionError(f"S2 called with an unmapped piece: {user[-300:]}")
+        if "STORY SUMMARIZER" in system:
+            raise AssertionError("document mode called S1 (no narrative exists here)")
+        if "GAP REVIEWER" in system:
+            raise AssertionError("document mode called S4 (it audits the S1 narrative)")
+        raise AssertionError(f"unexpected stage prompt: {system[:120]}")
+
+    return MockModel(resp)
+
+
+# ── 1. the prompt routes items to declared buckets ──────────────────────────
+
+class TestTypedBucketRouting:
+    def test_both_renders_route_to_declared_buckets(self):
+        """The routing block is in the VERBOSE and the CORE-ONLY render — the
+        flag-on pipeline renders the latter, so a block added only to the base
+        template would miss the render the classify-later lane actually uses."""
+        verbose = v2.render_s2_prompt(core_only=False)
+        core = v2.render_s2_prompt(core_only=True)
+        for name, prompt in (("verbose", verbose), ("core-only", core)):
+            assert "TYPED BUCKET ROUTING" in prompt, name
+            # one line per declared bucket, each naming its own section
+            assert "`entities[]` (Objects & Subjects)" in prompt, name
+            assert "`events[]` (Events)" in prompt, name
+            assert "`points[]` (`statement`)" in prompt, name
+            # the reserved-for-rationale rule, which is the half that stops
+            # `points[]` swallowing rules/targets/risks that HAVE a kind
+            assert "Reserve `points[]` ONLY for rationales" in prompt, name
+            # the entity field that carries the substantive rule
+            assert "in `note`" in prompt, name
+            # connectivity in BOTH channels, which is what keeps relations and
+            # operators alive rather than trading one for the other
+            assert "relations[]" in prompt and "operators[]" in prompt, name
+            # the block sits ABOVE the vocabulary it routes into
+            assert (prompt.index("TYPED BUCKET ROUTING")
+                    < prompt.index("MASTER LIST")), name
+
+    def test_core_only_still_injects_the_pack_domain_rule_and_drops_chains(self):
+        """The routing block must not disturb the core-only contract: pack-domain
+        content still routes to ``unclassified`` and chain reasoning is still
+        deterministic (the classifier/enforcer own those)."""
+        core = v2.render_s2_prompt(core_only=True)
+        verbose = v2.render_s2_prompt(core_only=False)
+        assert "PACK-DOMAIN CONTENT" in core
+        assert "unclassified" in core
+        assert "CHAIN ENFORCEMENT IS DETERMINISTIC" in core
+        assert "CHAIN ENFORCEMENT IS DETERMINISTIC" not in verbose
+        assert "- CHAINS — mapping must respect the chain positions" in verbose
+
+    def test_the_routing_block_names_no_document(self):
+        """GENERIC, never an example: no S1/S3 document is named in the block —
+        a prompt tuned on one corpus is a prompt that only works on it."""
+        block = v2.S2_TMPL.split("TYPED BUCKET ROUTING")[1].split("MASTER LIST")[0]
+        for leaked in ("agent-coordination", "state-lifecycle", "S1", "S3",
+                       "okr", "solar", "cleaning"):
+            assert leaked not in block, leaked
+
+
+# ── 2. the splitter loses nothing ───────────────────────────────────────────
+
+class TestDocumentPieces:
+    def test_every_character_survives_and_every_piece_is_bounded(self):
+        big = "# Head\n\n" + ("a paragraph of rules. " * 120) + "\n\n## Tail\n\n" \
+              + ("x" * 4000)
+        pieces = v2._split_document_pieces(big, max_chars=800)
+        assert len(pieces) > 3
+        assert "".join(pieces) == big, "zero discard: piece order, no rewrite"
+        assert all(len(p) <= 800 for p in pieces), [len(p) for p in pieces]
+        # an oversized single paragraph is hard-sliced, not dropped or kept whole
+        assert any(len(p) == 800 for p in pieces)
+
+    def test_a_heading_travels_with_the_section_it_titles(self):
+        pieces = v2._split_document_pieces(DOCUMENT, max_chars=500)
+        assert len(pieces) == 3, [p[:20] for p in pieces]
+        assert pieces[0].startswith("# Coordination layer")
+        assert pieces[1].startswith("## PART-TWO")
+        assert pieces[2].startswith("## PART-THREE")
+        assert "".join(pieces) == DOCUMENT
+
+    def test_nothing_to_map_is_an_empty_list(self):
+        assert v2._split_document_pieces("") == []
+        assert v2._split_document_pieces("  \n\n\t ") == []
+
+
+# ── 3. the document pipeline ────────────────────────────────────────────────
+
+class TestDocumentMode:
+    """End-to-end over the real pipeline with a mocked model."""
+
+    def _run(self, doc: str = DOCUMENT, **kwargs):
+        model = _document_model()
+        kwargs.setdefault("piece_chars", 500)
+        out = v2.extract_session_v2(
+            model, [{"role": "user", "content": doc}],
+            extract_mode="document", session_id="doc-14936", **kwargs)
+        return model, out
+
+    def test_s1_never_runs_and_s2_runs_once_per_piece(self):
+        model, out = self._run()
+        assert model.stage_calls("STORY SUMMARIZER") == []
+        pieces = out["stats"]["document_pieces"]
+        assert pieces == 3
+        assert len(model.stage_calls("GRAPH MAPPER")) == pieces
+        assert out["stats"]["extract_mode"] == "document"
+        # the chunk counters describe no cut, because no chunk was cut
+        assert out["stats"]["chunks"] == 0 and out["stats"]["failed_chunks"] == 0
+        assert out["stats"]["renarrate"] == {"fired": False,
+                                             "skipped_reason": "document_mode"}
+        assert out["errors"] == []
+
+    def test_s4_is_skipped_and_every_bucket_is_merged(self):
+        model, out = self._run()
+        assert model.stage_calls("GAP REVIEWER") == []
+        embed = out["embed_list"]
+        # pieces 1+3 entities, the repeated one folded to ONE row
+        names = [e["name"] for e in embed["entities"]]
+        assert names == ["Acme Corp", "the coordinator", "dispatch latency target"]
+        # every piece's points and events are present
+        assert len(embed["points"]) == 2
+        assert [e["content"] for e in embed["events"]] == [
+            "the team chose a single routing authority"]
+        # BOTH connectivity channels survived the merge — the reported defect
+        # class is a merge that names its sections and silently omits others
+        assert [r["predicate"] for r in embed["relations"]] == [
+            "ownedBy", "dependsOn"]
+        assert [o["op_type"] for o in embed["operators"]] == ["IMPL"]
+        assert embed["chain_notes"] == [{"note": "routing authority has one owner"}]
+        assert len(embed["link_before_create"]) == 1
+
+    def test_the_fold_keeps_the_richest_note_and_its_references_agree(self):
+        _model, out = self._run()
+        acme = next(e for e in out["embed_list"]["entities"]
+                    if e["name"] == "Acme Corp")
+        assert acme["note"] == (
+            "owns the routing rule and it is the single authority for every "
+            "dispatch decision in the fleet"), "the LONGER note must win the fold"
+        # `unchanged` from the duplicate must never downgrade the `created` fact
+        assert acme["lifecycle"] == "created"
+        # the event's reference was folded onto the emitted spelling — otherwise
+        # Layer-1 refuses the payload (`about_entities ⊆ entities`) and the whole
+        # document capture is lost to a spelling difference
+        assert out["embed_list"]["events"][0]["about_entities"] == ["Acme Corp"]
+
+    def test_the_payload_is_valid_and_carries_the_merged_edges(self):
+        _model, out = self._run()
+        payload = out["payload"]
+        assert payload is not None, out["errors"]
+        from tortoise.commit_schema import validate_payload_dict
+        report, _model_out = validate_payload_dict(payload)
+        assert report.ok, report.errors
+        assert {e["name"] for e in payload["entities"]} == {
+            "Acme Corp", "the coordinator", "dispatch latency target"}
+        # the cross-piece operator and BOTH relations reached the write (the
+        # mapping-shaped relation from piece 3 included)
+        assert [op["op_type"] for op in payload["operators"]] == ["IMPL"]
+        assert sorted(r["predicate"] for r in out.get("relations") or []) == [
+            "dependsOn", "ownedBy"]
+
+
+# ── 4. session mode is untouched, and the front is validated/forwarded ──────
+
+class TestModeSelection:
+    def test_session_mode_still_runs_s1_then_s2_and_cuts_no_pieces(self):
+        story = "We shipped the ticket fix."
+        s2_body = {
+            "entities": [{"name": "the ticket fix", "kind": "core:plan",
+                          "lifecycle": "created", "note": None}],
+            "events": [], "points": [], "operators": [], "relations": [],
+            "chain_notes": [], "link_before_create": [],
+        }
+
+        def resp(system, user):
+            if "STORY SUMMARIZER" in system:
+                return story
+            if "GRAPH MAPPER" in system:
+                return json.dumps(s2_body)
+            if "GAP REVIEWER" in system:
+                return json.dumps({"entities": [], "events": [], "points": [],
+                                   "operators": [], "chain_notes": [],
+                                   "link_before_create": []})
+            raise AssertionError(f"unexpected stage prompt: {system[:120]}")
+
+        model = MockModel(resp)
+        out = v2.extract_session_v2(model, [{"role": "user", "content": story}],
+                                    session_id="sess-14936")
+        assert len(model.stage_calls("STORY SUMMARIZER")) == 1
+        assert len(model.stage_calls("GRAPH MAPPER")) == 1
+        assert out["stats"]["extract_mode"] == "session"
+        assert out["stats"]["document_pieces"] == 0
+        assert out["stats"]["chunks"] == 1
+        assert out["story_arc"] == story
+
+    @pytest.mark.parametrize("kwargs", [
+        {"extract_mode": "documents"},       # a typo is not a silent fallback
+        {"extract_mode": "document", "piece_chars": 499},
+    ])
+    def test_the_front_is_validated_before_any_work(self, kwargs):
+        model = _document_model()
+        with pytest.raises(ValueError):
+            v2.extract_session_v2(model, [{"role": "user", "content": DOCUMENT}],
+                                  session_id="bad-14936", **kwargs)
+        assert model.calls == [], "no stage may run for a rejected front"
+
+    def test_the_sdk_forwards_the_document_front(self, monkeypatch, tmp_path):
+        from tortoise.sdk import TortoiseSDK
+
+        seen: dict = {}
+
+        def fake(model, conversation, **kwargs):
+            seen.update(kwargs)
+            return {"payload": {"entities": [], "points": [], "events": [],
+                                "operators": []},
+                    "errors": [], "warnings": []}
+
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(v2, "extract_session_v2", fake)
+        sdk = TortoiseSDK(str(tmp_path / "sdk14936.db"), namespace="test_14936")
+        sdk._extract_session_v2(
+            [{"role": "user", "content": "a document"}], "sess-sdk-14936",
+            "2026-12-12T00:00:00+00:00",
+            extract_mode="document", piece_chars=2500)
+        assert seen["extract_mode"] == "document"
+        assert seen["piece_chars"] == 2500

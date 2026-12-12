@@ -2323,6 +2323,28 @@ entities (with lifecycle), events → Event nodes, points → Points (statement)
 connections → IMPL/NAND/MITIGATES operators. Reference ENTITIES by their names,
 EVENTS by their content, POINTS by their content.
 
+TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE MASTER LIST)
+- `entities[]` (Objects & Subjects): Emit every durable operational rule, standard,
+  policy, target, goal, plan, risk, bug, workflow, component, actor, or pack-defined
+  object kind in `entities[]` using its exact kind from OBJECTS / PACK KINDS /
+  SUBJECTS. Give each a concise descriptive `name` AND preserve its full substantive
+  rule/specification in `note`.
+- `events[]` (Events): Emit deliberate commitments/choices with reasons
+  (`core:decision`), occurrences, deployments, experiments, reviews, meetings, and
+  friction events in `events[]` using their exact kind from EVENTS.
+- `points[]` (`statement`): Reserve `points[]` ONLY for rationales, justifications,
+  supporting/opposing arguments, caveats, or epistemic evidence bearing on another
+  entity, event, or claim — NOT as a catch-all bucket for rules, targets, risks, or
+  decisions that already have a declared kind in OBJECTS / PACK KINDS / EVENTS.
+- CONNECTIVITY (BOTH relations AND operators):
+  1. Connect entities to each other via `relations[]` using declared verbs (`serves`,
+     `access`, `dependsOn`, `addresses`, `hasPart`, `ownedBy`, `produces`, `realises`,
+     `causes`, `supports`, `refutes`, `related`).
+  2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
+     qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
+     the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
+     exact verbatim `content` strings for `src`/`dst`).
+
 MASTER LIST
 {master_list}
 
@@ -5642,6 +5664,238 @@ def _merge_mention_records(s2_item: dict, s4_item: dict) -> dict:
         if v not in (None, "", [], {}):
             out[k] = v
     return out
+
+
+# ── #14936: DOCUMENT MODE — length-bounded pieces → ONE merged embed list ──
+# A prose document is not a conversation: it has no turns to chunk, so
+# `chunk_transcript` (which counts EDUs — one document ingested as a single
+# user turn is ONE EDU) does not bound it at all. Measured: an 81,145-char
+# document went to S2 as one piece and its output truncated at 32k tokens.
+# The owner's ruling on #14936 is therefore to **piece it, discard nothing**:
+# cut at structural boundaries, map every piece, and MERGE the emit lists —
+# never summarise a document through an S1 narrative first, and never drop a
+# portion because it did not fit one call.
+
+#: Where a document piece may be cut. Two boundaries, both structural: the
+#: START of a markdown heading, or a paragraph break (a blank line). ⛔ The
+#: separator is KEPT on the EARLIER piece, so `"".join(pieces) == text` holds
+#: for every input — the zero-discard invariant is then one assertion rather
+#: than something inferred from the split logic.
+_DOCUMENT_PIECE_BOUNDARY = re.compile(r"\n(?=#{1,6}[ \t])|\n\n")
+
+#: A block that is ONLY a heading line (plus the newlines after it). A heading
+#: belongs with the text it titles, not with the section before it, so such a
+#: block is carried forward onto the next one instead of closing a piece —
+#: otherwise a boundary that falls just after a heading strands the title at the
+#: end of the previous piece and makes the next piece start mid-section.
+_DOCUMENT_HEADING_ONLY = re.compile(r"\A#{1,6}[ \t][^\n]*\n*\Z")
+
+#: The sections one piece's S2 output contributes to the merge, in order.
+#: ⛔ COMPLETE on purpose: a section this tuple omits is a section EVERY piece
+#: silently drops, and the loss is invisible downstream (`#15960` measured it on
+#: the probe's copy of this list — `relations` was missing and every piece's
+#: edges were thrown away before scoring).
+_PIECE_MERGE_SECTIONS = (
+    "entities", "events", "points", "relations", "operators",
+    "chain_notes", "link_before_create", "retractions", "mentions",
+)
+
+
+def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
+    """Cut a document into length-bounded pieces at STRUCTURAL boundaries.
+
+    Splitting at markdown headings / paragraph breaks keeps each piece a
+    coherent unit of the document (a section, a paragraph) instead of a slice
+    through the middle of an argument, and the length bound is what lets each
+    piece fit one S2 call. A single block that is itself over the bound (one
+    enormous paragraph, a pasted table) is hard-sliced at `max_chars` — the
+    remaining option once no boundary is left, and still lossless.
+
+    **Zero discard:** every character of the input appears in exactly one piece,
+    in original order (`"".join(result) == text`). Only empty/whitespace-only
+    input yields `[]`, because there is nothing to map.
+    """
+    if not text or not text.strip():
+        return []
+    max_chars = max(1, int(max_chars))
+    # 1. cut into blocks at a heading start or a paragraph break, separator
+    #    kept on the earlier block (so nothing is re-joined or re-normalised).
+    blocks: list[str] = []
+    start = 0
+    for match in _DOCUMENT_PIECE_BOUNDARY.finditer(text):
+        blocks.append(text[start:match.end()])
+        start = match.end()
+    blocks.append(text[start:])
+    # 1b. a heading-only block titling the text that follows rides FORWARD onto
+    #     it: a title may not close a piece (see `_DOCUMENT_HEADING_ONLY`).
+    titled: list[str] = []
+    pending = ""
+    for block in blocks:
+        if _DOCUMENT_HEADING_ONLY.match(block):
+            pending += block
+            continue
+        titled.append(pending + block)
+        pending = ""
+    if pending:
+        titled.append(pending)
+    # 2. greedily pack blocks under the bound; hard-slice an oversized block.
+    pieces: list[str] = []
+    current = ""
+    for block in titled:
+        while len(block) > max_chars:
+            if current:
+                pieces.append(current)
+                current = ""
+            pieces.append(block[:max_chars])
+            block = block[max_chars:]
+        if not block:
+            continue
+        if current and len(current) + len(block) > max_chars:
+            pieces.append(current)
+            current = block
+        else:
+            current += block
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _piece_items(value: object) -> list[dict]:
+    """One piece's section as a list of dicts, without inventing or losing one.
+
+    Two shapes reach here and both are carried: a LIST keeps its dict members
+    (non-dict garbage is dropped — the merge cannot carry it and every
+    downstream stage would have to guard it per item), and a MAPPING is ONE item
+    (`"relations": {src, relation, dst}` is a legal single relation — the shape
+    `tools/operating_model_probe.py` accepts with `mapping_ok=True`).
+    """
+    if isinstance(value, Mapping):
+        return [dict(value)]
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def _fold_piece_name(name: object) -> str:
+    """Identity of an entity NAME across pieces: case- and whitespace-folded."""
+    return " ".join(str(name or "").split()).casefold()
+
+
+def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """One entity per folded NAME, carrying the RICHEST description of it.
+
+    Pieces see the same durable object from different parts of a document, so
+    the same entity is commonly emitted more than once and each row describes
+    it from what its piece could see. Keeping the first row would ship the
+    thinnest `note`; keeping the last would make the result depend on piece
+    order (an accident of where the length bound fell). So:
+
+    * `note` — the LONGEST non-empty one: the fullest statement of the rule is
+      the one that must survive the fold;
+    * `lifecycle` — the first NON-`unchanged` value wins. `unchanged` / absent
+      asserts "nothing new", while `created`/`changed`/`superseded` is a fact
+      some piece observed; a duplicate must never downgrade that;
+    * `supersedes` / `kind` — the first non-empty value; piece order decides
+      only between equally-valid spellings.
+
+    Returns ``(entities, aliases)``, where ``aliases`` maps the folded spelling
+    of every folded-away NAME to the spelling the merge kept. The caller MUST
+    apply it to the references (:func:`_fold_piece_refs`): a piece that wrote
+    "the Acme Corp" as an entity and "acme corp" in its `about_entities` would
+    otherwise emit a claim whose reference does not resolve to the emitted
+    entity — Layer-1 refuses that payload (`about_entities ⊆ entities`), i.e.
+    the whole document capture would 422 on a spelling difference.
+    """
+    merged: dict[str, dict] = {}
+    aliases: dict[str, str] = {}
+    for row in rows:
+        key = _fold_piece_name(row.get("name"))
+        if not key:                      # an unnamed row cannot be folded or written
+            continue
+        kept = merged.get(key)
+        if kept is None:
+            merged[key] = dict(row)
+            continue
+        canonical = str(kept.get("name") or "").strip()
+        if canonical:
+            aliases[key] = canonical
+        note = str(row.get("note") or "").strip()
+        if len(note) > len(str(kept.get("note") or "").strip()):
+            kept["note"] = row.get("note")
+        lifecycle = str(kept.get("lifecycle") or "").strip().casefold()
+        if lifecycle in ("", "unchanged"):
+            new_lifecycle = str(row.get("lifecycle") or "").strip()
+            if new_lifecycle and new_lifecycle.casefold() != "unchanged":
+                kept["lifecycle"] = new_lifecycle
+        for field in ("supersedes", "kind"):
+            if not str(kept.get(field) or "").strip():
+                value = str(row.get(field) or "").strip()
+                if value:
+                    kept[field] = row.get(field)
+    return list(merged.values()), aliases
+
+
+def _fold_piece_refs(merged: dict, aliases: dict[str, str]) -> None:
+    """Point every entity REFERENCE at the spelling the merge kept.
+
+    Only the channels that name an ENTITY are rewritten, and `slots.event` is
+    deliberately left alone: it is event-as-content, never resolved against
+    `entities[]`. Relation endpoints are entity spellings too, so they fold with
+    everything else — an edge whose endpoint is a spelling this capture did not
+    emit is dropped by the write path (`#10999`: an endpoint is never invented).
+    """
+    if not aliases:
+        return
+
+    def _fold_name(value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        return aliases.get(_fold_piece_name(value), value)
+
+    for section in ("points", "events"):
+        for item in merged.get(section) or []:
+            if not isinstance(item, dict):
+                continue
+            names = item.get("about_entities")
+            if isinstance(names, list):
+                item["about_entities"] = [_fold_name(n) for n in names]
+            slots = item.get("slots")
+            if isinstance(slots, dict):
+                for role in ("subject", "object"):
+                    entries = slots.get(role)
+                    if not isinstance(entries, list):
+                        continue
+                    for entry in entries:
+                        if isinstance(entry, dict):
+                            entry["name"] = _fold_name(entry.get("name"))
+    for item in merged.get("relations") or []:
+        if not isinstance(item, dict):
+            continue
+        for field in ("src", "dst"):
+            item[field] = _fold_name(item.get(field))
+
+
+def _merge_piece_embeds(piece_embeds: list[dict]) -> dict:
+    """Union N pieces' S2 outputs into ONE embed list (document mode).
+
+    Zero discard, with exactly one deliberate fold: an entity named again in a
+    later piece is the SAME durable object, so it lands once
+    (:func:`_merge_piece_entities` keeps the richest description, and every
+    reference to another spelling of it is folded onto the kept one — see
+    :func:`_fold_piece_refs`). Every other item of every piece rides through in
+    piece order — points, events, relations, operators, chain_notes and
+    link_before_create are all treated as evidence, and no stage downstream may
+    receive a shorter list than the pieces produced.
+    """
+    merged: dict[str, list] = {name: [] for name in _PIECE_MERGE_SECTIONS}
+    for piece in piece_embeds or []:
+        if not isinstance(piece, dict):
+            continue
+        for section in _PIECE_MERGE_SECTIONS:
+            merged[section].extend(_piece_items(piece.get(section)))
+    merged["entities"], aliases = _merge_piece_entities(merged["entities"])
+    _fold_piece_refs(merged, aliases)
+    return merged
 
 
 def merge_embed_lists(s2: dict, s4: dict) -> dict:
@@ -17565,9 +17819,31 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        master: dict | None = None,
                        session_date: str | None = None,
                        kind_classifier=None,
-                       vet_arbiter=None) -> dict:
+                       vet_arbiter=None,
+                       extract_mode: str = "session",
+                       piece_chars: int = 6000) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
     S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
+
+    ``extract_mode`` (#14936) selects which FRONT the pipeline uses, and nothing
+    else:
+
+    * ``"session"`` (the default, and every existing caller) — S1 narrates the
+      turns, S2 maps the narrative, S4 gap-reviews it against that narrative.
+    * ``"document"`` — a prose document is CUT at structural boundaries into
+      length-bounded pieces (``piece_chars``, floor 500), each piece is mapped
+      by S2 DIRECTLY (no S1 narrative, so no lossy summarisation of the durable
+      rules the document states), and the pieces' emit lists are merged with a
+      repeated entity folded onto one row that keeps its richest ``note``. S1
+      is not called at all and S4 is skipped (it audits S2 against the S1
+      narrative, which does not exist here, and a whole document routinely
+      exceeds one S4 call's context). Everything from S2.2 onward — mentions and
+      VET, classify-later, S3, batch normalisation, admission, resolution, chain
+      enforcement, S5 — is the SAME code on both modes.
+
+    The mode is validated before any work: an unknown ``extract_mode`` or a
+    ``piece_chars`` below 500 (a piece that small cannot carry a complete rule)
+    raises ``ValueError``, so a caller cannot silently get the wrong front.
 
     ``vet_arbiter`` (#5005) is the injected S2.2 VET arbiter seam — the
     decision-only model that answers *"should this candidate exist at all?"*.
@@ -17624,6 +17900,20 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # #9599: the mint is ONE spelling (`tortoise.ids.mint_session_id`); the
     # hand-copied literal here was one of the four this helper subsumes.
     from tortoise.ids import mint_session_id
+
+    # #14936: the mode is checked BEFORE any stage runs, so a caller with a typo
+    # gets a ValueError instead of a full session extraction down the wrong
+    # front (and instead of paying for it). 500 is the floor because a piece
+    # below it cannot hold a complete rule — the emission would be a fragment.
+    if extract_mode not in ("session", "document"):
+        raise ValueError(
+            "extract_mode must be 'session' or 'document', not "
+            f"{extract_mode!r}")
+    if piece_chars < 500:
+        raise ValueError(
+            f"piece_chars must be >= 500, not {piece_chars!r} — a smaller piece "
+            "cannot carry a complete rule, so the document would be mapped in "
+            "fragments")
 
     session_id = session_id or mint_session_id()
     errors: list[str] = []
@@ -17696,7 +17986,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # have to tell "did not fire" from "this build has no retry".
                 "stats": {"llm": llm_stats,
                           "recovery": recovery_stats,
-                          "renarrate": {"fired": False}},
+                          "renarrate": {"fired": False},
+                          # #14936: the mode is recorded on EVERY return of this
+                          # function, including this hand-enumerated one — a
+                          # reader must not have to tell "a document run that had
+                          # nothing to map" from "a build that has no document
+                          # mode".
+                          "extract_mode": extract_mode,
+                          "document_pieces": 0},
                 "errors": errors, "error_census": error_census,
                 # #1695 Task 5: the evidence surfaces are always present
                 # (additive keys, empty when the flag is off)
@@ -17722,14 +18019,32 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # code, because the outcome-triggered RE-NARRATE has to run exactly this
     # work a second time with the narrative re-rendered at the pack's declared
     # granularity. One implementation, two arms — never a copy.
-    arm = _arm_extract(model, edus, master=master, session_date=session_date,
-                       chunk_size=chunk_size, classify_later=classify_later,
-                       vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
-                       llm_stats=llm_stats, recovery_stats=recovery_stats,
-                       errors=errors, error_census=error_census)
+    #
+    # #14936: `extract_mode="document"` swaps only the PRODUCER of that bundle.
+    # `_document_arm` maps length-bounded pieces straight to S2 (no S1, no
+    # narrative) and returns the SAME shape, so every stage from S2.2 onward is
+    # the session arm's own code — one pipeline, two entry shapes.
+    if extract_mode == "document":
+        arm = _document_arm(
+            model, edus, master=master, session_date=session_date,
+            piece_chars=piece_chars, classify_later=classify_later,
+            vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
+            llm_stats=llm_stats, recovery_stats=recovery_stats,
+            errors=errors, error_census=error_census)
+    else:
+        arm = _arm_extract(model, edus, master=master,
+                           session_date=session_date,
+                           chunk_size=chunk_size, classify_later=classify_later,
+                           vet_enabled=vet_enabled, vet_arbiter=vet_arbiter,
+                           llm_stats=llm_stats, recovery_stats=recovery_stats,
+                           errors=errors, error_census=error_census)
+    document_pieces = int(arm.get("pieces") or 0)
     chunks = arm["chunks"]
     failed_chunks = arm["failed_chunks"]
     story = arm["story"]
+    # In document mode `story` is the document text itself (see `_document_arm`):
+    # there is no S1 narrative, and the text is the honest haystack the
+    # mention-span and coverage checks verify against.
     story_arc = story
     embed_list = arm["embed_list"]
     vet_s2_stats = arm["vet_stats"]
@@ -17743,7 +18058,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # so consumers read the arm keys by membership, never by set equality.
     mention_s2_stats = {"first": arm["mention_stats"], "second": None}
     vet_warnings.extend(arm["warnings"])
-    renarrate_stats: dict = {"fired": False}
+    # #14936: the re-narrate retry re-RENDERS THE NARRATIVE, so it has nothing to
+    # act on in document mode (there is no S1 pass and no narrative). The record
+    # says that, rather than publishing the disarmed shape a session run gets.
+    renarrate_stats: dict = (
+        {"fired": False, "skipped_reason": "document_mode"}
+        if extract_mode == "document" else {"fired": False})
 
     # ── S2.2 RE-NARRATE (#11002): the batch verdict's one action ───────────
     # The design's remedy (§4.4) has always been *"re-narrate ONCE with the
@@ -17755,9 +18075,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     #
     # ⛔ Placement is load-bearing: the retry sits BEFORE the classify(S2) pass,
     # so the labelling pass runs once, on the selected arm(s) — not once per arm.
-    trigger = _renarrate_trigger(arm["batch"], arm["metrics"],
-                                 _renarrate_threshold(),
-                                 s2_failed=arm.get("s2_failed", False))
+    trigger = None if extract_mode == "document" else _renarrate_trigger(
+        arm["batch"], arm["metrics"], _renarrate_threshold(),
+        s2_failed=arm.get("s2_failed", False))
     if trigger is not None:
         # `second` and `emphasis` are bound BEFORE the guard so the handler can
         # report "not computed" instead of raising `UnboundLocalError` from its
@@ -18161,7 +18481,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     s4_delta = _s4_delta_enabled()
     s4_delta_empty = 0
     s4_delta_reemit_suspect = False
-    if story:
+    # #14936: S4 audits an S2 list against the S1 NARRATIVE. Document mode has no
+    # narrative (the document text rides `story`, but it is the source, not a
+    # summary of it) and routinely exceeds one S4 call's context, so the stage is
+    # skipped rather than fed a haystack it cannot review. The skip is recorded
+    # on the stats below.
+    if story and extract_mode == "session":
         stage_stats: dict = {}
         try:
             s4 = run_s4(model, story, search, embed_list, master,
@@ -19503,6 +19828,12 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["stats"]["elapsed_s"] = round(time.time() - t0, 1)
     result["stats"]["chunks"] = len(chunks)
     result["stats"]["failed_chunks"] = failed_chunks
+    # #14936: which FRONT produced this run, and how many pieces it was the front
+    # for. Always present on both modes (0 on a session run) so a consumer never
+    # has to infer the mode from the presence of a key, and a document run cannot
+    # be mistaken for a session run whose S1 happened to say nothing.
+    result["stats"]["extract_mode"] = extract_mode
+    result["stats"]["document_pieces"] = document_pieces
     result["stats"]["edus"] = len(edus)  # #2335 WI-1b: EDU(turn) count
     result["stats"]["s4_merge"] = s4_merge_stats  # E4 (#1536): no-silent-drop proof
     # #11002: the re-narrate's record — ALWAYS present, so a consumer never has
@@ -21865,6 +22196,74 @@ def _renarrate_trigger(batch: dict | None, metrics: dict | None,
     return None
 
 
+def _mentions_and_vet(embed_list, story, *, vet_enabled, vet_arbiter):
+    """S2.2 referentiality → S2.2 VET over ONE arm's S2 output. Never raises.
+
+    #14936: lifted out of :func:`_arm_extract` so document mode's MERGED list
+    goes through exactly the selection the session arm's single S2 output does.
+    Two producers, one implementation — a copy of these four moves would drift,
+    and the drift would be invisible (both arms would still produce a list).
+
+    The batch signal is read from the S2 output the arm produced (before mentions
+    and before VET), so it exists even when every switch leaves VET off-path
+    (``_run_vet_pass`` returns no batch for an empty list, and the coverage
+    failure IS an empty list). An arbiter's batch-level verdict rides on top of
+    that mechanical signal: it is the only producer of the ``RENARRATE`` token.
+
+    Returns ``(embed_list, mention_stats, warnings, vet_stats, vet_pool,
+    applied_discards, batch)``.
+    """
+    batch = _vet_gate.check_batch(embed_list, story)
+
+    # ── S2.2 referentiality (#11021): a mention is RECORDED ON ITS CLAIM, never
+    # minted. Runs before VET because a mention is not a candidate for VET's
+    # question ("should this exist?") — it is a phrase that never named a thing,
+    # so there is nothing for the gate to decide; and it runs before S3 so the
+    # resolver never sees a phantom referent. Fail-open: any failure returns the
+    # list with a warning, exactly like the VET pass.
+    mention_stats: dict = {}
+    warnings_out: list[str] = []
+    if embed_list:
+        try:
+            embed_list = route_mentions(embed_list, story)
+            mention_stats = embed_list.get("mention_stats") or {}
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            warnings_out.append(
+                f"referentiality selection failed ({type(e).__name__}: {e}) — "
+                "candidates kept (fail-open)")
+
+    # ── S2.2 VET (#5005): the adversarial selection gate. Runs BEFORE the
+    # resolve/embed tail on every arm, and before the classify pass only under
+    # TORTOISE_CLASSIFY_LATER (with the flag off, S2.1 emits kinds inline — so
+    # the never-classified guarantee holds only on the classify-later arm).
+    # Fail-open: _run_vet_pass returns the list unchanged on any failure.
+    # Note the rebinding: with the flag on, ``result["s2_embed"]`` (set at the
+    # end of `extract_session_v2`, commented "S2 raw (pre-S4)") is this pass's
+    # OUTPUT — the S2 embedding after VET, still pre-S4. With the flag off it is
+    # unchanged, which is the pre-existing behaviour.
+    vet_s2_stats: dict = {}
+    vet_s2_pool: dict = {}
+    applied_discards = 0
+    pre_vet_list = embed_list
+    if vet_enabled and embed_list:
+        embed_list, vet_s2_stats, _w, vet_s2_pool = _run_vet_pass(
+            embed_list, story, arbiter=vet_arbiter)
+        warnings_out.extend(_w)
+        # What VET APPLIED, not what it decided: `apply_vet` downgrades a
+        # DISCARD to KEEP for a still-referenced entity, so the verdict count
+        # over-states the loss and the arm's keep-rate would under-state the
+        # yield (#11002 review, P2).
+        applied_discards = _vet_gate.applied_discards(
+            pre_vet_list, embed_list,
+            (vet_s2_stats or {}).get("decisions") or {})
+    vet_batch = (vet_s2_stats or {}).get("batch")
+    if isinstance(vet_batch, dict) and vet_batch.get("outcome"):
+        batch = {**batch, "outcome": vet_batch.get("outcome"),
+                 "outcome_reason": vet_batch.get("outcome_reason", "")}
+    return (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
+            applied_discards, batch)
+
+
 def _arm_extract(model, edus, *, master, session_date, chunk_size,
                  classify_later, vet_enabled, vet_arbiter=None,
                  emphasis: str | None = None, llm_stats, recovery_stats,
@@ -21941,57 +22340,10 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
         _rollup_recovery(recovery_stats, stage_stats)
 
     # The batch signal is read from the S2 output itself, so it exists even
-    # when every switch leaves VET off-path (`_run_vet_pass` returns no batch
-    # for an empty list, and the coverage failure IS an empty list).
-    batch = _vet_gate.check_batch(embed_list, story)
-
-    # ── S2.2 referentiality (#11021): a mention is RECORDED ON ITS CLAIM, never
-    # minted. Runs before VET because a mention is not a candidate for VET's
-    # question ("should this exist?") — it is a phrase that never named a thing,
-    # so there is nothing for the gate to decide; and it runs before S3 so the
-    # resolver never sees a phantom referent. Fail-open: any failure returns the
-    # list with a warning, exactly like the VET pass.
-    mention_stats: dict = {}
-    warnings_out: list[str] = []
-    if embed_list:
-        try:
-            embed_list = route_mentions(embed_list, story)
-            mention_stats = embed_list.get("mention_stats") or {}
-        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
-            warnings_out.append(
-                f"referentiality selection failed ({type(e).__name__}: {e}) — "
-                "candidates kept (fail-open)")
-
-    # ── S2.2 VET (#5005): the adversarial selection gate. Runs BEFORE the
-    # resolve/embed tail on every arm, and before the classify pass only under
-    # TORTOISE_CLASSIFY_LATER (with the flag off, S2.1 emits kinds inline — so
-    # the never-classified guarantee holds only on the classify-later arm).
-    # Fail-open: _run_vet_pass returns the list unchanged on any failure.
-    # Note the rebinding: with the flag on, ``result["s2_embed"]`` (set at the
-    # end of `extract_session_v2`, commented "S2 raw (pre-S4)") is this pass's
-    # OUTPUT — the S2 embedding after VET, still pre-S4. With the flag off it is
-    # unchanged, which is the pre-existing behaviour.
-    vet_s2_stats: dict = {}
-    vet_s2_pool: dict = {}
-    applied_discards = 0
-    pre_vet_list = embed_list
-    if vet_enabled and embed_list:
-        embed_list, vet_s2_stats, _w, vet_s2_pool = _run_vet_pass(
-            embed_list, story, arbiter=vet_arbiter)
-        warnings_out.extend(_w)
-        # What VET APPLIED, not what it decided: `apply_vet` downgrades a
-        # DISCARD to KEEP for a still-referenced entity, so the verdict count
-        # over-states the loss and the arm's keep-rate would under-state the
-        # yield (#11002 review, P2).
-        applied_discards = _vet_gate.applied_discards(
-            pre_vet_list, embed_list,
-            (vet_s2_stats or {}).get("decisions") or {})
-    vet_batch = (vet_s2_stats or {}).get("batch")
-    if isinstance(vet_batch, dict) and vet_batch.get("outcome"):
-        # An arbiter's batch-level verdict rides on top of the mechanical
-        # signal: it is the only producer of the `RENARRATE` token.
-        batch = {**batch, "outcome": vet_batch.get("outcome"),
-                 "outcome_reason": vet_batch.get("outcome_reason", "")}
+    # when every switch leaves VET off-path — see `_mentions_and_vet`.
+    (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
+     applied_discards, batch) = _mentions_and_vet(
+        embed_list, story, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
 
     return {
         "story": story,
@@ -22008,6 +22360,92 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
         # A failed S2 call, so the retry's decision can tell "the instrument
         # broke" from "the narrative yielded nothing" (#11002 review, F1).
         "s2_failed": s2_failed,
+    }
+
+
+def _document_arm(model, edus, *, master, session_date, piece_chars,
+                  classify_later, vet_enabled, vet_arbiter, llm_stats,
+                  recovery_stats, errors, error_census) -> dict:
+    """The document-mode arm: length-bounded PIECES → S2 per piece → ONE list.
+
+    #14936. A document has no turns to chunk (`chunk_transcript` counts EDUs, and
+    a document ingested as one user turn is ONE EDU), so the session arm's S1
+    narrative is both the wrong instrument here and a lossy one: the extractor
+    would be asked to summarise a whole document into one 1500-token narrative
+    and then map memory out of the SUMMARY, which is how the durable rules —
+    the very thing a document carries — fall out before anything is extracted.
+
+    So this arm bypasses S1 entirely (0 S1 calls, no narrative, no re-narrate)
+    and maps each piece DIRECTLY: `piece → S2 → embed list`, then merges the
+    pieces' lists (:func:`_merge_piece_embeds` — every item of every piece, with
+    a repeated entity folded onto one row that keeps its richest note).
+
+    Returns the SAME bundle shape :func:`_arm_extract` returns (plus ``pieces``),
+    so every stage after this point is shared: :func:`extract_session_v2` cannot
+    tell which arm produced the list, and document mode therefore inherits the
+    mentions/VET selection, classify-later, S3, batch normalisation, admission,
+    resolution, chain enforcement and S5 rather than re-implementing any of them.
+
+    ``story`` is the full document text. That is not a narrative — it is the
+    haystack the S2.2 selection verifies mention spans and coverage against, and
+    the only truthful one for this arm (an empty string would leave every check
+    with nothing to check, and a summary would check against text the model was
+    never shown). S4 gap-review is deliberately skipped by the caller: it audits
+    an S2 list against the S1 narrative, and in this arm the source is the
+    document itself, which routinely exceeds one S4 call's context.
+    """
+    full_text = "\n".join(e["text"] for e in edus if e.get("text"))
+    pieces = _split_document_pieces(full_text, max_chars=piece_chars)
+    piece_embeds: list[dict] = []
+    s2_failed = False
+    for index, piece_text in enumerate(pieces, 1):
+        stage_stats: dict = {}
+        try:
+            piece_embeds.append(run_s2(
+                model, piece_text, master, session_date=session_date,
+                # The piece IS the source of this call, so it rides the
+                # transcript slot — `quote`/`source_turn_id` then cite text the
+                # model was actually shown.
+                edus=[{"index": 0, "role": "user", "text": piece_text}],
+                stats=stage_stats, core_only=classify_later))
+        except Exception as e:  # per-piece failure is non-fatal, like a chunk
+            s2_failed = True
+            errors.append(
+                f"S2 piece {index}/{len(pieces)} failed: {type(e).__name__}: {e} "
+                "— that portion is missing from the embed list")
+            _bump_census(error_census, e)
+        # D4 (#1746): a partial accept is a recorded ERROR per piece — the
+        # merged list is incomplete and must never read as a clean outcome.
+        if stage_stats.get("partial"):
+            errors.append(
+                f"S2 output partial on piece {index}/{len(pieces)} — truncated "
+                "tail dropped (embed list incomplete)")
+            _bump_census_class(error_census, "partial_parse")
+        _rollup_llm(llm_stats, stage_stats, "s2")
+        _rollup_recovery(recovery_stats, stage_stats)
+
+    embed_list = _merge_piece_embeds(piece_embeds)
+    (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
+     applied_discards, batch) = _mentions_and_vet(
+        embed_list, full_text, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
+
+    return {
+        "story": full_text,
+        "embed_list": embed_list,
+        "batch": batch,
+        "vet_stats": vet_s2_stats,
+        "vet_pool": vet_s2_pool,
+        "mention_stats": mention_stats,
+        "warnings": warnings_out,
+        "metrics": _arm_metrics(full_text, batch, vet_s2_stats,
+                                applied_discards, s2_failed=s2_failed),
+        # No chunk was cut and no S1 call was made — the counters describe the
+        # passes that RAN. The piece population rides ``pieces`` instead, so
+        # `stats["chunks"]` is never a sum of two different units.
+        "chunks": [],
+        "failed_chunks": 0,
+        "s2_failed": s2_failed,
+        "pieces": len(pieces),
     }
 
 

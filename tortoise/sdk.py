@@ -22997,6 +22997,8 @@ class TortoiseSDK:
         *,
         force_reextract: bool = False,
         document_fingerprint: bool | None = None,
+        extract_mode: str = "session",
+        piece_chars: int = 6000,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -23043,6 +23045,14 @@ class TortoiseSDK:
         (``build_master_list(sdk)`` — the tenant-scoped SDK) so tenant pack kinds reach the
         prompts and write gates; None → the default master (self-host
         unchanged, byte-identical).
+
+        #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
+        straight through to ``extract_session_v2`` — ``"session"`` (the default)
+        is every existing caller's behaviour unchanged, ``"document"`` cuts a
+        prose document into length-bounded pieces, maps each piece directly (no
+        S1 narrative) and merges the pieces' lists. It is a keyword with a
+        default on purpose: this method has callers on both capture lanes, and a
+        mode is a caller's choice, never something inferred here.
         """
         # #1530: the inner gate checks exactly what the adapter consumes —
         # a routing-usable key (DEEPSEEK/OPENROUTER via resolve_extractor_provider)
@@ -23243,7 +23253,9 @@ class TortoiseSDK:
         conversation = _blank_unextractable_marked_turns(conversation)
         out = extract_session_v2(model, _redact_turn_contents(conversation)[0],
                                  sdk=self,
-                                 session_id=session_id, master=master)
+                                 session_id=session_id, master=master,
+                                 extract_mode=extract_mode,
+                                 piece_chars=piece_chars)
         payload = out.get("payload") or {}
         # P1 #1529 (D1/D4): consult out["errors"]/out["warnings"] — the
         # issue's "_extract_session_v2 discards out[errors]" checklist item.
