@@ -4100,6 +4100,31 @@ def _current_entity_priors(sdk, rows: list[dict],
     return out
 
 
+#: #15700 Rung 2 — the per-leg reserved query budgets for S3 retrieval.
+#: ``point`` is the CLAIM leg (the dedup candidates), so it is reserved FIRST and
+#: largest: "is this claim already here" is the question the write path cannot
+#: answer from anywhere else. ``event`` is next (it feeds domain scoping), and
+#: the entity legs share the remainder.
+_LEG_RESERVED = {"point": 10, "event": 3}
+_ENTITY_LEG_RESERVED = 6
+
+
+def _leg_order(queries: dict) -> list[tuple[str, list]]:
+    """The retrieval legs in SERVICE order — claim first (#15700 Rung 2).
+
+    Deterministic, and the remaining legs keep ``_derive_queries``' own
+    insertion order so two runs over the same embed list retrieve the same
+    priors in the same order (the classifier's fold decisions read this list).
+    """
+    ordered: list[tuple[str, list]] = []
+    for preferred in ("point", "event"):
+        if preferred in queries:
+            ordered.append((preferred, queries[preferred]))
+    ordered.extend((leg, qs) for leg, qs in queries.items()
+                   if leg not in ("point", "event"))
+    return ordered
+
+
 def search_graph(sdk, embed_list: dict, story: str, *,
                  max_queries: int = 15, limit: int = 3,
                  session_id: str | None = None) -> dict:
@@ -4227,6 +4252,18 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     queries = _derive_queries(embed_list, story)
     # Bound the query budget deterministically.
     budget = max_queries
+    # ── #15700 Rung 2 — the CLAIM leg gets its own reservation ─────────────
+    # This loop used to spend ONE shared budget in `_derive_queries`' insertion
+    # order (object/event/point), so an entity-heavy query set reached the cap
+    # before the point leg ever ran and the claim candidates were never
+    # retrieved at all — the "claim-dedup starvation" #15700 names, and the
+    # reason `#14691`'s re-ingests kept re-minting claims the graph already
+    # held. Two halves fix it, and both are needed: the legs are ORDERED so the
+    # claim leg is served first, and each leg is CAPPED so it cannot spend the
+    # whole budget on its own (an uncapped point leg over a wide embed list would
+    # starve the entity leg in the other direction). Unused reservation rolls
+    # forward because the global `budget` is still the outer cap.
+    leg_order = _leg_order(queries)
     bucket = {"object": "entities", "subject": "entities",
               "event": "events", "point": "points"}
     results: dict[str, dict] = {"entities": {}, "points": {}, "events": {}}
@@ -4260,11 +4297,16 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     degraded: str | None = None
     try:
         first = True
-        for entity_type, qs in queries.items():
+        for entity_type, qs in leg_order:
+            leg_quota = min(len(qs), _LEG_RESERVED.get(
+                entity_type, _ENTITY_LEG_RESERVED))
+            coverage.setdefault("reserved", {})[entity_type] = leg_quota
+            leg_ran = 0
             for q in qs:
-                if q_run >= budget:
+                if q_run >= budget or leg_ran >= leg_quota:
                     break
                 q_run += 1
+                leg_ran += 1
                 # #14691: the POINT leg reads its own window — "is this claim
                 # already here" is a near-duplicate SEARCH over sentences, and a
                 # 3-row window returned the true prior in 3 of 30 measured
