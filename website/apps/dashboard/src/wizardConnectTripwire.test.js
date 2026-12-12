@@ -165,9 +165,14 @@ test('#16016: the key-mode pills state the trade-off in plain words', () => {
   // #16038 review (cycle 8): assert the COPY, not the markup — a JSX wrapper or
   // a class added around the same words used to red this, which is the shape-pin
   // false-red class wizardPrompts.js's header exists to eliminate.
-  assert.ok(mainJsx.includes('Fastest, puts the key in the prompt'),
+  // #16038 review (cycle 9): assert on the COMMENT-STRIPPED source. Reading raw
+  // `mainJsx` left the pin green while the surface lied — the deleted string
+  // surviving in a `{/* … */}` comment satisfied it. Every other copy pin in
+  // this file goes through slice(), which strips; these bypassed it (#4637).
+  const code = stripBlockAndWholeLineComments(mainJsx)
+  assert.ok(code.includes('Fastest, puts the key in the prompt'),
     'the included pill says what it costs: the key goes in the prompt')
-  assert.ok(mainJsx.includes('More secure, store in your password manager'),
+  assert.ok(code.includes('More secure, store in your password manager'),
     'the separate pill names the password manager it is for')
 })
 
