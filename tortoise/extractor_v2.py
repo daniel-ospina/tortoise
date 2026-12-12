@@ -3479,6 +3479,11 @@ def _store_container_candidates(
         label = "Subject" if declares_subject(kind) else "Object"
         try:
             rows, _total = list_layer(proj, label, limit=scan, kind=kind)
+            if len(rows or ()) >= scan:
+                # The page hit its own bound: there may be more containers of this
+                # kind we did not see. The disclosure that keeps a 0-recall
+                # cross-document capture from reading as "the graph holds no parent".
+                report["capped"] = True
         except Exception as exc:  # noqa: BLE001, RUF100 — best-effort read
             report["error"] = f"{type(exc).__name__}: {exc}"
             continue
@@ -3511,10 +3516,10 @@ def _store_container_candidates(
             }
     report["candidates"] = len(found)
     report["scan_limit"] = scan
-    # ⛔ `capped` says the read may NOT have seen them all — a name-ordered page cut at
-    # its own bound. It is the disclosure that keeps a 0-recall cross-document capture
-    # from reading as "the graph holds no parent".
-    report["capped"] = len(found) >= scan
+    # ⛔ `capped` is set PER PAGE (below), not from a cross-kind deduped total: two
+    # wanted kinds with 40 rows each sum to 80 against a per-page bound of 64, which
+    # would report a cut that never happened — and rows dropped as alias carriers or
+    # batch names could hide one that did.
     return {"entities": found, "stats": report}
 
 
@@ -18306,9 +18311,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # with the rung's own dict dropped the very bound a reader checks for —
                 # while the enforcement (`escalate_budget_exhausted`) still held, so the
                 # receipt could not show it.
+                # ⛔ CEILING KEYS WIN (right-hand precedence). The ceiling counts
+                # ATTEMPTS (`budget["calls"]`, what the cap bounds) while the rung's
+                # meter counts SUCCESSES, so letting the rung overwrite `calls` could
+                # render `exhausted: True` beside `calls: 5 < cap: 16` — a receipt
+                # that cannot show the bound it reports.
                 _cd_stats["escalate"] = {
-                    **(_cd_stats.get("escalate") or {}),
-                    **_s3_escalate_stats}
+                    **dict(_s3_escalate_stats),
+                    **(_cd_stats.get("escalate") or {})}
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
@@ -20102,7 +20112,14 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                        ("dispatch_jev", dict((cd_stats or {}).get("jev") or {}))):
         if not isinstance(raw, Mapping):
             continue
-        calls = int(raw.get("calls") or 0)
+        # ⛔ ATTEMPTS, not only successes (`#15701` review): `llm_choice` counts an
+        # attempt BEFORE the call precisely so a broken credential is not rendered as
+        # "free", and `llm_stats["calls"]` counts stage ATTEMPTS everywhere else. A
+        # rung whose every call failed therefore still reaches the row — as unpriced
+        # calls — instead of vanishing from the spend.
+        succeeded = int(raw.get("calls") or 0)
+        attempted = int(raw.get("attempted") or 0)
+        calls = max(succeeded, attempted)
         if calls <= 0:
             continue
         provider = str(raw.get("provider") or "unknown")
@@ -20121,8 +20138,16 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         # (see the note above): a producer that emitted 0.0 for "no invoice" would
         # otherwise render as a priced-free rung and answer `cost_complete: True` over
         # calls nobody could price.
-        unpriced = (calls if charge_usd is None
-                    else int(raw.get("calls_without_cost") or 0))
+        # ⛔ The producers' OWN unpriced count, plus the attempts that never
+        # succeeded. An escalation whose token/metadata is missing from the meter
+        # (``calls_without_cost`` is synthesised by ``_jev_totals`` and by
+        # ``llm_choice._record_call``) is still an unpriced CALL, and a charge of
+        # ``None`` means every call is unpriced.
+        unpriced = int(raw.get("calls_without_cost") or 0) + max(
+            0, attempted - succeeded)
+        if charge_usd is None or (charge_usd == 0.0
+                                  and not raw.get("cost_reported")):
+            unpriced = unpriced or calls
         if charge_usd is None or (
                 charge_usd == 0.0 and not raw.get("cost_reported")
                 and (prompt or completion)):

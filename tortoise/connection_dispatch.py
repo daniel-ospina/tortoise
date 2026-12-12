@@ -386,8 +386,10 @@ MAX_PAIRS_PER_FAMILY = 24
 #: document names no parent of its own. A cross-document parent is a graph read, so
 #: the candidate set must stay small (the research puts the useful band at 5–15) or
 #: the closed choice becomes a needle-in-a-haystack question and the capture pays a
-#: model call to answer it badly. Twelve is the read's fetch cap AND this list's cap,
-#: so the number the query bounds and the number the model sees are one number.
+#: model call to answer it badly. ⛔ This is the cap on what the MODEL is offered, not
+#: on what is read: the layer read orders by NAME, so reading only this many rows
+#: would hand the choice the alphabetically-first containers. The read scans a wider
+#: bounded page (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
 #: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
@@ -665,6 +667,19 @@ def _tokenise(text: object) -> list[str]:
             str(text or "").casefold().translate(_APOSTROPHES)):
         out.extend(_expand_contraction(token))
     return out
+
+
+#: CASE-PRESERVING token pattern — the same character class as :data:`_TOKEN_RE`
+#: with case intact. Used ONLY by the cross-document mention test, where the case is
+#: the evidence that the word is a PROPER NOUN and therefore a name rather than the
+#: ordinary noun it spells (`#15701` review): a lowercased fold made a one-word
+#: container name match any use of that word in prose.
+_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+
+
+def _cased_tokens(text: object) -> list[str]:
+    """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
+    return _CASED_TOKEN_RE.findall(str(text or ""))
 
 
 def _content_tokens(text: object) -> list[str]:
@@ -1209,7 +1224,11 @@ def _dispatch_part_of(
         # `part_of_candidates` offers the stored population ONLY when the batch
         # answered nothing, so a candidate list is entirely one population or the
         # other. The store arm must never be reachable through a band rule.
-        store_backed = all(c.get("source") == SOURCE_STORE for c in candidates)
+        # ⛔ `any()`, not `all()`: `all()` on a MIXED list reads False and would send
+        # a stored candidate down the band arm — the exact auto-bind the store arm
+        # exists to forbid. Only `part_of_candidates` feeds this today and it returns
+        # one population, so this is defence in depth, not a live path.
+        store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
         reuse = bool(shared_items & reuse_items)
         choice: dict = {}
@@ -1411,16 +1430,20 @@ def _dispatch_declared(
     emitted = _existing_edges(embed_list)
     batch_folds = {_fold(e.get("name")) for e in entities}
     # The document's own words, tokenised once — the mention test a stored partner
-    # must pass. Multi-word names survive because the tokens are re-joined.
-    # ⛔ BOTH SIDES IN THE SAME TOKEN SPACE (`#15701` review). `_fold` keeps
-    # punctuation while `_tokenise` drops it, so testing a `_fold`-ed NAME against
-    # tokenised TEXT could never match an ordinary name (`Acme, Inc.` folds to
-    # `acme, inc.` and the text reads `acme inc`) — a silent no-op on exactly the
-    # names a cross-document link is about. The name is tokenised too, and the
-    # match is a contiguous token run, padded so it cannot match mid-word.
-    batch_tokens = [token for _index, item in _batch_items(embed_list)
-                    for token in _tokenise(item.get("content") or "")]
-    batch_text = f" {' '.join(batch_tokens)} "
+    # must pass, on BOTH sides in ONE token space.
+    #
+    # ⛔ THREE PROPERTIES, each earned by a measured miss (`#15701` review):
+    #  * PUNCTUATION is dropped on both sides — `_fold` keeps it, so a `_fold`-ed
+    #    name could never match tokenised text and `Acme, Inc.` was a silent no-op;
+    #  * FUNCTION WORDS are kept — a stopword-filtered name is not the same token
+    #    space as the text, so `Ministry of Finance` matched before the punctuation
+    #    fix and stopped after it, trading one silent-no-op class for another;
+    #  * CASE IS KEPT — a lowercasing fold makes a one-word container name match ANY
+    #    use of the ordinary word (`Platform` matched "the platform team"), which is
+    #    not a mention of the entity and would write a false relation.
+    batch_text = " " + " ".join(
+        token for _index, item in _batch_items(embed_list)
+        for token in _cased_tokens(item.get("content"))) + " "
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
@@ -1430,10 +1453,11 @@ def _dispatch_declared(
         if not isinstance(stored, Mapping):
             continue
         fold = _fold(stored.get("name"))
-        name_tokens = _content_tokens(stored.get("name"))
-        # ⛔ The document must NAME it, and it must not be one of this batch's own
-        # entities (in-batch precedence). Either condition alone would let a stored
-        # homonym stand in for the entity the document actually wrote.
+        name_tokens = _cased_tokens(stored.get("name"))
+        # ⛔ The document must NAME it, case included, and it must not be one of this
+        # batch's own entities (in-batch precedence). Either condition alone would let
+        # a stored homonym — or the ORDINARY WORD a one-word name happens to be —
+        # stand in for the entity the document actually wrote.
         if (not fold or not name_tokens or fold in batch_folds
                 or f" {' '.join(name_tokens)} " not in batch_text):
             continue
@@ -1499,9 +1523,12 @@ def _dispatch_declared(
             # node the document merely mentioned.
             answer, rung, choice = _ask(
                 f"declared:{a['name']}->{b['name']}",
-                f"{a['name']} ({a.get('kind')}) and {b['name']} "
-                f"({b.get('kind')}) are stated together. Which declared "
-                f"relation connects them?",
+                (f"{a['name']} ({a.get('kind')}) and {b['name']} "
+                 f"({b.get('kind')}) are stated together. Which declared "
+                 "relation connects them?" if not from_store else
+                 f"{a['name']} ({a.get('kind')}) is stated in this document, "
+                 f"which also MENTIONS the existing {b['name']} "
+                 f"({b.get('kind')}). Does a declared relation connect them?"),
                 [*offered, NONE], decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
@@ -3549,8 +3576,12 @@ def dispatch_connections(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev
     stats["cost_usd"] += float(jev["cost_usd"] or 0.0)
+    # ⛔ The CEILING's count is `attempts` — what a cap bounds is how many times the
+    # rung was ASKED, which is not the rung's own `calls` (its SUCCESSES). Two
+    # different questions on two keys, so a receipt cannot read `exhausted: True`
+    # beside a success count that disagrees with the `cap` next to it.
     stats["escalate"] = {
-        "calls": int(escalate_budget.get("calls") or 0),
+        "attempts": int(escalate_budget.get("calls") or 0),
         "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
         "exhausted": bool(escalate_budget.get("exhausted")),
     }

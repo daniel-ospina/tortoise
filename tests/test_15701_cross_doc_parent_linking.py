@@ -219,12 +219,73 @@ class TestCrossDocumentParentLinking:
         assert out["stats"]["store_partners_used"] == [
             {"name": "Acme, Inc.", "id": "obj-acme"}]
 
+    def test_a_common_word_is_not_a_mention_of_the_entity(self) -> None:
+        """A one-word container name must not match the ORDINARY word.
+
+        ⛔ The measured false write: a stored `Platform`, a document saying "the
+        platform team shipped hot-region compaction", and the declared arm wrote
+        `Platform --supports--> hot-region compaction`. Case is the evidence that the
+        word is a proper noun, i.e. a name.
+        """
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "The platform team shipped hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        escalated = _Escalate("supports")
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=escalated,
+            store_entities=[{"id": "obj-p", "name": "Platform",
+                             "kind": "product-strategy:product", "summary": ""}])
+        assert out["relations"] == []
+        # ⛔ The false WRITE is the defect: the declared family must not even offer
+        # the pair. (The `part_of` family legitimately OFFERS the stored container as
+        # a closed choice — that rung can answer `none`, which is what happened here.)
+        assert not [c for c in escalated.calls if c.startswith("declared:")], (
+            "the common word was offered as a declared-relation partner")
+        assert out["stats"]["store_partners_used"] == []
+
+    def test_a_function_word_in_a_name_still_matches(self) -> None:
+        """`Ministry of Finance` must match — a stopword-filtered name is not a mention."""
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "Ministry of Finance approved hot-region "
+                                   "compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-m", "name": "Ministry of Finance",
+                             "kind": "product-strategy:product",
+                             "summary": ""}])
+        assert [r["predicate"] for r in out["relations"]] == ["supports"]
+
     def test_no_store_row_means_the_pre_change_behaviour(self) -> None:
         escalated = _Escalate("Tortoise")
         out = dispatch_connections(_doc_b(), escalate=escalated)
         assert escalated.calls == []
         assert out["relations"] == []
         assert out["stats"]["store_entities"] == 0
+
+
+class TestTheStoreInputIsTolerated:
+    def test_a_mistyped_store_value_contributes_nothing_and_does_not_raise(
+            self) -> None:
+        """`dispatch_connections` promises never to raise and lose a capture."""
+        for bad in (5, "Tortoise", 3.5, object()):
+            out = dispatch_connections(_doc_b(), store_entities=bad)
+            assert out["relations"] == []
+            assert out["stats"]["store_entities"] == 0
 
 
 class TestTheDecisionLadder:
@@ -247,7 +308,7 @@ class TestTheDecisionLadder:
         assert out["stats"]["rungs"]["escalated"] == 1
         # Per-rung spend is on the receipt, so the ladder's cost is a record.
         assert out["stats"]["jev"]["calls"] > 0
-        assert out["stats"]["escalate"]["calls"] >= 1
+        assert out["stats"]["escalate"]["attempts"] >= 1
 
     def test_the_closed_choice_rung_answers_without_the_llm(self) -> None:
         decider = _Decider("Tortoise")
@@ -292,8 +353,9 @@ class TestTheDecisionLadder:
                                    store_entities=[STORED_PRODUCT])
         assert len(escalated.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
         assert out["stats"]["escalate_budget_exhausted"] is True
-        assert out["stats"]["escalate"]["calls"] == (
+        assert out["stats"]["escalate"]["attempts"] == (
             MAX_ESCALATE_CALLS_PER_CAPTURE)
+        assert out["stats"]["escalate"]["cap"] == MAX_ESCALATE_CALLS_PER_CAPTURE
         # A refused escalation writes nothing — the ceiling holds down, not up.
         assert out["relations"] == []
 
@@ -348,6 +410,22 @@ class TestTheSpendReachesTheSessionTotals:
         assert llm["calls_without_cost"] >= 4
         assert llm["cost_complete"] is False, (
             "an unpriced rung must never render the session row complete")
+
+    def test_a_partially_priced_rung_discloses_the_floor(self) -> None:
+        """One silent call among priced friends still makes the total a FLOOR."""
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(
+            llm, None,
+            {"calls": 3, "attempted": 4, "cost_usd": 0.01,
+             "cost_reported": True, "calls_without_cost": 1,
+             "model": "chat", "provider": "deepseek"})
+        assert llm["calls_without_cost"] >= 1
+        assert llm["cost_complete"] is False
+        stage = llm["by_stage"]["dispatch_escalate"]["deepseek"]["chat"]
+        # attempts, not only successes: the failed call is spend-shaped too
+        assert stage["calls"] == 4
 
     def test_a_jev_rung_with_no_reported_charge_is_disclosed(self) -> None:
         """The `jev` totals' own unpriced count reaches the session row."""
@@ -519,6 +597,25 @@ class TestTheStoreRead:
         assert read["stats"]["ran"] is False
         assert graph.queries == []
 
+    def test_the_read_reports_its_scan_and_whether_it_was_cut(self) -> None:
+        from tortoise.extractor_v2 import (
+            _STORE_PARENT_SCAN,
+            _store_container_candidates,
+        )
+
+        rows = [{"id": f"obj-{i}", "name": f"Product {i}",
+                 "objectKind": "product-strategy:product",
+                 "title": f"the {i} product"}
+                for i in range(_STORE_PARENT_SCAN)]
+        graph = _FakeGraph(rows)
+        read = _store_container_candidates(
+            _FakeSDK(graph), DOC_B_ENTITIES, containment_declarations())
+        assert read["stats"]["scan_limit"] == _STORE_PARENT_SCAN
+        assert read["stats"]["capped"] is True
+        # `:Object` carries `title`, not `summary` — the 1-line parent context the
+        # closed choice is given comes from the property the node actually has.
+        assert read["entities"]["product 0"]["summary"] == "the 0 product"
+
     def test_a_client_with_no_projection_is_a_skip_not_a_failure(self) -> None:
         from tortoise.extractor_v2 import _store_container_candidates
 
@@ -581,6 +678,18 @@ class TestTheWriteLegResolvesReadOnly:
         emitted = {e.get("name") for e in (out["payload"] or {}).get(
             "entities", [])}
         assert "Tortoise" not in emitted
+
+    def test_a_dropped_relation_records_no_store_endpoint(self) -> None:
+        """`resolved_store_entities` names only links an EDGE actually made."""
+        from tortoise.extractor_v2 import execute_embed
+
+        out = execute_embed(
+            self._embed([{"src": "Tortoise", "dst": "hot-region compaction",
+                          "predicate": "inventedVerb"}]),
+            {}, session_id="s-15701",
+            store_entities={"tortoise": dict(STORED_PRODUCT)})
+        assert out["relations"] == []
+        assert out["resolved_store_entities"] == {}
 
     def test_two_stored_endpoints_are_refused(self) -> None:
         """An edge between two pre-existing nodes is not this capture's assertion."""

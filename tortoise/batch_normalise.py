@@ -537,7 +537,15 @@ def _majority_choice(
     decision: :func:`decide_existing_id` escalates instead of averaging, because
     a choice has no mean.
     """
-    stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0}
+    stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0,
+                   # `#15701`: the meter's TOKEN and PRICING-PROVENANCE half. A
+                   # caller that must reprice this rung from a rate table (the
+                   # session LLM roll-up) needs them, and reading them off `sub`
+                   # only in this function's caller is impossible — `sub` is not
+                   # returned. Without them the rung was unrepricable by
+                   # construction and `cost_reported` could never be inferred.
+                   "input_tokens": 0, "output_tokens": 0,
+                   "cost_reported": False}
     if decider is None or len(offered) < 2:
         return None, stats
     votes: dict[str, int] = {}
@@ -548,8 +556,13 @@ def _majority_choice(
         except Exception as exc:
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
-        stats["calls"] += int((sub or {}).get("calls") or 0)
-        stats["cost_usd"] += float((sub or {}).get("cost_usd") or 0.0)
+        sub = sub or {}
+        stats["calls"] += int(sub.get("calls") or 0)
+        stats["cost_usd"] += float(sub.get("cost_usd") or 0.0)
+        stats["input_tokens"] += int(sub.get("input_tokens") or 0)
+        stats["output_tokens"] += int(sub.get("output_tokens") or 0)
+        if sub.get("cost_reported"):
+            stats["cost_reported"] = True
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1
