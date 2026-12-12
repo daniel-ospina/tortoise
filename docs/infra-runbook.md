@@ -5171,14 +5171,18 @@ enumerating one. With it OFF, nothing changes on a graph that has not been cut o
 consequences, both load-bearing:
 
 1. **On a graph that holds a `public.record_cursor` row, the ENUMERATED arm is REFUSED by name** —
-   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:7569`). The cursor
+   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:8724`; before
+   `#14948` this read the number 7569 — a line inside `_narrative_statements`, an unrelated §9.1
+   upsert branch. Nothing checks these numbers now, so this one was re-read by hand against the
+   definition rather than trusted from the prose). The cursor
    ROW is the fact, not the mode, which is exactly why the flag must be rolled **after** the seeding.
 2. **The order is `sweep` → `seed --journal <path>` → `arm` (per graph) → THEN the flag for the box.**
    `tortoise/live_write.py:105-109` states that order and names
-   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:143-186`) as its authority — that text is the
+   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:164-207`) as its authority — that text is the
    procedure, not this paragraph; it also carries the four preconditions `arm` refuses without
    `--acknowledge-cutover` (the flag lives in the WRITER's environment; every graph written after the
-   cutover needs its own counter row and the provisioning hook is not in this tree; cutover is per graph;
+   cutover needs its own counter row — the creation hook, `record_writer.provision_graph_record`, is
+   best-effort and is not called at `sdk._graph_create`; cutover is per graph;
    and `tools/backfill_copy_turns.py` needs the flag too).
 
 ⚠️ **`set` and `unset` both RESTART the Machine.** App secrets are injected at boot, so the restart is
