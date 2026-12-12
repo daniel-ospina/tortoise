@@ -2074,8 +2074,14 @@ class _EdgeHandlers:
 
         desired_ids: set[str] = set()
         for tag in tags:
-            tid = deterministic_tag_id(tag)
-            desired_ids.add(tid)
+            if isinstance(tag, (str, int, float, bool)):
+                tid = deterministic_tag_id(tag)
+                desired_ids.add(tid)
+            else:
+                # Non-scalar tag (e.g. dict): forward as the MERGE key so
+                # #7369 leaves it untouched and FalkorDB refuses it with its
+                # engine ResponseError instead of minting a null-named :Tag.
+                tid = tag
             self.g.query(
                 "MATCH (p:Point {id:$pid}) "
                 "MERGE (t:Tag {id:$tid}) "
