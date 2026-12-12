@@ -387,6 +387,8 @@ def test_snapshot_coordinates_that_are_a_person_are_refused(coordinate):
     pytest.param("supabase_app:user_8f14e45fceea167a", id="supabase-user"),
     pytest.param("posthog:event:20261212", id="date-shaped-id"),
     pytest.param("20261212", id="bare-date"),
+    pytest.param("2026-12-12", id="hyphenated-date"),
+    pytest.param("2026-12-12T00:00:00Z", id="iso-timestamp"),
     pytest.param("shopify:gid://shopify/Customer/12345678", id="shopify-gid"),
 ])
 def test_provider_coordinates_are_not_mistaken_for_a_person(coordinate):
@@ -395,6 +397,12 @@ def test_provider_coordinates_are_not_mistaken_for_a_person(coordinate):
     A false refusal here is its own outage — a date (``20261212``), an epoch or
     a short numeric id is a legitimate coordinate, which is why a phone needs a
     written form (``+`` or a separator) or 10+ bare digits.
+
+    ⛔ THE HYPHENATED DATE IS THE CASE THAT USED TO BE REFUSED: it matched the
+    phone shape and its ``-`` counted as the "written form" separator, so
+    ``2026-12-12`` — the same date as the accepted ``20261212``, spelled the way
+    every provider API spells it — was rejected as a phone number while this
+    docstring said dates stay accepted. A date shape is now exempt explicitly.
     """
     cp = _cp()
     store = AnalyticFeedStore(cp)
@@ -410,6 +418,43 @@ def test_provider_coordinates_are_not_mistaken_for_a_person(coordinate):
     assert written == 1
     assert [r["external_coordinate"]
             for r in cp.tables["connector_snapshot_rows"]] == [coordinate]
+
+
+@pytest.mark.parametrize("coordinate", [
+    pytest.param("1755000000", id="bare-10-digit-epoch"),
+    pytest.param("555-123-4567", id="hyphenated-phone"),
+])
+def test_the_bare_digit_run_boundary_is_the_documented_one(coordinate):
+    """A bare 10-digit run is REFUSED, and that is a stated trade-off.
+
+    A bare ten-digit run is genuinely ambiguous: an epoch-seconds coordinate and
+    a bare area-code-first phone number are the same shape, and no shape rule
+    can separate them — libphonenumber's own FAQ says the library cannot even
+    tell whether a number's leading digits are a country code or the start of
+    the national number, which is why it requires a region. So this control
+    fails CLOSED on the ambiguous shape: refusing a legitimate epoch is a loud
+    friction the provider can route around (spell the window in ISO, or key the
+    row on its own opaque id), while accepting a bare phone silently lands a
+    person's number in a table every org member can ``SELECT``.
+
+    ⛔ This row exists because the comment beside the rule claimed the opposite
+    — that "an epoch ... is not misread" — while the ``digits >= 10`` arm
+    refused every 10-digit epoch. A boundary is pinned here so the prose and the
+    code cannot drift apart again in either direction.
+    """
+    cp = _cp()
+    store = AnalyticFeedStore(cp)
+    run_id = store.begin_run(_spec())
+    with pytest.raises(PiiInSnapshotError, match=r"not[a-z ]*a provider id"):
+        store.write_rows(run_id, ORG_ID, CONN_ID, "stripe", [
+            SnapshotRowRecord(
+                entity_kind="stripe_customer",
+                external_coordinate=coordinate,
+                effective_at="2026-12-12T00:00:00Z",
+                normalized_payload={"plan_tier": "solo"},
+            )
+        ])
+    assert cp.tables["connector_snapshot_rows"] == []
 
 
 # ── reading projection ──────────────────────────────────────────────────────
@@ -1071,6 +1116,55 @@ def test_erasure_searches_every_canonical_label(sdk):
         params={"c": COORD},
     ).result_set[0][0]
     assert remaining == 0
+
+
+def test_erasure_reaches_a_reading_the_product_path_projected(sdk):
+    """The sweep must reach what THIS module writes, not only a hand-stamped prop.
+
+    Both erasure graph tests above (and the stale-delivery one) seed
+    ``externalCoordinate`` by hand through ``sdk._create_object``/``sdk._create_event``
+    — a property no product writer in this tree ever set. So the sweep matched
+    zero nodes for every reading this foundation creates: the erasure reported
+    success while the reading it was about survived in the graph, and the tests
+    were written to the double instead of to the product path.
+    ``_create_reading_event`` now stamps the staged coordinate onto the reading
+    Event, which is what makes the label-anchored sweep live for the population
+    this PR originates.
+
+    REDs on: dropping ``externalCoordinate`` from ``_create_reading_event``'s
+    props — nothing matches, ``graph_entities_deleted`` is 0 and the reading
+    survives the erasure (a permanent "deleted" record in the derived graph
+    that ``rebuild_all`` will faithfully re-create).
+    """
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                connector_id=CONN_ID, expected_generation=1)
+    conn.source_type = "stripe"
+    run_id = conn.begin_snapshot_run(
+        provider="stripe", period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-12T00:00:00Z", observed_at="2026-12-12T00:00:00Z",
+        payload_hash="sha256:run1")["run_id"]
+    reading = _reading(external_coordinate=COORD)
+    projected = conn.project_reading_event(reading=reading,
+                                           snapshot_run_id=run_id)
+
+    # The reading exists and carries the staged coordinate BEFORE the erasure.
+    stamped = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) WHERE e.id = $iid RETURN e.externalCoordinate",
+        params={"iid": projected["event_id"]},
+    ).result_set
+    assert [row[0] for row in stamped] == [COORD]
+
+    report = erase_customer_pii(
+        cp, sdk=sdk, org_id=ORG_ID, connector_id=CONN_ID,
+        external_coordinate=COORD)
+    assert report.graph_entities_deleted == 1, (
+        "the erasure must find the reading this module projected")
+    survived = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) WHERE e.id = $iid RETURN count(e)",
+        params={"iid": projected["event_id"]},
+    ).result_set[0][0]
+    assert survived == 0
 
 
 # ── router mounting ────────────────────────────────────────────────────────

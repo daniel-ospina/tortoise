@@ -238,3 +238,39 @@ def test_selfhost_completion_writes_no_connector_row(flow, monkeypatch) -> None:
                   follow_redirects=False)
     assert done.status_code == 302, done.text
     assert cp.tables["connectors"] == []
+
+
+def test_repeat_oauth_bumps_the_config_generation(flow) -> None:
+    """A CREDENTIAL rotation is a rotation: the fence must move with it.
+
+    ``config_generation`` is the fencing token a sync worker is refused on, and
+    the credential is part of what a worker's cached config means. The rotate
+    seam passed only ``credential_enc=``, so the generation never moved: a pass
+    that started before the token changed still satisfied
+    ``connector_update``'s ``config_generation = $expected`` predicate, committed
+    its run, and advanced ``sync_cursor`` — the exact stale-write the fence
+    exists to refuse, on the one rotation path a user triggers by re-authorising.
+
+    REDs on: dropping ``config_generation``/``expected_config_generation`` from
+    the rotate call (the generation stays 1 through every re-authorisation).
+    """
+    tc, cp, token = flow
+    token["value"] = "gho-first"
+    _complete_connector_oauth(tc)
+    assert cp.tables["connectors"][0]["config_generation"] == 1
+
+    token["value"] = "gho-rotated"
+    _complete_connector_oauth(tc)
+    stored = cp.tables["connectors"]
+    assert len(stored) == 1, stored
+    assert stored[0]["config_generation"] == 2, (
+        "a credential rotation must bump the fence, or a pass that started "
+        "before it still matches and commits under a credential it never read")
+
+    token["value"] = "gho-rotated-again"
+    _complete_connector_oauth(tc)
+    assert cp.tables["connectors"][0]["config_generation"] == 3, (
+        "every rotation mints a NEW generation — re-using a spent value would "
+        "re-admit the worker that was refused on it")
+    assert _credential(cp.tables["connectors"][0])["access_token"] == \
+        "gho-rotated-again"
