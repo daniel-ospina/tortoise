@@ -69,6 +69,14 @@ def _write(root: Path, relpath: str, content: str) -> str:
     return relpath
 
 
+def _write_bytes(root: Path, relpath: str, content: bytes) -> str:
+    """Write raw bytes — how a NON-UTF-8 file (UTF-16 from a Windows editor) arrives."""
+    path = root / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return relpath
+
+
 def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
     code = guard.main(list(args))
     captured = capsys.readouterr()
@@ -564,17 +572,36 @@ def test_a_byte_order_mark_cannot_disarm_the_frontmatter_or_the_marker(
     never matched — the "a document that SAYS it is private" half was off for any file a
     Windows editor or a generator had touched, AND the two escapes the refusal block prints
     did not work on it either. Both directions are graded here, because a fix that only
-    makes the refusal fire would leave the override broken."""
-    bom = "\ufeff"
+    makes the refusal fire would leave the override broken.
 
-    refused = _write(repo, "docs/notes/bom-private.md", f"{bom}---\nconfidential: true\n---\n")
-    code, out, _ = _run(capsys, "--root", str(repo), refused)
+    Every encoding in `_TEXT_BOMS` is graded for the same reason, and UTF-16/32 are the ones
+    that bite twice: they are MOSTLY NUL bytes, so the binary heuristic classified them as
+    unreadable and skipped every content arm — `_head_text` returned None. Measured before
+    the BOM table: `\\ufeff---\\nconfidential: true\\n---` as `utf-16-le` and `utf-16-be`
+    both passed `--all`/`--staged`/`--diff`, while the UTF-8-BOM twin was refused.
+    `Out-File`/`>` in PowerShell 5.1 and Notepad's "Unicode" write exactly those bytes."""
+    bom = "\ufeff"
+    utf8_doc = f"{bom}---\nconfidential: true\n---\n"
+    public_doc = f"{bom}---\naudience: public\n---\n"
+
+    refused = [
+        _write(repo, "docs/notes/bom-private.md", utf8_doc),
+        _write_bytes(repo, "docs/notes/utf16le-private.md", utf8_doc.encode("utf-16-le")),
+        _write_bytes(repo, "docs/notes/utf16be-private.md", utf8_doc.encode("utf-16-be")),
+        _write_bytes(repo, "docs/notes/utf32le-private.md", utf8_doc.encode("utf-32-le")),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
     assert code == 1, out
-    assert "confidential: true" in out
+    for path in refused:
+        assert f"── {path}" in out, path
+    assert out.count("confidential: true") >= len(refused)
 
     allowed = [
-        _write(repo, "docs/notes/bom-public.md", f"{bom}---\naudience: public\n---\n"),
+        _write(repo, "docs/notes/bom-public.md", public_doc),
         _write(repo, "docs/gtm/bom-marked.md", f"{bom}# public-repo-ok: published example\n"),
+        # The override must survive the encoding too, or the refusal prints an escape
+        # that does not work on the files it is aimed at.
+        _write_bytes(repo, "docs/notes/utf16le-public.md", public_doc.encode("utf-16-le")),
     ]
     code, out, _ = _run(capsys, "--root", str(repo), *allowed)
     assert code == 0, out

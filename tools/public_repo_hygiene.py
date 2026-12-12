@@ -322,12 +322,38 @@ def _private_path_reason(path: str) -> tuple[str, str] | None:
 # ── file head: frontmatter + override marker ───────────────────────────────
 
 
+#: BOM → codec, longest marker first. Checked BEFORE the NUL heuristic, because UTF-16 and
+#: UTF-32 text is MOSTLY NUL bytes by construction (an ASCII character is `41 00` in
+#: UTF-16LE), so the binary test ate every such file whole.
+#: `ff fe 00 00` must precede `ff fe`, or the UTF-32LE file decodes as UTF-16 and the
+#: content checks read garbage.
+_TEXT_BOMS: tuple[tuple[bytes, str], ...] = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
+
+
 def _decode(raw: bytes) -> str | None:
     """A file head as text, or None when it is not text.
 
     A NUL in the first 8 KiB (git's own heuristic) is what makes an image, a wheel
     or a database binary — and a binary has no frontmatter and no override marker,
-    so there is nothing to read and nothing to decode."""
+    so there is nothing to read and nothing to decode.
+
+    ⛔ A BOM NAMING A TEXT ENCODING WINS OVER THAT HEURISTIC. UTF-16/32 is mostly NUL
+    bytes, so the binary test classified it as unreadable and EVERY content arm was
+    skipped — the path rules were the only layer left, and the overrides the refusal
+    prints did not work either. Measured at #15921 review: `\ufeff---\nconfidential:
+    true\n---` encoded UTF-16LE and UTF-16BE both returned None from `_head_text` (so
+    `--all`, `--staged` and `--diff` all reported OK) while the byte-equivalent
+    UTF-8-BOM twin was refused. `Out-File`/`>` in PowerShell 5.1 and Notepad's
+    "Unicode" produce exactly those bytes, so the population is the same one the
+    `utf-8-sig` comment below names."""
+    for bom, codec in _TEXT_BOMS:
+        if raw.startswith(bom):
+            return raw.decode(codec, errors="replace")
     if b"\x00" in raw[:8192]:
         return None
     # ⛔ "utf-8-sig", NOT "utf-8": a leading BOM decodes to U+FEFF under plain utf-8,
