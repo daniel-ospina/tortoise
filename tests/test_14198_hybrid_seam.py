@@ -1268,9 +1268,13 @@ class TestTheReplacementDirectionGate:
             # presence assertion green while every confirmed replacement silently became a
             # hold — the exact failure this test exists to catch. Line-start PROSE that
             # mentions `NEWER:` must not satisfy it either, so the side is read too.
-            newer = llm_choice._NEWER_LINE_RE.search(message)
-            label = llm_choice._LABEL_LINE_RE.search(message)
-            assert newer and label and newer.start() < label.start(), (
+            # ⛔ LAST match of each, not first: the parser decides on `matches[-1]`, so a
+            # prompt that APPENDS a restatement of the slot after the label parses to a
+            # hold while a `.search()` pair still reads the first, harmless ones. The
+            # assertion has to be about the lines the parser actually consults.
+            newer = list(llm_choice._NEWER_LINE_RE.finditer(message))[-1]
+            label = list(llm_choice._LABEL_LINE_RE.finditer(message))[-1]
+            assert newer.start() < label.start(), (
                 "Stage 2 must elicit NEWER BEFORE the LABEL it decides: a direction "
                 "stated after the label is a hold, so no `replacement` could be confirmed")
             assert "A" in newer.group("side") and "B" in newer.group("side"), (

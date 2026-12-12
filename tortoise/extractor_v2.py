@@ -1346,7 +1346,7 @@ def _s3_dispatch_escalate_enabled() -> bool:
     $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
     ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
     eval's LABELLED batch stamped a ``source_ref`` the capture batch did not carry, so the same
-    command on the unlabelled shape measured ``11/17`` caught with ``report-005`` back in the
+    command on the unlabelled shape measured ``11-12/17`` caught with ``report-005`` back in the
     false-alarm list. The capture now stamps the item's identity at extraction time
     (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
     shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
@@ -1375,7 +1375,10 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ``#15892``**) is record-vs-world and **NO LONGER FIRES** on either ``labelled`` (0/3) or
     ``production`` (0/3) now that capture threads source identity onto the batch;
     ``report-015`` is ONE record naming which of two people is
-    paid (a swapped OBJECT, not two witnesses); ``report-021`` (**CLOSED by ``#15835``**) was a
+    paid (a swapped OBJECT, not two witnesses); ``report-014`` is the same passive-report-vs-world
+    class as ``report-005`` and appears only on the PRE-``#15892`` ``production`` shape, i.e. it is
+    the confirm slot's own cost (0/3 before the slot, 2/3 after, 0/3 again once ``#15892`` threads
+    the identity); ``report-021`` (**CLOSED by ``#15835``**) was a
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") where the
     update cue sits on A — Stage 2 now requires an explicit ``NEWER: A|B|NONE`` line and
     ``_parse_confirm`` vetoes ``NEWER: A`` to ``neutral`` (failing closed on absent/ambiguous
@@ -1391,6 +1394,8 @@ def _s3_dispatch_escalate_enabled() -> bool:
     current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
     paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
     on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
+    ``4`` and ``5`` are this row's own pre-gate range, ``6`` is the PRE-FIX ``if incompatible,
+    choose contradiction`` hint's (see below), so neither belongs to the other —
     the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
     list.
 

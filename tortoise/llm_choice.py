@@ -425,12 +425,14 @@ def _call(model: Any, system: str, user: str, *, max_tokens: int,
 def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
     """The one offered label on the reply's ``LABEL:`` line — or ``None``.
 
-    The label half of :func:`_parse_confirm`; kept as a name because a label-only
-    reader that wants a plain label should not have to unpack a tuple. ⚠️ **IT STILL
-    APPLIES THE DIRECTION GATE**, so a `replacement` additionally requires a preceding
-    ``NEWER:`` line — a caller that asks NO direction question must not use this helper,
-    or it will silently lose every confirmation the model wrote in the old two-line
-    format.
+    The label half of :func:`_parse_confirm`, and ⚠️ **IT APPLIES THE DIRECTION GATE** — a
+    `replacement` additionally requires a preceding ``NEWER:`` line, so this is NOT a
+    label-only reader whatever its signature suggests. ⛔ **There is no caller in the tree
+    today** (:func:`ask` reads the tuple); it is kept as the named, documented entry point for
+    a caller that wants a plain label in a context that HAS already posed the direction
+    question. A caller with no direction question must read :data:`_LABEL_LINE_RE` itself, or
+    it will silently lose every confirmation the model writes in the old two-line format —
+    including, before this docstring said so, every caller that believed the name.
     ⛔ FAIL-CLOSED, and the fail-closed direction matters more here than anywhere else
     in this module: Stage 2 runs only on a PROPOSED WRITE, so an unparseable
     confirmation must not fall back to "then the write stands". No ``LABEL:`` line at
