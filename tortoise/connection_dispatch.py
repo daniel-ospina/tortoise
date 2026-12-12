@@ -814,10 +814,19 @@ def normalise_store_entities(
     """
     if not stored:
         return []
+    # ⛔ A SCALAR MISTYPE IS NOT AN EXCEPTION (`#11333`'s class). Iterating a value
+    # the caller mistyped raised `TypeError` out of `dispatch_connections`, whose
+    # contract is "never raises: a dispatch failure must not lose a capture" — the
+    # same arm `_iter_names` exists to keep. A value that is not a row container
+    # contributes no candidate.
     rows: list[dict] = []
     seen: set[str] = set()
-    values = (stored.values()
-              if isinstance(stored, Mapping) else stored)
+    if isinstance(stored, Mapping):
+        values = stored.values()
+    elif isinstance(stored, (list, tuple, set, frozenset)):
+        values = stored
+    else:
+        return []
     for raw in values:
         if not isinstance(raw, Mapping):
             continue
@@ -1033,8 +1042,13 @@ def part_of_candidates(
     # names no container of the part's kind. ⛔ `out` non-empty means the batch
     # answered its own question; the store must not compete with it.
     if not out:
-        out = _store_container_candidates(part, declarations, store_entities,
-                                          claim_tokens=claim_tokens)
+        # ⛔ RETURNED AS RANKED, never re-sorted by the document-context key below:
+        # a stored candidate has no item in this batch, so `shared_items` is 0 for
+        # every one of them and that sort would collapse to the NAME — silently
+        # replacing the lexical-relevance order (how the closed choice's 5-candidate
+        # window picks which parents the model even sees) with alphabetical order.
+        return _store_container_candidates(part, declarations, store_entities,
+                                           claim_tokens=claim_tokens)
     # Deterministic order: document context FIRST (shared items desc), then the
     # name, so two runs over one batch produce the same candidate list and the
     # closed choice is reproducible (the producer's half of idempotence).
@@ -1326,7 +1340,11 @@ def _dispatch_part_of(
                     f"declared containment {cand['declared_by']}: "
                     f"{cand['container_kind']} ⊃ {cand['part_kind']}; "
                     + scope_note
-                    + ("stated as shared between containers" if reuse else "")),
+                    # ⛔ The sharing clause is the IN-BATCH arm's evidence: a stored
+                    # parent is bound by an ANSWERED choice, and a reuse cue in the
+                    # part's own sentence (`once` is one) says nothing about sharing.
+                    + ("stated as shared between containers"
+                       if reuse and not store_id else "")),
                 candidates=candidates[:MAX_CHOICE_CANDIDATES],
                 choice=choice, extra=extra))
     return out
@@ -1394,9 +1412,15 @@ def _dispatch_declared(
     batch_folds = {_fold(e.get("name")) for e in entities}
     # The document's own words, tokenised once — the mention test a stored partner
     # must pass. Multi-word names survive because the tokens are re-joined.
-    batch_text = _fold(" ".join(
-        " ".join(_tokenise(item.get("content") or ""))
-        for _index, item in _batch_items(embed_list)))
+    # ⛔ BOTH SIDES IN THE SAME TOKEN SPACE (`#15701` review). `_fold` keeps
+    # punctuation while `_tokenise` drops it, so testing a `_fold`-ed NAME against
+    # tokenised TEXT could never match an ordinary name (`Acme, Inc.` folds to
+    # `acme, inc.` and the text reads `acme inc`) — a silent no-op on exactly the
+    # names a cross-document link is about. The name is tokenised too, and the
+    # match is a contiguous token run, padded so it cannot match mid-word.
+    batch_tokens = [token for _index, item in _batch_items(embed_list)
+                    for token in _tokenise(item.get("content") or "")]
+    batch_text = f" {' '.join(batch_tokens)} "
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
@@ -1406,10 +1430,12 @@ def _dispatch_declared(
         if not isinstance(stored, Mapping):
             continue
         fold = _fold(stored.get("name"))
+        name_tokens = _content_tokens(stored.get("name"))
         # ⛔ The document must NAME it, and it must not be one of this batch's own
         # entities (in-batch precedence). Either condition alone would let a stored
         # homonym stand in for the entity the document actually wrote.
-        if not fold or fold in batch_folds or fold not in batch_text:
+        if (not fold or not name_tokens or fold in batch_folds
+                or f" {' '.join(name_tokens)} " not in batch_text):
             continue
         partners.append((stored, True))
     for a in entities:
@@ -3166,7 +3192,8 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     once, so summing per-record stats cannot double-count a batched call.
     """
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
-                    "calls_without_cost": 0}
+                    "input_tokens": 0, "output_tokens": 0,
+                    "cost_reported": False, "calls_without_cost": 0}
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -3178,11 +3205,17 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
             continue
         totals["calls"] += calls
         totals["rounds"] += int(choice.get("rounds") or 0)
+        totals["input_tokens"] += int(choice.get("input_tokens") or 0)
+        totals["output_tokens"] += int(choice.get("output_tokens") or 0)
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
         # call. `llm_choice` carries `cost_reported`; `s2_decision_seam` reports the
-        # endpoint's own charge and nothing when it has none.
+        # endpoint's own charge and nothing when it has none. The flag is a SESSION
+        # fact — true only if some call reported — so a caller can price the tokens
+        # from the rate table instead of rendering the rung as free.
+        if choice.get("cost_reported"):
+            totals["cost_reported"] = True
         if charge == 0.0 and not choice.get("cost_reported"):
             totals["calls_without_cost"] += calls
     return totals
@@ -3488,9 +3521,13 @@ def dispatch_connections(
             stats["bands"][FAMILY_NAND][_to] = (
                 stats["bands"][FAMILY_NAND].get(_to, 0) + _n)
             rungs[_from] = rungs.get(_from, 0) + _n
-    if nand_stats.get("constraint"):
-        rungs["constraint"] = rungs.get("constraint", 0) + int(
-            nand_stats["constraint"])
+    # ⛔ `identity` and `constraint` are RUNGS the triage owns, and `bands["nand"]`
+    # counts the band the writer loop saw — so a capture whose only NAND decision
+    # was an exact-identity fold read `bands.nand.identity: 1` beside `rungs: {}`.
+    # Both tallies describe ONE decision set and must reconcile.
+    for _det in ("identity", "constraint"):
+        if nand_stats.get(_det):
+            rungs[_det] = rungs.get(_det, 0) + int(nand_stats[_det])
     if nand_stats.get("held"):
         rungs["held"] = rungs.get("held", 0) + int(nand_stats["held"])
     stats["rungs"] = rungs

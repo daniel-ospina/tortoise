@@ -3386,12 +3386,14 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     return out
 
 
-#: ``#15701``: how many ALREADY-STORED containers one cross-document parent search
-#: may read per layer. Twelve is the band the research puts a closed choice in, and
-#: it is the same number ``connection_dispatch.MAX_STORE_PARENTS`` caps the offered
-#: candidate list at, so the read and the question cannot disagree about the size of
-#: the haystack.
-_STORE_PARENT_FETCH = 12
+#: ``#15701``: how many rows the cross-document read may SCAN per layer. ⛔ The layer
+#: read orders by NAME (``entity_reads`` ``LAYER_ORDER_PROP``), so reading exactly the
+#: offered cap would hand the model the alphabetically-first containers — a mechanism
+#: that runs, reads as healthy, and still misses the parent. So the read scans a wider
+#: bounded page and ``connection_dispatch`` ranks it by claim overlap, cutting to its
+#: own ``MAX_STORE_PARENTS``: the bounded equivalent of a relevance-ordered read,
+#: which the layer read does not offer.
+_STORE_PARENT_SCAN = 64
 
 
 def _store_container_candidates(
@@ -3399,7 +3401,7 @@ def _store_container_candidates(
     entities: Sequence[Mapping] | None,
     declarations: Sequence,
     *,
-    limit: int = _STORE_PARENT_FETCH,
+    scan: int = _STORE_PARENT_SCAN,
 ) -> dict:
     """``#15701``: bounded, kind-constrained read of containers ALREADY in the graph.
 
@@ -3425,7 +3427,7 @@ def _store_container_candidates(
     parent-search failure must not cost the capture.
     """
     report: dict = {"ran": False, "candidates": 0, "capped": False,
-                    "error": None, "kinds": []}
+                    "error": None, "kinds": [], "scan_limit": scan}
     if not entities or not declarations:
         return {"entities": {}, "stats": report}
     # The kinds this batch could still need a parent for. A part entity whose kind no
@@ -3476,7 +3478,7 @@ def _store_container_candidates(
     for kind in sorted(wanted):
         label = "Subject" if declares_subject(kind) else "Object"
         try:
-            rows, _total = list_layer(proj, label, limit=limit, kind=kind)
+            rows, _total = list_layer(proj, label, limit=scan, kind=kind)
         except Exception as exc:  # noqa: BLE001, RUF100 — best-effort read
             report["error"] = f"{type(exc).__name__}: {exc}"
             continue
@@ -3499,10 +3501,20 @@ def _store_container_candidates(
                 "name": name,
                 "kind": str(row.get("objectKind") or row.get("subjectKind")
                             or kind),
-                "summary": str(row.get("summary") or "")[:160],
+                # ⛔ `:Object` carries `title`; ONLY `:Subject` carries `summary`
+                # (`projection/entities._upsert_object` writes no summary at all, and
+                # every declared container kind resolves to `:Object`) — so reading
+                # `summary` alone left the 1-line parent context this arm exists to
+                # give the closed choice structurally empty for every real parent.
+                "summary": str(row.get("title")
+                               or row.get("summary") or "")[:160],
             }
     report["candidates"] = len(found)
-    report["capped"] = len(found) >= limit
+    report["scan_limit"] = scan
+    # ⛔ `capped` says the read may NOT have seen them all — a name-ordered page cut at
+    # its own bound. It is the disclosure that keeps a 0-recall cross-document capture
+    # from reading as "the graph holds no parent".
+    report["capped"] = len(found) >= scan
     return {"entities": found, "stats": report}
 
 
@@ -12454,13 +12466,16 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                 "content to an existing node, never two existing nodes)")
             dropped += 1
             continue
+        # ⛔ RESOLVED here, RECORDED only if the relation is KEPT (below). Recording at
+        # resolution time put a stored entity on `resolved_store_entities` — the
+        # record of "which existing nodes this capture linked" — for a relation a
+        # later arm (duplicate, qualifier, self-edge, predicate gate) then dropped, so
+        # the receipt could name a link no edge made.
+        _store_hits: list[Mapping] = []
         for _side, _row in (("src", _src_store), ("dst", _dst_store)):
             if _row is None:
                 continue
-            if resolved_store is not None:
-                resolved_store[str(_row["name"])] = {
-                    "id": str(_row["id"]), "name": str(_row["name"]),
-                    "kind": str(_row.get("kind") or "")}
+            _store_hits.append(_row)
             warnings.append(
                 f"relations[{i}] {_side} '{_clip(str(_row['name']), 40)}' is an "
                 f"EXISTING graph entity ({_row['id']}) named by this document — "
@@ -12621,6 +12636,12 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                             f"vocabulary — {_correction}")
                 rel["semantics"] = _kept_semantics
         kept.append(rel)
+        # The relation SURVIVED every arm, so the stored endpoint really is linked.
+        if resolved_store is not None:
+            for _row in _store_hits:
+                resolved_store[str(_row["name"])] = {
+                    "id": str(_row["id"]), "name": str(_row["name"]),
+                    "kind": str(_row.get("kind") or "")}
 
     if dropped:
         warnings.append(
@@ -18280,7 +18301,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 _cd_stats["cost_usd"] = (
                     float(_cd_stats.get("cost_usd") or 0.0)
                     + float(_s3_escalate_stats.get("cost_usd") or 0.0))
-                _cd_stats["escalate"] = dict(_s3_escalate_stats)
+                # ⛔ MERGE, never replace: `connection_dispatch` already wrote the
+                # ceiling report there (`calls` / `cap` / `exhausted`), and replacing it
+                # with the rung's own dict dropped the very bound a reader checks for —
+                # while the enforcement (`escalate_budget_exhausted`) still held, so the
+                # receipt could not show it.
+                _cd_stats["escalate"] = {
+                    **(_cd_stats.get("escalate") or {}),
+                    **_s3_escalate_stats}
             connection_dispatch = {
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
@@ -20058,6 +20086,14 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
     price books apart. With neither a charge nor tokens, the calls are disclosed as
     ``calls_without_cost`` — an unreported charge must never render as a free call.
 
+    ⛔ **THE PRODUCER'S OWN UNPRICED COUNT IS HONOURED, not re-derived from a zero.**
+    ``connection_dispatch`` reports ``calls_without_cost`` per rung and materialises a
+    charge of ``0.0`` for a route that invoiced nothing — so reading the charge alone
+    made "the endpoint told us no price" indistinguishable from "this was free", and
+    flipped the whole session row to ``cost_source: provider`` /
+    ``cost_complete: True``. A charge of ``None``/absent still means unpriced for every
+    call.
+
     ``by_stage`` is the key the session row's breakdown already uses
     (``dispatch_jev`` / ``dispatch_escalate``), so the dispatch's money is visible per
     rung beside every other stage rather than as one opaque number.
@@ -20081,6 +20117,12 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         if charge_usd is not None and not math.isfinite(charge_usd):
             charge_usd = None
         priced_from_table = 0
+        # ⛔ The rung's OWN unpriced count, never `0` inferred from `charge == 0.0`
+        # (see the note above): a producer that emitted 0.0 for "no invoice" would
+        # otherwise render as a priced-free rung and answer `cost_complete: True` over
+        # calls nobody could price.
+        unpriced = (calls if charge_usd is None
+                    else int(raw.get("calls_without_cost") or 0))
         if charge_usd is None or (
                 charge_usd == 0.0 and not raw.get("cost_reported")
                 and (prompt or completion)):
@@ -20090,7 +20132,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
             if table_usd is not None:
                 charge_usd = table_usd
                 priced_from_table = calls
-        unpriced = 0 if charge_usd is not None else calls
+                unpriced = 0
         bucket = _empty_cost_bucket()
         bucket["calls"] = calls
         bucket["prompt_tokens"] = prompt

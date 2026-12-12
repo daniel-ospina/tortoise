@@ -190,6 +190,35 @@ class TestCrossDocumentParentLinking:
         assert escalated.calls == []
         assert out["relations"] == []
 
+    def test_a_declared_partner_is_matched_through_punctuation(self) -> None:
+        """A stored name is matched on TOKENS, so `Acme, Inc.` is found in `Acme Inc`.
+
+        The mention test compared a punctuation-preserving fold of the NAME against
+        tokenised TEXT, so an ordinary company name could never pass and the
+        cross-document declared arm was a silent no-op for it.
+        """
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "Acme Inc ships hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            # Containment is the `part_of` family's to propose, so a DECLARED pair
+            # is what this arm can add: exercise it with a non-containment declared
+            # relation between the two kinds.
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-acme", "name": "Acme, Inc.",
+                             "kind": "product-strategy:product",
+                             "summary": ""}])
+        assert [r["predicate"] for r in out["relations"]] == ["supports"]
+        assert out["stats"]["store_partners_used"] == [
+            {"name": "Acme, Inc.", "id": "obj-acme"}]
+
     def test_no_store_row_means_the_pre_change_behaviour(self) -> None:
         escalated = _Escalate("Tortoise")
         out = dispatch_connections(_doc_b(), escalate=escalated)
@@ -298,17 +327,51 @@ class TestTheSpendReachesTheSessionTotals:
         assert llm["prompt_tokens"] >= 2000
 
     def test_an_unpriced_rung_is_disclosed_not_zeroed(self) -> None:
+        """The LIVE shape: a producer that materialises `0.0` for "no invoice".
+
+        ⛔ This used `cost_usd: None`, a value neither rung's producer can emit — so
+        it passed while the real path (a float `0.0` beside `calls_without_cost: n`)
+        rendered the rung as priced-free and answered `cost_complete: True` over
+        calls nobody could price.
+        """
         from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
 
         llm = _empty_llm_stats()
         rollup_dispatch_spend(
             llm, None,
-            {"calls": 4, "cost_usd": None, "cost_reported": False,
-             "model": "no-rate-row", "provider": "unknown-provider"})
+            {"calls": 4, "cost_usd": 0.0, "calls_without_cost": 4,
+             "cost_reported": False, "model": "no-rate-row",
+             "provider": "unknown-provider"})
         stage = llm["by_stage"]["dispatch_escalate"]["unknown-provider"][
             "no-rate-row"]
         assert stage["calls_without_cost"] == 4
         assert llm["calls_without_cost"] >= 4
+        assert llm["cost_complete"] is False, (
+            "an unpriced rung must never render the session row complete")
+
+    def test_a_jev_rung_with_no_reported_charge_is_disclosed(self) -> None:
+        """The `jev` totals' own unpriced count reaches the session row."""
+        from tortoise.connection_dispatch import dispatch_connections
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        def free_decider(items):
+            return ({item_id: offered[0] for item_id, _t, offered in items},
+                    {"calls": 1, "cost_usd": 0.0, "cost_reported": False})
+
+        out = dispatch_connections(
+            {"entities": [{"name": "Tortoise", "kind": "product-strategy:product"}],
+             "points": [{"content": "Tortoise ships on Mondays.",
+                         "about_entities": ["Tortoise"]},
+                        {"content": "Tortoise never ships on Mondays.",
+                         "about_entities": ["Tortoise"]}],
+             "events": [], "operators": [], "relations": []},
+            decider=free_decider)
+        assert out["stats"]["jev"]["calls"] > 0
+        assert out["stats"]["jev"]["calls_without_cost"] == out["stats"]["jev"]["calls"]
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(llm, out["stats"], None)
+        assert llm["calls_without_cost"] == out["stats"]["jev"]["calls"]
+        assert llm["cost_complete"] is False
 
     def test_pre_change_receipts_are_untouched(self) -> None:
         """No dispatch spend → no dispatch stage rows (additive, never a shape change)."""
@@ -419,6 +482,30 @@ class TestTheStoreRead:
         assert read["stats"]["ran"] is False
         assert graph.queries == [], (
             "the store was read for a part the batch already contains")
+
+    def test_the_store_ranking_survives_the_candidate_list(self) -> None:
+        """The relevant parent is OFFERED, not the alphabetically-first one.
+
+        ⛔ `part_of_candidates`' document-context sort used to run over the store
+        population too, where `shared_items` is 0 for every row — collapsing it to a
+        NAME sort and handing the closed choice the alphabetically-first five.
+        """
+        from tortoise.connection_dispatch import part_of_candidates
+
+        stored = [
+            {"id": "obj-a", "name": "Aaa Widget Cloud",
+             "kind": "product-strategy:product", "summary": ""},
+            {"id": "obj-z", "name": "Zeta Audit Platform",
+             "kind": "product-strategy:product", "summary": ""},
+        ]
+        part = {"name": "hot-region compaction",
+                "kind": "product-strategy:feature", "items": [0]}
+        cands = part_of_candidates(
+            part, [part], containment_declarations(),
+            store_entities=stored,
+            claim_tokens=frozenset({"zeta", "audit", "platform"}))
+        assert [c["name"] for c in cands] == ["Zeta Audit Platform",
+                                              "Aaa Widget Cloud"]
 
     def test_a_kind_no_pack_contains_reads_nothing(self) -> None:
         from tortoise.extractor_v2 import _store_container_candidates
