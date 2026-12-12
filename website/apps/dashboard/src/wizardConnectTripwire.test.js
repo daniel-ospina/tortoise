@@ -651,6 +651,24 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
     'the family click sets the open state EXACTLY once, through the delegating call (#15970)')
   assert.match(handlerBody, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, /,
     'that single write is the delegated call (#15970)')
+  // ⛔ THE STEP'S WHOLE WRITE SET, not just this handler: the open state has exactly TWO
+  // legitimate writers in the connect step — the family-click delegate above and the
+  // surface row's `setWizardFamilyOpen(activeFamily.id)` — and NEITHER of them may live
+  // inside `toggleWizardHarness`. Both halves are needed because either one alone was
+  // evadable: a write inside a helper the handler calls is invisible to the handler-body
+  // scope, and a third writer elsewhere in the step (an `onPointerDown` on the same
+  // button re-steals the state before the click, so the delegate's `prev` is already
+  // `f.id`) is invisible to a handler-scoped count. (Review P2s #15970, round 5 and
+  // round 6, both mutation-verified.)
+  const toggleAt = mainJsx.indexOf('function toggleWizardHarness(leaf) {')
+  assert.ok(toggleAt > 0, 'toggleWizardHarness is declared (the leaf tick/un-tick helper)')
+  const toggleBody = mainJsx.slice(toggleAt, mainJsx.indexOf('\n  }', toggleAt) + 4)
+  assert.doesNotMatch(toggleBody, /setWizardFamilyOpen\(/,
+    'ticking a leaf must not write the open state — a helper-side write silently reverts #15970')
+  assert.equal((connect.match(/setWizardFamilyOpen\(/g) || []).length, 2,
+    'the connect step has exactly TWO open-state writers: the family-click delegate and the surface row')
+  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
+    'the second writer is the surface row (#2912)')
   const familyClick = handlerBody
   const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
   assert.equal(familyTicks.length, 1,
