@@ -264,25 +264,87 @@ def test_an_unconnected_item_stays_unlinked():
 
 
 def test_an_edge_the_writer_would_drop_does_not_connect():
-    """Connectivity counts only edges the product would CREATE (#15960 review).
+    """Connectivity counts only relations the WRITE PATH keeps (#15960 review).
 
-    The writer drops an endpoint that "does not resolve to an entity this emission
-    produced", an edge with a missing side, and a self-relation; the operator
-    resolver drops a `src`/`dst` that does not resolve to an emitted point/event.
-    Counting one reports connected operating model the graph does not contain — the
-    false-PASS direction, which is worse than an under-count.
+    Every arm here is one `_assemble_relations` drops — an unresolved endpoint, a
+    missing side, a self-relation, a missing `predicate`, an undeclared verb — and
+    each was once credited by a mirror of that gate. The probe now ASKS the writer
+    (it is a pure function of the emission), so no arm can drift from it.
     """
     rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
-    base = {"entities": [{"name": "Release gate", "kind": "agent-ops:rule"}]}
+    base = {"entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                         {"name": "Retention", "kind": "core:other"}]}
 
     for relations in (
         [{"src": "Release gate", "dst": "Ghost entity", "predicate": "dependsOn"}],
         [{"src": "Release gate", "predicate": "dependsOn"}],
+        [{"src": "Release gate", "dst": "Retention"}],
+        [{"src": "Release gate", "dst": "Retention", "predicate": "bamboozles"}],
         [{"src": "Release gate", "dst": "Release gate", "predicate": "related"}],
     ):
         item = probe.score(rows, {**base, "relations": relations},
                            0.45, menu=MENU)["items"][0]
         assert item["linked"] is False, (relations, item)
+
+
+def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
+    """A bare triple IS a relation — the writer recovers it, so the probe must too.
+
+    "the realistic mistype (the triple where a list was asked for) was KEPT" reads
+    the writer's own note; a reader that turned that mapping into its VALUES (three
+    strings) silently lost an edge the product creates.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "Retention", "kind": "core:other"}],
+        "relations": {"src": "Release gate", "dst": "Retention",
+                      "predicate": "dependsOn"},
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["emitted_relations"] == 1 and res["kept_relations"] == 1, res
+    assert res["items"][0]["linked"] is True, res["items"][0]
+
+
+def test_an_operator_with_one_minted_endpoint_still_connects_the_emitted_side():
+    """Operator connectivity is a LOWER bound, and the bound is stated (#15960).
+
+    The writer MINTS an endpoint it cannot resolve (#2552 mint-before-wire), so an
+    operator naming one emitted claim and one never-emitted claim IS kept. The probe
+    credits the emitted side rather than modelling the mint — under-crediting is the
+    honest direction, and the residual is documented at `_operator_endpoints`.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"src": "retention is ninety days",
+                       "dst": "a claim the model never emitted", "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["linked"] is True, item
+
+
+def test_an_operator_naming_an_entity_does_not_connect():
+    """An entity is wired through `about_entities`, not through an operator.
+
+    The writer drops an operator endpoint that names an emitted ENTITY, so counting
+    it would credit the claim with an edge the graph does not carry.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Retention", "kind": "core:other"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"src": "retention is ninety days", "dst": "Retention",
+                       "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["linked"] is False, item
 
 
 def test_two_entities_differing_only_in_case_are_a_real_edge():

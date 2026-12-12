@@ -78,6 +78,14 @@ WHAT IT DOES NOT DO
   emitted graph is connected and typed the way the pack's kinds describe.
 - It does not grade relation *semantics* (does `supports` mean what the operator
   says); that needs the typed-edge vocabulary and is a later stage.
+- **Its connectivity is not a re-implementation of the write path, and where it
+  cannot call the write path it says so.** A relation counts only when
+  `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
+  gate can drift. Two residuals remain, both stated at their source rather than
+  left to be discovered: a relation whose endpoint resolves only against a STORED
+  row (#15701) reads as dropped here, because a single emission has no store; and
+  operator connectivity is a LOWER bound, because the writer MINTS an endpoint it
+  cannot resolve (#2552) and this probe does not model the mint.
 """
 from __future__ import annotations
 
@@ -143,9 +151,19 @@ OPERATOR_ENDPOINTS = (("src", "premises"), ("dst", "conclusion", "targets"))
 
 
 def _as_dicts(value) -> list[dict]:
-    """A section as a list of mappings, tolerating both list and id-keyed dict."""
+    """A section as a list of mappings.
+
+    Two shapes are tolerated: an id-keyed mapping (ALL of whose values are
+    mappings) is unwrapped, and a SINGLE item emitted where a list was asked for is
+    kept as one item. The second is not hypothetical — the writer's own relation
+    reader recovers "the realistic mistype (the triple where a list was asked for)",
+    so treating such a mapping as its VALUES (three strings) would silently drop an
+    item the product keeps.
+    """
     if isinstance(value, dict):
-        value = list(value.values())
+        value = (list(value.values())
+                 if value and all(isinstance(v, dict) for v in value.values())
+                 else [value])
     if not isinstance(value, (list, tuple)):
         return []
     return [v for v in value if isinstance(v, dict)]
@@ -240,39 +258,79 @@ def _resolver(names: list[str]):
     """
     names = [n for n in names if n.strip()]
     exact = {n: n for n in names}
-    folded: dict[str, str] = {}
+    folded: dict[str, list[str]] = {}
     for n in names:
-        folded.setdefault(_fold(n), n)
+        folded.setdefault(_fold(n), []).append(n)
 
     def resolve(name: str) -> str | None:
         if name in exact:
             return exact[name]
-        return folded.get(_fold(name))
+        hits = folded.get(_fold(name)) or []
+        # 2+ fold hits is AMBIGUOUS, and the writer refuses it rather than guessing
+        # (`_resolve_relation_endpoint`: "an ambiguous match … resolves to None —
+        # guessing which one the story meant would attribute an edge to the wrong
+        # node"). Picking a winner here would credit an edge the product drops.
+        return hits[0] if len(hits) == 1 else None
 
     return resolve
 
 
-def _connected_names(section, sides, resolve) -> set[str]:
-    """The endpoint names of every edge the WRITE PATH would actually keep.
+def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
+    """The relations the WRITE PATH itself would keep — ASKED, not re-implemented.
 
-    An edge counts only when BOTH sides are populated, every endpoint RESOLVES to
-    something this emission produced, and the two sides are not the same node.
-    That is the writer's own test: `_assemble_relations` drops a missing side, an
-    endpoint that "does not resolve to an entity this emission produced — dropped,
-    NOT minted", and a self-relation; the operator resolver drops a `src`/`dst`
-    that does not resolve to an emitted point/event. Counting an edge the product
-    drops would report connected operating model the graph does not contain — the
-    false-PASS direction this instrument must never have.
+    `_assemble_relations` is a pure function of the emission, so the probe calls it
+    instead of mirroring its gates. A mirror is a second, worse copy of the design:
+    the writer drops a relation for a missing side, an unresolved endpoint, a
+    self-relation, a missing `predicate` AND an undeclared verb, and refuses a
+    fold-ambiguous endpoint — every one of those arms is a chance for the copy to
+    disagree, and the disagreement is invisible (it moves the headline number with
+    no diagnostic).
+
+    ⛔ RESIDUAL, stated rather than hidden: the call passes no store, so an edge
+    whose endpoint resolves only against a STORED row (#15701) reads as dropped
+    here. The probe measures one emission in isolation, which has no store to
+    resolve against.
     """
+    from tortoise.extractor_v2 import _assemble_relations
+
+    kept, _dropped = _assemble_relations(
+        embed_list, [{"name": n} for n in entity_names if n], [])
+    return [r for r in kept if isinstance(r, dict)]
+
+
+def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
+    """The emitted point/event names an operator names as an endpoint.
+
+    The operator path has no pure writer-side predicate to call, so this is a
+    deliberately SIMPLE reading and a stated LOWER BOUND on operator connectivity:
+
+    * an endpoint counts when it resolves to an emitted point/event;
+    * an operator whose endpoint folds to an emitted ENTITY is skipped — the writer
+      drops it (an entity is wired through `about_entities`, not through an
+      operator);
+    * a resolved self-edge is skipped, as the writer skips it;
+    * ⛔ RESIDUAL: the writer additionally MINTS an endpoint it cannot resolve
+      (#2552 mint-before-wire), so an operator that names one emitted claim and one
+      never-emitted claim IS kept by the product — and this probe credits only the
+      emitted side rather than modelling the mint.
+    """
+    atoms = (_as_dicts(embed_list.get("points") or [])
+             + _as_dicts(embed_list.get("events") or []))
+    resolve = _resolver([_name_of(a) for a in atoms])
+    entities = {_fold(n) for n in entity_names if n}
+
     out: set[str] = set()
-    for src, dst in _edge_pairs(_as_dicts(section), sides):
+    for src, dst in _edge_pairs(_as_dicts(embed_list.get("operators") or []),
+                                OPERATOR_ENDPOINTS):
         if not src or not dst:
+            continue
+        if any(_fold(n) in entities for n in src + dst):
             continue
         left = {resolve(n) for n in src}
         right = {resolve(n) for n in dst}
-        if None in left or None in right or left & right:
+        if left & right:
             continue
-        out |= {_fold(n) for n in left | right if n}
+        out |= {_fold(n) for n in (left | right) if n}
     return out
 
 
@@ -352,10 +410,10 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     * ``slots`` — subject/object/event participants are filled;
     * ``referenced`` — the item IS one of those names: an Object named by a claim
       is connected to it, though an entity carries neither field itself;
-    * participation in ``relations`` — an entity that is an endpoint of an
-      emitted entity↔entity edge the writer would KEEP (see `_connected_names`);
+    * participation in ``relations`` — an entity that is an endpoint of a relation
+      the write path KEEPS (see `_kept_relations`);
     * participation in ``operators`` — a point/event named by an IMPL/NAND/
-      coherence edge, which is how the graph carries inference.
+      coherence edge (a LOWER BOUND; see `_operator_endpoints`).
 
     The sets are passed in pre-collected by :func:`score` so each section is
     walked once for the whole arm rather than once per row.
@@ -465,16 +523,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
     referenced = _referenced_names(embed_list)
-    relations = _connected_names(
-        embed_list.get("relations"), RELATION_ENDPOINTS,
-        _resolver([_name_of(e) for e in _as_dicts(embed_list.get("entities") or [])]))
-    # an operator's `src`/`dst` resolve against emitted POINTS and EVENTS — that is
-    # the writer's rule ("src/dst did not resolve to a emitted point/event").
-    operators = _connected_names(
-        embed_list.get("operators"), OPERATOR_ENDPOINTS,
-        _resolver([_name_of(a) for a in (
-            _as_dicts(embed_list.get("points") or [])
-            + _as_dicts(embed_list.get("events") or []))]))
+    entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [])]
+    kept_relations = _kept_relations(embed_list, entity_names)
+    relations: set[str] = set()
+    for rel in kept_relations:
+        relations |= {_fold(rel.get("src") or ""), _fold(rel.get("dst") or "")}
+    operators = _operator_endpoints(embed_list, entity_names)
 
     results = []
     for r in rows:
@@ -559,6 +613,9 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         "emitted_entities": len(_as_dicts(embed_list.get("entities") or [])),
         "emitted_events": len(_as_dicts(embed_list.get("events") or [])),
         "emitted_relations": len(_as_dicts(embed_list.get("relations") or [])),
+        # the writer's own answer, not the emission's claim: a relation it drops is
+        # not an edge, so it cannot be what connects a row.
+        "kept_relations": len(kept_relations),
         "emitted_operators": len(_as_dicts(embed_list.get("operators") or [])),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
@@ -575,7 +632,8 @@ def render(arm: str, res: dict, label: str) -> str:
         f"# Operating-model probe — {label} — **{arm}**",
         "",
         f"- emitted: **{res['emitted_points']}** points, **{res['emitted_entities']}** entities, "
-        f"**{res['emitted_events']}** events, **{res['emitted_relations']}** relations, "
+        f"**{res['emitted_events']}** events, **{res['emitted_relations']}** relations "
+        f"(**{res['kept_relations']}** the write path would keep), "
         f"**{res['emitted_operators']}** operators",
         f"- match threshold: {res['threshold']} content-word overlap",
         f"- kind populations (all rows): **{a['choosable']}** choosable · "
