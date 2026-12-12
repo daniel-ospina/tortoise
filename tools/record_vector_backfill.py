@@ -50,6 +50,31 @@ suppression), would be a WRITE this tool caused and no route could undo. The arm
 therefore the live write's, read from the live write's function rather than restated
 here.
 
+⚠️ `_session_source_skip` CLASSIFIES ON TWO IDENTITY ARMS, AND BOTH NEED A KEY THE
+RECORD LINE CARRIES — so a surface that reads one column and forwards one journal key
+can silently disable an arm. `cache_projection.is_episodic_source_node` fires on a
+`session:` url prefix OR on `sourceKind == "agentSession"` over a NON-URL, and a
+legacy `agentSession` `:Source` (bare-filename url, no prefix —
+`session_source_migration._LEGACY_CANDIDATES`, a population its own header says
+"survives indefinitely") is episodic by the SECOND arm ONLY. The `source` surface
+therefore reads `source_kind` and forwards it as `sourceKind`, the spelling the live
+`SourceCreated` uses (`sdk.py`'s agent-session door), so the arm fires here exactly as
+it does live. A repair that forwarded `url`/`id` and dropped the kind would encode the
+narrative text onto those rows, count them `filled`, and remove them from the
+`embedding IS NULL` population — self-hiding, on a route no `--force-re-embed`
+(out of scope, `#13451`) could revisit.
+
+⛔ ONE ARM IS NOT OBSERVABLE FROM A ROW AT ALL, and it is named rather than papered
+over: `DocumentCreated`'s `suppress_embedding` (`record_writer.derived_embedding_columns`,
+epic #900 T3) is dropped by `record_projection`'s mutation `drop` set — it rides the
+event and "must never persist as node props" — so it has no column and a suppressed
+document is byte-identical to a genuinely cold-declined one. This tool therefore FILLS
+that population. The harm is bounded and it is stated: the encoded text is the row's
+own (nothing is invented), and the vector is one the graph side merely deferred
+(`projection/entities.py`'s `_text_ready`), so the write converges the two stores
+rather than diverging them; but it is not "the arm fired", and an operator reading a
+total counts those rows.
+
 ⚠️ `bounded=False` IS PASSED, and that is the one difference from a live write. This
 is a REBUILD-shaped caller: a repair that may DECLINE on a cold embedder would report
 "nothing to do" over the rows it was invoked to fill, and two runs of one repair would
@@ -252,6 +277,11 @@ def _source_payload(row: Mapping[str, Any]) -> dict[str, Any]:
       refusal arm can classify it. `url` is NOT NULL on this table by constraint, and
       `_session_source_skip` resolves `url` (then `id`), so the classification is the
       live write's own rather than a second predicate here.
+      ⛔ ``sourceKind`` IS PASSED TOO, and it is not decoration: that predicate has TWO
+      identity arms, and a legacy `agentSession` `:Source` (a bare-filename url, no
+      `session:` prefix) matches on the KIND alone. Forwarding `url`/`id` and dropping
+      the kind disables that arm, which would encode the S1 narrative onto exactly the
+      rows `STORAGE §9.4` forbids — and count them `filled` while doing it.
 
     ⚠️ A plain source whose `_search_text` is NULL derives NOTHING and is reported as
     the record's own skip reason. That is `#13474`'s text-carrier gap, not a vector
@@ -271,6 +301,11 @@ def _source_payload(row: Mapping[str, Any]) -> dict[str, Any]:
         "_searchText": row.get("_search_text"),
         "url": row.get("url"),
         "id": row.get("id"),
+        # The live `SourceCreated` for an agent session carries this key (`sdk.py`), and
+        # `_session_source_skip`'s second identity arm reads it. Omitting it here is not
+        # a narrower payload: it makes `is_episodic_source_node` answer False for a
+        # legacy `agentSession` `:Source`, i.e. it turns a design refusal into a write.
+        "sourceKind": row.get("source_kind"),
     }
 
 
@@ -284,7 +319,7 @@ SURFACES: tuple[Surface, ...] = (
             _event_payload),
     Surface("source", "Source",
             ("node_key", "url", "id", "title", "summary", "topics", "_search_text",
-             "document_kind"),
+             "document_kind", "source_kind"),
             _source_payload),
 )
 
@@ -421,10 +456,25 @@ class RecordDoor:
 
     # ── reads ──────────────────────────────────────────────────────────────
     def _scoped_cursor(self) -> Any:
-        """A cursor with THIS tenant's scope installed on the open transaction."""
-        from tortoise import record_projection
+        """A cursor with THIS tenant's scope installed on the open transaction.
 
-        return record_projection.scope_connection(self._connection(), self.org_id)
+        ⛔ AND THE DOOR'S STATEMENT BOUND, RE-APPLIED PER BATCH. `record_serve.open_record`
+        sets `statement_timeout` TRANSACTION-LOCALLY (`set_config(..., true)`) on purpose
+        — the handle is pooled, so a session-level `SET` would outlive the read and bound
+        the NEXT borrower — and this tool COMMITs once per batch (`write`), so the bound
+        the door installed dies with batch 1. From batch 2 onward every `count(*)` and
+        batch `SELECT` would run at the server/role default (normally no timeout), i.e.
+        a wedged record would hang the repair indefinitely on exactly the leg the repair
+        exists to run unattended. Re-applying the door's own ceiling keeps the bound the
+        caller would have had, and it is the DOOR's constant rather than a number here so
+        the two cannot drift.
+        """
+        from tortoise import record_projection, record_serve
+
+        cursor = record_projection.scope_connection(self._connection(), self.org_id)
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                       (str(record_serve.RECORD_STATEMENT_TIMEOUT_MS),))
+        return cursor
 
     def null_count(self, table: str) -> int:
         """How many rows of ``table`` this tenant holds with no vector at all."""
@@ -554,46 +604,61 @@ def execute(
     """Repair the NULL-vector rows, one restartable batch at a time."""
     reports: list[TableReport] = []
     outcome = "complete"
-    for surface in surfaces:
-        report = TableReport(table=surface.table, label=surface.label)
-        report.null = door.null_count(surface.table)
-        reports.append(report)
-        if not report.null:
-            continue
-        budget = report.null if limit is None else min(limit, report.null)
-        seen = 0
-        after = ""
-        while seen < budget:
-            page = door.batch(surface, after, min(batch, budget - seen))
-            if not page:
-                break
-            seen += len(page)
-            after = str(page[-1]["node_key"])
-            pending: list[tuple[str, list[float]]] = []
-            for row in page:
-                vector, reason = _derive(row, surface)
-                if vector is None:
-                    report.skipped[reason] = report.skipped.get(reason, 0) + 1
-                    continue
-                pending.append((str(row["node_key"]), vector))
-            try:
-                written = door.write(surface, pending)
-            except WriteFailed as exc:
-                # The partial report is the whole point: what is durable, and what is
-                # not. `remaining` is best-effort — the store just refused a write, so
-                # a read may refuse too, and a failed count must not replace the real
-                # error with a second one.
-                with contextlib.suppress(Exception):
-                    report.remaining = door.null_count(surface.table)
-                payload = _payload("write-failed", reports, org_id=door.org_id,
-                                   graph_id=door.graph_id)
-                payload["error"] = str(exc)
-                return payload
-            report.filled += written
-            report.raced += len(pending) - written
-        report.remaining = door.null_count(surface.table)
-        if report.remaining:
-            outcome = "residual"
+    try:
+        for surface in surfaces:
+            report = TableReport(table=surface.table, label=surface.label)
+            report.null = door.null_count(surface.table)
+            reports.append(report)
+            if not report.null:
+                continue
+            budget = report.null if limit is None else min(limit, report.null)
+            seen = 0
+            after = ""
+            while seen < budget:
+                page = door.batch(surface, after, min(batch, budget - seen))
+                if not page:
+                    break
+                seen += len(page)
+                after = str(page[-1]["node_key"])
+                pending: list[tuple[str, list[float]]] = []
+                for row in page:
+                    vector, reason = _derive(row, surface)
+                    if vector is None:
+                        report.skipped[reason] = report.skipped.get(reason, 0) + 1
+                        continue
+                    pending.append((str(row["node_key"]), vector))
+                try:
+                    written = door.write(surface, pending)
+                except WriteFailed as exc:
+                    # The partial report is the whole point: what is durable, and what is
+                    # not. `remaining` is best-effort — the store just refused a write, so
+                    # a read may refuse too, and a failed count must not replace the real
+                    # error with a second one.
+                    with contextlib.suppress(Exception):
+                        report.remaining = door.null_count(surface.table)
+                    payload = _payload("write-failed", reports, org_id=door.org_id,
+                                       graph_id=door.graph_id)
+                    payload["error"] = str(exc)
+                    return payload
+                report.filled += written
+                report.raced += len(pending) - written
+            report.remaining = door.null_count(surface.table)
+            if report.remaining:
+                outcome = "residual"
+    except Refused as exc:
+        # ⛔ A REFUSAL IS NOT "NOTHING WAS WRITTEN" ONCE A BATCH HAS COMMITTED. `write`
+        # commits per batch, so a count or a batch read that refuses at batch N leaves
+        # batches 1..N-1 DURABLE. The module docstring's contract is "NOTHING was written
+        # on this code unless the report says otherwise" — and `main`'s own handler, which
+        # exists for a refusal raised BEFORE anything is opened, returns an EMPTY `tables`
+        # list whose `totals.filled`/`remaining` are 0. Handing a mid-run refusal to that
+        # handler is how a repair that filled rows reads as a no-op. Returning the PARTIAL
+        # reports is the same choice the `WriteFailed` arm above makes, for the same
+        # reason.
+        payload = _payload("failed", reports, org_id=door.org_id,
+                           graph_id=door.graph_id)
+        payload["error"] = str(exc)
+        return payload
     if not any(report.null for report in reports):
         outcome = "empty"
     payload = _payload(outcome, reports, org_id=door.org_id, graph_id=door.graph_id)
@@ -721,8 +786,15 @@ def main(argv: list[str] | None = None) -> int:
         report = _payload("failed", [], org_id=args.org_id, graph_id=args.graph_id)
         report["error"] = str(exc)
         return _emit(report, as_json=args.json, code=2)
+    # ⛔ `failed` RESTATES CODE 2, and it is not redundant: `execute` returns that outcome
+    # for a refusal raised AFTER a batch committed (its partial report is the point), so
+    # it leaves through the normal path rather than this handler. Without the arm the
+    # tool would EXIT 0 over a run that stopped part-way — the false green the whole
+    # code contract exists to prevent.
     code = 0
-    if report["outcome"] in ("residual", "write-failed"):
+    if report["outcome"] == "failed":
+        code = 2
+    elif report["outcome"] in ("residual", "write-failed"):
         code = 3
     return _emit(report, as_json=args.json, code=code)
 

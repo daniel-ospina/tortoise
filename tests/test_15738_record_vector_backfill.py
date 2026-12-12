@@ -16,6 +16,8 @@ marked ⛔:
 | `test_a_skipped_row_does_not_stall_the_batch_walk` | restartable keyset batches | one unfillable row makes the walk re-read itself forever |
 | `test_a_second_execute_is_a_no_op` | idempotent: the population is the cursor | a re-run reports work it did not do |
 | `test_an_unindexable_vector_is_counted_not_written` | no false green | a vector the generated column would NULL is written and reported filled |
+| `test_the_statements_carry_the_guard_and_the_tenant_scope` | the `UPDATE` really is NULL-only, and every statement is tenant-scoped | the `AND t.embedding IS NULL` guard or a scope predicate is dropped from the SQL |
+| `test_a_refusal_after_a_committed_batch_reports_what_is_durable` | a mid-run refusal is not reported as "nothing was written" | a run that filled rows exits 0, or reports an empty table list |
 | `test_the_scratch_postgres_round_trip_makes_the_row_dense_searchable` | end to end on `pgvector/pgvector:pg16` | a repaired row is still invisible to the dense leg |
 | `test_the_file_is_selected_by_the_ci_surface_for_its_own_diff` | the file is reachable at all (the `#10371` shape) | a `tools/`-only diff never selects this suite |
 
@@ -239,6 +241,17 @@ def test_the_live_derivations_own_arms_keep_a_designed_skip_nil(door, model_call
     tool reaches them through `record_writer.derived_embedding_columns`, so it inherits
     the arms instead of restating them — and ⛔ NO MODEL CALL is made for any of them,
     which is the proof that the arm fired BEFORE the encode rather than after it.
+
+    ⛔ THE FOURTH ROW IS THE `sourceKind` ARM, and it is here because it is the one the
+    tool can disable without touching the seam: `is_episodic_source_node` classifies a
+    session `:Source` by a `session:` url prefix OR by `sourceKind == "agentSession"`
+    over a non-URL, and a LEGACY `agentSession` `:Source` (bare-filename url, no
+    prefix — `session_source_migration._LEGACY_CANDIDATES`) matches on the KIND alone.
+    Its `_search_text` is deliberately non-empty: a payload that dropped `source_kind`
+    would encode THAT text, write the vector, and count the row `filled` — the write
+    `STORAGE §9.4` forbids, on a population whose own migration header says it survives
+    indefinitely, made unreachable to any later run once the row leaves the NULL
+    population.
     """
     fake = door({
         "object": [],
@@ -248,10 +261,16 @@ def test_the_live_derivations_own_arms_keep_a_designed_skip_nil(door, model_call
         "source": [
             {"node_key": "session:abc", "url": "session:abc", "id": "abc",
              "_search_text": "topic lexicon", "document_kind": None,
-             "title": None, "summary": None, "topics": None, "embedding": None},
+             "title": None, "summary": None, "topics": None, "source_kind": None,
+             "embedding": None},
             {"node_key": "https://no-text.test/x", "url": "https://no-text.test/x",
              "id": "x", "_search_text": None, "document_kind": None,
-             "title": None, "summary": None, "topics": None, "embedding": None},
+             "title": None, "summary": None, "topics": None, "source_kind": None,
+             "embedding": None},
+            {"node_key": "session.md", "url": "session.md", "id": "session.md",
+             "_search_text": "a transcript the row does carry", "document_kind": None,
+             "title": None, "summary": None, "topics": None,
+             "source_kind": "agentSession", "embedding": None},
         ],
     })
     code, report = backfill.main(_args("--execute")), json.loads(capsys.readouterr().out)
@@ -267,8 +286,8 @@ def test_the_live_derivations_own_arms_keep_a_designed_skip_nil(door, model_call
     assert "narrative" in reasons, reasons
     assert "_searchText" in reasons, reasons
     # The run is honest about the residual rather than claiming a repair it did not
-    # make: three rows are still invisible to the dense leg and no route can fill them.
-    assert report["totals"]["remaining"] == 3
+    # make: four rows are still invisible to the dense leg and no route can fill them.
+    assert report["totals"]["remaining"] == 4
     assert code == 3 and report["outcome"] == "residual"
 
 
@@ -345,6 +364,66 @@ def test_an_unindexable_vector_is_counted_not_written(door, monkeypatch, capsys)
                        for reason in entry["skipped"])
     assert str(WIDTH) in reasons
     assert code == 3
+
+
+def test_the_statements_carry_the_guard_and_the_tenant_scope():
+    """The two SQL properties the fake CANNOT falsify, pinned where they actually live.
+
+    `FakeDoor` re-implements both rules in Python, which is what makes the other tests
+    cheap — and also what makes them blind to the statements: deleting the
+    `AND t.embedding IS NULL` guard, or a scope predicate, from the SQL reds NOTHING in
+    the fake, because the fake applies the guard itself and never reads a tenant it is
+    not already given. Those two properties are the whole "0 regressions on non-NULL
+    rows" and "never touch another tenant" story, so they are asserted on the SQL text
+    — the same one-line pin the sibling tool carries
+    (`test_13685_entity_vector_backfill.py`'s `assert "AND t.embedding IS NULL" in
+    backfill._WRITE_SQL`).
+    """
+    # ⛔ NULL-ONLY IN THE STATEMENT: a racing writer that filled a row between this
+    # batch's read and its UPDATE must not be overwritten.
+    assert "AND t.embedding IS NULL" in backfill._WRITE_SQL
+    # ⛔ AND EVERY statement is scoped to the tenant — the count, the batch read and the
+    # write. An unscoped one reads or writes another tenant's rows.
+    for name in ("_NULL_COUNT_SQL", "_BATCH_SQL", "_WRITE_SQL"):
+        statement = getattr(backfill, name)
+        assert "org_id = " in statement, name
+        assert "graph_id = " in statement, name
+
+
+def test_a_refusal_after_a_committed_batch_reports_what_is_durable(door, model_calls,
+                                                                  capsys):
+    """A refusal is not "nothing was written" once a batch has COMMITTED.
+
+    `write` commits per batch, so a read that refuses at batch 2 leaves batch 1 DURABLE.
+    The module docstring's contract is "NOTHING was written on this code unless the
+    report says otherwise", and an empty `tables` list is the one report that cannot say
+    so — it reports `filled: 0` over a run that did fill rows, and (before this pin) it
+    exited 0, i.e. a partially applied repair read as a clean no-op.
+    """
+    fake = door({"object": [{"node_key": f"o-{n}", "name": f"N{n}", "embedding": None}
+                          for n in range(3)],
+                 "subject": [], "event": [], "source": []})
+    real_batch = fake.batch
+    calls = {"n": 0}
+
+    def second_read_refuses(surface, after, limit):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise backfill.Refused("the record went away mid-run")
+        return real_batch(surface, after, limit)
+
+    fake.batch = second_read_refuses
+
+    code, report = backfill.main(_args("--execute", "--batch-size", "1")), \
+        json.loads(capsys.readouterr().out)
+
+    assert report["outcome"] == "failed", report
+    assert report["totals"]["filled"] == 1, (
+        "the durable batch is not reported — a repair that filled a row reads as a no-op")
+    assert report["tables"][0]["table"] == "object"
+    assert "went away mid-run" in report["error"]
+    assert code == 2, "a run that stopped part-way must not exit 0"
+    assert fake.rows["object"][0]["embedding"] is not None
 
 
 # ══════════════════════════════════════════════════════════════════════════
