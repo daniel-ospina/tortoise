@@ -177,12 +177,24 @@ CensusError = census_mod.CensusError
 #: record's coverage for it was unproven and the label was still being mirrored by
 #: ungated writers*. The MEASUREMENT half is gone: the record's dense leg is armed since
 #: `#13685` and holds ~37,099 point vectors against 37,158 in the graph (measured
-#: 2026-11-19 — a 59-vector shortfall, so coverage still answers KEEP and nothing pops; the
-#: census is the authority on when the `point` half closes, and `operator`'s half does NOT
-#: close from a count at all: its graph denominator is the whole `:Point` label while its
-#: record numerator is the operator subset, so the comparison is unreachable until the
-#: denominator is kind-aware — see `record_vector`'s `Coverage` / `_record_vector_count` and
-#: the stripper's header),
+#: 2026-11-19 — a 59-vector shortfall, so coverage answered KEEP on THAT run and nothing
+#: popped; the census is the authority on when the `point` half closes, and its answer is a
+#: MEASUREMENT taken afresh on every run, never a property of the label — see
+#: `record_vector`'s `Coverage` / `_record_vector_count` and the stripper's header),
+#:
+#: ⛔ AND `operator`'s HALF IS NO LONGER UNREACHABLE — this block used to say the opposite
+#: (*"does NOT close from a count at all … unreachable until the denominator is
+#: kind-aware"*), which `#14560` made false: the denominator IS kind-aware now
+#: (`record_vector.GRAPH_KIND_FILTER` splices `(n.is_operator = true OR n.op_type IS NOT
+#: NULL)` into the graph count), so the empty operator slice verifies as ``trivial`` with a
+#: reason naming why there is nothing to copy, and BOTH of `:Point`'s conjuncts can answer
+#: stop. The stripper's header carried the same stale sentence and was corrected with this
+#: one. ⚠️ The measured 59-vector shortfall above is a 2026-11-19 figure, NOT a standing
+#: verdict: `#14552`'s 2026-11-24 production run read the record far AHEAD of the graph
+#: (record 94,937 vs graph 39,662), i.e. coverage satisfied — that run was refused on the
+#: WRITER arm alone, which `#14567` then closed. Read the counts off your own run; a
+#: `strip_ready: True` is only ever this process's measurement.
+#:
 #: the in-graph `:Point` HNSW index is
 #: RETIRED (`#13330`) so nothing reads the property, and `#13971` gates the two writers that
 #: place a genuinely redundant copy (the SDK update door and the DR restore) on the same
@@ -200,7 +212,8 @@ CensusError = census_mod.CensusError
 #: turn for any turn the record then REFUSES, while the PASS-1B restore asks the RECORD per ID
 #: (does it SERVE a vector for THIS id). Their sole-copy branches are stated and tested. The
 #: `:Point` writer census is therefore
-#: EMPTY; an operator's remaining refusal on this label is the coverage arm above. The tool
+#: EMPTY, and NEITHER arm refuses this label structurally: what refuses it on a given run is
+#: that run's measured coverage counts, named per entity type in the plan. The tool
 #: still refuses any label whose record coverage does not
 #: measure true in its own process (`strip_readiness`), so nothing can delete a
 #: vector the record cannot answer with.

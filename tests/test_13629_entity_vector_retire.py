@@ -2219,8 +2219,13 @@ def test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask(stores, monkeypatc
     EVERY served type of the label — `point` **and** `operator`
     (`parity.affected_entity_types`). The record-leg double below answers one count for
     every entity type, so this test proves the `point` half and CANNOT represent the
-    `operator` half (whose graph denominator is the whole `:Point` label, which is why the
-    tool's own docstring calls it unreachable while a plain point carries an embedding).
+    `operator` half (its graph denominator is narrowed by `record_vector.GRAPH_KIND_FILTER`,
+    so on a real graph its count is the operator slice rather than the whole `:Point` label
+    — see `test_13610_graph_vector_copy.py::
+    test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
+    and `tests/test_14560_operator_vectors.py`). ⚠️ This docstring used to say the tool
+    called that half unreachable; it does not, and has not since `#14560` made the
+    denominator kind-aware.
     On a deployment where `operator` is the only blocker the plan refuses and NAMES it;
     that is the tool's verdict to return, not this pin's to fake.
     """

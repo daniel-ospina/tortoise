@@ -390,12 +390,29 @@ redundant MIRROR — not a reason to keep it. ⛔ **AND SINCE `#14552` THE PLAN 
 REFUSES `:Point` ON THE WRITER ARM**: all four declared writers ask the gate, the two that
 keep the copy on their own lanes do so on a STATED sole-copy branch (the capture writes a
 turn's vector exactly where the record cannot hold that turn; the pass-1b restore writes one
-exactly where the record answers no vector for that id), and both are pinned by tests. The
-remaining refusal is the COVERAGE verdict — `operator`'s graph denominator is the whole
-`:Point` label, so it is unreachable while a plain point carries an embedding — which is an
-operator act, not a backfill. The tool's refusals are otherwise unchanged: it will not
-strip `:Point` unless the record's coverage for `point`/`operator` MEASURES true in this
-process. The population remains
+exactly where the record answers no vector for that id), and both are pinned by tests.
+
+⛔ **AND THE COVERAGE ARM IS MEASURABLE FOR THIS LABEL TOO — DO NOT READ IT AS A PERMANENT
+REFUSAL.** This paragraph used to say the opposite, that the coverage verdict *"is
+unreachable while a plain point carries an embedding"*, and that sentence described the
+`#14560` world backwards: `operator`'s graph denominator WAS the whole `:Point` label while
+its record numerator was the operator subset, so `record_vectors >= graph_vectors` could
+never be satisfied — until `#14560` made the denominator KIND-AWARE
+(`record_vector.GRAPH_KIND_FILTER` splices `(n.is_operator = true OR n.op_type IS NOT NULL)`
+into the graph count). The empty operator slice now verifies as ``trivial``, with a reason
+naming why there is nothing to copy, so BOTH of `:Point`'s conjuncts can answer stop and the
+label CAN reach `strip_ready: True` — it does so in this process, against freshly measured
+counts, in `tests/test_13629_entity_vector_retire.py::
+test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask`. The sibling census's header
+carried the same stale sentence and was corrected with this one.
+
+What refuses `:Point` on ANY GIVEN RUN is that run's own measured counts — and the plan says
+which, naming both the record and graph figures per entity type (`readiness_reason` on the
+ready side, `blocked_reason` on the refused one). That is a measurement an operator can act
+on (a backfill, or a `--label`-scoped plan that leaves the blocked labels out), not a
+structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
+`:Point` unless the record's coverage for `point`/`operator` MEASURES true in this process.
+The population remains
 `entity_vector_parity_census.RETIRED` and nothing else.
 
 Usage::
