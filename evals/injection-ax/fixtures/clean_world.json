@@ -103,7 +103,7 @@
       "posterior_beta": 1.0
     },
     {
-      "key": "pt_half",
+      "key": "pt_boundary",
       "kind": "statement",
       "content": "Helios canary rollout threshold boundary claim",
       "status": "live",
