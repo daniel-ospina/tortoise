@@ -3290,6 +3290,13 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
                     "attempted": 0, "cost_reported": False,
                     "calls_without_cost": 0,
                     "provider": None, "model": None}
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). `rollup_dispatch_spend` prices every
+    # token of the rung at the single `(provider, model)` it is handed, so naming the
+    # first record's route over a set that failed over invoices the rest at the wrong
+    # rates and reports the row COMPLETE (measured). Name a route only when the
+    # records AGREE; a mixed set names neither.
+    _providers: set[str] = set()
+    _models: set[str] = set()
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -3328,19 +3335,15 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         elif charge == 0.0 and not choice.get("cost_reported"):
             totals["calls_without_cost"] += calls
         _choice_provider = choice.get("provider")
-        _choice_served = choice.get("model_served")
-        _choice_model = _choice_served or choice.get("model")
-        if _choice_provider and _choice_model:
-            if not (totals["provider"] and totals["model"]):
-                totals["provider"] = _choice_provider
-                totals["model"] = _choice_model
-            elif _choice_served and totals["provider"] == _choice_provider:
-                totals["model"] = _choice_served
-        else:
-            if not totals["provider"] and _choice_provider:
-                totals["provider"] = _choice_provider
-            if not totals["model"] and _choice_model:
-                totals["model"] = _choice_model
+        if _choice_provider:
+            _providers.add(str(_choice_provider))
+        _choice_model = choice.get("model_served") or choice.get("model")
+        if _choice_model:
+            _models.add(str(_choice_model))
+    if len(_providers) == 1:
+        totals["provider"] = next(iter(_providers))
+    if len(_models) == 1:
+        totals["model"] = next(iter(_models))
     return totals
 
 
@@ -3666,14 +3669,23 @@ def dispatch_connections(
     # figure is reported beside them, labelled, rather than silently added.
     jev = _jev_totals([conn.as_record() for conn in decisions])
     _nand_jev = _jev_totals(nand_verdicts)
+    _own_calls = int(jev.get("calls") or 0)
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
                  "input_tokens", "output_tokens"):
         jev[_key] += _nand_jev[_key]
     if _nand_jev.get("cost_reported"):
         jev["cost_reported"] = True
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The two families may have been served
+    # by different routes, and the roll-up prices every token of the merged rung at
+    # the single route it is handed — so a disagreement names NEITHER (→ `unknown`,
+    # the honest unpriced floor). The NAND side's route is adopted only when this side
+    # contributed no calls of its own: otherwise a `None` here already means MIXED.
     for _meta in ("provider", "model"):
-        if not jev.get(_meta) and _nand_jev.get(_meta):
-            jev[_meta] = _nand_jev[_meta]
+        _mine, _nand = jev.get(_meta), _nand_jev.get(_meta)
+        if _mine and _nand and _mine != _nand:
+            jev[_meta] = None
+        elif not _mine and _nand and not _own_calls:
+            jev[_meta] = _nand
     jev["cost_usd_incl_nand"] = round(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev

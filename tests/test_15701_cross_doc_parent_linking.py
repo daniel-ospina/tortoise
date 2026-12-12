@@ -1014,6 +1014,23 @@ class TestPostMergeFixes15953:
         assert ans_boom is None
         assert st_boom["attempted"] == 1 and st_boom["failed"] == 1
 
+        # 1b. A rung whose ROUNDS failed over must name NEITHER route (`#15954`).
+        _flip = {"n": 0}
+
+        def _failover_decider(items):
+            _flip["n"] += 1
+            item_id = items[0][0]
+            prov = "openrouter" if _flip["n"] % 2 else "deepseek"
+            mod = "deepseek-v3" if prov == "openrouter" else "deepseek-chat"
+            return {item_id: "A"}, {"calls": 1, "cost_usd": 0.001,
+                                    "cost_reported": True,
+                                    "provider": prov, "model": mod}
+
+        _ans_flip, st_flip = closed_choice("k1b", "text", ["A", "none"],
+                                           _failover_decider)
+        assert st_flip["calls"] == 3
+        assert st_flip["provider"] is None and st_flip["model"] is None
+
         # 2. Mixed rounds: 1 priced round + 2 unpriced rounds (one with `calls_without_cost: None`)
         #    plus partial chunk failure (`calls: 1, unavailable: 1`) without explicit `attempted`.
         round_idx = {"n": 0}
@@ -1068,6 +1085,43 @@ class TestPostMergeFixes15953:
         assert llm["prompt_cache_miss_tokens"] == 300
         assert "openrouter" in llm["by_stage"]["dispatch_jev"]
         assert "deepseek-v3" in llm["by_stage"]["dispatch_jev"]["openrouter"]
+
+        # 3b. ⛔ ONE ROUTE, OR NONE (`#15954` review). A rung served by TWO routes must
+        # name neither: the roll-up table-prices EVERY token of the rung at the single
+        # route it is handed, so latching the first record's route invoices the rest at
+        # the wrong rates and reports the row COMPLETE (measured: 100k tokens served by
+        # an unrated route billed at the first route's price).
+        tot_mixed = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100_000,
+                        "output_tokens": 1_000,
+                        "provider": "unratedcorp", "model": "no-such-model"}},
+        ])
+        assert tot_mixed["provider"] is None and tot_mixed["model"] is None
+        llm_mixed = _empty_llm_stats()
+        rollup_dispatch_spend(llm_mixed, {"jev": tot_mixed})
+        assert llm_mixed["calls_priced_from_table"] == 0
+        assert llm_mixed["calls_without_cost"] == 2
+        assert llm_mixed["cost_complete"] is False
+        assert llm_mixed["by_stage"]["dispatch_jev"]["unknown"]["unknown"]["calls"] == 2
+
+        # 3c. …and ONE route across records still propagates and IS table-priced.
+        tot_same = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+        ])
+        assert tot_same["provider"] == "deepseek"
+        assert tot_same["model"] == "deepseek-chat"
+        llm_same = _empty_llm_stats()
+        rollup_dispatch_spend(llm_same, {"jev": tot_same})
+        assert llm_same["calls_priced_from_table"] == 2
+        assert llm_same["by_stage"]["dispatch_jev"]["deepseek"]["deepseek-chat"]["calls"] == 2
 
         # 4. NAND-only dispatch merges `cost_reported`, `provider`, and `model` into `stats["jev"]`.
         def _nand_decider(items):

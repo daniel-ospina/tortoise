@@ -559,6 +559,27 @@ def _majority_choice(
                    "provider": None, "model": None}
     if decider is None or len(offered) < 2:
         return None, stats
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The session roll-up prices EVERY token
+    # of a rung at the single `(provider, model)` it is handed, so naming the FIRST
+    # round's route on a rung whose rounds FAILED OVER invoices the later rounds'
+    # tokens at the wrong rates and reports the row COMPLETE (measured). Collect the
+    # routes the rounds actually served and name one only when they AGREE; a mixed
+    # rung names neither, which resolves to `unknown` and lands on the honest
+    # `calls_without_cost` floor instead of being mispriced.
+    _routes: dict[str, set[str]] = {"provider": set(), "model": set()}
+
+    def _note_route(sub: Mapping) -> None:
+        if sub.get("provider"):
+            _routes["provider"].add(str(sub["provider"]))
+        _sub_model = sub.get("model_served") or sub.get("model")
+        if _sub_model:
+            _routes["model"].add(str(_sub_model))
+
+    def _flush_route() -> None:
+        for _key in ("provider", "model"):
+            _seen = _routes[_key]
+            stats[_key] = next(iter(_seen)) if len(_seen) == 1 else None
+
     votes: dict[str, int] = {}
     for _ in range(CHOICE_ROUNDS):
         stats["rounds"] += 1
@@ -591,20 +612,7 @@ def _majority_choice(
                 0, int(sub.get("calls_without_cost") or 0))
         elif round_charge == 0.0 and not sub.get("cost_reported"):
             stats["calls_without_cost"] += round_calls
-        _sub_provider = sub.get("provider")
-        _sub_served = sub.get("model_served")
-        _sub_model = _sub_served or sub.get("model")
-        if _sub_provider and _sub_model:
-            if not (stats["provider"] and stats["model"]):
-                stats["provider"] = _sub_provider
-                stats["model"] = _sub_model
-            elif _sub_served and stats["provider"] == _sub_provider:
-                stats["model"] = _sub_served
-        else:
-            if not stats["provider"] and _sub_provider:
-                stats["provider"] = _sub_provider
-            if not stats["model"] and _sub_model:
-                stats["model"] = _sub_model
+        _note_route(sub)
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1
@@ -613,8 +621,10 @@ def _majority_choice(
         if count >= CHOICE_AGREE:
             stats["agreed"] = best
             stats["votes"] = dict(votes)
+            _flush_route()
             return best, stats
         stats["votes"] = dict(votes)
+    _flush_route()
     return None, stats
 
 
