@@ -775,7 +775,11 @@ def _extract_function(sh: str, name: str) -> str:
 #: PURE ones — the gate and its count — with every side effect (aws, r2, gh)
 #: stubbed, so the test measures the decision rather than the network.
 _DRIVER_WINDOW_FUNCS = (
-    "kind_owner", "alert_key", "alert_keys_all", "recovery_streak_declared",
+    "kind_owner", "alert_key", "alert_keys_all",
+    # #3402: the streak read/write loops skip another incident's sentinel, so the
+    # shared body predicate (and its body reader) travel with them.
+    "body_subject", "object_owned_by",
+    "recovery_streak_declared",
     "_coerce_streak", "recovery_streak_for", "alert_streak_get",
     "alert_streak_set", "resolve_global",
 )

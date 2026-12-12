@@ -28,7 +28,11 @@ with the R2 create-once object as the dedup LINEARIZATION POINT:
   written by this store and by ``migrate_incident_subject``; the driver's
   platform object carries the field EMPTY), and a reserved subject is WRITTEN
   under ``SUBJECT_ESCAPE`` so the open path has an object the platform sentinel
-  does not occupy. Both directions skip the foreign sentinel on read AND delete.
+  does not occupy. Both directions skip the foreign sentinel on read AND delete
+  (``_owns_state`` is the one predicate), and the CREATE path skips it too: a
+  spelling occupied by another incident's object is never adopted or
+  overwritten - the incident moves to its next spelling, and if every spelling is
+  foreign the call raises rather than silently claiming DEDUP.
 - ``resolve_incident`` closes the issue, pushes a "resolved" Telegram message,
   then deletes the dedup object (delete-to-resolve).
   ``resolve_incident_state`` is the same operation reporting WHICH fact it
@@ -421,40 +425,51 @@ class AlertStore:
         # the platform `global.json` spelling is the driver's legacy alias.
         return self._keys(kind, org_id)[0]
 
+    @staticmethod
+    def _owns_state(org_id: str, state: dict[str, Any]) -> bool:
+        """Does this sentinel BODY belong to ``org_id``'s incident? (#3402)
+
+        ONE authority for the body predicate. `_alias_states` (read/delete) and
+        the create-once path (`open_incident_state`) must give the SAME answer —
+        an object one of them skips and the other adopts is how the incident
+        being fixed gets inverted: the create path would take (and then
+        overwrite) another incident's sentinel, which on the platform side means
+        never filing the platform incident at all.
+
+        The rule:
+
+        * the PLATFORM incident owns a sentinel that names NO subject — the field
+          is absent (pre-#2844) or empty (`""`, what every writer stamps since
+          #3402);
+        * a RESERVED subject name (`global`/`_`) owns only a sentinel that names
+          IT, because its spelling is also the platform's;
+        * any other subject owns its own spelling outright — no other incident can
+          spell it, so a sentinel there that predates the field is still its own.
+        """
+        body_subject = state.get("team_id") or state.get("org_id") or ""
+        if org_id == "":
+            return not body_subject
+        if org_id in PLATFORM_ALIASES:
+            return body_subject == org_id
+        return True
+
     def _alias_states(self, kind: str, org_id: str) -> list[tuple[str, dict[str, Any]]]:
         """Every sentinel that currently exists for this incident.
 
         The KEY alone cannot tell two incidents apart when a real subject is
-        named a platform spelling, so the sentinel BODY decides (#3402): a body
-        that names a subject belongs to that subject, and a body-less object is
-        the PLATFORM's (it predates the field). Each direction SKIPS a foreign
-        sentinel instead of adopting it — adoption is not the harmless half:
-        `resolve_incident` deletes what this returns, so pre-fix a real subject
-        named `global` closed the unrelated platform issue and deleted its
-        sentinel.
+        named a platform spelling, so the sentinel BODY decides (#3402) —
+        `_owns_state` is that predicate, and this method is its only reader.
+        Each direction SKIPS a foreign sentinel instead of adopting it — adoption
+        is not the harmless half: `resolve_incident` deletes what this returns,
+        so pre-fix a real subject named `global` closed the unrelated platform
+        issue and deleted its sentinel.
         """
         out: list[tuple[str, dict[str, Any]]] = []
-        reserved = org_id in PLATFORM_ALIASES
         for k in self._keys(kind, org_id):
             state = _read_json(self._storage, k)
             if not state:
                 continue
-            # A subject-scoped sentinel carries its subject in the body; the
-            # driver's platform sentinel does not (it predates the field).
-            # `org_id` is that same field under the name main's deployed writers
-            # used, so a sentinel from either version is recognised.
-            body_subject = state.get("team_id") or state.get("org_id") or ""
-            # A PLATFORM read must not adopt a sentinel belonging to a real
-            # subject literally named "global"/"_" — `hosted_api` opens
-            # RESTORE_DRILL_FAILED with that subject.
-            if org_id == "" and body_subject:
-                continue
-            # #3402: the mirror. A reserved NAME reads a platform spelling, which
-            # holds the platform incident unless the body names THIS subject. A
-            # non-platform key cannot hold another incident, so it stays
-            # accepted (a sentinel that predates the body field at a plain
-            # subject's own key is still that subject's).
-            if reserved and body_subject != org_id:
+            if not self._owns_state(org_id, state):
                 continue
             out.append((k, state))
         return out
@@ -795,7 +810,43 @@ class AlertStore:
             "issue_number": None,
             "telegram_pushed": False,
         }
-        created = self._storage.create_if_not_exists(key, json.dumps(placeholder).encode())
+        # #3402: the canonical spelling can be occupied by a DIFFERENT incident's
+        # sentinel — a real subject named `_`/`global` wrote the PLATFORM's own
+        # key before the escape existed (`_key("_")` used to be `_.json`, which
+        # is `_key("")`). Adopting that object swallows one incident, and
+        # backfilling it (`_become_filer` → `_write_json`) OVERWRITES the other's
+        # sentinel; the create-once path must therefore apply the same body test
+        # `_alias_states` does (`_owns_state`) and, when a spelling is someone
+        # else's, use this incident's next one — the platform has two, and a
+        # reserved subject's second is the platform's.
+        created = False
+        adopted: dict[str, Any] = {}
+        for candidate in self._keys(kind, org_id):
+            if self._storage.create_if_not_exists(
+                    candidate, json.dumps(placeholder).encode()):
+                key = candidate
+                created = True
+                break
+            existing = _read_json(self._storage, candidate)
+            if not existing or self._owns_state(org_id, existing):
+                key = candidate
+                adopted = existing
+                break
+            logger.error(
+                "dedup: %s spelling %s holds ANOTHER incident's sentinel "
+                "(#3402) — leaving it untouched and trying the next spelling",
+                kind, candidate,
+            )
+        else:
+            # Every spelling is occupied by a DIFFERENT incident's object. There
+            # is no honest create-once point left, and overwriting one (or
+            # silently claiming DEDUP on it) is exactly the corruption this
+            # guard exists to prevent — so refuse LOUDLY instead.
+            raise RuntimeError(
+                f"dedup: every spelling of {kind}/{org_id or '_'} is occupied by "
+                "another incident's sentinel (#3402) — refusing to adopt or "
+                "overwrite it"
+            )
         if created:
             # Re-check: the other writer may have won the race while we were
             # creating. If its sentinel recorded a LIVE issue it IS the filer —
@@ -814,8 +865,9 @@ class AlertStore:
                     return OpenOutcome.DEDUP
             self._become_filer(kind, org_id, detail, key, placeholder, writer)
             return OpenOutcome.FILED
-        # 412 — adopt the winner's object; never double-file.
-        existing = _read_json(self._storage, key)
+        # 412 — adopt the winner's object; never double-file. It is THIS
+        # incident's: `_owns_state` rejected every foreign occupant above.
+        existing = adopted
         number = existing.get("issue_number")
         if number and self._issue_is_live(kind, org_id, number):
             # already filed and still live — nothing to do beyond the #3146
@@ -829,7 +881,8 @@ class AlertStore:
         # becomes the CANONICAL key's holder, so the incident keeps ONE
         # linearization point. Backfilling into an adopted legacy spelling would
         # leave the canonical key free for the other writer's `r2_put_once` to
-        # succeed on — two create-once points again.
+        # succeed on — two create-once points again. (`key` here is the spelling
+        # this incident OWNS that the create-once point lives on.)
         self._become_filer(kind, org_id, detail, key, existing, writer)
         return OpenOutcome.FILED
 

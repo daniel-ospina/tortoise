@@ -369,6 +369,35 @@ alert_keys_all() { # kind id -> the canonical key + every legacy spelling
     printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
   fi
 }
+body_subject() { # body -> the SUBJECT the sentinel names, or empty (#3402)
+  # Both spellings of the same value: `team_id` is what this repo's writers
+  # stamp, `org_id` the name main's deployed writers used.
+  printf '%s' "${1:-}" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true
+}
+object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#3402)
+  # The ONE body predicate, mirroring `AlertStore._owns_state` in the store. An
+  # object's KEY cannot say which incident it belongs to when a real subject is
+  # named a platform spelling (`global`/`_`), so every adopt / delete / streak
+  # read asks this instead of trusting the key. An EMPTY body is nobody's
+  # sentinel (the object is absent or unreadable) — the caller's "nothing here"
+  # case, never a foreign claimant.
+  local id="${1:-}" raw="${2:-}" bsubj
+  if [ -z "$raw" ]; then return 0; fi
+  bsubj="$(body_subject "$raw")"
+  if [ -z "$id" ]; then
+    # The PLATFORM incident owns only a sentinel that names no subject.
+    [ -z "$bsubj" ]
+    return
+  fi
+  case "$id" in
+    # A reserved NAME shares its spelling with the platform, so it owns only a
+    # sentinel that names IT.
+    global|_) [ "$bsubj" = "$id" ] ;;
+    # Any other subject owns its own spelling outright — no other incident can
+    # spell it, so a sentinel there predating the field is still its own.
+    *) return 0 ;;
+  esac
+}
 # ── #3146: recovery thresholds (hysteresis) ─────────────────────────────────
 # A single healthy poll must not clear an incident. Recovery is an explicit
 # HYSTERESIS condition — N CONSECUTIVE healthy observations — and the count
@@ -495,6 +524,10 @@ alert_streak_get() { # kind id -> the highest healthy_streak across spellings
   local kind="$1" id="${2:-}" k body n best=0
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: a spelling can hold ANOTHER incident's sentinel (a real subject
+    # named `global`/`_` lives at the platform's). Reading its recovery count
+    # would let the platform's healthy readings clear that team's window.
+    object_owned_by "$id" "$body" || continue
     # `.fresh_streak` is the driver's pre-generalization spelling (#4994), read
     # as a fallback for one deploy cycle: an object written by the still-deployed
     # driver must not read as "no count" and clear a window early.
@@ -512,6 +545,9 @@ alert_streak_set() { # kind id n -> 0 when a count WAS persisted, 1 when none co
   if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then return 1; fi
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: never write a recovery count into ANOTHER incident's sentinel — the
+    # mirror of the read guard above (a fabricated count clears the wrong window).
+    object_owned_by "$id" "$body" || continue
     # Never fabricate a count on an object that cannot carry one: a placeholder
     # (filing deferred) or an unreadable body writes NOTHING. An unreadable body
     # must never be read as "the count is 0 either way", because it could
@@ -824,20 +860,14 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # #2844: delete EVERY spelling of this incident's sentinel. Deleting one and
     # leaving the other strands it holding a closed issue's number, and the next
     # detection re-files the incident that was just resolved.
-    #
-    # #3402: the body decides WHOSE object it is. A spelling can hold a DIFFERENT
-    # incident's sentinel — a real subject named `global`/`_` lives at the
-    # platform spelling — and deleting that one strands its still-open issue (the
-    # next recurrence then files a duplicate, #2844 inverted). Mirrors
-    # `AlertStore._alias_states`; an object naming no subject (the platform's
-    # pre-#2844 shape, or the empty `team_id` every object carries since #3402)
-    # is the platform incident's and is deleted.
-    local _k _body _bsubj
+    # #3402: never delete an object whose BODY belongs to another incident —
+    # that is that incident's sentinel, and deleting it strands its OPEN issue
+    # (the next recurrence then files a duplicate, #2844 inverted).
+    local _k _body
     while IFS= read -r _k; do
       _body="$(r2_get "$_k")"
-      _bsubj="$(printf '%s' "$_body" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true)"
-      if [ -n "$_bsubj" ] && [ "$_bsubj" != "${id:-}" ]; then
-        log "resolve: keeping ${_k} — its sentinel names the subject '${_bsubj}', not this incident"
+      if ! object_owned_by "${id:-}" "$_body"; then
+        log "resolve: keeping ${_k} — its sentinel names the subject '$(body_subject "$_body")' — not this incident"
         continue
       fi
       r2_delete "$_k"
@@ -1041,13 +1071,13 @@ file_alert() { # kind title body dedup_id
   while IFS= read -r _k; do
     if [ "$_k" = "$key" ]; then continue; fi
     _body="$(r2_get "$_k")"
-    # #3402: the body decides WHOSE object this is. An alias whose sentinel NAMES
+    # #3402: the body decides WHOSE object it is. An alias whose sentinel NAMES
     # a subject belongs to that subject (a real subject called `global`/`_` lives
     # at the platform spelling) — adopting it here would silence a real team's
-    # filing under the platform incident. Mirrors `AlertStore._alias_states`.
-    _bsubj="$(printf '%s' "$_body" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true)"
-    if [ -n "$_bsubj" ] && [ "$_bsubj" != "${id:-}" ]; then
-      log "dedup: ${kind} not adopting ${_k} — its sentinel names the subject '${_bsubj}'"
+    # filing under the platform incident. `object_owned_by` is the shared
+    # predicate (`AlertStore._owns_state` in Python).
+    if ! object_owned_by "${id:-}" "$_body"; then
+      log "dedup: ${kind} not adopting ${_k} — its sentinel names the subject '$(body_subject "$_body")'"
       continue
     fi
     alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"
@@ -1073,10 +1103,42 @@ file_alert() { # kind title body dedup_id
   # #3032: three outcomes, not two — 0 created, 1 already exists (the 412
   # race), 2 dedup UNRESOLVED (unsupported conditional write + no provable
   # object). Only 0/1 may proceed; 2 must never reach the search-only path.
-  if r2_put_once "$key" "$tmp"; then
-    rc=0
-  else
-    rc=$?
+  #
+  # #3402: take the create-once point on the first spelling this incident OWNS —
+  # created here, or an existing object whose BODY is this incident's
+  # (`object_owned_by`). The canonical spelling can hold a DIFFERENT incident's
+  # sentinel (a real subject named `_`/`global` wrote the platform's own key
+  # before the escape existed); adopting that would never file this incident, and
+  # backfilling would overwrite the other one. The platform has two spellings, so
+  # the next one is normally free.
+  rc=2
+  _foreign=""
+  for _cand in $(alert_keys_all "$kind" "$id"); do
+    _foreign=""
+    if r2_put_once "$_cand" "$tmp"; then
+      rc=0
+      key="$_cand"
+      break
+    else
+      rc=$?
+    fi
+    if [ "$rc" = "2" ]; then break; fi
+    if object_owned_by "${id:-}" "$(r2_get "$_cand")"; then
+      key="$_cand"
+      break
+    fi
+    log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
+    _foreign=1
+    rc=2
+  done
+  if [ -n "$_foreign" ] && [ "$rc" = "2" ]; then
+    # Every spelling is occupied by another incident's object. There is no honest
+    # create-once point left, and adopting (or overwriting) one is exactly the
+    # corruption this guard prevents — refuse LOUDLY instead.
+    fail "dedup: every spelling of ${kind}/${id:-_} is occupied by ANOTHER incident's sentinel (#3402) — refusing to adopt or overwrite it; filing DEFERRED"
+    LOUD=1
+    rm -f "$tmp"
+    return 0
   fi
   if [ "$rc" = "2" ]; then
     fail "dedup unresolved for ${kind}/${id:-_} — refusing to continue on search-only dedup"

@@ -1007,6 +1007,29 @@ assert_contains "$OUT" "not adopting ops/alerts/SWEEP_CONFIG_ERROR/global.json" 
 assert_match "$(cat "$LOG")" "GH POST .*/issues \{" \
   "21b. the platform incident files its OWN issue"
 
+# ── 21c. a FOREIGN-body object on the create-once key is never adopted (#3402)
+# The mirror of 21b, on the create path: `_.json` is the platform incident's write
+# key, and a pre-#3402 sentinel for a real subject named `_` occupies it. Pre-fix
+# the 412 branch adopted that object, so the platform-wide DR incident was never
+# filed (and its recurrence comment landed on the team's issue) — the exact
+# silent-loss the body discrimination exists to stop. Refusing LOUDLY is the
+# correct outcome; a silent adopt is not.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
+export GH_ISSUE_STATE=open
+run_driver
+assert_eq "$RC" 1 "21c. the platform incident is still RED (1)"
+assert_not_contains "$OUT" "already tracked by open issue #42" \
+  "21c. a foreign-body sentinel is never adopted as the platform incident"
+assert_contains "$OUT" "occupied by ANOTHER incident's sentinel" \
+  "21c. the refusal is LOUD (a silent adopt is the defect)"
+assert_not_contains "$OUT" "recorded recurrence" \
+  "21c. the platform recurrence is not pinned onto the team's issue"
+
 # ── 22. 412 + R2 object with a CLOSED issue_number → re-files ───────────────
 reset_case
 export R2_TEAMS=$'backups/teamA/'

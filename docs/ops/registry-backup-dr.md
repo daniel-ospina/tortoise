@@ -916,11 +916,15 @@ delete — so clearing the real subject never closes or deletes the platform
 incident. A manual close of such an incident targets the `#subject` key. The
 driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
 for a reserved name (case 67 pins the cross-language agreement), it stamps
-`team_id:""` on every object it writes, and its adopt/delete paths skip an object
-whose body NAMES a subject — an alias is never adopted or deleted for an incident
-it does not belong to. Nothing in the driver files a subject-scoped incident
-today (every `file_alert` call site passes `""`), so those keys exist for the
-contract, not for a live write path.
+`team_id:""` on every object it writes, and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body names another incident — an
+alias is never adopted, overwritten, deleted or counted for an incident it does
+not belong to. When every spelling of an incident is occupied by someone else's
+object, both writers refuse LOUDLY (the store raises, the driver files nothing
+and reds the run) rather than adopt one: a missing incident that pages is worth
+more than a silent false "tracked". Nothing in the driver files a subject-scoped
+incident today (every `file_alert` call site passes `""`), so those keys exist
+for the contract, not for a live write path.
 Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue

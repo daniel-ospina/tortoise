@@ -737,6 +737,42 @@ def test_a_reserved_subject_name_is_its_own_incident_not_the_platform_one():
             assert ch3.issues == {42: f"[DR] R2_DOWN — {reserved}"}
 
 
+def test_the_create_once_path_never_adopts_another_incidents_sentinel():
+    """#3402 review P1: the body test must gate the CREATE path, not only reads.
+
+    A real subject named `_` wrote `_.json` before the escape existed, and
+    `_.json` is the PLATFORM incident's own write key. Pre-fix the platform's
+    `create_if_not_exists` answered 412, the 412 branch adopted that sentinel —
+    so the platform incident was never filed and never paged, and its recurrence
+    comment landed on the team's issue. With a CLOSED issue on it the same branch
+    went further and OVERWROTE the team's sentinel via `_become_filer`. The
+    foreign object is left untouched and the platform files on its other spelling.
+    """
+    storage = MemoryStorage()
+    storage.upload(
+        "ops/alerts/R2_DOWN/_.json",
+        json.dumps({"kind": "R2_DOWN", "team_id": "_", "issue_number": 42}).encode(),
+    )
+    ch = _FakeChannels()
+    ch.issues[42] = "[DR] R2_DOWN — _"
+    ch._next = 43
+    store = _store(ch, storage=storage)
+
+    assert store.open_incident("R2_DOWN", "") is True, \
+        "the platform incident must FILE, not dedup onto another incident's issue"
+    # The platform took its OWN object, on its own spelling…
+    assert "ops/alerts/R2_DOWN/global.json" in storage.list("ops/alerts/R2_DOWN/")
+    assert store.incident_record("R2_DOWN", "").get("team_id") == ""
+    # …and the team's sentinel is neither adopted nor overwritten: it still
+    # names issue #42 and still names its subject. (The GH-search fallback is a
+    # DIFFERENT adoption leg with its own pre-existing title ambiguity — a
+    # platform title legitimately carries a prose tail — so it is not asserted
+    # here; this test is the body/sentinel contract.)
+    assert json.loads(storage.download("ops/alerts/R2_DOWN/_.json")) == {
+        "kind": "R2_DOWN", "team_id": "_", "issue_number": 42}
+    assert store.incident_record("R2_DOWN", "_").get("issue_number") == 42
+
+
 def test_a_listing_alone_still_sees_a_reserved_subjects_incident():
     """#3402 review P2: `open_subjects` reports the spellings the STORE writes.
 
