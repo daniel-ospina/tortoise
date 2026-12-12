@@ -232,7 +232,7 @@ test('#2325 (review P2): labels never exceed the server\'s 64-char clamp, and th
 // here instead of pinned by a source grep.
 test('#3513: the sr-only announcement derives its count from WIZARD_STEPS — "of 5", never a literal', () => {
   assert.equal(wizardStepAnnouncement(0, { hasOrg: false }), 'Step 1 of 5: Create your Organization')
-  assert.equal(wizardStepAnnouncement(3, {}), 'Step 4 of 5: Additional data sources')
+  assert.equal(wizardStepAnnouncement(3, {}), 'Step 4 of 5: Data sources')
   assert.equal(wizardStepAnnouncement(4, { connected: true }), "Step 5 of 5: You're all set")
   // the announcement and the visible <h1> share one derivation, so they cannot
   // drift (the #2912 rule).

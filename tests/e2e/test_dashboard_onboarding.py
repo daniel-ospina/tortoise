@@ -502,7 +502,7 @@ def _take_advance_warning(page: Page) -> None:
     page.wait_for_function(
         """(expected) => !!document.querySelector("[role='dialog']")
             || ((document.querySelector(".welcome-title") || {}).textContent || "").trim() === expected""",
-        arg="Additional data sources",
+        arg="Data sources",
         timeout=15_000,
     )
     warn = page.get_by_role("dialog")
@@ -545,7 +545,7 @@ def _advance_connect_to_data_sources(page: Page) -> None:
         # "← Back" (recorded as an OVERRIDES on PR #14918).
         page.get_by_role("button", name="Skip for now").click()
     expect(page.locator(".welcome-title")).to_have_text(
-        "Additional data sources", timeout=10_000)
+        "Data sources", timeout=10_000)
 
 
 def _measure_key_row(page: Page) -> dict:
@@ -722,7 +722,7 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # (GRID_PROJECTION), while this journey deliberately keeps `_wire`'s default
     # 401 so the walk still exercises the step-0 read-only org summary shape.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Additional data sources", timeout=10_000)
+        "Data sources", timeout=10_000)
     # #14918 review cycle 6: the data-sources step now carries ONE forward
     # control. Its old `Skip` set `wizardPaused` and advanced to the SAME index
     # as `Continue`, and `wizardStageLabel` no longer selects on `paused`, so the
@@ -2187,7 +2187,7 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     # #16013: the fork is answered (build) and the connection is observed, but
     # Step 4 is unreviewed and no source is configured → the door lands on data
     # sources, never directly on done.
-    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
     page.get_by_role("button", name="Continue →").click()
     # The Continue IS the write the resume keys on, so assert it from the
     # request the browser actually sent — that is what makes a LATER resume land
@@ -2350,7 +2350,7 @@ def _skip_data_sources_to_done(page: Page) -> None:
     title to the paused wording. Wait on the step TITLE, never on the grid:
     `MemorySources` renders its error card when the onboarding projection is
     unserved (see GRID_PROJECTION), and the step is real either way."""
-    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
@@ -2559,7 +2559,7 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     page.get_by_role("button", name="Done — continue to data sources").click()
     expect(page.get_by_role("dialog")).to_be_visible(timeout=10_000)
     page.get_by_role("dialog").get_by_role("button", name="Continue anyway").click()
-    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
     # ⛔ No focus assertion is added here, and that is a decision with evidence: this
     # close also ADVANCES a step, and the step-announcement effect (`wizardCardRef
     # .focus()`, declared ~1,850 lines earlier so its setup runs after the dialog

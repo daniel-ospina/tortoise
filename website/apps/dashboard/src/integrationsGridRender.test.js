@@ -234,7 +234,7 @@ function gridOpening() {
     const opening = node.openingElement
     return hasClass(node, 'integrations-grid')
       && !overriddenAfter(node, 'className')
-      && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
+      && staticAttributeValue(opening, 'aria-label') === 'Data sources'
   })
   return grids.length === 1 ? grids[0].node : undefined
 }
@@ -690,7 +690,7 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
   // class is judged on the element rather than on its formatting (#14960 cycles
   // 5-6: a reflow reddened the same three rows a DELETED grid does).
   assert.ok(gridOpening(),
-    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
+    'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -718,7 +718,7 @@ function gridSlice(source) {
   // slicing at the wrong byte.
   assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
   const grid = gridOpening()
-  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Memory sources">`)')
+  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Data sources">`)')
   const start = grid.start
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness

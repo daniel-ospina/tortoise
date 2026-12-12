@@ -364,8 +364,8 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // read from `src`, every pin below was satisfied by a COMMENT — measured by
   // commenting out all three `← Go back to the setup steps` occurrences, which
   // left 8/8 green with the way-back gone from all three screens.
-  assert.ok(mountCode.includes('Connect GitHub to bring issues and repo docs into your Organization as memory sources.'), 'GitHub home copy')
-  assert.ok(mountCode.includes('Issues and docs index to this Organization'), 'GitHub connected copy')
+  assert.ok(mountCode.includes('Connect GitHub to bring issues, pull requests, and repository docs into your Organization.'), 'GitHub home copy')
+  assert.ok(mountCode.includes('Choose which repositories to sync under Data sources below.'), 'GitHub connected copy')
   assert.ok(mountCode.includes('filed to this Organization as memory'), 'capture home copy')
   // ⛔ #14907 WAVE 3 (DECISION 12): the last page is a SUCCESS SCREEN — its
   // connection-reporting bodies (the connected capture sentence and the

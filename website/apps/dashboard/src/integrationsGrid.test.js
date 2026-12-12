@@ -130,9 +130,23 @@ test('#3513: an unbuilt tile is "coming-soon" and invites interest — never dis
 })
 
 test('#3513: the aria-label names the integration AND its state', () => {
-  assert.equal(tileAriaLabel(tileByKey('github_documents'), { githubConnected: false }), 'GitHub documents — not connected')
+  assert.equal(tileAriaLabel(tileByKey('github_documents'), { githubConnected: false }), 'GitHub Docs — not connected')
   assert.equal(tileAriaLabel(tileByKey('slack'), {}), 'Slack — coming soon')
   assert.equal(tileAriaLabel(tileByKey('agent_sessions'), { sessionsOn: true }), 'Agent session recording — on')
+})
+
+test('#16013: GitHub Issues and GitHub Docs tiles carry humanized tooltips explaining what Tortoise ingests', () => {
+  const issues = tileByKey('github_issues')
+  const docs = tileByKey('github_documents')
+  assert.equal(issues.name, 'GitHub Issues')
+  assert.equal(docs.name, 'GitHub Docs')
+  assert.ok(issues.tooltip && /issues/i.test(issues.tooltip) && /pull requests/i.test(issues.tooltip),
+    'GitHub Issues tooltip explains issues and pull requests')
+  assert.ok(docs.tooltip && /docs\//i.test(docs.tooltip),
+    'GitHub Docs tooltip explains repo docs/ ingestion')
+  for (const tile of [issues, docs]) {
+    assert.ok(!/[—–]/.test(tile.tooltip), `tooltip must contain no em/en dashes: ${tile.tooltip}`)
+  }
 })
 
 // #14907: the real brand marks landed (the monogram-only rationale is

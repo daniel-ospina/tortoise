@@ -717,18 +717,18 @@ function SettingsTab(props) {
           below; this home owns the OAuth connection state. Connect errors
           surface on the issues row (one mechanism — no drift). ── */}
       <section className="settings-home" aria-labelledby="settings-github-heading">
-        <h3 id="settings-github-heading" tabIndex={-1}>GitHub connect</h3>
+        <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
         {loading ? (
           <p className="dim">Loading GitHub status…</p>
         ) : githubConnected ? (
           <p className="dim small">
-            <span className="live">Connected</span>{reposNote ? ` — ${reposNote}. ` : '. '}
-            Issues and docs index to this Organization's graph. Manage scope and re-index under Memory sources below.
+            <span className="live">Connected</span>{reposNote ? ` (${reposNote}). ` : '. '}
+            Choose which repositories to sync under Data sources below.
           </p>
         ) : (
           <>
             <p className="dim small">
-              Connect GitHub to bring issues and repo docs into your Organization as memory sources.
+              Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
             </p>
             <div style={{ marginTop: '0.5rem' }}>
               <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
@@ -772,8 +772,8 @@ function SettingsTab(props) {
         {/* #3890: tabIndex -1 makes the heading a programmatic focus target —
             the deep link from the Overview empty state moves focus here
             (WCAG 2.4.3 / 2.4.11) and scroll-margin-top keeps it clear. */}
-        <h3 id="settings-memory-heading" tabIndex={-1}>Memory sources</h3>
-        <p className="dim small">Choose what Tortoise remembers — sources you switch on index to this Organization's graph. Session recording is permission for this Organization: it is on unless you switch it off, but each machine's Claude Code, Codex or Cursor hooks still opt in separately (<code>{CAPTURE_OPT_IN_LINE}</code>) before they file anything — on a Pi machine, installing the extension is the opt-in. Turning this on grants the permission; it is not the switch.</p>
+        <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
+        <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
       </section>
 
@@ -11471,8 +11471,8 @@ function claimIntentInFlight() {
                   {wizardStep === 3 && (
                     <div className="data-sources">
                       <p className="dim" style={{ lineHeight: 1.6 }}>
-                        Choose what Tortoise should remember. Everything here is optional and can be
-                        changed any time from Settings → Memory sources.
+                        Choose what Tortoise should remember. Everything here is optional, and you can
+                        change it anytime in Settings → Data sources.
                       </p>
                       <MemorySources
                         {...memorySourcesProps}
@@ -14619,12 +14619,13 @@ function MemorySources(props) {
           and `.harness-surface` (the button-tile interaction). Every tile is a
           real <button> in the tab order — not a roving-tabindex composite —
           because these are independent actions, not a data grid. */}
-      <ul className="integrations-grid" aria-label="Memory sources">
+      <ul className="integrations-grid" aria-label="Data sources">
         {gridTiles.map((t) => {
           const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
           const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
           const mark = tileMark(t)
           const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
+          const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
           return (
             <li key={t.key}>
               <button
@@ -14634,7 +14635,9 @@ function MemorySources(props) {
                   + (open ? ' active' : '')}
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
+                title={t.tooltip || undefined}
                 aria-label={tileAriaLabel(t, tileStatusInputs)}
+                aria-describedby={tooltipId}
                 aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
                 aria-expanded={isComingSoon || isSourceModal ? undefined : open}
                 aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
@@ -14651,7 +14654,17 @@ function MemorySources(props) {
                   ? <img className="integration-mark" src={mark.src} alt="" aria-hidden="true" />
                   : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
                 <span className="integration-tile-body">
-                  <span className="integration-name">{t.name}</span>
+                  <span className="integration-name-row">
+                    <span className="integration-name">{t.name}</span>
+                    {t.tooltip && (
+                      <span className="integration-info-dot" aria-hidden="true">i</span>
+                    )}
+                  </span>
+                  {t.tooltip && (
+                    <span id={tooltipId} role="tooltip" className="integration-tooltip">
+                      {t.tooltip}
+                    </span>
+                  )}
                   {/* #14907: the tile SUBTITLE (one-line description) is removed.
                       It restated the name in a sentence, made every tile two
                       lines tall, and the state badge below carries the only
@@ -14730,7 +14743,7 @@ function MemorySources(props) {
           >
             <div className="integration-source-modal-head">
               <h3 id="integration-source-modal-title">
-                {sourceModal === 'issues' ? 'GitHub issues' : 'GitHub docs'}
+                {sourceModal === 'issues' ? 'GitHub Issues' : 'GitHub Docs'}
               </h3>
               <button
                 type="button"
@@ -14755,15 +14768,15 @@ function MemorySources(props) {
           disabled={memoryBusy === 'issues'}
         />
         <div className="toggle-body">
-          <h4>GitHub issues</h4>
-          <p>Issues become work items with a lifecycle record.</p>
+          <h4>GitHub Issues</h4>
+          <p>Syncs issues, pull requests, and status history from the repositories you choose.</p>
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
-                {availableReposCount != null ? `Connected — ${availableReposCount} repo${availableReposCount === 1 ? '' : 's'} available. ` : 'Connected. '}
-                {githubLastIndexed ? `Last indexed ${githubLastIndexed}. ` : ''}
+                {availableReposCount != null ? `Connected (${availableReposCount} ${availableReposCount === 1 ? 'repo' : 'repos'} available). ` : 'Connected. '}
+                {githubLastIndexed ? `Last synced ${githubLastIndexed}. ` : ''}
                 <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
-                  {indexJob && indexJob.status === 'started' ? 'Indexing…' : 'Re-index'}
+                  {indexJob && indexJob.status === 'started' ? 'Syncing…' : 'Sync now'}
                 </button>
               </p>
               {/* #1845 / #16014: repo-scope selector (explicit All repos vs
@@ -14827,8 +14840,8 @@ function MemorySources(props) {
                     )}
                     {reposLoaded && reposList.length === 0 && (
                       reposLoadFailed
-                        ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                        : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                        ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                        : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                     )}
                   </fieldset>
                   <span className="dim small" aria-live="polite">
@@ -14847,12 +14860,12 @@ function MemorySources(props) {
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to bring issues in as memory sources.
+              to sync issues and pull requests.
             </p>
           ) : githubConnected ? (
             // #1924: Issues off is NOT a GitHub disconnect — say so, so the
             // off state never reads as "your connection was torn down".
-            <p className="dim small">Issues are off. GitHub stays connected for docs — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Issues is paused. Your GitHub connection stays active for docs, and you can turn issues back on anytime.</p>
           ) : null}
           {issuesOn && indexJob && <GithubIndexStatus job={indexJob} now={now} />}
           {memoryErrors.issues && <p className="error" role="alert">{memoryErrors.issues}</p>}
@@ -14872,24 +14885,24 @@ function MemorySources(props) {
           disabled={memoryBusy === 'docs'}  // #1924: NOT terminal once indexed — docs can be turned off independently of the GitHub connection (and of issues)
         />
         <div className="toggle-body">
-          <h4>GitHub docs</h4>
-          <p>Your repos' docs/ folders are fetched server-side and indexed as Sources.</p>
+          <h4>GitHub Docs</h4>
+          <p>Syncs markdown files from each selected repository's docs/ folder.</p>
           {!githubConnected && !docsIndexed && docsWantOn ? (
             <p className="dim small">
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to index docs/ as memory sources.
+              to sync docs from your repositories.
             </p>
           ) : !githubConnected && !docsIndexed ? (
-            <p className="dim small">Connect GitHub first to index docs.</p>
+            <p className="dim small">Connect GitHub first to sync docs.</p>
           ) : null}
           {docsOn && docsIndexed && docsLabel && (
             <p className="memory-source-state" aria-live="polite">{docsLabel}</p>
           )}
           {githubConnected && !docsOn && docsIndexed && (
             // #1924: docs off is a source choice, not a disconnect or a delete.
-            <p className="dim small">Docs are off. Your indexed docs stay in the graph — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Docs is paused. Previously synced docs stay in your Organization, and you can turn syncing back on anytime.</p>
           )}
           {githubConnected && docsOn && !docsJob && (
             <>
@@ -14989,8 +15002,8 @@ function MemorySources(props) {
                   )}
                   {reposLoaded && reposList.length === 0 && (
                     reposLoadFailed
-                      ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                      : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                      ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                      : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                   )}
                 </fieldset>
                 <span className="dim small" aria-live="polite">
@@ -15002,12 +15015,12 @@ function MemorySources(props) {
                   })}
                 </span>
               </div>
-              <p className="dim small">Parts you want to keep private stay out — scope the index to the repos you choose.</p>
+              <p className="dim small">Only the repositories you pick are synced.</p>
               <p className="dim small">
                 <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
-                  {memoryBusy === 'docs' ? 'Indexing…' : docsIndexed ? 'Re-index docs' : 'Index docs'}
+                  {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
                 </button>{' '}
-                {docsIndexed ? 'to refresh indexed docs.' : 'to bring your repo docs in as memory sources.'}
+                {docsIndexed ? 'to refresh your synced docs.' : 'to bring docs from your repositories into your Organization.'}
               </p>
             </>
           )}
