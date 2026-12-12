@@ -905,7 +905,6 @@ class TestTheShapeParameterIsTheOneThingThatDiffers:
             "a one-author case must carry ONE source, derived from the session id by the "
             f"capture's own stamper; got {same_sources}")
 
-
     def test_the_flag_reaches_the_batch_it_names(self):
         """⛔ THE FLAG'S FIRST HOP — `SHAPE = args.shape` — pinned end-to-end through the CLI.
 

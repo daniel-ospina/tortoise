@@ -15907,6 +15907,7 @@ def stamp_batch_source_identity(
     _edu_by_index: dict[int, Mapping[str, Any]] = {
         e["index"]: e for e in (edus or ())
         if isinstance(e, Mapping) and type(e.get("index")) is int}
+    _edus_list = list(_edu_by_index.values())
 
     _all_sources: set[str] = set()
     for _e in edus or ():
@@ -15931,8 +15932,8 @@ def stamp_batch_source_identity(
         if _extract_source_identity(item):
             return dict(item)
         _resolved = ""
-        if edus:
-            _turn_idx = _resolve_source_turn(dict(item), list(edus), warnings=[])
+        if _edus_list:
+            _turn_idx = _resolve_source_turn(dict(item), _edus_list, warnings=[])
             if _turn_idx is not None and _turn_idx in _edu_by_index:
                 _resolved = (_extract_source_identity(_edu_by_index[_turn_idx])
                              or _session_source)

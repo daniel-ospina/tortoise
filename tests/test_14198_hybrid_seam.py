@@ -1136,6 +1136,47 @@ class TestCaptureProvenanceThreading15892:
             "anchored items take their OWN turn's identity; the unanchorable one must stay "
             f"unstated rather than be guessed; got {out['points']}")
 
+        # ── MULTI-SOURCE via explicit item identity: a single-session EDU batch plus one
+        # item carrying a distinct explicit `doc_id` also names two sources, so a second
+        # unanchorable item must stay unstated rather than inherit the session id.
+        item_mix = {
+            "points": [{"content": "from doc", "doc_id": "doc-x"},
+                       {"content": "unanchored", "quote": "zzz"}],
+            "events": [],
+        }
+        out_mix = v2.stamp_batch_source_identity(item_mix, plain, session_id="sess")
+        assert [p.get("source_ref") for p in out_mix["points"]] == [None, None]
+        assert out_mix["points"][0]["doc_id"] == "doc-x"
+
+        # ── CONSUMER SIDE (`connection_dispatch._assertion_rows`): a stamped item that
+        # ALSO carried a non-identity spelling (`doc_id: True`, `source_id: "   "`) must
+        # read the stamped `"doc-1"` — never `True` or `"   "` — so `_same_source` stays
+        # True on a single-document capture, and unstated rows yield `None`.
+        from tortoise.connection_dispatch import _assertion_rows
+        one_doc = v2._edus_from_conversation([
+            {"role": "user", "content": "alpha", "doc_id": "doc-1"},
+        ])
+        dirty = v2.stamp_batch_source_identity({
+            "points": [
+                {"content": "alpha one", "quote": "alpha",
+                 "about_entities": ["Acme"], "doc_id": True},
+                {"content": "alpha two", "quote": "alpha",
+                 "about_entities": ["Acme"], "source_id": "   "},
+            ],
+            "events": [],
+        }, one_doc, session_id="sess")
+        rows = _assertion_rows(dirty)
+        assert [r["source_ref"] for r in rows] == ["doc-1", "doc-1"], rows
+        assert _same_source(rows[0], rows[1], {}) is True
+        unstated_rows = _assertion_rows({
+            "points": [
+                {"content": "bare bool", "about_entities": ["Acme"], "doc_id": True},
+                {"content": "bare space", "about_entities": ["Acme"], "source_ref": "   "},
+            ],
+            "events": [],
+        })
+        assert [r["source_ref"] for r in unstated_rows] == [None, None], unstated_rows
+
         # ── COPY-ON-WRITE: neither the outer batch nor any item is mutated, and the
         # stamped items are new objects (an in-place write would edit `s2_embed`).
         assert "source_ref" not in single["points"][0], (
