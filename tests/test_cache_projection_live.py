@@ -45,6 +45,10 @@ from tortoise.status_vocabulary import STATUS_DEGRADED, STATUS_EMPTY
 
 GRAPH_NAME = "test_7971_cache_projection"
 
+#: The id BOTH sides of the `:Event` parity measurement build — the same key, so
+#: the comparison covers `id`/`eventId` too and not only the seven defaults.
+EVENT_ID = "e-parity"
+
 
 def _projection() -> FalkorProjection:
     _skip_unless_live_uri()
@@ -219,19 +223,19 @@ def test_a_record_sourced_EVENT_carries_the_fold_written_create_values():
     fold_owned = {"id", "eventId", "eventKind", "subject", "object",
                   "startedAt", "participants", "classificationLevel", "format"}
     row = {c: None for c in cp.projected_columns("event")}
-    row.update({"id": "e-rec", "event_id": "e-rec", "props": {}})
+    row.update({"id": EVENT_ID, "event_id": EVENT_ID, "props": {}})
 
     # ── the RECORD side ──
     rec = _projection()
     rec.rebuild_from_record(cp.RecordView(
         nodes=(cp.node_from_row("Event", row),)), confirm_destructive=True)
-    record_event = _props(rec, "Event", "id", "e-rec")
+    record_event = _props(rec, "Event", "id", EVENT_ID)
 
     # ── the FOLD side: the same bare write through the live clause ──
     rec._wipe_all_nodes(confirm_destructive=True, operation="test-fold-side")
     rec._upsert_event({"type": "EventRecorded",
-                       "event": {"eventId": "e-fold", "name": "probe"}})
-    fold_event = _props(rec, "Event", "id", "e-fold")
+                       "event": {"eventId": EVENT_ID, "name": "probe"}})
+    fold_event = _props(rec, "Event", "id", EVENT_ID)
 
     assert "eventKind" in record_event, (
         "a record-sourced :Event was materialized without `eventKind` — the "
@@ -241,6 +245,11 @@ def test_a_record_sourced_EVENT_carries_the_fold_written_create_values():
            {k: v for k, v in fold_event.items() if k in fold_owned}, (
         "a record-sourced :Event materialized different fold-owned values "
         "than the live fold writes")
+
+    # The identity the issue listed as LOST is present on both sides and equal —
+    # #15734 made `id` the Event's contract key, so the row always carries it.
+    assert record_event["id"] == fold_event["id"] == EVENT_ID
+    assert record_event["eventId"] == fold_event["eventId"] == EVENT_ID
 
     # The values are the FOLD's, not merely non-empty.
     assert record_event["eventKind"] == fold_event["eventKind"] == ""
