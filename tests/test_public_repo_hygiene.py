@@ -83,6 +83,11 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]
     return code, captured.out, captured.err
 
 
+def _refusal_for(out: str, path: str) -> str:
+    """The refusal block for one path — its WHY, without the AX boilerplate every block shares."""
+    return out.split(f"── {path}\n", 1)[1].split("── ", 1)[0]
+
+
 # ── the two things a regex can know: location and a private declaration ──────
 
 
@@ -123,6 +128,13 @@ def test_a_private_location_or_declaration_is_refused_with_advice(
         _write(repo, "docs/notes/quoted-key-sq.md", "---\n'confidential': true\n---\n"),
         _write(repo, "docs/notes/tagged.md", "---\naudience: !!str private\n---\n"),
         _write(repo, "docs/notes/block-scalar.md", "---\naudience: >\n  private\n---\n"),
+        # The value on its OWN indented line — `yaml.safe_load` reads these as the
+        # declaration they are, and the parser skipped them as "an empty value".
+        _write(repo, "docs/notes/indented-value.md", "---\naudience:\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-bool.md", "---\nconfidential:\n  true\n---\n"),
+        # A flow mapping has no `key:` line at all, so every declaration inside it is
+        # invisible to this parser — unreadable rather than skipped.
+        _write(repo, "docs/notes/flow.md", "---\n{confidential: true}\n---\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
@@ -191,6 +203,21 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             "docs/gtm/marked-code.ts",
             "// public-repo-ok: published SDK example\nexport {};\n",
         ),
+        # A BINARY at a blocked path, with the marker in its first bytes. `render()` prints
+        # `# public-repo-ok:` as the universal escape, and the strict-text-only scan made it
+        # unreachable for the one file class that cannot carry frontmatter (#15921 review).
+        _write_bytes(
+            repo,
+            "docs/benchmarks/marked-cost-basis-chart.png",
+            b"# public-repo-ok: published benchmark chart\n\x89PNG\x00\x00",
+        ),
+        # An unrelated key with an indented value must not be read as a declaration: the
+        # unreadable-value rule is for GUARD keys, or every `title:` block would refuse.
+        _write(
+            repo,
+            "docs/architecture/blocked-title.md",
+            "---\ntitle:\n  A wrapped title\naudience: public\n---\n",
+        ),
     ]
     refused = [
         # An empty reason is not an override: the file is graded as if the marker were absent.
@@ -208,6 +235,12 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             "docs/notes/declared-private.md",
             "---\naudience: private\n---\n# public-repo-ok: someone tried it\n",
         ),
+        # A binary named for a private class with NO marker: the path rule still applies.
+        _write_bytes(
+            repo,
+            "docs/benchmarks/cost-basis-chart.png",
+            b"\x89PNG\r\n\x1a\n" + b"\x00" * 64,
+        ),
     ]
 
     code_allowed, out_allowed, _ = _run(capsys, "--root", str(repo), *allowed)
@@ -217,6 +250,296 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
     assert code_refused == 1, out_refused
     assert out_refused.count("── ") == len(refused)
     assert "confidential: true" in out_refused
+
+
+def test_a_value_on_the_following_indented_line_is_read(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declaration written on the line BELOW its key is still a declaration.
+
+    `yaml.safe_load` reads `confidential:\n  true` as `True`, and the parser read every
+    indented line as "not a key" — so the value parsed to `""` and the
+    private-declaration arm never fired while the document published. The same applies to
+    the three other ways the value lands on that line: a comment-only inline value, a
+    comment line between, and a bare tag (`audience: !!str`).
+
+    Reading it makes it a REAL declaration, so the marker arm cannot lift it (#15929
+    review: `confidential:\n  true` plus a stale `public-repo-ok` published, while the
+    inline twin `confidential: true` plus the same marker was refused). What the parser
+    still cannot reduce — a nested mapping, a sequence, a multi-line folded block, a flow
+    collection — is refused as unreadable rather than read as "no declaration", and the
+    flow sentinel is not spoofable from the document's own key namespace."""
+    # Read as the declaration it is: refused, and named as a private declaration (so no
+    # marker lifts it — the `declared-private` sibling above pins that half).
+    declared = [
+        _write(repo, "docs/notes/indented-value.md", "---\naudience:\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-bool.md", "---\nconfidential:\n  true\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-trailing-comment.md",
+            "---\nconfidential:  # do not publish\n  true\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/indented-comment-line.md", "---\naudience:\n# note\n  private\n---\n"
+        ),
+        _write(repo, "docs/notes/indented-tag.md", "---\naudience: !!str\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-block-scalar.md", "---\naudience: >\n  private\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-declared-private.md",
+            "---\nconfidential:\n  true\n---\n# public-repo-ok: stale template marker\n",
+        ),
+        # The WHOLE block indented: valid YAML for the same mapping, and every line was
+        # skipped as "the block below a key" (#15929 review).
+        _write(repo, "docs/notes/indented-root.md", "---\n  audience: private\n---\n"),
+        # A declaration in a form the parser cannot read, beside an `audience: public` in the
+        # same file: PRECEDENCE says the private side wins, so this must not publish just
+        # because the readable half says public (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-private-with-public.md",
+            "---\naudience: public\n{confidential: true}\n---\n",
+        ),
+    ]
+    # A block the parser cannot reduce stays REFUSED — and a flow collection cannot be
+    # cleared by a key the document invents in the sentinel's old namespace.
+    unreadable = [
+        _write(repo, "docs/notes/indented-mapping.md", "---\naudience:\n  owner: x\n---\n"),
+        _write(repo, "docs/notes/indented-sequence.md", "---\ntype:\n  - strategy\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-multiline.md",
+            "---\naudience: >\n  a folded paragraph\n  of prose\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-spoof.md",
+            "---\n{confidential: true}\n__flow_mapping__:\n---\n",
+        ),
+    ]
+    # Honest writing keeps publishing: the same declaration in its OTHER spelling, a
+    # nested mapping under a key this guard does not read, and a plain key that happens to
+    # be spelled like a former sentinel.
+    published = [
+        _write(repo, "docs/notes/indented-public.md", "---\naudience:\n  public\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-nonguard.md",
+            "---\ntitle:\n  A wrapped title\nmetadata:\n  owner: x\naudience: public\n---\n",
+        ),
+        _write(repo, "docs/notes/former-sentinel.md", "---\n__flow_mapping__: x\n---\n"),
+        # A flow collection that names NONE of the keys this guard reads is not a privacy
+        # declaration, so refusing it would block honest work for nothing.
+        # A standalone flow collection naming no guard key: valid YAML, declares nothing
+        # about privacy. (The previous fixture put it AFTER `audience: public` at the same
+        # level, which is not valid YAML — it exercised the regex against a document an
+        # author could not write.)
+        _write(repo, "docs/notes/innocent-flow.md", "---\n{tags: [docs, public]}\n---\n"),
+        _write(repo, "docs/notes/indented-root-public.md", "---\n  audience: public\n---\n"),
+    ]
+
+    code, out, _ = _run(capsys, "--root", str(repo), *declared)
+    assert code == 1, out
+    for path in declared:
+        assert f"── {path}" in out, path
+    code, out, _ = _run(capsys, "--root", str(repo), *unreadable)
+    assert code == 1, out
+    for path in unreadable:
+        assert f"── {path}" in out, path
+
+    code, out, err = _run(capsys, "--root", str(repo), *published)
+    assert code == 0, out + err
+
+
+def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flow collection that NAMES a guard key is refused — even though we cannot read it.
+
+    JSON frontmatter (`{ "audience": "private", ... }`) is an ordinary Jekyll/Hugo form, and
+    the arm used to be line-local and bare-word: the key is usually on ANOTHER line and
+    always QUOTED there, so `---\n{\n  "audience": "private"\n}\n---` published. Measured
+    at #15929 review: four valid spellings — single-line, multi-line, quoted, and a flow
+    sequence — all exited 0 while `yaml.safe_load` read a private declaration. The same held
+    for a tag-prefixed node (`!!map {…}`), for a key written with a YAML escape
+    (`{"\u0063onfidential": true}`), and for an indented one.
+
+    It is refused as an UNKNOWN, not as a violation: the marker lifts it (that is the
+    documented "the override beats an UNKNOWN"), and it is checked BEFORE `audience: public`
+    so a readable public claim cannot outbid an unreadable declaration. Both directions are
+    graded here, and so is the false positive the scan must not have: a flow collection whose
+    VALUES merely mention a guard key declares nothing.
+    """
+    unreadable = [
+        _write(repo, "docs/notes/flow-bare.md", "---\n{confidential: true}\n---\n"),
+        _write(repo, "docs/notes/flow-json.md", '---\n{"confidential": true}\n---\n'),
+        _write(
+            repo,
+            "docs/notes/flow-json-multiline.md",
+            '---\n{\n  "title": "Pricing",\n  "audience": "private"\n}\n---\n',
+        ),
+        _write(repo, "docs/notes/flow-multiline.md", "---\n{\n  confidential: true\n}\n---\n"),
+        _write(repo, "docs/notes/flow-sequence.md", "---\n[confidential: true]\n---\n"),
+        _write(repo, "docs/notes/flow-tagged.md", "---\n!!map {confidential: true}\n---\n"),
+        _write(repo, "docs/notes/flow-escaped.md", '---\n{"\\u0063onfidential": true}\n---\n'),
+        _write(repo, "docs/notes/flow-indented.md", "---\n  {confidential: true}\n---\n"),
+        # A COMMENT inside the collection is ordinary YAML, and `_flow_depth` already ends a
+        # line at `#`; the key scan must do the same (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-comment.md",
+            '---\n{\n  # generated: do not edit\n  "confidential": true\n}\n---\n',
+        ),
+        # A `#` is a comment only at the start of a line or after whitespace. Stripping
+        # every `#` ate the comma after a URL fragment and the declaration behind it —
+        # a fail-open this PR introduced and a review caught (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-url-fragment.md",
+            "---\n{\n  canonical: https://example.com/page/#intro,\n"
+            '  "confidential": true\n}\n---\n',
+        ),
+        _write(repo, "docs/notes/flow-hash-key.md", '---\n{"a#b": 1, "confidential": true}\n---\n'),
+        # A `#` inside a QUOTED KEY is protected content, not a comment: the two-pass version
+        # unquoted first, lost that protection, and ate the comma before the declaration.
+        _write(
+            repo,
+            "docs/notes/flow-hash-in-key.md",
+            '---\n{"Note #1": "x", "confidential": true}\n---\n',
+        ),
+        # An ANCHOR before the key is still the key.
+        _write(repo, "docs/notes/flow-anchor-key.md", "---\n{&x confidential: true}\n---\n"),
+        # …inside a QUOTED key too: the node property keeps scalar position, and reading only
+        # the previous character published all three (#15929 review, P0).
+        _write(repo, "docs/notes/flow-anchor-quoted.md", '---\n{&a "confidential": true}\n---\n'),
+        _write(repo, "docs/notes/flow-tag-quoted.md", '---\n{!!str "confidential": true}\n---\n'),
+        _write(repo, "docs/notes/flow-explicit-quoted.md", '---\n{? "confidential": true}\n---\n'),
+        # A flow spelling of the PUBLIC declaration is still a form we cannot read: refused
+        # with the escape that works, rather than silently trusted on a form we do not parse.
+        _write(
+            repo, "docs/notes/flow-public.md", '---\n{"audience": "public", "type": "post"}\n---\n'
+        ),
+        # Precedence: a readable public claim cannot outbid an unreadable declaration.
+        _write(
+            repo,
+            "docs/notes/flow-outbidden.md",
+            "---\naudience: public\n{confidential: true}\n---\n",
+        ),
+        # An ESCAPED QUOTE inside a double-quoted value. Counted as the end of the quote, it
+        # made the `}` in the value close the collection, and every line after it was skipped
+        # as "indented, therefore not a key" — the declaration was invisible (P0 at #15929
+        # review).
+        _write(
+            repo,
+            "docs/notes/flow-escaped-quote.md",
+            '---\n{"title": "a \\" } b",\n "confidential": true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-escaped-quote-audience.md",
+            '---\n{"title": "a \\" ] b",\n "audience": private}\n---\n',
+        ),
+        # A NODE PREFIX between the delimiter and the key names how the node is written.
+        _write(repo, "docs/notes/flow-key-prefix-q.md", "---\n{? confidential: true}\n---\n"),
+        _write(repo, "docs/notes/flow-key-prefix-tag.md", "---\n{!!str confidential: true}\n---\n"),
+        # …and the YAML 8-digit escape, which is the same key as the 4-digit one.
+        _write(
+            repo,
+            "docs/notes/flow-escaped-wide.md",
+            '---\n{"\\U00000063onfidential": true}\n---\n',
+        ),
+        # The BLOCK spellings of the same node properties: an anchor or tag on the KEY, an
+        # anchor on the VALUE, and an explicit `?` key — all `{'confidential': True}` to yaml,
+        # and all published before #15929 review.
+        _write(repo, "docs/notes/block-explicit-key.md", "---\n? confidential\n: true\n---\n"),
+        # An ALIAS resolves to a value this parser cannot see: `yaml.safe_load` reads these as
+        # `{'confidential': True}` / `{'audience': 'private'}` while the literal `*v` is no
+        # declaration at all — the last member of the node-property family (#15929 review).
+        _write(
+            repo, "docs/notes/alias-confidential.md", "---\na: &v true\nconfidential: *v\n---\n"
+        ),
+        _write(repo, "docs/notes/alias-audience.md", "---\np: &p private\naudience: *p\n---\n"),
+        # The VALID spelling of the same precedence question: an unreadable declaration
+        # and a readable public claim in one document (the flow fixture above cannot be
+        # spelled this way in valid YAML, so both shapes are pinned).
+        _write(
+            repo,
+            "docs/notes/block-outbidden.md",
+            "---\nconfidential: >\n  private\n  material\naudience: public\n---\n",
+        ),
+    ]
+    # Published: a collection naming NO guard key, a value that merely mentions one, and the
+    # two escapes doing their documented job on an unknown form.
+    published = [
+        _write(repo, "docs/notes/flow-tags.md", "---\n{tags: [docs, public]}\n---\n"),
+        # …and the OVER-BLOCK direction: a quoted key that merely contains a guard key's
+        # spelling (`x, type`) declares nothing about privacy.
+        _write(repo, "docs/notes/flow-lookalike-key.md", '---\n{"x, type": "y"}\n---\n'),
+        # …and a QUOTED `*v` is the plain string `*v`, not a YAML alias (the alias arm must
+        # read the RAW value, not the already-unquoted scalar).
+        _write(repo, "docs/notes/quoted-star.md", '---\nconfidential: "*v"\n---\n'),
+        # …including on the line BELOW the key: a quoted `"*v"` there is a plain string, and
+        # the alias test must read the raw line, not the parsed scalar.
+        _write(repo, "docs/notes/block-quoted-star.md", '---\nconfidential:\n  "*v"\n---\n'),
+        _write(
+            repo,
+            "docs/notes/flow-note.md",
+            '---\n{note: "see, audience: private above"}\n---\n',
+        ),
+        # …and an escaped quote in a value is just a value: no guard key here, so no finding.
+        _write(
+            repo,
+            "docs/notes/flow-escaped-value-only.md",
+            '---\n{"title": "a \\" } b"}\n---\n',
+        ),
+        # An alias of a key this guard does not read declares nothing about privacy.
+        _write(repo, "docs/notes/alias-title.md", "---\na: &v true\ntitle: *v\n---\n"),
+        _write(
+            repo,
+            "docs/notes/flow-marked.md",
+            "---\n{confidential: true}\n---\n# public-repo-ok: hugo json frontmatter, public\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-declared-public-marked.md",
+            '---\n{"audience": "public", "type": "post"}\n---\n'
+            "# public-repo-ok: hugo json frontmatter, public site post\n",
+        ),
+    ]
+    # …while the marker still cannot lift an INLINE private declaration, whose refusal does
+    # not offer an escape it cannot honour.
+    hard = [
+        _write(
+            repo,
+            "docs/notes/inline-private-marked.md",
+            "---\nconfidential: true\n---\n# public-repo-ok: stale template marker\n",
+        ),
+        # A node PROPERTY on the key or the value is still `{'confidential': True}` to yaml,
+        # so these are real declarations — refused outright, not as an unknown form.
+        _write(repo, "docs/notes/block-key-anchor.md", "---\n&a confidential: true\n---\n"),
+        _write(repo, "docs/notes/block-key-tag.md", "---\n!!str confidential: true\n---\n"),
+        _write(repo, "docs/notes/block-value-anchor.md", "---\nconfidential: &x true\n---\n"),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *unreadable)
+    assert code == 1, out
+    for path in unreadable:
+        assert f"── {path}" in out, path
+        # The escape this finding CAN honour is offered, and it is the one that works: a
+        # readable `audience: public` cannot answer a form this parser does not read (step
+        # 2b runs before that arm), so its recipe must not be printed as a remedy.
+        block = _refusal_for(out, path)
+        assert guard.OVERRIDE_MARKER in block, path
+        # The recipe's own first line, not its prose: the marker-only arm must not print
+        # an escape it cannot honour.
+        assert "        markdown -> add" not in block, path
+
+    code, out, err = _run(capsys, "--root", str(repo), *published)
+    assert code == 0, out + err
+
+    code, out, _ = _run(capsys, "--root", str(repo), *hard)
+    assert code == 1, out
+    assert "── docs/notes/inline-private-marked.md" in out
+    assert guard.OVERRIDE_MARKER not in _refusal_for(out, "docs/notes/inline-private-marked.md")
 
 
 # ── Layer 1.5: the local semantic pass ───────────────────────────────────────
@@ -440,6 +763,15 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     _git_repo(repo)
     base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
 
+    # `--all` (the CI command) exited 2 on a tracked SYMLINK that resolves to a directory —
+    # a third "no object to grade" answer that had no remedy at all (#15929 review).
+    _write(repo, "realdir/f.md", "# f\n")
+    (repo / "linkdir").symlink_to("realdir", target_is_directory=True)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "a symlink to a directory")
+    code, out, err = _run(capsys, "--root", str(repo), "--all")
+    assert code == 0, out + err
+
     # 1. Staged: the file is in the index, not yet a commit.
     _write(repo, "product/strategy/launch.md", "# Sequencing\n")
     _git(repo, "add", ".")
@@ -476,6 +808,7 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     _git(stale, "checkout", "-q", "feature")
     code, out, _ = _run(capsys, "--root", str(stale), "--diff", "main")
     assert code == 0, out
+    # An EMPTY population, not a clean non-empty one: the branch publishes nothing.
     assert "0 file(s)" in out, out
 
 
@@ -543,6 +876,20 @@ def test_a_positional_path_is_normalised_before_it_is_graded(
     code, _, err = _run(capsys, "--root", str(repo), str(repo.parent / outside))
     assert code == 2, err
 
+    # A DIRECTORY, an absent path and a Windows-spelled path are not files this run graded,
+    # and reporting them as `checked` was a pass over nothing (#15929 review).
+    (repo / "docs" / "notes").mkdir(parents=True, exist_ok=True)
+    for positional in ("docs/notes", "docs/notes/", "docs/notes/nope.md", "docs\\notes\\x.md"):
+        code, out, err = _run(capsys, "--root", str(repo), positional)
+        assert code == 2, f"{positional}: {out}{err}"
+
+    # …and neither may a MODE be silently dropped by a positional: `--all <path>` grades one
+    # file and exits 0, which a caller reading only the exit code reads as "the tree is clean".
+    for flag in ("--all", "--staged"):
+        with pytest.raises(SystemExit) as caught:
+            guard.main(["--root", str(repo), flag, "product/strategy/x.md"])
+        assert caught.value.code == 2
+
     # `--diff` and positional paths are different target sets; silently letting the
     # positional branch win would grade the working tree with both flags ignored.
     with pytest.raises(SystemExit) as caught:
@@ -584,6 +931,109 @@ def test_diff_at_grades_the_ref_being_pushed_not_this_checkout(
     assert "product/strategy/launch.md" in out
 
 
+def test_a_missing_merge_base_is_announced_and_bounded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A degraded base is SAID OUT LOUD and does not invent paths to refuse.
+
+    `merge-base` also fails on a SHALLOW clone, and the old fallback set the base to `ref`,
+    which made the range the whole visible history: on this repo's own shallow worktree that
+    was 5,608 targets, 69 s, and 21 refusals for documents absent at the pushed commit —
+    each advising an override on a file that is not in the tree, which is the shape that
+    teaches `--no-verify` (#15921 review). With no merge base the add-then-delete arm cannot
+    be answered at all, so it is not run and that is warned about rather than counted as
+    clean."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+
+    # A private document that main added and then deleted: absent at HEAD, so only the
+    # add-then-delete arm can see it — and only when the range is trustworthy.
+    _write(repo, "product/strategy/retired.md", "# Retired\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "add a private doc")
+    _git(repo, "rm", "-q", "product/strategy/retired.md")
+    _git(repo, "commit", "-qm", "remove it")
+    # …and one that main still carries at HEAD, so the degraded run has something real to
+    # grade: it differs from the unrelated history AND exists at the pushed commit.
+    _write(repo, "docs/gtm/current.md", "# Current motion\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "add a still-present private doc")
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    # An UNRELATED history: `merge-base` between main and this tip cannot exist.
+    _git(repo, "checkout", "-q", "--orphan", "orphan")
+    _git(repo, "rm", "-rq", "--cached", ".")
+    _write(repo, "docs/orphan.md", "# Orphan\n")
+    _git(repo, "add", "docs/orphan.md")
+    _git(repo, "commit", "-qm", "orphan")
+    unrelated = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-f", "main")
+
+    # The premise: on a trustworthy range (`root` is an ancestor) BOTH documents are
+    # refused — the one the history added and deleted, and the one still in the tree.
+    # Without this the degraded run below proves nothing.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", root)
+    assert code == 1, out
+    assert "product/strategy/retired.md" in out
+    assert "docs/gtm/current.md" in out
+
+    code, out, err = _run(capsys, "--root", str(repo), "--diff", unrelated)
+    assert code == 1, out + err
+    assert "cannot find a merge base" in err
+    assert "unshallow" in err
+    # Bounded to what the push actually publishes: the document that main deleted is not
+    # refused (the old `base = ref` fallback refused it, and 21 like it on the real repo),
+    # while the private document that DOES differ and still exists is still graded — the
+    # bound is not a pass over nothing.
+    assert "product/strategy/retired.md" not in out
+    assert "docs/gtm/current.md" in out
+
+    # …and with NOTHING refused, a degraded range is the THIRD state, not a pass: the arm
+    # that could not be measured is not claimed clean (`--at` an earlier commit that does
+    # not carry the still-present private document).
+    earlier = _git(repo, "rev-parse", "HEAD~1").strip()
+    code, out, err = _run(capsys, "--root", str(repo), "--diff", unrelated, "--at", earlier)
+    assert code == 3, out + err
+    assert "PARTIAL" in out
+    assert "NOT measured" in out + err
+
+
+def test_a_file_that_cannot_be_read_is_not_a_pass(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`None` from the reader means "does not exist", never "I could not read it".
+
+    A `chmod 000` document that declares `confidential: true` graded clean — path rules
+    only, no warning, exit 0 — because an `OSError` and an absent file took the same return
+    value. "I did not check this" reading as "this is clean" is the class the positional
+    `UsageError` closed on the other axis (#15929 review), so an unreadable file is exit 2:
+    a third state, distinguishable from both a pass and a refusal."""
+    if os.geteuid() == 0:  # root reads it anyway; the case needs a permission bit to bite
+        pytest.skip("running as root: file permissions cannot make a file unreadable")
+    unreadable = _write(repo, "docs/notes/unreadable.md", "---\nconfidential: true\n---\n")
+    (repo / unreadable).chmod(0o000)
+    try:
+        code, out, err = _run(capsys, "--root", str(repo), unreadable)
+    finally:
+        (repo / unreadable).chmod(0o644)
+    assert code == 2, out + err
+    assert "OK" not in out
+
+    # The PARENT DIRECTORY unreadable is the trigger whose answer differed between
+    # interpreters: `Path.is_file()` does not swallow EACCES, so on 3.12 the probe raised an
+    # uncaught PermissionError (exit 1 — "refused") and on 3.14 it returned False, which read
+    # as "does not exist" and graded the file clean (#15929 review). The probe is now the
+    # read itself, so both interpreters answer the same way.
+    locked = _write(repo, "docs/locked/secret.md", "---\nconfidential: true\n---\n")
+    (repo / "docs/locked").chmod(0o000)
+    try:
+        code, out, err = _run(capsys, "--root", str(repo), locked)
+    finally:
+        (repo / "docs/locked").chmod(0o755)
+    assert code == 2, out + err
+    assert "OK" not in out
+
+
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -617,7 +1067,7 @@ def test_a_byte_order_mark_cannot_disarm_the_frontmatter_or_the_marker(
 
     Every encoding in `_TEXT_BOMS` is graded for the same reason, and UTF-16/32 are the ones
     that bite twice: they are MOSTLY NUL bytes, so the binary heuristic classified them as
-    unreadable and skipped every content arm — `_head_text` returned None. Measured before
+    unreadable and skipped every content arm — the then-file-head reader returned None. Measured before
     the BOM table: `\\ufeff---\\nconfidential: true\\n---` as `utf-16-le` and `utf-16-be`
     both passed `--all`/`--staged`/`--diff`, while the UTF-8-BOM twin was refused.
     `Out-File`/`>` in PowerShell 5.1 and Notepad's "Unicode" write exactly those bytes."""
