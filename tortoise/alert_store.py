@@ -447,6 +447,12 @@ class AlertStore:
           spell it, so a sentinel there that predates the field is still its own.
         """
         body_subject = state.get("team_id") or state.get("org_id") or ""
+        if not state:
+            # An EMPTY body claims nothing. Callers own the "absent" case (a
+            # missing object is not a foreign claimant), so the predicate answers
+            # "owns nothing" — the direction that cannot take another incident's
+            # object by accident. The bash mirror answers the same (case 67b).
+            return False
         if org_id == "":
             return not body_subject
         if org_id in PLATFORM_ALIASES:

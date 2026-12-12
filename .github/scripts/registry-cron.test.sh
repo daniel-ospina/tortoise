@@ -1020,6 +1020,9 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
 export STUB_412=1
 export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
+# The OTHER spelling's GET fails, so the case covers both arms in one run: a
+# READABLE foreign body (`_.json`) and an UNREADABLE one (`global.json`).
+export STUB_GET_ONLY_CANONICAL=1
 export GH_ISSUE_STATE=open
 run_driver
 assert_eq "$RC" 1 "21c. the platform incident is still RED (1)"
@@ -1029,6 +1032,10 @@ assert_contains "$OUT" "occupied by ANOTHER incident's sentinel" \
   "21c. the refusal is LOUD (a silent adopt is the defect)"
 assert_not_contains "$OUT" "recorded recurrence" \
   "21c. the platform recurrence is not pinned onto the team's issue"
+assert_not_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" \
+  "21c. neither sentinel is OVERWRITTEN with an issue number (the team's object survives)"
+assert_contains "$OUT" "its body could not be read" \
+  "21c. the unreadable spelling is named, not silently skipped"
 
 # ── 22. 412 + R2 object with a CLOSED issue_number → re-files ───────────────
 reset_case
@@ -1153,12 +1160,13 @@ assert_match "$OUT" "closing issue #99 returned HTTP 500" "29b. the failed close
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" "29b. the driver dedup object is KEPT"
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" "29b. the server-side dedup object is KEPT"
 
-# ── 29c. an UNREADABLE sentinel body is never deleted (#3402 review) ────────
-# The delete guard's whole value is the body `r2_get` returns, and `r2_get`
-# collapses "absent" and "unreadable" into "". A GET that fails on a platform
+# ── 29c. a sentinel whose READ FAILED is never deleted (#3402 review) ──────
+# The delete guard's whole value is the body `r2_get` returned, and `r2_get`
+# collapses "absent" and "UNREADABLE" into "". A GET that fails on a platform
 # spelling holding a REAL subject's sentinel must not license the delete — that
 # would take another incident's only dedup point while the run reports a clean
-# resolve. Only a key the HEAD-check cannot find may skip the body test.
+# resolve. `r2_get_checked` separates the two, so only a READ that happened can
+# clear the guard.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
@@ -1171,13 +1179,12 @@ export GH_ISSUE_APP_DOWN=99
 # ...and it carries the LAST healthy reading, so this run is the second of the
 # declared window and actually resolves (otherwise the run only counts, §3146).
 export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
-export STUB_GET_ONLY_CANONICAL=1     # GET fails for every non-`_.json` key…
-export STUB_HEAD_EXISTS=1            # …while the object PROVES it exists
+export STUB_GET_ONLY_CANONICAL=1     # GET FAILS for every non-`_.json` key
 run_driver
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
   "29c. the readable, owned sentinel is still deleted (delete-to-resolve)"
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
-  "29c. a sentinel that EXISTS but did not READ is kept — it is not proven ours"
+  "29c. a sentinel whose read FAILED is kept — it is not proven ours"
 assert_contains "$OUT" "its body could not be read" \
   "29c. the keep is recorded, never silent"
 
@@ -2172,6 +2179,10 @@ assert_eq "$(run_owned _ '{"team_id":"_"}')" "owned" \
   "67b. the same for _"
 assert_eq "$(run_owned teamA '{"kind":"X"}')" "owned" \
   "67b. an ordinary subject owns its own spelling outright"
+assert_eq "$(run_owned '' '')" "foreign" \
+  "67b. an EMPTY body claims nothing (the store answers the same) — absence is the caller's case"
+assert_eq "$(run_owned global '')" "foreign" \
+  "67b. …including for a reserved name, so a failed read can never be read as ownership"
 rm -f "$BODY_EXT"
 
 # ── 68. a dedup no-op RECORDS the recurrence (#3907) ───────────────────────

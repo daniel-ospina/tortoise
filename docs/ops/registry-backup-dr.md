@@ -926,7 +926,14 @@ or a key the HEAD-check cannot find: `r2_get` collapses "absent" and
 unrecoverable cross-talk while keeping a stale object only delays a re-file. The
 body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
 because they disagreed on one input — an empty `team_id` beside a set `org_id`,
-where Python's falsy `or` falls through and jq's `//` does not. When every
+where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
+body claims nothing on either side, so a failed read can never be read as
+ownership (the callers separate absence from a failed read with
+`r2_get_checked`, the shell twin of `_read_json` raising). The ISSUE-adoption
+leg is subject-checked too: a subject-less incident does not adopt a title whose
+` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
+subject's title and adopting it would close that subject's issue
+(`incident_title_matches`, mirrored in the driver's `gh_find_open`). When every
 spelling of an incident is occupied by someone else's object, both writers refuse
 LOUDLY (the store raises, the driver files nothing and reds the run) rather than
 adopt one: a missing incident that pages is worth more than a silent false

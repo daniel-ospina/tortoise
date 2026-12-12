@@ -383,11 +383,12 @@ object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#340
   # The ONE body predicate, mirroring `AlertStore._owns_state` in the store. An
   # object's KEY cannot say which incident it belongs to when a real subject is
   # named a platform spelling (`global`/`_`), so every adopt / delete / streak
-  # read asks this instead of trusting the key. An EMPTY body is nobody's
-  # sentinel (the object is absent or unreadable) — the caller's "nothing here"
-  # case, never a foreign claimant.
+  # read asks this instead of trusting the key. An EMPTY body claims nothing
+  # (a failed read must never read as ownership); each caller owns the "absent
+  # object" case explicitly — `r2_get_checked` tells a failed read from a
+  # genuinely empty object.
   local id="${1:-}" raw="${2:-}" bsubj
-  if [ -z "$raw" ]; then return 0; fi
+  if [ -z "$raw" ]; then return 1; fi
   bsubj="$(body_subject "$raw")"
   if [ -z "$id" ]; then
     # The PLATFORM incident owns only a sentinel that names no subject.
@@ -604,6 +605,14 @@ r2_put_once() { # key body_file -> 0 created, 1 already exists, 2 UNRESOLVED (lo
 }
 r2_get() { # key -> body (empty on failure)
   aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null || true
+}
+r2_get_checked() { # key -> body on stdout; rc 0 only when the READ succeeded
+  # `r2_get` collapses "absent" and "UNREADABLE" into "", which is fine for a
+  # caller that only wants an issue number. A caller that must decide whether an
+  # object is SAFE TO TOUCH cannot use it: an empty body from a failed GET is not
+  # an empty object (#3402). This is the same call without the `|| true`, so the
+  # exit status answers the question "did the read happen".
+  aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null
 }
 r2_delete() { # key — delete-to-resolve (the alert_store lifecycle contract)
   aws s3api delete-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" >/dev/null 2>&1 || true
@@ -870,18 +879,14 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # (the next recurrence then files a duplicate, #2844 inverted).
     local _k _body
     while IFS= read -r _k; do
-      _body="$(r2_get "$_k")"
-      if [ -z "$_body" ]; then
-        # `r2_get` collapses ABSENT and UNREADABLE into "", and the body is the
-        # whole guard (#3402 review). Only an object the HEAD-check cannot find
-        # is safe to delete unread: one that EXISTS but did not read is not
-        # proven to be this incident's, and deleting another incident's sentinel
-        # is unrecoverable cross-talk. Keep it and say so.
-        if r2_head "$_k"; then
-          log "resolve: keeping ${_k} — it exists but its body could not be read, so it is not proven to be this incident's"
-          continue
-        fi
-      elif ! object_owned_by "${id:-}" "$_body"; then
+      if ! _body="$(r2_get_checked "$_k")"; then
+        # The READ failed, so the body is unknown — and taking another incident's
+        # sentinel on a failed read is unrecoverable cross-talk (=its OPEN issue
+        # stranded, a duplicate on its next recurrence). Keep it and say so.
+        log "resolve: keeping ${_k} — its body could not be read, so it is not proven to be this incident's"
+        continue
+      fi
+      if [ -n "$_body" ] && ! object_owned_by "${id:-}" "$_body"; then
         log "resolve: keeping ${_k} — its sentinel names the subject '$(body_subject "$_body")' — not this incident"
         continue
       fi
@@ -1086,6 +1091,9 @@ file_alert() { # kind title body dedup_id
   while IFS= read -r _k; do
     if [ "$_k" = "$key" ]; then continue; fi
     _body="$(r2_get "$_k")"
+    # An empty read cannot yield an issue number to adopt and nothing may be
+    # assumed about it — skip rather than claim it (#3402).
+    if [ -z "$_body" ]; then continue; fi
     # #3402: the body decides WHOSE object it is. An alias whose sentinel NAMES
     # a subject belongs to that subject (a real subject called `global`/`_` lives
     # at the platform spelling) — adopting it here would silence a real team's
@@ -1139,7 +1147,17 @@ file_alert() { # kind title body dedup_id
       rc=$?
     fi
     if [ "$rc" = "2" ]; then break; fi
-    if object_owned_by "${id:-}" "$(r2_get "$_cand")"; then
+    if ! _body="$(r2_get_checked "$_cand")"; then
+      # `r2_put_once` said the object EXISTS and the READ failed, so its body
+      # (and therefore whose sentinel it is) is unknown. Adopting or overwriting
+      # it would take another incident's only dedup point — try the next
+      # spelling instead, exactly as `gh_close` does before a delete.
+      log "dedup: ${kind} spelling ${_cand} exists but its body could not be read (#3402) — leaving it and trying this incident's next spelling"
+      _foreign=1
+      rc=2
+      continue
+    fi
+    if [ -z "$_body" ] || object_owned_by "${id:-}" "$_body"; then
       key="$_cand"
       break
     fi

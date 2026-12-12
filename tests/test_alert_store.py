@@ -748,6 +748,11 @@ def test_the_body_predicate_is_one_table():
     adopts or deletes another's object, which is the whole defect.
     """
     owned = AlertStore._owns_state
+    # an EMPTY body claims nothing — absence is the CALLER's case, and the
+    # shared predicate answers the same on both sides (case 67b)
+    assert owned("", {}) is False
+    assert owned("_", {}) is False
+    assert owned("teamA", {}) is False
     # the platform owns a sentinel that names no subject…
     assert owned("", {"kind": "X"}) is True
     assert owned("", {"team_id": "", "org_id": ""}) is True

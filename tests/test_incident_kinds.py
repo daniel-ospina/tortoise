@@ -816,6 +816,10 @@ def _driver_window_harness(tmp_path, *, extra_functions=(), body="",
         "telegram() { :; }\n"
         "r2_get() { local f=\"$R2_STORE/${1//\\//_}\"; "
         "[ -f \"$f\" ] && cat \"$f\" || true; }\n"
+        # #3402: `r2_get_checked` answers whether the READ happened, so a caller
+        # can tell a failed read from a genuinely empty object.
+        "r2_get_checked() { local f=\"$R2_STORE/${1//\\//_}\"; "
+        "[ -f \"$f\" ] || return 1; cat \"$f\"; }\n"
         "aws() { local key=\"\" body=\"\"; while [ $# -gt 0 ]; do "
         "case \"$1\" in --key) key=\"$2\"; shift 2;; --body) body=\"$2\"; shift 2;; "
         "*) shift;; esac; done; "
