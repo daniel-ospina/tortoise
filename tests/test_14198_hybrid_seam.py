@@ -1230,6 +1230,23 @@ class TestTheReplacementDirectionGate:
         assert not stats.get("confirm_direction_vetoes"), (
             "a self-correction was counted as a direction veto")
 
+    def test_the_confirm_prompts_ASK_for_the_line_the_parser_REQUIRES(self) -> None:
+        """⛔ A PROMPT/PARSER CONTRACT, not wording: the parser requires a `NEWER:`
+        line before a `replacement` may be returned, so if either message stops asking
+        for it, EVERY confirmed replacement silently becomes a HOLD — a fail-closed
+        direction, but one that loses the whole supersession capability with no error.
+        ⛔ It also arms only where Stage 2 runs, so the trigger set must still match
+        (pinned separately above); this pins the other half of the same seam.
+        """
+        for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
+                        llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
+                                                 "replacement")):
+            assert "NEWER:" in message, (
+                "Stage 2 no longer asks for the NEWER line the parser requires, so no "
+                "`replacement` can ever be confirmed")
+
+    TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"
+
 
 # ── the guards compose: nothing but the guards decides before the model ─────
 
