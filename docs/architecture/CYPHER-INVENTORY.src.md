@@ -1,6 +1,7 @@
 ---
 title: "The Cypher surface, inventoried by shape — and a differential harness that can fail (#13098)"
 type: architecture
+audience: public
 domain: platform
 doc_status: draft
 created: 2026-11-17
@@ -1244,7 +1245,7 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 <!-- cypher-inventory:sites = 1385 -->
 <!-- cypher-inventory:files = 109 -->
-<!-- cypher-inventory:files_scanned = 343 -->
+<!-- cypher-inventory:files_scanned = 344 -->
 <!-- cypher-inventory:unresolved = 107 -->
 <!-- cypher-inventory:candidates = 624 -->
 <!-- cypher-inventory:shape_adjacency = 311 -->

@@ -15159,6 +15159,10 @@ ROWED_BY_THIS_FOLD = (
     # row from anywhere else; named here so the entry-rule pin sees it and a later edit
     # cannot drop its `durations:` row silently.
     "test_mcp_selection_eval.py",
+    # #15761 Slice 2 — the document + `url=` arms of `tortoise_ingest_knowledge`.
+    # A file this lane ADDED, so it cannot have a row from anywhere else; named
+    # here so a later edit cannot drop its `durations:` row silently.
+    "test_15761_slice2_documents_and_urls.py",
     # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
     # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
     # two-orientation read. A file this lane ADDED, so it cannot have a row from

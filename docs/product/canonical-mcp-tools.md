@@ -534,6 +534,13 @@ re-point 1-hop to `tortoise_ingest_knowledge`. Advertised count stays at 29 (Net
 - `tortoise_ingest_knowledge` — **ADDED (replaces `tortoise_mine_knowledge_from_session`, Net 0)**. status: approved · principal: daniel-ospina · issue #15761 · date: 2026-12-10.
 - `tortoise_mine_knowledge_from_session` — **RETIRED FORWARD** → `tortoise_ingest_knowledge`. status: approved · principal: daniel-ospina · issue #15761 · date: 2026-12-10.
 
+**Landed 2026-12-12** (PR #15930): the arms this 2026-12-10 approval named are now
+all served — Slice 1 `text=` (#15842), Slice 3 `content_base64=` tabular (#15885),
+and Slice 2 `content_base64=` PDF/DOCX/HTML plus `url=` (#15930). Counts are
+unchanged and unchanged-by-construction: **29 advertised tools, 39 SDK methods**,
+no tool and no method added in any of the three slices. This line records the
+landing of an approval already given; it is not a new one.
+
 **Composed at this head — ALL THREE waves.** The records above describe waves that are now on the
 SAME tree, so they COMPOSE rather than replace one another, and no single wave's number is the
 answer (each was measured on its own base). They retire DISJOINT door sets — the READ/QUERY

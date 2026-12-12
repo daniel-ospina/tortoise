@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: de5de0f83f39d6b55dac7ef8eefe89b372ae8139
+cut_at_commit: 5f052f4bf679914a1ecb95374fb4825d7ac87e08
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2283,8 +2283,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest_knowledge
-  served_from: tortoise/mcp_server.py:dfccfdfdec836458
-  served_attributes: 66392017cf9e19d9
+  served_from: tortoise/mcp_server.py:f72b7c08a7944b3d
+  served_attributes: 805c3399d02c354d
   family: sessions
   family_rank: 4
   served: http
@@ -2295,8 +2295,8 @@ rows:
   cluster: null
   canonical: null
   job: 'Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=`
-    (CSV/TSV/XLSX), `conversation=` (turns), or `items=` (distilled batch). CONSENT (#3662): calling with `conversation=`
-    is the agreement to record — tell the user before you call.'
+    (CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), `conversation=` (turns), or `items=` (batch). CONSENT (#3662):
+    `conversation=` is the agreement to record — tell the user before you call.'
   dependency: declares TortoiseSDK.ingest_knowledge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs
