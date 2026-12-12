@@ -6553,9 +6553,12 @@ def _cmd_context(args) -> int:
         try:
             from tortoise.sdk import TortoiseSDK
             if _os.environ.get("TORTOISE_DB_URI"):
-                sdk = TortoiseSDK()
+                sdk = TortoiseSDK(_skip_embed_warmup=auto_mode)
             else:
-                sdk = TortoiseSDK(db_path=_os.environ.get("TORTOISE_DB_PATH"))
+                sdk = TortoiseSDK(
+                    db_path=_os.environ.get("TORTOISE_DB_PATH"),
+                    _skip_embed_warmup=auto_mode,
+                )
             data = sdk._session_context()
         except Exception as e:
             print(f"Tortoise unavailable: {e}", file=_sys.stderr)
@@ -6567,37 +6570,21 @@ def _cmd_context(args) -> int:
     if data.get("policy_disabled"):
         return 0
 
-    if data.get("no_prior_sessions") or not (data.get("diary_entries") or data.get("recent_points") or data.get("recent_events")):
+    from tortoise.recall_neighborhood import (
+        render_session_digest as _render_session_digest,
+    )
+    from tortoise.recall_neighborhood import (
+        session_context_has_items as _session_context_has_items,
+    )
+    if data.get("no_prior_sessions") or not _session_context_has_items(data):
         print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
         return 0
 
-    print(f"# Tortoise memory (from previous sessions) — {source_label}")
-
-    diary = data.get("diary_entries") or []
-    if diary:
-        print()
-        print("## Recent diary")
-        for p in diary[:5]:
-            ts = (p.get("createdAt") or "")[:10]
-            print(f"- [{ts}] {p.get('content','')[:160]}")
-
-    points = data.get("recent_points") or []
-    if points:
-        print()
-        print("## Recent points/decisions")
-        for p in points[:8]:
-            kind = p.get("pointKind", "point")
-            print(f"- ({kind}) {p.get('content','')[:160]}")
-
-    conf = data.get("confidence_changes") or []
-    if conf:
-        print()
-        print("## Confidence-tracked claims")
-        for c in conf[:5]:
-            print(f"- [{c.get('confidence',0):.2f}] {c.get('content','')[:120]}")
-
-    print()
-    print("Ask me about any of the above; file new decisions with tortoise_create_point.")
+    digest = _render_session_digest(data, source_label=source_label)
+    if not digest:
+        print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
+        return 0
+    print(digest, end="")
     return 0
 
 
@@ -6811,8 +6798,14 @@ def _cmd_volunteer(args) -> int:
     else:
         try:
             from tortoise.sdk import TortoiseSDK
-            sdk = TortoiseSDK() if _os.environ.get("TORTOISE_DB_URI") else \
-                TortoiseSDK(db_path=_os.environ.get("TORTOISE_DB_PATH"))
+            sdk = (
+                TortoiseSDK(_skip_embed_warmup=auto_mode)
+                if _os.environ.get("TORTOISE_DB_URI")
+                else TortoiseSDK(
+                    db_path=_os.environ.get("TORTOISE_DB_PATH"),
+                    _skip_embed_warmup=auto_mode,
+                )
+            )
             data = sdk._volunteer_context(
                 window=window,
                 session_id=session_id,
@@ -15098,8 +15091,8 @@ def _onboard_ready_lines() -> list[str]:
     return [
         "",
         "Tortoise is ready. Agents can now:",
-        "  • Query the graph via tortoise_suggest_entry_points()",
-        "  • File decisions with tortoise_create_point()",
+        "  • Query the graph via tortoise_search_knowledge()",
+        "  • File decisions with tortoise_write_question() or claims with tortoise_create_entity()",
         f"  • Auto-capture via {_pi_capture_extension_name()} extension",
         "",
         "Next: tortoise serve    — start MCP server for agents",
@@ -16372,7 +16365,7 @@ def _cmd_index_github(args):
           f"{unreadable} unreadable, {errors} errors")
     if indexed > 0:
         print(f"  Log: {log_path}")
-        print(f"  Graph: query with tortoise_suggest_entry_points()")  # noqa: F541
+        print(f"  Graph: query with tortoise_search_knowledge()")  # noqa: F541
 
     # Cleanup (only if we cloned)
     if tmpdir:
