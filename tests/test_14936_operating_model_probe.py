@@ -311,6 +311,31 @@ def test_an_ambiguous_endpoint_fold_does_not_connect():
     assert item["matched"] and item["linked"] is False, item
 
 
+def test_a_claim_emitted_twice_still_resolves_its_operator_endpoint():
+    """A repeated spelling is ONE node, not an ambiguity (#15960 review).
+
+    The writer's fold index dedupes (`if name not in bucket`) and the operator leg
+    resolves through the `_norm`-deduped `point_ids`, so the same claim emitted
+    twice — the normal case for the `raw` arm, which concatenates pieces without
+    dedupe — resolves to its one canonical node and the edge is WIRED. Counting
+    the duplicate as two fold hits made the resolver refuse it, so a claim that IS
+    an operator's endpoint scored unlinked: the under-count this probe exists to
+    remove.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "points": [{"content": "Retention is ninety days", "pointKind": "statement"},
+                   {"content": "Retention is ninety days", "pointKind": "statement"}],
+        # a fold-only reference: exact would bypass the ambiguity test entirely
+        "operators": [{"src": "retention is ninety days", "dst": "the schema freeze",
+                       "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is True, item
+
+
 def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
     """A bare triple IS a relation — the writer recovers it, so the probe must too.
 

@@ -214,16 +214,26 @@ def _resolver(names: list[str]):
     exact = {n: n for n in names}
     folded: dict[str, list[str]] = {}
     for n in names:
-        folded.setdefault(_fold(n), []).append(n)
+        # ⛔ DEDUPE the bucket, exactly as the writer's ONE fold index does
+        # (`_endpoint_fold_index`: `if name not in bucket: bucket.append(name)`).
+        # Appending a repeated spelling made ONE name look like two fold hits, so
+        # the ambiguity test below refused it — losing an edge the writer keeps.
+        # Duplicates are the normal case here: the `raw` arm concatenates pieces
+        # without dedupe, and the operator leg resolves through the writer's
+        # `_norm`-deduped `point_ids`, which carries a repeat onto the earlier
+        # occurrence.
+        bucket = folded.setdefault(_fold(n), [])
+        if n not in bucket:
+            bucket.append(n)
 
     def resolve(name: str) -> str | None:
         if name in exact:
             return exact[name]
         hits = folded.get(_fold(name)) or []
         # 2+ fold hits is AMBIGUOUS, and the writer refuses it rather than guessing
-        # (`_resolve_relation_endpoint`: "an ambiguous match … resolves to None —
-        # guessing which one the story meant would attribute an edge to the wrong
-        # node"). Picking a winner here would credit an edge the product drops.
+        # (`_resolve_relation_endpoint`: "an ambiguous match — two entities
+        # differing only by a fold — resolves to None … guessing which one the
+        # story meant would attribute an edge to the wrong node").
         return hits[0] if len(hits) == 1 else None
 
     return resolve
