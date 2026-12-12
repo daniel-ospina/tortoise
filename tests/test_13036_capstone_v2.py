@@ -600,6 +600,12 @@ def seeded(tmp_path, monkeypatch):
         sdk._create_point(
             "statement",
             "A related-pair statement seeded for the link-candidate arm.",
+            # ⛔ TWO points with VERBATIM-identical content is this pair's entire
+            # premise ("it must PROPOSE the unconnected verbatim pair, and must
+            # SKIP the connected one"), and since #15700 ``create_point`` folds
+            # identical content by default — so the pair became ONE point and the
+            # queue came back empty (`add.0` → IndexError). Assertions unchanged.
+            dedup=False,
         )["id"]
         for _ in range(2)
     ]
