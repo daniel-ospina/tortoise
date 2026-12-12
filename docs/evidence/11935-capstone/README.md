@@ -48,3 +48,7 @@ uv run python tools/capstone_reasoning_loop.py check \
   --require-green --check-ordering
 # Pre-merge on a feature branch, pass --base-ref HEAD
 ```
+
+A **shallow** clone (the fleet's linked worktrees are) reports
+`ORDERING: UNPROVABLE` at exit `3` rather than a verdict, because ancestry is not
+available; run `git fetch --unshallow` and re-run. `UNPROVABLE` is not a pass.
