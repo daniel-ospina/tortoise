@@ -303,10 +303,12 @@ def main(argv=None) -> int:
         # the run's own key set is NOT recoverable (only its size is recorded), so the one
         # case where a block needs it says which reconstruction it used.
         "**A block may name a kind a BARE recorded spelling stood for**: the pre-#15897 instrument "
-        "recorded only the bare word, and where today's vocabulary declares that word on two kinds "
-        "the block names the key a REBUILD of that instrument's menu (`pack_kinds` + `points`) resolves "
-        "it to. That rebuild has the same SIZE as today's, not the run's own key set — its membership "
-        "has moved — so such a line is a reading of the recording, not a resolution the run made.",
+        "recorded only the bare word. Where today's vocabulary declares that word on two kinds AND a "
+        "rebuild of that instrument's menu (`pack_kinds` + `points`) singles one out, the block names "
+        "that key. That rebuild is consulted only because its SIZE equals the menu size the run "
+        "RECORDS — not because it reproduces the run's own key set, which has moved since — so such a "
+        "line is a reading of the recording, not a resolution the run made. Where the rebuild holds "
+        "both spellings, or its size does not match, the block reports the ambiguity instead.",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",

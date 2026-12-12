@@ -452,21 +452,28 @@ def test_an_old_format_run_is_read_against_the_pre_15897_construction(tmp_path):
     moved since the run, so this pins the reading, not the historical key set.
     """
     from tools import kind_miss_decisions as consumer
+    from tortoise import extractor_v2 as v2
+
+    master = v2.build_master_list()
+    # the pre-#15897 construction, derived from the roster rather than pinned: the tool
+    # only rebuilds it when its size equals the menu size the JSON RECORDS.
+    run_menu = {k: d for section in ("pack_kinds", "points")
+                for k, d in (master.get(section) or {}).items() if isinstance(d, str)}
+    # the key that construction picks for the bare word — the row is scored against gold
+    # == that key, so the pre-fix code renders a miss whose TWO SIDES ARE THE SAME KIND.
+    gold, _ = oracle.resolve_kind("workflow", run_menu, oracle.kind_index(run_menu))
+    assert gold, "the construction must single out one key for the bare word"
 
     ladder = tmp_path / "ladder.md"
-    ladder.write_text(SYNTHETIC_LADDER)
-    # the menu size the pre-#15897 instrument recorded, derived from the roster rather
-    # than pinned: the tool only reconstructs that menu when the JSON's own size matches.
-    from tortoise import extractor_v2 as v2
-    master = v2.build_master_list()
-    legacy_size = len({k for section in ("pack_kinds", "points")
-                       for k in (master.get(section) or {})})
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        f"| 1 | S1 §1 | alpha | A | f | `{gold}` |\n")
     oracle_json = tmp_path / "kind-oracle.json"
     oracle_json.write_text(json.dumps({
-        "menu_size": legacy_size,
+        "menu_size": len(run_menu),
         "misses": [],
-        "items": [{"id": 1, "assigned": "workflow"},
-                  {"id": 2, "assigned": "workflow"}],
+        "items": [{"id": 1, "assigned": "workflow"}],
     }))
 
     out = tmp_path / "misfiles.md"
@@ -474,11 +481,11 @@ def test_an_old_format_run_is_read_against_the_pre_15897_construction(tmp_path):
                    "--only-doc", "S1", "--out", str(out)])
     text = out.read_text()
 
-    # the defect: a resolved answer re-read against today's kinds reads as "ambiguous"
-    assert "ambiguous — two or more declared kinds share this word" not in text, text
-    assert "no declared kind — out of vocabulary" not in text, text
-    # and the resolution is DISCLOSED by the header, which names the reconstruction it
-    # comes from — the block no longer needs a per-row note once the census resolves it
+    # the defect: re-reading the bare record against today's kinds calls a resolved answer
+    # "ambiguous", so the row becomes a phantom miss listed against its OWN kind
+    assert "## missed" not in text, text
+    assert "0 in-vocabulary misses" in text, text
+    # and the reading is DISCLOSED by the header, which names the reconstruction
     assert "BARE recorded spelling" in text, text
 
 
