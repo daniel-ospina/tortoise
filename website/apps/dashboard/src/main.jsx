@@ -5024,12 +5024,12 @@ function claimIntentInFlight() {
       setDocsJob(null)
       setDocsWantOn(false)
       await setSourceEnabled('docs_enabled', false, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       return
     }
     if (onboarding && onboarding.docs_enabled === false) {
       const ok = await setSourceEnabled('docs_enabled', true, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       if (!ok) return
     }
     // #1835/#1894: toggle-on reveals the explicit Index-docs action (T1-P7) —
@@ -14837,7 +14837,7 @@ function MemorySources(props) {
               {!(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started')) && (
                 <div className="scope-selector">
                   <fieldset className="scope-fieldset">
-                    <legend className="dim small">Repos to index</legend>
+                    <legend className="dim small">Repos to sync</legend>
                     <div className="scope-mode-row" role="radiogroup" aria-label="GitHub issues repository scope">
                       <label className="scope-option">
                         <input
@@ -14931,7 +14931,7 @@ function MemorySources(props) {
           role="switch"
           aria-checked={docsOn}
           data-on={docsOn ? 'true' : 'false'}
-          aria-label="GitHub docs as a memory source"
+          aria-label="GitHub Docs as a data source"
           onClick={() => onToggleDocs(!docsOn)}
           disabled={memoryBusy === 'docs'}  // #1924: NOT terminal once indexed — docs can be turned off independently of the GitHub connection (and of issues)
         />
@@ -14962,8 +14962,8 @@ function MemorySources(props) {
                   picked, each gets its own branch picker. */}
               <div className="scope-selector">
                 <fieldset className="scope-fieldset">
-                  <legend className="dim small">Repos to index</legend>
-                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub docs repository scope">
+                  <legend className="dim small">Repos to sync</legend>
+                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Docs repository scope">
                     <label className="scope-option">
                       <input
                         type="radio"
@@ -15069,7 +15069,7 @@ function MemorySources(props) {
               {/* #16013 review: this sentence replaced an INVITATION ("scope the
                   index to the repos you choose") with an absolute claim, and the
                   absolute is false in the DEFAULT scope — the summary one line
-                  above reads "Indexing all N repos." under `All repos`, so the
+                  above reads "Syncing all N repos." under `All repos`, so the
                   same viewport contradicted itself on a privacy question. State
                   the mechanism, which is true in both modes. */}
               <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
@@ -15346,16 +15346,16 @@ function GithubIndexStatus({ job, now }) {
     // #1894: live progress line (elapsed + repos + ETA from REAL signal —
     // ETA suppressed until progress > 0, never fabricated).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Indexing… · ${line}` : 'Indexing in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Syncing… · ${line}` : 'Syncing in progress…'}</p>
   }
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
     const beyond = job.issues_beyond_window ? `; ${job.issues_beyond_window} issues beyond window` : ''
     const quota = job.quota_hit ? ' (plan quota reached — index more later)' : ''
-    return <p className="dim small" aria-live="polite">Indexing complete{repos}{beyond}{quota}.</p>
+    return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.</p>
   }
   if (job.status === 'failed') {
-    return <p className="error small" role="alert">Indexing failed — {job.error || 'retry'}</p>
+    return <p className="error small" role="alert">Sync failed — {job.error || 'retry'}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>
@@ -15375,7 +15375,7 @@ function DocsIndexStatus({ job, now }) {
     // review P2-10: 'starting' is the pre-POST state — same in-progress line.
     // #1894: live progress line (elapsed + repos + ETA).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Docs indexing… · ${line}` : 'Indexing docs in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Docs syncing… · ${line}` : 'Syncing docs in progress…'}</p>
   }
   if (job.status === 'completed') {
     const quota = job.quota_hit ? ' (plan quota reached)' : ''
@@ -15391,7 +15391,7 @@ function DocsIndexStatus({ job, now }) {
         : /in[- ]flight|already running/i.test(err)
           ? 'a docs job is already running'
           : 'retry'
-    return <p className="error small" role="alert">Docs indexing failed — {reason}</p>
+    return <p className="error small" role="alert">Docs sync failed — {reason}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>

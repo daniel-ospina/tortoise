@@ -2168,7 +2168,7 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
 
     #16013 (owner decision 2026-12-12, Option 2) OVERRIDES #3513/#14907 here:
     # a connected Organization with no configured data source and no reviewed
-    # Step 4 resumes on "Additional data sources" (index 3), NOT directly on
+    # Step 4 resumes on "Data sources" (index 3), NOT directly on
     # done. Its Continue is the human act that persists `data_sources_reviewed`,
     # and only then does the journey reach done. The reviewed arm (flag already
     # persisted) still resumes straight at done — both arms are asserted below."""
