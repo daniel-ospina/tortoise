@@ -4281,6 +4281,7 @@ surfaces:
   # SHARED_MODULES, so a diff touching either already expands to the full
   # matrix; this row is what keeps the suite awake on a `core`-only diff.)
   - test_15691_props_door_marks_dirty.py
+  - test_15701_cross_doc_parent_linking.py
   # #15707 axis 3: the recording audit trail. `core` because every subject it
   # pins is `core`-selecting — `tortoise/sdk.py::_emit_event`'s envelope,
   # `projection/entities.py`'s skip-sets, `mcp_auth`'s request scope and

@@ -1419,6 +1419,37 @@ def _s3_dispatch_escalate_enabled() -> bool:
     return env_flag("TORTOISE_S3_DISPATCH_ESCALATE", True)
 
 
+def _arm_s3_decider() -> tuple[Any, bool, list[str]]:
+    """``#15701``: the ``jev`` rung, armed only when it can actually ANSWER.
+
+    Returns ``(decider, available, warnings)``. Two conditions, and the second is
+    the point: the flag (``TORTOISE_S3_DISPATCH_JEV``, opt-in) **and** a credential
+    that resolves (:func:`s2_decision_seam.is_available`). ⛔ Arming on the flag
+    alone makes an unkeyed box indistinguishable from a model that declined — both
+    report a rung that answered nothing — and the caller cannot tell "we have no
+    decision model" from "the decision model refused", which are different facts
+    about the box and about the capture. The predicate spends nothing and contacts
+    nothing, so asking first costs a dict lookup.
+    """
+    if not _s3_dispatch_jev_enabled():
+        return None, False, []
+    try:
+        from .s2_decision_seam import classify_decider, is_available
+
+        available = bool(is_available())
+        if not available:
+            return None, False, [
+                "connection dispatch: TORTOISE_S3_DISPATCH_JEV is set but no "
+                "decision-model credential resolves — the jev rung is NOT armed "
+                "and ambiguous decisions fall to the escalate rung (or stay held "
+                "with it off)"]
+        return classify_decider(), True, []
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        return None, False, [
+            "connection dispatch: the jev rung could not be armed "
+            f"({type(exc).__name__}: {exc}) — every ambiguous decision stays held"]
+
+
 def _s4_delta_enabled() -> bool:
     """#1789: the call-time S4 delta-contract toggle — DEFAULT-ON.
 
@@ -17096,23 +17127,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # the additive keys feed the harness's per-question integrity (M4).
     # #1746 (D1/D7): the recovery counters roll per-stage (the ladder's
     # sanitize/repair events — never error strings, never census entries).
-    llm_stats: dict = {"calls": 0, "retries": 0, "truncated": 0,
-                      "deadline_aborts": 0,  # #1787 P2-L: deadline-kill
-                      # #3359: the cost driver (calibration data only)
-                      "prompt_tokens": 0, "completion_tokens": 0,
-                      # #14277: the cached portion of prompt_tokens, so a
-                      # cost reader can price a warm call instead of billing
-                      # every cached token at the miss rate.
-                      "prompt_cache_hit_tokens": 0,
-                      "prompt_cache_miss_tokens": 0,
-                      "cost_usd": 0.0, "calls_without_cost": 0,
-                      # #5058: the pricing provenance of this session's cost.
-                      # Without them a table price and a provider invoice are
-                      # the same shape on the emitted row.
-                      "calls_priced_from_table": 0, "calls_metered": 0,
-                      "cost_source": "none", "cost_complete": True,
-                      "calls_without_usage": 0,
-                      "by_stage": {}}
+    llm_stats: dict = _empty_llm_stats()
     recovery_stats: dict[str, int] = {}
     error_census: dict[str, int] = {}
     # #1695 Task 5: the classify-later choke point — the env toggle read
@@ -18214,29 +18229,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # answered nothing — the same answer for two different worlds ("no key"
             # vs "the model declined"), which is exactly what `is_available` exists to
             # separate. It spends nothing and contacts nothing.
-            _s3_decider = None
-            _jev_available = False
-            if _s3_dispatch_jev_enabled():
-                try:
-                    from tortoise.s2_decision_seam import (
-                        classify_decider,
-                        is_available,
-                    )
-
-                    _jev_available = bool(is_available())
-                    if _jev_available:
-                        _s3_decider = classify_decider()
-                    else:
-                        _arm_warnings.append(
-                            "connection dispatch: TORTOISE_S3_DISPATCH_JEV is set "
-                            "but no decision-model credential resolves — the jev "
-                            "rung is NOT armed and ambiguous decisions fall to the "
-                            "escalate rung (or stay held with it off)")
-                except Exception as _dec_exc:
-                    _arm_warnings.append(
-                        "connection dispatch: the jev rung could not be armed "
-                        f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
-                        "ambiguous decision stays held")
+            _s3_decider, _jev_available, _jev_arm_warnings = _arm_s3_decider()
+            _arm_warnings.extend(_jev_arm_warnings)
             # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
             # own flag (`_s3_dispatch_escalate_enabled`). ⛔ ARMED BY DEFAULT since the
             # owner's #14924 option-B decision, with an explicit `=0` as the escape
@@ -20013,6 +20007,28 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
                 # #5868: this merge could not represent its sum either
                 llm_stats["route_cost_overflows"] = (
                     int(llm_stats.get("route_cost_overflows", 0)) + 1)
+
+
+def _empty_llm_stats() -> dict:
+    """The session LLM row's zero shape — ONE construction, so the roll-up's own
+    disclosure counters cannot go missing from a caller that builds it by hand."""
+    return {"calls": 0, "retries": 0, "truncated": 0,
+            "deadline_aborts": 0,  # #1787 P2-L: deadline-kill
+            # #3359: the cost driver (calibration data only)
+            "prompt_tokens": 0, "completion_tokens": 0,
+            # #14277: the cached portion of prompt_tokens, so a cost reader can
+            # price a warm call instead of billing every cached token at the
+            # miss rate.
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 0,
+            "cost_usd": 0.0, "calls_without_cost": 0,
+            # #5058: the pricing provenance of this session's cost. Without them
+            # a table price and a provider invoice are the same shape on the
+            # emitted row.
+            "calls_priced_from_table": 0, "calls_metered": 0,
+            "cost_source": "none", "cost_complete": True,
+            "calls_without_usage": 0,
+            "by_stage": {}}
 
 
 def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,

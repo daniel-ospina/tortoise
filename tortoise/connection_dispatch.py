@@ -3250,6 +3250,10 @@ def dispatch_connections(
                            "escalated": 0} for family in DECISION_TYPES},
         "nand": {},
         "store_entities": len(stored),
+        #: `#15701`: WHICH stored parents were used / refused, named rather than
+        #: only counted — the receipt a cross-document link is audited from.
+        "store_parents_used": [],
+        "store_partners_used": [],
     }
     if declared is None:
         declared = declared_relation_pairs()
@@ -3487,7 +3491,8 @@ def dispatch_connections(
     # (accepted AND held), plus the escalation ceiling's outcome. Both used to exist
     # only inside individual decision records, so nothing downstream could price the
     # ladder — the session LLM roll-up reads these two keys.
-    stats["jev"] = _jev_totals(list(decisions) + list(nand_verdicts))
+    stats["jev"] = _jev_totals(
+        [conn.as_record() for conn in decisions] + list(nand_verdicts))
     stats["cost_usd"] += float(stats["jev"].get("cost_usd") or 0.0)
     stats["escalate"] = {
         "calls": int(escalate_budget.get("calls") or 0),

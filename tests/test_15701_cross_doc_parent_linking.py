@@ -1,0 +1,475 @@
+"""``#15701`` — cross-document parent linking and the live decision ladder.
+
+**What this file measures, and why each case is a PRODUCT behaviour.** Stage 3
+(``connection_dispatch``) searched only the CURRENT document batch for a part's
+parent, so ``T-cross-document`` measured ``relation_recall 0.000`` while stage 1
+had already reused doc A's product id (``reuse_ok 1.000``): the parent existed
+and nothing asked for it. The cases below are the behaviour that gap cost —
+a feature in doc B linked to the product doc A created, with the DECLARED
+direction; an unrelated feature left alone; ambiguity resolved (or refused)
+through the ladder the capture actually runs; and the spend of that ladder
+reaching the session's own LLM totals.
+
+⛔ Nothing here touches a graph, a model or the network: the dispatch is a pure
+planner, the read is driven over a fake projection, and every rung is a stub.
+Run:
+
+    TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_15701_cross_doc_parent_linking.py -v
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import pytest
+
+from tortoise.connection_dispatch import (
+    CONTAINER_FIRST,
+    CONTAINMENT_DIRECTION,
+    MAX_ESCALATE_CALLS_PER_CAPTURE,
+    NONE,
+    containment_declarations,
+    dispatch_connections,
+)
+
+#: Doc A's product — the entity an EARLIER capture minted, in the shape the
+#: caller's bounded store read returns it.
+STORED_PRODUCT = {"id": "obj-tortoise", "name": "Tortoise",
+                  "kind": "product-strategy:product", "summary": ""}
+
+#: Doc B's batch: it names the feature and NOT the product (`#14911`'s own
+#: ``xdoc-b`` text), which is exactly why a batch-only search can never link it.
+DOC_B_ENTITIES = [{"name": "hot-region compaction",
+                   "kind": "product-strategy:feature"}]
+DOC_B_POINTS = [{
+    "content": "The capability is called hot-region compaction and it exists "
+               "to keep the read path under 50 milliseconds.",
+    "about_entities": ["hot-region compaction"],
+}]
+
+
+def _doc_b(**overrides: Any) -> dict:
+    batch = {
+        "entities": [dict(e) for e in DOC_B_ENTITIES],
+        "points": [dict(p) for p in DOC_B_POINTS],
+        "events": [], "operators": [], "relations": [],
+    }
+    batch |= overrides
+    return batch
+
+
+class _Decider:
+    """The seam's ``classify_decider`` shape — ``(items) -> (choices, stats)``.
+
+    ``answer`` is the label it agrees on; ``None`` means it never agrees (three
+    rounds, three different answers), which is what makes the ladder escalate.
+    """
+
+    def __init__(self, answer: str | None) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def __call__(self, items: list[tuple[str, str, Any]]
+                 ) -> tuple[dict[str, str], dict]:
+        self.calls += 1
+        out: dict[str, str] = {}
+        for item_id, _text, offered in items:
+            if self.answer is None:
+                # ⛔ The DECLINED shape the real seam produces: an item with no
+                # assignment. `classify_tail` answers exactly this way when it
+                # cannot decide, and `_majority_choice` counts only offered labels
+                # — so a decline can never be mistaken for an answer.
+                continue
+            if self.answer in offered:
+                out[item_id] = self.answer
+        return out, {"calls": 1, "cost_usd": 0.0005, "cost_reported": True}
+
+
+class _Escalate:
+    """The caller's LLM rung — ``(item_id, text, offered) -> label | None``."""
+
+    def __init__(self, answer: str | None) -> None:
+        self.answer = answer
+        self.calls: list[str] = []
+
+    def __call__(self, item_id: str, text: str,
+                 offered: Sequence[str]) -> str | None:
+        self.calls.append(item_id)
+        return self.answer if self.answer in offered else None
+
+
+def _container_end(relation: dict, declarations) -> str:
+    """Which END of an emitted containment row the DECLARATION says is the container.
+
+    ⛔ This is the reversed-arrow test, and it reads the declaration rather than a
+    literal: ``contains`` is written container-first, ``partOf`` part-first, and a
+    test that hardcoded either would stop noticing the day a pack changes it.
+    """
+    predicate = relation["predicate"]
+    direction = CONTAINMENT_DIRECTION[predicate]
+    assert direction in (CONTAINER_FIRST, "part_first"), predicate
+    declared = {d.predicate: d for d in declarations}
+    assert predicate in declared, (
+        f"{predicate!r} is not a declared containment predicate")
+    assert declared[predicate].written_as == direction
+    return relation["src"] if direction == CONTAINER_FIRST else relation["dst"]
+
+
+class TestCrossDocumentParentLinking:
+    """Doc A's product + doc B's feature — the link `T-cross-document` never made."""
+
+    def test_the_stored_product_becomes_the_features_parent(self) -> None:
+        declarations = containment_declarations()
+        escalated = _Escalate("Tortoise")
+        out = dispatch_connections(
+            _doc_b(), escalate=escalated, store_entities=[STORED_PRODUCT])
+        assert len(out["relations"]) == 1, out["relations"]
+        relation = out["relations"][0]
+        assert relation["dst"] == "hot-region compaction"
+        # ⛔ DIRECTION, from the declaration: the container end must be the
+        # EXISTING product, never the new feature.
+        assert _container_end(relation, declarations) == "Tortoise"
+        assert relation["predicate"] in CONTAINMENT_DIRECTION
+        # The rung that answered is recorded, not inferred.
+        assert out["decisions"][0]["rung"] == "escalated"
+        assert out["stats"]["store_parents_used"] == [
+            {"name": "Tortoise", "id": "obj-tortoise"}]
+        # The stored parent is OFFERED, never bound by a band: the model answered.
+        assert escalated.calls, "the stored parent must be a closed choice"
+
+    def test_an_unrelated_feature_is_left_alone_when_the_rung_says_none(self) -> None:
+        """The sole stored product is NOT auto-bound — the answer may be `none`."""
+        out = dispatch_connections(
+            _doc_b(), escalate=_Escalate(NONE),
+            store_entities=[STORED_PRODUCT])
+        assert out["relations"] == []
+        assert out["decisions"][0]["band"] == "held"
+        assert out["stats"]["store_parents_held"] == 1
+
+    def test_with_no_rung_armed_nothing_is_bound_and_nothing_is_written(
+            self) -> None:
+        """Fail-closed: a stored parent with no ladder is `held`, not guessed."""
+        out = dispatch_connections(_doc_b(), store_entities=[STORED_PRODUCT])
+        assert out["relations"] == []
+        assert out["operators"] == []
+        assert out["decisions"][0]["band"] == "held"
+        assert out["decisions"][0]["rung"] == "held"
+
+    def test_a_parent_the_document_names_preempts_the_stored_one(self) -> None:
+        """In-batch precedence: a document that names its own parent answered.
+
+        Doc B names ``Tortoise`` itself here, so the stored row must not appear as
+        a second candidate — offering both is how one feature acquires two parents.
+        """
+        batch = _doc_b(
+            entities=[
+                {"name": "Tortoise", "kind": "product-strategy:product"},
+                {"name": "hot-region compaction",
+                 "kind": "product-strategy:feature"},
+            ],
+            points=[{
+                "content": "Tortoise ships hot-region compaction.",
+                "about_entities": ["Tortoise", "hot-region compaction"]}],
+        )
+        escalated = _Escalate(None)
+        out = dispatch_connections(batch, escalate=escalated,
+                                   store_entities=[STORED_PRODUCT])
+        assert out["stats"]["store_parents_used"] in ([], None)
+        assert escalated.calls == [], "the stored population was offered anyway"
+        assert len(out["relations"]) == 1
+        assert out["decisions"][0]["band"] == "band"
+
+    def test_a_part_the_document_already_scoped_skips_the_store(self) -> None:
+        """An existing containment edge answers the question; no second parent."""
+        batch = _doc_b(relations=[{"src": "Tortoise",
+                                   "dst": "hot-region compaction",
+                                   "predicate": "contains"}])
+        escalated = _Escalate("Tortoise")
+        out = dispatch_connections(batch, escalate=escalated,
+                                   store_entities=[STORED_PRODUCT])
+        assert escalated.calls == []
+        assert out["relations"] == []
+
+    def test_no_store_row_means_the_pre_change_behaviour(self) -> None:
+        escalated = _Escalate("Tortoise")
+        out = dispatch_connections(_doc_b(), escalate=escalated)
+        assert escalated.calls == []
+        assert out["relations"] == []
+        assert out["stats"]["store_entities"] == 0
+
+
+class TestTheDecisionLadder:
+    """``band → jev → escalate → held``, with the rung it took on the receipt."""
+
+    def test_an_ambiguous_parent_is_escalated_when_the_cheap_rung_declines(
+            self) -> None:
+        decider = _Decider(None)          # never reaches 2-of-3 agreement
+        escalated = _Escalate("Tortoise")
+        out = dispatch_connections(
+            _doc_b(), decider=decider, escalate=escalated,
+            store_entities=[STORED_PRODUCT])
+        assert len(out["relations"]) == 1
+        bands = out["stats"]["bands"]["part_of"]
+        # ⛔ THE MEASURED DEFECT this asserts against: `escalated` used to stay 0
+        # while every model-answered decision was counted as `choice`, because the
+        # counter read `conn.band` instead of `conn.rung`.
+        assert bands["escalated"] == 1
+        assert bands["choice"] == 0
+        assert out["stats"]["rungs"]["escalated"] == 1
+        # Per-rung spend is on the receipt, so the ladder's cost is a record.
+        assert out["stats"]["jev"]["calls"] > 0
+        assert out["stats"]["escalate"]["calls"] >= 1
+
+    def test_the_closed_choice_rung_answers_without_the_llm(self) -> None:
+        decider = _Decider("Tortoise")
+        escalated = _Escalate("Tortoise")
+        out = dispatch_connections(
+            _doc_b(), decider=decider, escalate=escalated,
+            store_entities=[STORED_PRODUCT])
+        assert len(out["relations"]) == 1
+        assert out["stats"]["bands"]["part_of"]["choice"] == 1
+        assert out["stats"]["bands"]["part_of"]["escalated"] == 0
+        assert escalated.calls == []
+
+    def test_an_unkeyed_jev_rung_is_not_armed(self, monkeypatch) -> None:
+        """`#15701`: `jev_available: False`, and no call spent to discover it."""
+        from tortoise import s2_decision_seam
+        from tortoise.extractor_v2 import (
+            _arm_s3_decider,
+            _s3_dispatch_jev_enabled,
+        )
+
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
+        monkeypatch.setattr(s2_decision_seam, "_api_key", lambda: None)
+        assert _s3_dispatch_jev_enabled() is True
+        decider, available, warnings = _arm_s3_decider()
+        assert decider is None
+        assert available is False
+        assert warnings and "credential" in warnings[0]
+
+    def test_the_escalation_ceiling_holds_across_families(self) -> None:
+        """A capture cannot buy an unbounded number of chat-model decisions."""
+        entities = [{"name": f"feature {i}", "kind": "product-strategy:feature"}
+                    for i in range(MAX_ESCALATE_CALLS_PER_CAPTURE + 4)]
+        batch = {
+            "entities": entities,
+            "points": [{"content": f"feature {i} exists.",
+                        "about_entities": [f"feature {i}"]}
+                       for i in range(len(entities))],
+            "events": [], "operators": [], "relations": [],
+        }
+        escalated = _Escalate(None)
+        out = dispatch_connections(batch, escalate=escalated,
+                                   store_entities=[STORED_PRODUCT])
+        assert len(escalated.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert out["stats"]["escalate_budget_exhausted"] is True
+        assert out["stats"]["escalate"]["calls"] == (
+            MAX_ESCALATE_CALLS_PER_CAPTURE)
+        # A refused escalation writes nothing — the ceiling holds down, not up.
+        assert out["relations"] == []
+
+
+class TestTheSpendReachesTheSessionTotals:
+    """``#15635`` — the dispatch rungs are IN the session row, not beside it."""
+
+    def test_both_rungs_land_in_the_session_by_stage_breakdown(self) -> None:
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(
+            llm,
+            {"jev": {"calls": 2, "rounds": 6, "input_tokens": 800,
+                     "output_tokens": 8, "cost_usd": 0.0,
+                     "cost_reported": False, "model": "jev-model",
+                     "provider": "typesafe"}},
+            {"calls": 3, "input_tokens": 1200, "output_tokens": 12,
+             "cost_usd": 0.25, "cost_reported": True,
+             "model": "chat-model", "provider": "deepseek"},
+        )
+        by_stage = llm["by_stage"]
+        assert by_stage["dispatch_escalate"]["deepseek"]["chat-model"][
+            "cost_usd"] == pytest.approx(0.25)
+        assert by_stage["dispatch_escalate"]["deepseek"]["chat-model"][
+            "calls"] == 3
+        # A charge the provider never reported is disclosed, never rendered $0.
+        jev_bucket = by_stage["dispatch_jev"]["typesafe"]["jev-model"]
+        assert jev_bucket["calls"] == 2
+        assert llm["calls"] >= 5
+        assert llm["prompt_tokens"] >= 2000
+
+    def test_an_unpriced_rung_is_disclosed_not_zeroed(self) -> None:
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(
+            llm, None,
+            {"calls": 4, "cost_usd": None, "cost_reported": False,
+             "model": "no-rate-row", "provider": "unknown-provider"})
+        stage = llm["by_stage"]["dispatch_escalate"]["unknown-provider"][
+            "no-rate-row"]
+        assert stage["calls_without_cost"] == 4
+        assert llm["calls_without_cost"] >= 4
+
+    def test_pre_change_receipts_are_untouched(self) -> None:
+        """No dispatch spend → no dispatch stage rows (additive, never a shape change)."""
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        before = _empty_llm_stats()
+        after = _empty_llm_stats()
+        rollup_dispatch_spend(after, {"jev": {}}, {})
+        assert before == after
+
+
+class _FakeResult:
+    def __init__(self, rows: list) -> None:
+        self.result_set = rows
+
+
+class _FakeGraph:
+    """A projection's graph, answering the two reads `entity_reads.list_layer` makes."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.queries: list[tuple[str, dict]] = []
+
+    def ro_query(self, cypher: str, params: dict | None = None) -> _FakeResult:
+        self.queries.append((cypher, dict(params or {})))
+        if "RETURN count(n)" in cypher:
+            return _FakeResult([[len(self.rows)]])
+        return _FakeResult([[_row, ["Object"]] for _row in self.rows])
+
+
+class _FakeProj:
+    def __init__(self, graph: _FakeGraph) -> None:
+        self.g = graph
+
+
+class _FakeSDK:
+    def __init__(self, graph: _FakeGraph) -> None:
+        self._graph = graph
+
+    def _get_proj(self) -> _FakeProj:
+        return _FakeProj(self._graph)
+
+
+class TestTheStoreRead:
+    """The read that makes a cross-document parent possible — bounded and declared."""
+
+    def test_only_declared_container_kinds_are_read(self) -> None:
+        from tortoise.extractor_v2 import _store_container_candidates
+
+        graph = _FakeGraph([{"id": "obj-1", "name": "Tortoise",
+                             "objectKind": "product-strategy:product"}])
+        read = _store_container_candidates(
+            _FakeSDK(graph), DOC_B_ENTITIES, containment_declarations())
+        assert read["stats"]["ran"] is True
+        assert read["stats"]["candidates"] == 1
+        assert read["entities"]["tortoise"]["id"] == "obj-1"
+        assert graph.queries, "the read issued no query"
+        # Every page read is kind-constrained (the declared container kind), and
+        # every read is the RO_QUERY verb's (`list_layer`'s own contract).
+        kind_params = [p for c, p in graph.queries if "count(n)" not in c]
+        assert kind_params and all("kinds" in p for p in kind_params)
+
+    def test_a_kind_no_pack_contains_reads_nothing(self) -> None:
+        from tortoise.extractor_v2 import _store_container_candidates
+
+        graph = _FakeGraph([])
+        read = _store_container_candidates(
+            _FakeSDK(graph),
+            [{"name": "unrelated", "kind": "core:observation"}],
+            containment_declarations())
+        assert read["entities"] == {}
+        assert read["stats"]["ran"] is False
+        assert graph.queries == []
+
+    def test_a_client_with_no_projection_is_a_skip_not_a_failure(self) -> None:
+        from tortoise.extractor_v2 import _store_container_candidates
+
+        read = _store_container_candidates(
+            object(), DOC_B_ENTITIES, containment_declarations())
+        assert read["entities"] == {}
+        assert read["stats"]["ran"] is False
+        assert "projection" in str(read["stats"]["error"])
+
+    def test_an_alias_carrier_and_a_batch_entity_are_never_offered(self) -> None:
+        """One container appears once; a name the batch already wrote is not a parent."""
+        from tortoise.extractor_v2 import _store_container_candidates
+
+        graph = _FakeGraph([
+            {"id": "obj-1", "name": "Tortoise",
+             "objectKind": "product-strategy:product"},
+            {"id": "obj-2", "name": "tortoise",
+             "objectKind": "product-strategy:product",
+             "resolved_from": "obj-9"},
+            {"id": "obj-3", "name": "Hot-region compaction",
+             "objectKind": "product-strategy:product"},
+        ])
+        read = _store_container_candidates(
+            _FakeSDK(graph), DOC_B_ENTITIES, containment_declarations())
+        names = {row["name"] for row in read["entities"].values()}
+        assert names == {"Tortoise"}
+
+
+class TestTheWriteLegResolvesReadOnly:
+    """``_assemble_relations`` links the stored parent instead of dropping the edge."""
+
+    @staticmethod
+    def _embed(relations: list[dict]) -> dict:
+        return {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "hot-region compaction keeps reads fast.",
+                        "pointKind": "statement",
+                        "about_entities": ["hot-region compaction"],
+                        "quote": "keeps reads fast"}],
+            "events": [], "operators": [], "relations": relations,
+            "supersessions": [],
+        }
+
+    def test_a_stored_endpoint_is_resolved_and_reported(self) -> None:
+        from tortoise.extractor_v2 import execute_embed
+
+        out = execute_embed(
+            self._embed([{"src": "Tortoise", "dst": "hot-region compaction",
+                          "predicate": "contains"}]),
+            {}, session_id="s-15701",
+            store_entities={"tortoise": dict(STORED_PRODUCT)})
+        assert out["relations"] == [{
+            "src": "Tortoise", "dst": "hot-region compaction",
+            "predicate": "contains"}]
+        assert out["resolved_store_entities"]["Tortoise"] == {
+            "id": "obj-tortoise", "name": "Tortoise",
+            "kind": "product-strategy:product"}
+        # ⛔ The stored node is NOT re-created: it already exists in the graph.
+        emitted = {e.get("name") for e in (out["payload"] or {}).get(
+            "entities", [])}
+        assert "Tortoise" not in emitted
+
+    def test_two_stored_endpoints_are_refused(self) -> None:
+        """An edge between two pre-existing nodes is not this capture's assertion."""
+        from tortoise.extractor_v2 import execute_embed
+
+        out = execute_embed(
+            self._embed([{"src": "Tortoise", "dst": "Some other product",
+                          "predicate": "contains"}]),
+            {}, session_id="s-15701",
+            store_entities={
+                "tortoise": dict(STORED_PRODUCT),
+                "some other product": {"id": "obj-other",
+                                       "name": "Some other product",
+                                       "kind": "product-strategy:product"},
+            })
+        assert out["relations"] == []
+        assert out["resolved_store_entities"] == {}
+        assert any("did NOT produce" in w for w in out["warnings"])
+
+    def test_no_store_rows_leaves_the_channel_exactly_as_it_was(self) -> None:
+        from tortoise.extractor_v2 import execute_embed
+
+        out = execute_embed(
+            self._embed([{"src": "Tortoise", "dst": "hot-region compaction",
+                          "predicate": "contains"}]),
+            {}, session_id="s-15701")
+        assert out["relations"] == []
+        assert out["resolved_store_entities"] == {}
