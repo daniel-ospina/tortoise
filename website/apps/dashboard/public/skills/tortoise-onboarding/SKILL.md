@@ -583,10 +583,14 @@ place.
 > ⛔ **This release's importer still reads the OLD shape.** `parse_antigravity`
 > accepts `role` / `message.role` records only, so a session captured today
 > imports ZERO turns while `tortoise session verify --harness antigravity`
-> passes on its own synthetic probe — a false PASS (#16011 / #16022). Confirm
-> capture by reading `transcript.jsonl` directly, not by trusting the verify
-> verb, until the parser maps `USER_INPUT` → user and `PLANNER_RESPONSE` →
-> assistant.
+> passes on its own synthetic probe — a false PASS (#16011 / #16022). Judge
+> capture by Tortoise's OWN artifacts instead: a failed import leaves
+> `~/.tortoise/capture-errors/antigravity.json`, and a successful one writes a
+> receipt under `~/.tortoise/import-receipts/`. `transcript.jsonl` is
+> Antigravity's own log — it exists whether or not the hook ran, so seeing it is
+> NOT evidence that capture worked. Until the parser maps `USER_INPUT` → user and
+> `PLANNER_RESPONSE` → assistant, expect that breadcrumb and report it rather
+> than claiming capture works.
 >
 > If you observe any discrepancy on the `Stop` hook stdin payload or on another
 > Antigravity surface, report what you saw rather than working around it.
@@ -1042,7 +1046,9 @@ setting, even after an earlier decline (see the re-enable pin below).
    memory. A red verify is an honest failure: report it and do NOT claim the
    install succeeded. ⚠️ Antigravity is the exception TODAY: its verify passes
    on a synthetic probe while real transcripts import zero turns (see the
-   Antigravity appendix) — judge that one by the recorded session file.
+   Antigravity appendix) — judge that one by Tortoise's own artifacts
+   (`~/.tortoise/capture-errors/antigravity.json` versus a receipt under
+   `~/.tortoise/import-receipts/`), never by the verify verb.
 3. **Write the setting through the EXISTING tool.** The answer is wired to the
    tool the dashboard's own toggle writes through — there is exactly ONE state
    path, and a parallel setter is a defect:
