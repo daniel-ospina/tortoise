@@ -3297,7 +3297,6 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     # records AGREE; a mixed set names neither.
     _providers: set[str] = set()
     _models: set[str] = set()
-    _tokened = 0
     _unnamed_provider = 0
     _unnamed_model = 0
     for record in records:
@@ -3358,7 +3357,6 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         # 100k tokens served elsewhere — measured). Only records that spent NOTHING
         # (a failed attempt) can abstain.
         if _rec_in or _rec_out:
-            _tokened += 1
             if not _choice_provider:
                 _unnamed_provider += 1
             if not _choice_model:

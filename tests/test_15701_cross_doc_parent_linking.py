@@ -1163,13 +1163,22 @@ class TestPostMergeFixes15953:
         assert llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]["calls"] == 1
         assert llm_live["calls_priced_from_table"] == 0
 
-        # 4. NAND-only dispatch merges `cost_reported`, `provider`, and `model` into `stats["jev"]`.
+        # 4. NAND-only dispatch ADOPTS `cost_reported`, `provider`, and `model` from the
+        # NAND family into `stats["jev"]`. The jev side deliberately spends NOTHING and
+        # names no route (`calls: 0, attempted: 1, unavailable: 1`), so the adoption
+        # branch — the only one that can SUPPLY a route — is the one under test: if it
+        # is disabled the merged rung reads `None`/`unknown` and prices nothing
+        # (`#15954` review round 4).
         def _nand_decider(items):
-            ans = {item_id: offered[0] for item_id, _t, offered in items}
-            return ans, {
-                "calls": 1, "cost_usd": 0.0, "cost_reported": True,
-                "provider": "typesafe", "model_served": "jev-nand-v2",
-            }
+            ans, sub = {}, None
+            for item_id, _t, offered in items:
+                ans[item_id] = offered[0]
+                if "none" in offered:      # jev side: no calls, no tokens, no route
+                    sub = {"calls": 0, "attempted": 1, "unavailable": 1}
+                else:                      # triage: names the route that served it
+                    sub = {"calls": 1, "cost_usd": 0.0, "cost_reported": True,
+                           "provider": "typesafe", "model_served": "jev-nand-v2"}
+            return ans, sub
 
         embed_nand = {
             "entities": [{"name": "Tortoise", "kind": "product-strategy:product"}],
@@ -1189,6 +1198,9 @@ class TestPostMergeFixes15953:
         assert jev_nand["cost_reported"] is True
         assert jev_nand["provider"] == "typesafe"
         assert jev_nand["model"] == "jev-nand-v2"
+        llm_nand_only = _empty_llm_stats()
+        rollup_dispatch_spend(llm_nand_only, res_nand["stats"])
+        assert llm_nand_only["by_stage"]["dispatch_jev"]["typesafe"]["jev-nand-v2"]
 
         # 4b. ⛔ A side that spent TOKENS without naming a route must NOT donate the
         # other side's route to the merge (`#15954` review round 3): the
