@@ -259,7 +259,7 @@
     </div>
 
     <h2 id="mcp">Connect your agent (MCP)</h2>
-    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Your agent (Claude Code, Cursor, Codex, Pi, Claude Desktop, Claude Web, or <a href="#chatgpt">ChatGPT</a> — or any other MCP client) reads and writes your Tortoise graph automatically. (ChatGPT connects key-less over OAuth through OpenAI's custom MCP server — its steps are below.)</p>
+    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Your agent (Claude Code, Cursor, Codex, Pi, <a href="#antigravity">Antigravity</a>, Claude Desktop, Claude Web, or <a href="#chatgpt">ChatGPT</a> — or any other MCP client) reads and writes your Tortoise graph automatically. (Antigravity and ChatGPT connect key-less over OAuth — their steps are below.)</p>
     <div class="card">
       <h3>Setup — hosted (no install)</h3>
       <p>The hosted server speaks Streamable HTTP at <code>https://api.premiselabs.co/mcp/</code> — the slashed form the keyed config-file rows below use. Keep your API key in an environment variable — never paste a literal <code>tt_…</code> key into a file that can be committed. In client JSON config the transport value is <code>"http"</code> (the protocol's spec name is Streamable HTTP): Claude Code accepts <code>"streamable-http"</code> as an alias and Cursor's IDE may tolerate it, but Cursor's CLI can drop the whole config file and Pi ignores <code>type</code> — so <code>"http"</code> is the only universally safe value.</p>
@@ -306,6 +306,17 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
 
       <h4>Codex Desktop (no terminal)</h4>
       <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp/"</code> and <code>bearer_token_env_var = "TORTOISE_API_KEY"</code>, and put that variable into the app's environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows) — or use the literal <code>http_headers</code> form on a shell-less machine (private file — never commit it).</p>
+
+      <h4 id="antigravity">Google Antigravity — <code>~/.gemini/config/mcp_config.json</code></h4>
+      <p>Antigravity connects to Tortoise over <strong>OAuth</strong> — no API key is needed for MCP. Global configuration lives at <code>~/.gemini/config/mcp_config.json</code> across Antigravity App, IDE, and CLI (CLI and IDE also support workspace-scoped <code>.agents/mcp_config.json</code>; Antigravity App reads global and plugin configs). Open the file directly or locate it from the UI: in <strong>Antigravity App</strong> go to <strong>Customizations → Installed → MCP Servers</strong> (click <strong>Copy Config File Path</strong>); in <strong>Antigravity IDE</strong> click <strong>…</strong> at the top of the agent side panel → <strong>MCP Servers → Manage MCP Servers → View raw config</strong>; in <strong>Antigravity CLI</strong> run <code>/mcp</code> or <code>agy mcp add --type http tortoise https://api.premiselabs.co/mcp</code>.</p>
+      <pre><code>{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}</code></pre>
+      <p>Restart Antigravity (or start a new conversation) to complete OAuth sign-in. Antigravity lazy-loads MCP tools by default — reach them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code> (schemas cache under <code>~/.gemini/antigravity/mcp/tortoise/</code> in App/IDE or <code>~/.gemini/antigravity-cli/mcp/tortoise/</code> in CLI).</p>
 
       <h4>Claude Desktop</h4>
       <p>Add the server from <strong>Settings → Connectors → Add custom connector</strong>: Server URL <code>https://api.premiselabs.co/mcp/</code>, request header <code>Authorization: Bearer YOUR_KEY</code>. Do <em>not</em> use <code>claude_desktop_config.json</code> — it only accepts local stdio servers, so a remote HTTP server placed there is silently ignored.</p>

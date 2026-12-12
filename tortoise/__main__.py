@@ -7328,14 +7328,12 @@ def _cmd_install_antigravity(args) -> int:
     print(
         "Antigravity reads the entry and the hooks when a conversation "
         "starts. Restart Antigravity (or open a new conversation), then call "
-        "the tortoise_health tool (Antigravity lazy-loads MCP tools: use "
-        "call_mcp_tool with ServerName \"tortoise\" if it is not listed "
-        "directly). If the first connection opens Tortoise's sign-in page, "
-        "sign in, pick the Organization you are onboarding, then Authorize — "
-        "⚠️ that OAuth leg has NOT been exercised against a live Antigravity "
-        "install (#15607 unknown 2), so if you see anything else, report what "
-        "you saw rather than working around it. Inspect what loaded with "
-        "/hooks.")
+        "tortoise_graph_overview(section=\"health\") (Antigravity lazy-loads "
+        "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
+        "first connection opens Tortoise's sign-in page, sign in, pick the "
+        "Organization you are onboarding, then Authorize. View MCP servers in "
+        "Antigravity App via Customizations → Installed → MCP Servers (or "
+        "… → MCP Servers in IDE, /mcp and /hooks in CLI).")
     print(
         "Capture is opt-in on this machine: without "
         f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
@@ -8566,12 +8564,11 @@ def _install_read_hook_impl(args) -> int:
               "(the hook pair: Stop = session capture, SessionStart = install "
               "probe — Antigravity keys that file by HOOK NAME, so ours is a "
               "hook named `tortoise`) AND mcpServers.tortoise in "
-              "~/.gemini/config/mcp_config.json plus <dir>/.agents/"
-              "mcp_config.json (serverUrl + OAuth; Antigravity documents no "
-              "precedence between the two files, so `--scope both` writes the "
-              "same entry to each). `--scope global|workspace|both` picks the "
-              "config files; the workspace file never carries a token, so "
-              "`--api-key` requires `--scope global` (#15607)")
+              "~/.gemini/config/mcp_config.json (plus <dir>/.agents/"
+              "mcp_config.json with `--scope both` for CLI/IDE; OAuth by "
+              "default, no API key needed for MCP). `--scope global|workspace|"
+              "both` picks the config files; the workspace file never carries "
+              "a token, so `--api-key` requires `--scope global` (#15607/#16022)")
         print("Other seams (docs/matrix only, this wave): "
               "gemini, opencode — see "
               "docs/research/2026-09-01-gbrain-learnings/platform-seams.md")
