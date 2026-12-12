@@ -7251,8 +7251,8 @@ def _cmd_install_antigravity(args) -> int:
     endpoint completed OAuth on the first attempt, lazy tool loading works via
     ``call_mcp_tool(ServerName="tortoise", …)``, and cached schemas land under
     ``~/.gemini/antigravity/mcp/tortoise/`` (App/IDE) or
-    ``~/.gemini/antigravity-cli/mcp/tortoise/`` (CLI). The ``Stop`` hook stdin
-    payload is the leg not yet observed on every surface, so this command still
+    ``~/.gemini/antigravity-cli/mcp/tortoise/`` (CLI). The ``Stop`` hook's
+    stdin payload has NOT been observed on a live run, so this command still
     claims only what it wrote — never that the client connected.
     """
     from tortoise import antigravity_config as _ag
