@@ -610,16 +610,26 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
     'the surface row is labelled per family')
   // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
   // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
-  // single-surface family's click TOGGLES that leaf via nextWizardFamilyOpen.
-  // ⛔ The WIRING is what this asserts: the handler delegates the open-state decision
-  // to `nextWizardFamilyOpen` and must not select a multi-surface family. ⛔ It must
-  // NOT pin the helper's ARGUMENT TEXT — `nextWizardFamilyOpen(prev, f, picked.length > 0)`
-  // is one spelling of one behaviour, and hoisting the boolean into a named local
-  // makes the read clearer while reddening this regex (a false red on a better
-  // implementation, review P2 #15970). The untick SEMANTICS live in their own place:
-  // harnesses.test.js asserts every branch of `nextWizardFamilyOpen` behaviourally.
-  assert.match(connect, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f,[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
-    'a family click delegates open-state to nextWizardFamilyOpen and toggles only a single-surface family (#14907/#15970)')
+  // single-surface family's click TOGGLES that leaf.
+  // ⛔ WHAT IS ASSERTED IS SEMANTICS, NOT SPELLING (review P2 #15970, mutation-checked):
+  // the handler must delegate to `nextWizardFamilyOpen`, must decide from THIS FAMILY's
+  // tick state (`picked`, or a local derived from it) and never from the global pick
+  // count, and may tick a leaf ONLY through the single-surface guard. Spelling is left
+  // free: hoisting `const wasPicked = picked.length > 0` keeps every assertion below
+  // true, because a better implementation of the same behaviour must not redden this.
+  // The decision TABLE itself is covered behaviourally in harnesses.test.js.
+  const delegateAt = connect.indexOf('nextWizardFamilyOpen(prev, f,')
+  assert.ok(delegateAt > 0, 'the family row delegates its open-state decision to nextWizardFamilyOpen (#14907/#15970)')
+  const familyClick = connect.slice(Math.max(0, delegateAt - 300), delegateAt + 600)
+  assert.doesNotMatch(familyClick, /wizardHarnesses\.length/,
+    'the open-state decision reads THIS family\'s tick state, never the global pick count (#15970)')
+  assert.match(familyClick, /picked\.length > 0|wasPicked/,
+    'the open-state decision is fed this family\'s own ticked-leaf count (#15970)')
+  const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
+  assert.equal(familyTicks.length, 1,
+    'the family row may tick a leaf ONLY through the single-surface guard, never for a multi-surface family (#14907)')
+  assert.match(familyClick, /if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+    'a family click toggles only a single-surface family (#14907)')
   assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
     'a surface click toggles the leaf')
   // the checkmark: present only from per-harness evidence, in BOTH rows
