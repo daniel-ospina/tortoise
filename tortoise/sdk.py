@@ -21325,7 +21325,7 @@ class TortoiseSDK:
         *,
         max_turns: int = MAX_SESSION_TURNS,
         harness: str | None = None,
-        document_fingerprint: bool = False,
+        document_fingerprint: bool | None = None,
     ) -> dict:
         """Capture an agent session into the graph (#312 delta 4, #822).
 
@@ -22996,7 +22996,7 @@ class TortoiseSDK:
         master: dict | None = None,
         *,
         force_reextract: bool = False,
-        document_fingerprint: bool = False,
+        document_fingerprint: bool | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -23093,6 +23093,10 @@ class TortoiseSDK:
         # document says so; `force_reextract=True` overrides even that.
         _fingerprint: str | None = None
         _fingerprint_hit: dict | None = None
+        if document_fingerprint is None:
+            document_fingerprint = os.environ.get(
+                "TORTOISE_DOCUMENT_FINGERPRINT", ""
+            ).strip().lower() in ("1", "true", "yes")
         if document_fingerprint and not force_reextract and conversation:
             try:
                 from tortoise.dedup_service import (
@@ -48516,19 +48520,23 @@ class TortoiseSDK:
         rows = self._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
-            + " RETURN n.id, n.content, n.content_hash, n.status"
+            + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases"
             + " ORDER BY n.updatedAt DESC LIMIT $limit",
             params=params,
         ).result_set
         out: list[dict] = []
-        for pid, content, content_hash, status in rows:
+        for pid, content, content_hash, status, aliases in rows:
             if not pid or not content:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
-            out.append({"id": str(pid), "content": str(content),
+            alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
+            row_dict = {"id": str(pid), "content": str(content),
                         "content_hash": str(content_hash or ""),
-                        "kind": "statement"})
+                        "kind": "statement"}
+            if alias_list:
+                row_dict["aliases"] = alias_list
+            out.append(row_dict)
         return out
 
     def _resolve_authored_paraphrase(self, content: str, point_kind: str, *,
@@ -48558,11 +48566,17 @@ class TortoiseSDK:
                 point_kind, exclude_id=exclude_id)
             if not rows:
                 return None
+            prior_aliases = {
+                r["id"]: r["aliases"]
+                for r in rows
+                if r.get("aliases")
+            }
             candidates = retrieve_claim_candidates(
                 rows,
                 content=content,
                 budget=AUTHORED_POLICY.claim_budget,
                 exclude_ids=(exclude_id,) if exclude_id else (),
+                aliases=prior_aliases or None,
             )
             if not candidates:
                 return None
@@ -48571,6 +48585,7 @@ class TortoiseSDK:
                 candidates,
                 mode=CallerMode.AUTHORED,
                 policy=AUTHORED_POLICY,
+                prior_aliases=prior_aliases or None,
             )
         except Exception:
             _logger.debug(

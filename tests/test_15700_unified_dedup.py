@@ -1053,3 +1053,72 @@ def test_rung0_second_fingerprint_hit_preserves_all_prior_sources_across_rebuild
         assert expected_sources.issubset(rebuilt_edges), (expected_sources, rebuilt_edges)
     finally:
         sdk.close()
+
+
+def test_authored_write_folds_onto_existing_point_via_stored_alias(sdk_factory):
+    """P2 regression (#15934 review): _claim_candidate_rows reads n.aliases and passes
+    prior_aliases into retrieve_claim_candidates + resolve_claim so re-writing a wording
+    a user previously merged away folds onto the survivor instead of re-minting."""
+    sdk = sdk_factory()
+    try:
+        p = sdk.create_entity(
+            type="point",
+            name="We cap API retry backoff at 30 seconds",
+            pointKind="statement",
+        )
+        pid = p["node"]["id"]
+        merged_away = "Retry ceiling for external requests stays under half a minute"
+        sdk.update_knowledge(pid, aliases=[merged_away])
+
+        res = sdk.create_entity(
+            type="point",
+            name=merged_away,
+            pointKind="statement",
+        )
+        assert res["node"]["id"] == pid, f"expected alias fold onto {pid}, got {res}"
+        assert res.get("folded_into") == pid, res
+    finally:
+        sdk.close()
+
+
+def test_env_flag_enables_rung0_document_fingerprint_when_arg_omitted(sdk_factory, monkeypatch):
+    """P2 regression (#15934 review): TORTOISE_DOCUMENT_FINGERPRINT=1 arms Rung 0 on
+    _extract_session_v2 when callers (like hosted_api) do not pass document_fingerprint."""
+    import tortoise.extractor_v2 as ev2
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_DOCUMENT_FINGERPRINT", "1")
+    calls: list[int] = []
+
+    def _counting_extract(*args, **kwargs):
+        calls.append(1)
+        return {
+            "payload": {
+                "points": [{
+                    "id": "pt_fp_env",
+                    "content": "env opt-in document fingerprint test claim",
+                    "pointKind": "statement",
+                    "about_entities": [],
+                    "search_keys": [],
+                    "quote": "",
+                }],
+                "entities": [],
+                "events": [],
+                "operators": [],
+                "supersessions": [],
+            },
+            "noops": [], "errors": [], "warnings": [],
+            "minted_kinds": [], "chain_notes": [], "link_before_create": [],
+            "supersessions": [], "story_arc": "", "search": {}, "stats": {},
+        }
+
+    monkeypatch.setattr(ev2, "extract_session_v2", _counting_extract)
+    sdk = sdk_factory()
+    try:
+        conv = [{"role": "user", "content": "env opt-in document fingerprint test claim"}]
+        # Pass document_fingerprint=None (default hosted path)
+        sdk._capture_session(conv, document_fingerprint=None)
+        sdk._capture_session(conv, document_fingerprint=None)
+        assert len(calls) == 1, f"expected env opt-in Rung-0 hit (1 call), got {len(calls)}"
+    finally:
+        sdk.close()

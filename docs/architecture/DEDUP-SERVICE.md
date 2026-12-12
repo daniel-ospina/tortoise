@@ -149,8 +149,8 @@ runs only when the caller supplies what it reads.
 
 | rung | input | supplied today by |
 |---|---|---|
-| 1 | `key`, `prior_keys` | `_create_point` / `_resolve_dedup_hit` (key identity); `prior_keys` — **no caller yet** |
-| 1 | `prior_aliases` (user-forced fold) | **no caller yet** — the alias leg of Rung 2 retrieval (`retrieve_claim_candidates`) is the wired path |
+| 1 | `key`, `prior_keys` | `_resolve_dedup_hit` resolves explicit `key` directly before calling `resolve_claim`; `prior_keys` inside `resolve_claim` — **no caller yet** |
+| 1 | `prior_aliases` (user-forced fold) | `_resolve_authored_paraphrase` reads `n.aliases` in `_claim_candidate_rows` and passes `aliases`/`prior_aliases` to BOTH `retrieve_claim_candidates` (Rung 2) and `resolve_claim` (Rung 1 `_alias_identity_hit`) |
 | 2 | candidate rows + `embeddings` | `_claim_candidate_rows` (authored door); embeddings only when the caller holds them |
 | 3 | `merge_flagged` | the extractor's `S2.2b VET` fusion path |
 | 3 | `source`, `prior_sources` | `_create_point`'s fold branch and `_extract_session_v2`'s NOOP loop — the two write seams that own the source axis |
