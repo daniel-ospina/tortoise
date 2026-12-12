@@ -555,17 +555,24 @@ doc↔code pins.
 > ⛔ **THREE OF THE MISTAKES IN THIS SECTION *ARE* MACHINE-ENFORCED (`#15919`), AND IT DOES NOT
 > CONTRADICT THE PARAGRAPH ABOVE — READ THE SPLIT.** `tools/public_repo_hygiene.py` refuses a file
 > on the two things a regex genuinely can decide: a private-only **location** (`product/strategy/**`,
-> `docs/{gtm,sales,finance,investors,legal}/**`, `*cost-basis*`, `*unit-economics*` — the directory
-> *is* the disclosure) and a document that **says of itself** that it is private (`audience: private`,
+> `product/competition/**`, `docs/{strategy,gtm,sales,finance,investors,legal}/**`, `*cost-basis*`,
+> `*unit-economics*` — the directory *is* the disclosure; `PRIVATE_PATH_RULES` in the tool is the
+> complete list) and a document that **says of itself** that it is private (`audience: private`,
 > `confidential: true`, `type: strategy|gtm|competition|commercial`). A local-only `--semantic` pass
 > asks a model whether a new markdown file reads as private strategy/commercial material; it **fails
 > open** and never runs in CI. None of that touches the judgement above — whether a *figure* is a
 > published rate or our cost basis is still a human call, and the tool says so in its own docstring.
 > Two deliberate overrides: `audience: public` in YAML frontmatter, or `# public-repo-ok: <reason>`
 > among the first 20 lines. Both lose to an explicit `audience: private` / `confidential: true`.
-> Run it before you push: `uv run python tools/public_repo_hygiene.py --staged`. It runs in CI
-> (`security.yml`) and, once husky hooks are installed (`#672` — `core.hooksPath` is unset in a fresh
-> checkout, so the hooks are inert until then), in `.husky/pre-commit` and `.husky/pre-push`.
+> Run it **before the commit** with `uv run python tools/public_repo_hygiene.py --staged`, and
+> **before the push** with `uv run python tools/public_repo_hygiene.py --diff origin/main` — the two
+> modes answer different questions, and only `--diff` sees a document added and then deleted later
+> on the branch (`--staged` is empty after the commit, so it reports `0 file(s) checked`: an honest
+> answer to a question you did not mean to ask). It runs in CI (`security.yml`, `--all`) and, once
+> husky hooks are installed (`#672` — `core.hooksPath` is unset in a fresh checkout, so the hooks are
+> inert until then), in `.husky/pre-commit` (`--staged`) and `.husky/pre-push` (`--diff`).
+> ⚠️ CI grades the TREE: the add-then-delete-in-one-PR class above is covered by `--diff` locally,
+> not by the CI job, because it needs the history a shallow checkout does not carry.
 >
 > ⚠️ **THE RESIDUAL, STATED RATHER THAN IMPLIED.** Deleting a file from this repo does not
 > unpublish it: the content remains in the git history and in any clone. Removing it from the

@@ -1265,6 +1265,17 @@ jobs:
       # pre-push pass that fails open by design and must never be a required check (a fork
       # PR without a `TYPESAFE_API_KEY` would then be permanently red).
       #
+      # ⛔ STATED LIMIT — `--all` GRADES THE TREE, IT DOES NOT GRADE THE PUSH'S HISTORY. A
+      # document added in one commit and deleted in the next is gone from this tree by the
+      # time CI sees it, and `git push` publishes COMMITS: the content is in the public
+      # history forever even though this job reports clean. That class is covered by
+      # `--diff` (which unions the branch's divergence with the paths ADDED anywhere in the
+      # range — see `paths_diff`) and therefore by `.husky/pre-push`, NOT here. Adding the
+      # range arm to this job would need a full-history checkout (`fetch-depth: 0`, ~1 GB on
+      # this repo) for a job that otherwise costs one clone and 1.2 s; that trade is
+      # deliberately not taken in the same change that introduces the gate. Read this line
+      # before citing this job as evidence that a PR published nothing.
+      #
       # WHEN THIS REDS, the failing step prints, per file: the rule that fired, the
       # `premise-labs/<path>` destination the content belongs in, and both overrides
       # (`audience: public` frontmatter, `# public-repo-ok: <reason>`). Read that block

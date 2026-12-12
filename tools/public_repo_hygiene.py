@@ -267,7 +267,16 @@ _PRIVATE_PATH_MATCHERS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
 
 
 def _is_fixture(path: str) -> bool:
-    return any(path.startswith(root) for root in FIXTURE_ROOTS)
+    """Whether `path` is inside a fixture corpus — case-folded, like the path rules.
+
+    ⛔ CASE-FOLDED FOR THE SAME REASON THE RULES ARE. On the fleet's macOS boxes
+    `engineering/Experiments/` IS `engineering/experiments/`, so an exact-match prefix
+    test made a fixture's verdict depend on spelling: with the rules case-insensitive and
+    this test case-sensitive, `engineering/Experiments/D9-UNIT-ECONOMICS.md` was refused
+    (over-block) while `engineering/experiments/...` was exempt. An exemption and a rule
+    that disagree about case is one of them being wrong about the filesystem."""
+    folded = path.lower()
+    return any(folded.startswith(root.lower()) for root in FIXTURE_ROOTS)
 
 
 def _private_path_reason(path: str) -> tuple[str, str] | None:

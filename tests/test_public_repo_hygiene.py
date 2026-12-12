@@ -486,3 +486,22 @@ def test_a_path_rule_names_a_directory_and_directories_have_no_case(
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
     assert code == 1, out
     assert out.count("── ") == len(refused)
+
+
+def test_a_fixture_corpus_exemption_folds_case_like_the_rules_do(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exemption and the rules must agree about case, or one of them is wrong.
+
+    The rules are case-insensitive because on the fleet's macOS boxes `product/Strategy/`
+    IS `product/strategy/`. An exact-match prefix test for the fixture corpus broke the
+    other direction of the same fact: `engineering/Experiments/D9-UNIT-ECONOMICS.md` was
+    refused (a legitimate synthetic fixture, over-blocked) while the lowercase spelling is
+    exempt — i.e. the verdict depended on spelling."""
+    allowed = _write(repo, "engineering/Experiments/E017/D9-UNIT-ECONOMICS.md", "# Q3\n")
+    code, out, _ = _run(capsys, "--root", str(repo), allowed)
+    assert code == 0, out
+
+    refused = _write(repo, "Product/Strategy/launch.md", "# Sequencing\n")
+    code, out, _ = _run(capsys, "--root", str(repo), refused)
+    assert code == 1, out
