@@ -1372,7 +1372,9 @@ def test_node_by_key_parity_is_declared_measured_for_point_only():
     declaration that turns that difference from an UNEXPLAINED projection gap
     into an explained one, for the names the record can DECIDE. `Subject`/`Object`
     are decided (#9634); for `:Event` only `eventKind` is (#9721), because the
-    label has other writers that leave the remaining six bare — so the rule must
+    label has other writers that leave five of the remaining six bare (the sixth,
+    `classificationLevel`, is decidable and sequenced behind them) — so the rule
+    must
     explain the first and still redden on the others, or "served" would be read
     as "parity proven for every label" (#15940).
     """

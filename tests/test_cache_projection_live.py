@@ -208,7 +208,9 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
     by the fold alone — so that one is declared and this arm proves it.
 
     ⛔ THE SECOND HALF IS THE FIX FOR THE OVER-BROAD DECLARATION (#15937 review
-    finding 1). The remaining six are NOT declared, so a record-sourced read does
+    finding 1). The remaining six are NOT declared (five for the writer-class
+    reason, `classificationLevel` sequenced behind them), so a record-sourced read
+    does
     NOT invent them; this arm measures, on a real engine, that a SESSION-shaped
     row (a second `:Event` writer, which never sets them) comes back with EXACTLY
     the properties that writer's own live node has — no more, no fewer. That is
@@ -249,7 +251,7 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
         "the fold stopped writing one of its `props` defaults — re-derive "
         "#15940 before trusting this measurement")
     assert not (residual & set(cold_fold)), (
-        "a record-sourced :Event gained one of the six UNDECIDABLE names — "
+        "a record-sourced :Event gained one of the six UNDECLARED names — "
         "another `:Event` writer leaves them bare, so the record cannot decide "
         "them (#15940); the over-broad declaration is back")
 

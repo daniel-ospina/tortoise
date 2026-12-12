@@ -787,7 +787,8 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #: already AT PARITY — filling one would be the fabrication this table forbids.
 #:
 #: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** Besides
-#: the six `:Event` names above, the `:Source` create clauses stay undeclared
+#: the five writer-class `:Event` names above (plus the sequenced
+#: `classificationLevel`), the `:Source` create clauses stay undeclared
 #: (`_materialize_connector_source`, `_upsert_document`, `_mint_source_stub`:
 #: the prefix-conditional `sourceKind`, `documentKind`, `title=$url`,
 #: `contentHash=''`, and the `_stub` adoption marker the fold clears) — #9710,

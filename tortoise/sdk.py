@@ -1700,7 +1700,9 @@ def _fault_in_seed(sdk, g, seed: str) -> dict | None:
     # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
     # the labels whose record row reproduces the cache node. `Event` and `Source`
     # are OUT, and not because of an omission — `:Event` has writers that leave
-    # six of the fold's create-time props bare, so a record-sourced read would
+    # five of the fold's create-time props bare (a sixth, `classificationLevel`,
+    # is decidable and only sequenced behind them, #15940), so a record-sourced
+    # read would
     # disagree with a cache read of the same id (`#15940`), and a `Source`'s
     # create clauses are undeclared (`#9710`) while its contract key is `url`, so
     # a bare-id seed cannot address it

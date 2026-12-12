@@ -887,7 +887,7 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             f"the fold no longer emits `{absent}` as a DEFAULT-FREE entry — if "
             "it grew a fallback, the table must grow the matching default and "
             "this negative pin must move (#9721)")
-    # ⛔ THE SIX THE FOLD WRITES AND THIS TABLE MAY NOT (#15940 / #15937 review
+    # ⛔ THE FIVE THE FOLD WRITES AND THIS TABLE MAY NOT (#15940 / #15937 review
     # finding 1). Each is a `props` default of `_upsert_event`, and each is left
     # BARE by another `:Event` writer (the session capture, the corpus
     # `DocumentCreated`), so a NULL column cannot decide which writer produced
@@ -1010,7 +1010,9 @@ def test_a_record_sourced_event_carries_the_one_name_the_record_can_decide():
     supplies it, and `''` is written by the fold alone — so `event_kind IS NULL`
     means "the fold's own default" and the fill reproduces the fold.
 
-    The other six are asserted ABSENT (the declaration pin above) and their
+    The other six — five for the writer-class reason and `classificationLevel`
+    sequenced behind them — are asserted ABSENT (the declaration pin above) and
+    their
     consequence is measured HERE: a row shaped like another writer's node gets
     NOTHING added, because the record cannot tell it apart from a fold node. That
     is the honest outcome — the alternative is a property on a node the live
@@ -1025,7 +1027,7 @@ def test_a_record_sourced_event_carries_the_one_name_the_record_can_decide():
     assert silent.props["eventKind"] == "", (
         "a record-sourced :Event lost the ONTOLOGY §4.5-REQUIRED `eventKind` "
         "the fold writes as `''` when a producer omits it")
-    # ⛔ AND NOTHING ELSE IS INVENTED on the same row — the six undecidable
+    # ⛔ AND NOTHING ELSE IS INVENTED on the same row — the six undeclared
     # names stay absent, exactly as the session capture's live node has them.
     for undecidable in ("subject", "object", "startedAt", "participants",
                         "classificationLevel", "format"):

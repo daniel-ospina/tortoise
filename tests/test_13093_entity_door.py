@@ -21,9 +21,10 @@ WHAT IS PINNED HERE — one test per door, plus the coverage rule
    returns the node and names the store (`servedFrom: "record"`). On the pre-fix
    tree this returns `{}` with `prefer` armed: the door never consulted the seam.
 2. **an Event does NOT round-trip, and says so** — its parity is still open, and
-   NOT for #9721's reason any more: six of `_upsert_event`'s seven create
-   defaults are not decidable from a row a second `:Event` writer also produces
-   (#15940), so the honest answer is `residency: "not-hot"`, NEVER `{}`.
+   NOT for #9721's reason any more: FIVE of `_upsert_event`'s seven create
+   defaults are not decidable from a row a second `:Event` writer also produces,
+   and the sixth (`classificationLevel`) is sequenced behind them (#15940), so
+   the honest answer is `residency: "not-hot"`, NEVER `{}`.
 3. **a record that cannot be asked is `not-hot`, never `{}`** — the record-down
    arm, on both the SDK and the MCP door.
 4. **the coverage rule is conditional** — with full coverage the SAME miss is an
@@ -496,8 +497,8 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
     present gap, so it is expected to be updated when the gap closes.
 
     ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` closed the
-    `eventKind` half and did NOT grow it — the label's remaining six create
-    defaults are a writer-class gap (`#15940`), so `Event` is still out, and
+    `eventKind` half and did NOT grow it — five of the label's six remaining
+    create defaults are a writer-class gap (`#15940`), so `Event` is still out, and
     `test_the_served_labels_are_the_ones_with_measured_parity` reds if a label
     is taken back out. Shrinking the jurisdiction to whatever the union serves
     would green this row while making the door abstain for a label class for
@@ -510,9 +511,10 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
     """
     assert set(rs.ENTITY_UNION_JURISDICTION) - set(rs.ENTITY_UNION_LABELS) == {
         "Event", "Source"}, (
-        "the remaining gaps are `Event` (#15940: six of the fold's seven create "
+        "the remaining gaps are `Event` (#15940: five of the fold's seven create "
         "defaults are not decidable from a row another `:Event` writer also "
-        "produces) and `Source` (#9710 parity, #13351 address) — if either has "
+        "produces, the sixth sequenced behind them) and `Source` (#9710 parity, "
+        "#13351 address) — if either has "
         "CLOSED, update this row — the union must have GROWN, not the "
         "jurisdiction shrunk")
     assert rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
@@ -1797,8 +1799,8 @@ def test_the_served_labels_are_the_ones_with_measured_parity():
         "partial Source row: its `sourceKind` has TWO fold defaults, so a single "
         "constant would fabricate the wrong kind")
     assert "Event" not in rs.ENTITY_UNION_LABELS, (
-        "promoting Event needs #15940: the six undecidable create defaults make "
-        "a cold read disagree with a warm one")
+        "promoting Event needs #15940: five undecidable create defaults (plus the "
+        "sequenced sixth) make a cold read disagree with a warm one")
     assert "Source" not in rs.ENTITY_UNION_LABELS, (
         "promoting Source needs BOTH #9710's parity and #13351's address")
     # ⛔ EVERY SERVED LABEL MUST BE ADDRESSABLE — MEASURED, NOT ASSERTED AS
