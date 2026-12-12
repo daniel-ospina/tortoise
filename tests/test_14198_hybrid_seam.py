@@ -1420,6 +1420,26 @@ class TestCaptureProvenanceThreading15892:
             "a batch that spells its two sources as `doc_id`/`source_id` was read as "
             f"single-source, so its unstated pair replaced; got {mixed['supersede_pairs']}")
 
+        # ── ⛔ RE-STAMPING MUST NOT LAUNDER THE BATCH BACK TO SINGLE-SOURCE. Stamping
+        # this function's own output recomputed the source set from `edus` (empty on the
+        # second pass), inherited the session source onto the items that had deliberately
+        # been left UNSTATED, and handed the dispatcher two identical stamps — the
+        # cross-document replacement, through the fail-safe.
+        restamped = v2.stamp_batch_source_identity(
+            stamped, [], session_id="S1")
+        assert restamped["_multi_source"] is True, restamped.get("_multi_source")
+        assert [p.get("source_ref") for p in restamped["points"]] == [None, None], (
+            f"a re-stamp inherited a source onto unstated items; got {restamped['points']}")
+        again = dispatch_connections(restamped, escalate=stub_label("replacement"))
+        assert again["supersede_pairs"] == [], again["supersede_pairs"]
+
+        # ── and the FACT survives `merge_embed_lists` (ORed), so a merge-then-dispatch
+        # caller cannot lose it and silently reopen the hole.
+        assert v2.merge_embed_lists(stamped, {})["_multi_source"] is True
+        assert v2.merge_embed_lists({}, stamped)["_multi_source"] is True
+        assert v2.merge_embed_lists({"_multi_source": True},
+                                    {"_multi_source": False})["_multi_source"] is True
+
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
         hint = _provenance_line({"content": "a", "about_entities": ["the lease"]},
