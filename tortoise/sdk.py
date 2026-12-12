@@ -23096,9 +23096,9 @@ class TortoiseSDK:
         _fingerprint: str | None = None
         _fingerprint_hit: dict | None = None
         if document_fingerprint is None:
-            document_fingerprint = os.environ.get(
-                "TORTOISE_DOCUMENT_FINGERPRINT", ""
-            ).strip().lower() in ("1", "true", "yes")
+            document_fingerprint = is_truthy(
+                os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT", "")
+            )
         if document_fingerprint and not force_reextract and conversation:
             try:
                 from tortoise.dedup_service import (
