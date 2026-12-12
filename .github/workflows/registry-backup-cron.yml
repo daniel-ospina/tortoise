@@ -86,6 +86,13 @@ jobs:
       # unset variable expands to the empty string, which the script's `:-30`
       # default handles, so leaving it unset keeps the declared 30m bound.
       BACKUP_WATCHER_STALE_MIN: ${{ vars.BACKUP_WATCHER_STALE_MIN }}
+      # #15957 review P2: bind the ALERT-PATH window, or the knob the runbook now
+      # documents is unreachable from its only caller — the SAME lesson as the
+      # three bindings above (#3146, #10234, #14981) and, per the comment above,
+      # not learnable a fourth time for free. An unset variable expands to the
+      # empty string, which the script's `:-30` default handles, so leaving it
+      # unset keeps the declared 30m bound.
+      ALERT_DEFERRED_WINDOW_MIN: ${{ vars.ALERT_DEFERRED_WINDOW_MIN }}
     steps:
       - uses: actions/checkout@v4
       # #12135: the driver's R2 dependency, declared instead of inherited. (It is not

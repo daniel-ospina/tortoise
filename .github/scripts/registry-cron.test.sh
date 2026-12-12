@@ -442,7 +442,7 @@ DATE_EOF
 # ── stub: curl ──────────────────────────────────────────────────────────────
 cat > "$BIN/curl" <<'CURL_EOF'
 #!/usr/bin/env bash
-out_file=""; write_fmt=""; url=""; data=""; method="GET"; fail=0
+out_file=""; write_fmt=""; url=""; data=""; urlenc=""; method="GET"; fail=0
 args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do
   a="${args[$i]}"
@@ -451,7 +451,8 @@ while [ $i -lt ${#args[@]} ]; do
     -w) write_fmt="${args[$((i+1))]:-}"; i=$((i+2)) ;;
     -X) method="${args[$((i+1))]:-GET}"; i=$((i+2)) ;;
     -d) data="${args[$((i+1))]:-}"; i=$((i+2)) ;;
-    -H|-m|--data-urlencode|--data|--header|--max-time|-u) i=$((i+2)) ;;
+    --data-urlencode) urlenc="${urlenc:+$urlenc&}${args[$((i+1))]:-}"; i=$((i+2)) ;;
+    -H|-m|--data|--header|--max-time|-u) i=$((i+2)) ;;
     -f|--fail) fail=1; i=$((i+1)) ;;
     -s|-sS|-S|-L|-k) i=$((i+1)) ;;
     *) url="$a"; i=$((i+1)) ;;
@@ -473,7 +474,12 @@ gh_log() { # line
 }
 
 case "$url" in
-  *api.telegram.org*) exit 0 ;;
+  # #15957 review P3: log the TELEGRAM leg too. It is the channel that actually
+  # pages a human for a DRIVER-filed kind (`file_alert`'s own `telegram` call),
+  # and it previously left no trace, so "the dual-channel contract" was asserted
+  # only on the app-side store test for a kind the app never opens. The prefix is
+  # distinct from `GH `/`AWS `, so no existing assertion is perturbed.
+  *api.telegram.org*) echo "TELEGRAM $url $urlenc" >> "$STUB_LOG"; exit 0 ;;
   *api.github.com*)
     gh_log
     case "$url" in
@@ -630,7 +636,8 @@ reset_case() {
         GH_ISSUE_POOL_STALE \
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
-        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN || true
+        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN \
+        ALERT_DEFERRED_WINDOW_MIN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID || true
   export R2_FLAT_LIST="[]"
 }
 
@@ -656,6 +663,14 @@ status_body() { # enabled config storage [watcher_running] [watcher_age] [last_s
 analytics_status_body() { # enabled intended configured age uptime [threshold] [attempts]
   printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"analytics":{"configured":%s,"intended":%s,"canary_period_s":300,"silent_threshold_s":%s,"uptime_s":%s,"canary_attempts":%s,"last_delivered_at":null,"age_s":%s}}' \
     "$1" "$TS_RECENT" "$3" "$2" "${6:-900}" "$5" "${7:-40}" "$4"
+}
+
+# #3412: a /status body carrying the app-side ALERT-PATH block. `age` and
+# `window` accept `null` (the app's own "no deferral since boot" / "no window"
+# shapes), and `count`/`kinds` are the diagnostics a triager reads.
+alert_deferred_status_body() { # enabled age window [count]
+  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GitHubSearchQuotaError","window_s":%s}}' \
+    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "$3"
 }
 
 echo "registry-cron.test.sh — #2796 taxonomy"
@@ -2389,6 +2404,17 @@ assert_contains "$WATCHER_ENV_BLOCK" "BACKUP_WATCHER_STALE_MIN: \${{ vars.BACKUP
 # The `^[[:space:]]+` anchor requires a real indented env key, and this second
 # assertion names the comment shape so the hole cannot reopen silently.
 assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*BACKUP_WATCHER_STALE_MIN:' "78d. … and that binding is NOT merely commented out (a '#' line satisfies a bare grep)"
+# #15957 review P2: the ALERT-PATH window the runbook now documents is the same
+# hazard a fourth time — an operator retuning it during an incident (the one
+# shape where the fallback is read at all, i.e. an older app publishing no
+# window) would set a variable the driver never receives and silently keep 30m.
+# Pinned three ways for the reasons the watcher bound above records: the
+# indented key (not a comment), and the JOB's env: block (not a step's, which the
+# driver does not inherit).
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+ALERT_DEFERRED_WINDOW_MIN: \$\{\{ vars\.ALERT_DEFERRED_WINDOW_MIN \}\}' "78d. the workflow BINDS the alert-path window knob (#15957)"
+assert_contains "$WATCHER_ENV_BLOCK" "ALERT_DEFERRED_WINDOW_MIN: \${{ vars.ALERT_DEFERRED_WINDOW_MIN }}" \
+  "78d. … and it sits in the driver JOB's env:, not a test step's"
+assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*ALERT_DEFERRED_WINDOW_MIN:' "78d. … and that binding is NOT merely commented out"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO
@@ -5199,6 +5225,207 @@ for bad_carried in '1' '"true"' '"yes"'; do
   assert_contains "$OUT" "departed orgs: CARRIED — 1 org(s)" \
     "140b. a malformed provenance flag ($bad_carried) is treated as CARRIED"
 done
+
+# ── 141. #3412: a DEFERRED filing inside the app's window files ALERTER_DOWN ──
+# The app publishes `.alert_deferred` when `_become_filer` defers (its GitHub
+# search failed, #3029). Before #3412 that event existed only as an ERROR log
+# line, so the whole app-side alert path could be deaf while every heartbeat
+# stayed healthy — the reason #3033 left ALERTER_DOWN writer-less.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# The Telegram leg needs a token to fire at all (`telegram` is a no-op otherwise),
+# and it is the HUMAN channel for this kind once the driver files it.
+export TELEGRAM_BOT_TOKEN=stub-token TELEGRAM_CHAT_ID=stub-chat
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 1800)"
+run_driver
+assert_eq "$RC" 1 "141. a deaf alert path reds the run"
+assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+  "141. a deferral inside the window files ALERTER_DOWN"
+assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
+  "141. the log names the age and the app's window"
+# ⛔ The filed BODY must carry REAL newlines. A double-quoted bash string does not
+# expand `\n`, so `"…\n\n**What this means…"` sent jq the two literal characters
+# `\` `n` and the issue rendered as ONE line with visible backslash-n — the triage
+# doc an operator reads mid-outage. The stub logs the JSON payload, where the two
+# cases are distinguishable: a literal backslash arrives JSON-escaped as `\\n`,
+# a real newline as `\n`. Assert the DOUBLED form is absent (#15957 review).
+assert_not_match "$(cat "$LOG")" '\\\\n' \
+  "141. the filed body carries REAL newlines, not literal backslash-n"
+# #15957 review P3: the leg that ACTUALLY pages a human for a driver-filed kind.
+# The app-side store test cannot cover it (the app never opens ALERTER_DOWN), so
+# without this the kind's only production notification path had no guard at all.
+assert_match "$(cat "$LOG")" 'TELEGRAM .*DR alert: ALERTER_DOWN' \
+  "141. the human leg (Telegram) fires for a driver-filed ALERTER_DOWN"
+
+# ── 142. #3412: a deferral OLDER than the window resolves it — on the SECOND ──
+# The recovery evidence is the app's OWN measurement: no deferred filing within
+# its published window. It rides the #3146 hysteresis, so the close needs
+# DR_RECOVERY_STREAK consecutive healthy readings.
+# ⛔ `STUB_GET_BODY` seeds the incident's own sentinel, and that is what makes the
+# window ENFORCEABLE: `alert_streak_set` writes nothing to an object with no
+# `issue_number`, and `resolve_global` then falls through its documented
+# "count could NOT be persisted" arm and closes on ONE reading. Without the seed
+# this case passed for a reason unrelated to the property it claims — it stayed
+# green under a deleted hysteresis (#15957 review).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
+run_driver
+assert_eq "$RC" 0 "142. a stale deferral stays green"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues .*ALERTER_DOWN" \
+  "142. a deferral older than the window files nothing"
+assert_contains "$OUT" "ALERTER_DOWN healthy reading 1/2" \
+  "142. the FIRST healthy reading does not clear the incident"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142. one healthy reading never resolves (no close)"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"healthy_streak":1' \
+  "142. the recovery count is persisted on the incident object"
+
+# …the SECOND consecutive healthy reading DOES clear it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
+run_driver
+assert_eq "$RC" 0 "142. the second consecutive healthy run stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "142. a stale deferral self-heals the open incident once the window is reached"
+
+# ── 142b. #3412: an OCTAL-leading window knob must not RESOLVE a live deferral ─
+# `$((08 * 60))` is a hard error, and the string left behind then compares as 8 —
+# so a 120s-old deferral (well inside the 1800s window) resolved the incident and
+# closed it while the alert path was still deaf. `030` silently became 24 minutes.
+# Both are the fail-OPEN direction on the one arm whose job is to page.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export ALERT_DEFERRED_WINDOW_MIN=08
+# The app publishes NO usable window, so the driver's own knob is the fallback.
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 null)"
+run_driver
+# The seeded incident means `file_alert` ADOPTS it rather than POSTing a second
+# one, so the proof that the FILE arm (not resolve) was taken is the arm's own
+# log line — plus the absence of the close asserted below.
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "142b. a leading-zero knob still takes the FILE arm for a 120s-old deferral"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142b. a leading-zero knob never closes the incident"
+assert_contains "$OUT" "window 480s" \
+  "142b. \"08\" is read as 8 MINUTES (480s), never as a hard error that leaves 8 SECONDS"
+
+# ── 143. #3412: an ABSENT block / unmeasured age changes NOTHING ──────────────
+# `unknown` is not `fresh`. An older app during a rolling deploy carries no
+# block, and a freshly deployed process carries `age_s: null` (the counters are
+# per-process): filing on either would manufacture an outage, and resolving on
+# either would erase a real one. This is also the control for the whole rest of
+# the suite — no other case's status body carries the block, so no other case
+# gained a GitHub call from this arm.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+# Seed the incident AND a streak one short of the window, so a resolve reached
+# from here would close 321 on THIS poll — that PATCH is the discriminating
+# evidence. ⛔ Never assert a `GH … ALERTER_DOWN` pattern here: a resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — …"}` then `GH PATCH …/issues/N`,
+# and NEITHER names the kind, so the pattern cannot fail on the arm this case
+# claims to guard (measured — the same defect 143b documents, left one case
+# above it) (#15957 review).
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(status_body true null null)"
+run_driver
+assert_eq "$RC" 0 "143. an absent alert_deferred block stays healthy"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "143. an absent block must not RESOLVE an open incident"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" \
+  "143. an absent block files nothing"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "143. the absence is logged as not measured, not fresh"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800)"
+run_driver
+assert_eq "$RC" 0 "143b. a null age (no deferral since boot) stays healthy"
+# ⛔ Assert the CLOSE, never a `GH … ALERTER_DOWN` pattern. A resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — no deferred filing …"}` and then
+# `GH PATCH …/issues/N`, and NEITHER line names the kind — so the original
+# `GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN` regex could not fail on the
+# one arm it claimed to guard (measured: it does not match a real resolve log),
+# leaving "a null age must not resolve" unguarded. The seeded search body plus
+# `healthy_streak` = DR_RECOVERY_STREAK-1 mean a resolve reached from here WOULD
+# close 321 on this very poll, so the PATCH is the discriminating evidence.
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "143b. a null age must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
+  "143b. a null age is logged as NOT MEASURED, never as fresh"
+
+# ── 145. #3412: an UNUSABLE window must not read as "never degraded" ────────
+# The app owns the window (published beside the counters so the two cannot
+# drift), but a `window_s` of `null`/0 would mean "a deferral is never recent
+# enough" — a FAIL-OPEN reading of a channel that just told us it is deaf. The
+# driver falls back to its own bound (`ALERT_DEFERRED_WINDOW_MIN`, 30 min) and
+# says so in the incident body. A garbage `age_s` is UNMEASURABLE instead: it
+# must do neither (a non-numeric operand must never be read as `<= window`).
+for bad_window in null 0; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_SWEEP_BODY='{"status":"backed_up"}'
+  export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 "$bad_window")"
+  run_driver
+  assert_eq "$RC" 1 "145. an unusable window_s=$bad_window still files (fail toward alerting)"
+  assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+    "145. window_s=$bad_window falls back to the driver's own bound"
+  assert_contains "$(cat "$LOG")" "which is not a usable window" \
+    "145. window_s=$bad_window is disclosed in the filed body, not silently replaced"
+done
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# Same seeding as 143b: an open incident one healthy reading short of the close,
+# so "no file, no resolve" is decided by a PATCH that WOULD otherwise happen.
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800)"
+run_driver
+assert_eq "$RC" 0 "145b. a non-numeric age_s stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "145b. a non-numeric age_s must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
+  "145b. a non-numeric age_s is logged as UNMEASURABLE, never as fresh"
+
+# ── 144. #3412 x #3820 D5a: the alert path fires with the sweep OFF ──────────
+# A deliberately paused sweep must not be able to hide a dead alert channel: a
+# paused deployment still wants to page when something else breaks.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(alert_deferred_status_body false 60 1800)"
+run_driver
+assert_eq "$RC" 1 "144. a deaf alert path reds a deliberately-paused sweep"
+assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+  "144. the alert-path check is NOT gated on BACKUP_SWEEP_ENABLED (D5a)"
+
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -243,6 +243,15 @@ def test_all_alert_kinds_push_telegram_on_open():
         "WATCHER_DOWN",
         "SIZE_GUARD_ABORT",
         "DATA_LOSS_CANDIDATE",
+        # #3412 restored this entry: the list had to drop it while the kind had
+        # no writer (#3033). ⚠️ For THIS kind the row is INERT in production: it
+        # is filed by the DRIVER from `/status.alert_deferred` via `file_alert`,
+        # and nothing in the app calls `open_incident("ALERTER_DOWN")` (the store
+        # has no per-kind gate, so this row pins the store's generic contract, not
+        # this kind's notification path). The leg that ACTUALLY pages a human for
+        # a driver-filed ALERTER_DOWN is asserted in `registry-cron.test.sh`
+        # case 141 (#15957 review P3).
+        "ALERTER_DOWN",
     ]
     for kind in kinds:
         ch = _FakeChannels()
@@ -435,6 +444,84 @@ def test_search_failure_defers_filing_fail_closed():
     ch.fail_search = False
     assert store.open_incident("STALE") is True
     assert len(ch.issues) == 1
+
+
+def test_a_deferred_filing_is_recorded_as_alert_path_health():
+    """#3412: N failed searches are RECORDED, and the `/status` block carries them.
+
+    The #3029 branch above deliberately does not file, and before #3412 its only
+    trace was an ERROR log line — so the app-side alert path could be deaf for
+    days while every heartbeat stayed healthy (`ALERTER_DOWN` had no writer).
+    This asserts the signal the DR driver's arm decides on: the count, the age,
+    the kind, and the exception TYPE (never its text — the block is published
+    into a public issue body).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+
+    reset_alert_path_health_for_tests()
+    # No deferral yet is UNMEASURED (`age_s` null), not "fresh": the driver
+    # leaves an open incident alone on exactly this shape.
+    assert alert_path_health()["age_s"] is None
+
+    ch = _FakeChannels()
+    ch.fail_search = True
+    store = _store(ch, MemoryStorage())
+    for _ in range(3):
+        store.open_incident("STALE")  # each poll re-enters the deferred branch
+
+    block = alert_path_health()
+    assert block["count"] == 3
+    assert block["kinds"] == {"STALE": 3}
+    assert block["last_error"] == "RuntimeError"
+    assert block["age_s"] is not None and block["age_s"] >= 0
+    assert block["window_s"] > 0
+    # The AGE is the measurement, so it must move with the clock.
+    later = alert_path_health(now=datetime.now(UTC) + timedelta(seconds=600))
+    assert later["age_s"] >= 600
+
+    # A recovered search records nothing new, so the age keeps growing past the
+    # window and the driver resolves — a healthy path never RE-arms the signal.
+    reset_alert_path_health_for_tests()
+    ch.fail_search = False
+    store.open_incident("NEVER_BACKED_UP")
+    assert alert_path_health()["count"] == 0
+
+    # The reported kind set is BOUNDED: `kind` is a plain string argument, so an
+    # unbounded map would be caller-supplied memory growth.
+    for i in range(20):
+        record_deferred_filing(f"KIND_{i}")
+    kinds = alert_path_health()["kinds"]
+    assert len(kinds) == 13, "12 named kinds plus the shared overflow entry"
+    assert kinds["+other"] == 8
+
+
+def test_the_published_window_follows_the_live_watcher_cadence():
+    """`window_s` is 3 * the LIVE `BACKUP_WATCHER_POLL_SECONDS`, never a second
+    copy of it.
+
+    The window exists to exceed the gap between two recordings, so that a
+    persisting deferral cannot age out of it and be mistaken for RECOVERY. The
+    gap is the operator's poll period (`backup_config.py`), so a pinned 1800 s
+    stops covering it the moment that knob exceeds 600 s — the driver would then
+    resolve a live ALERTER_DOWN and delete its dedup sentinel (#15957 review).
+
+    One behaviour, one test: derive it, and keep the declared default for a
+    caller that cannot supply the cadence.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The default cadence must reproduce the declared 30m window.
+    assert alert_path_health(watcher_poll_seconds=600)["window_s"] == 1800.0
+    # A slower watcher moves the window with it — the whole point.
+    assert alert_path_health(watcher_poll_seconds=1800)["window_s"] == 5400.0
+    # No/unusable cadence falls back to the DECLARED default, never to 0 (which
+    # the driver would read as "never degraded", the fail-open direction).
+    for bad in (None, 0, -60, "abc", float("nan"), float("inf"), 10**9):
+        assert alert_path_health(watcher_poll_seconds=bad)["window_s"] == 1800.0, bad
 
 
 def test_a_filed_incident_is_adopted_from_the_object_without_any_search():

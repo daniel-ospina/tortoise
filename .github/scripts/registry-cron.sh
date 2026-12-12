@@ -301,6 +301,13 @@ kind_owner() { # kind -> the writer whose probes cover this kind's recovery (#31
     # reachability is a condition its own R2 read also tests.
     R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|LIVENESS_NO_WORK)
       echo driver ;;
+    # #3412: the app-side ALERT PATH. Driver-owned because the driver is the
+    # only surface that reads `/status.alert_deferred` — the recovery evidence
+    # is "no deferral within the app's own window", measured from here. The app
+    # cannot clear it: the process that defers filings is the process whose
+    # channel is deaf, so its silence is not evidence of recovery.
+    ALERTER_DOWN)
+      echo driver ;;
     # #4994: the POOLED pool-stale incident. Driver-owned because the driver is
     # its filer AND the only surface whose probe covers its recovery (the
     # direct-R2 freshness leg, whole pool). It is deliberately NOT `STALE`: the
@@ -391,7 +398,7 @@ recovery_streak_declared() { # kind -> the DECLARED window (no env overrides)
     # (this sweep never resolves an abuse kind; `notify.resolve_abuse_episode`
     # does), mirrored only so the two declarations cannot drift and the
     # cross-language contract test keeps ONE window policy.
-    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN|ENUM_DELTA|ABUSE_FLAG_RAISED|abuse_review_needed)
+    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN|ENUM_DELTA|ABUSE_FLAG_RAISED|abuse_review_needed|ALERTER_DOWN)
       echo 2 ;;
     # Everything else keeps the pre-#3146 behaviour (one healthy poll clears):
     # notably the human-triggered resolves and the app-owned kinds whose trigger
@@ -2199,6 +2206,126 @@ if [ "$ANALYTICS_INTENDED" = "true" ] && [ -n "$ANALYTICS_THRESHOLD_INT" ]; then
   fi
 else
   log "analytics heartbeat unknown/unconfigured (configured=${ANALYTICS_CONFIGURED} intended=${ANALYTICS_INTENDED}) — leaving ANALYTICS_SINK_DEGRADED unchanged"
+fi
+
+# ── 1d. the app-side ALERT PATH (#3412) — NOT gated on the sweep switch ─────
+# #3033 left ALERTER_DOWN writer-less because no app-side health signal existed;
+# #3412 is that signal. When the app's GitHub SEARCH fails, `_become_filer`
+# DEFERS the filing (#3029: a failed search is not "no incident") and logs at
+# ERROR — so a persistent search failure (its ~30 req/min quota exhausting under
+# a per-graph incident burst) leaves the whole app-side alert path DEAF while
+# every heartbeat stays perfectly healthy. The app records each deferral and
+# publishes it as `.alert_deferred`; this arm is the reader that files.
+#
+# Runs BEFORE the enabled gate for the #3820 D5a reason (the analytics arm's
+# precedent): a deliberate backups pause must not be able to hide a dead alert
+# channel — a paused deployment still wants to page when something else breaks.
+#
+# ⛔ An ABSENT block or an UNMEASURED age (`age_s: null` — no deferral since boot,
+# which includes every freshly deployed process) leaves the incident UNCHANGED.
+# Neither is evidence that the path recovered: the app publishes a last-DEFERRAL
+# stamp, so "no deferrals" cannot be distinguished from "no filing was
+# attempted", and resolving on it would erase a real incident on every deploy
+# that has not yet tried to file.
+#
+# ⚠️ An UNUSABLE window is deliberately NOT in that set, and reading the three
+# shapes as one invariant is how the fallback below gets deleted as dead code:
+# `window_s` null/0/non-numeric falls back to the driver's own
+# ALERT_DEFERRED_WINDOW_MIN and the arm then FILES OR RESOLVES on the measured
+# age (a window of 0 must not read as "never degraded"), disclosing the
+# substitution in the body. Only an absent block or an unmeasurable AGE is inert.
+#
+# The RESOLVE arm below is the ONE place a deferral's ABSENCE is read as recovery,
+# and it is deliberately not extended to those two shapes. `age_s` is
+# `now - last DEFERRAL`, so `age_s > window` says "nothing has been deferred for
+# three watcher polls" — which is this signal's only recovery measurement, not a
+# claim that a search succeeded. A LIVE condition cannot age out of the window:
+# the deferring branch leaves a placeholder with no `issue_number`, so the next
+# poll re-enters it and re-records (#3029). The residual — a QUIET app whose search
+# is still broken — is indistinguishable from a recovered one by construction, and
+# the next real deferral re-files.
+# ⛔ Do NOT "fix" that with a success stamp recorded on the app side: the success
+# path is only reached while an incident is being filed, so such a stamp ages out
+# in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
+# an inert enforcer in place of a bounded measurement (#15957 review).
+ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.age_s|type)=="number" then (.alert_deferred.age_s|tostring) else "null" end' 2>/dev/null || echo null)"
+ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
+ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+# `last_at` is interpolated STRAIGHT into the filed body, so it takes the same
+# type-check every other published field takes plus `redact` — the raw blob below
+# does not cover it. Today the app writes an ISO stamp; a rolling-deploy revision,
+# a proxy or an error body shaped as JSON is not assumed to.
+ALERT_DEFERRED_LAST_AT="$(redact "$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.last_at|type)=="string" then .alert_deferred.last_at else "unknown" end' 2>/dev/null || echo unknown)")"
+# The block is PUBLISHED into a public issue body, so it takes the same redaction
+# the other published blobs do. Belt and braces as of this writing — every field
+# is an app-generated name or a number — and it keeps that true if one ever
+# becomes free text.
+ALERT_DEFERRED_SAFE="$(redact "$(printf '%s' "$STATUS" | jq -c '.alert_deferred // null' 2>/dev/null || echo null)")"
+# Integer second counts by the analytics arm's rules: a fractional value is
+# TRUNCATED (never rounded up into a false stale reading) and an absurd-length
+# digit string is treated as unmeasurable rather than fed to `[ -le ]`.
+ALERT_DEFERRED_AGE_INT=""
+case "$ALERT_DEFERRED_AGE_S" in
+  null) ;;
+  *) case "$ALERT_DEFERRED_AGE_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_AGE_INT="${ALERT_DEFERRED_AGE_S%%.*}"
+          [ "${#ALERT_DEFERRED_AGE_INT}" -le 18 ] || ALERT_DEFERRED_AGE_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_WINDOW_INT=""
+case "$ALERT_DEFERRED_WINDOW_S" in
+  null) ;;
+  *) case "$ALERT_DEFERRED_WINDOW_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_S%%.*}"
+          [ "${#ALERT_DEFERRED_WINDOW_INT}" -le 18 ] || ALERT_DEFERRED_WINDOW_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_WINDOW_NOTE=""
+if [ -z "$ALERT_DEFERRED_WINDOW_INT" ] || [ "$ALERT_DEFERRED_WINDOW_INT" -le 0 ]; then
+  # The app OWNS the window (published beside the counters so the two cannot
+  # drift), but a window of 0 or an absent one means "never degraded" — a
+  # fail-OPEN reading of a channel that just told us it is deaf. Fall back to
+  # this driver's own bound and SAY SO in the body.
+  ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_MIN:-30}"
+  case "$ALERT_DEFERRED_WINDOW_INT" in ''|*[!0-9]*) ALERT_DEFERRED_WINDOW_INT=30 ;; esac
+  # ⛔ A LEADING ZERO MAKES `$(( ))` READ THE KNOB AS OCTAL. "08" is a hard error
+  # that leaves the string in place while `[ … -le 08 ]` still compares as 8, so a
+  # 120s-old deferral RESOLVED the incident (measured); "030" silently becomes 24
+  # minutes. Strip them — this driver's own minute-knob idiom, see
+  # WATCHER_STALE_MIN — and length-cap BEFORE the multiply, so the multiply can
+  # only ever see a bounded decimal.
+  ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_INT#"${ALERT_DEFERRED_WINDOW_INT%%[!0]*}"}"
+  [ -n "$ALERT_DEFERRED_WINDOW_INT" ] || ALERT_DEFERRED_WINDOW_INT=0
+  [ "${#ALERT_DEFERRED_WINDOW_INT}" -le 6 ] || ALERT_DEFERRED_WINDOW_INT=0
+  [ "$ALERT_DEFERRED_WINDOW_INT" -gt 0 ] || ALERT_DEFERRED_WINDOW_INT=30
+  ALERT_DEFERRED_WINDOW_INT=$(( ALERT_DEFERRED_WINDOW_INT * 60 ))
+  ALERT_DEFERRED_WINDOW_NOTE=" — the app published window_s=${ALERT_DEFERRED_WINDOW_S}, which is not a usable window, so the driver's own ${ALERT_DEFERRED_WINDOW_INT}s bound applies"
+fi
+if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
+  # TWO probes, not one (#15957 review, the analytics arm's rule above): the
+  # comparison must be observed to have SUCCEEDED before it decides anything, and
+  # a comparison ERROR must never fall into the resolve arm. Both operands are
+  # digit-validated above, so this is the backstop, not the common path.
+  if [ "$ALERT_DEFERRED_AGE_INT" -le "$ALERT_DEFERRED_WINDOW_INT" ]; then
+    log "alert path DEFERRED a filing ${ALERT_DEFERRED_AGE_INT}s ago (window ${ALERT_DEFERRED_WINDOW_INT}s, count=${ALERT_DEFERRED_COUNT}) — filing ALERTER_DOWN (job red)"
+    # ⛔ The paragraphs are built with `$'\n\n'` SEGMENTS, not `\n\n` inside the
+    # double-quoted text: a double-quoted bash string does not expand `\n` (only
+    # `$`, backtick, `"`, `\` and a real newline are escapes there), so the body
+    # reached `jq` as the two literal characters `\` `n` and the filed issue
+    # rendered as ONE line with visible backslash-n — the triage doc an operator
+    # reads mid-outage (#15957 review). The other bodies in this driver either
+    # avoid newlines or go through `printf`, which does expand them.
+    file_alert ALERTER_DOWN "[DR] ALERTER_DOWN — the app's alert path deferred filing" \
+      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\"), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** the failing exception type is \`last_error\` (\`/status.alert_deferred\`): a QUOTA/rate-limit error means the search API's ~30 req/min budget is exhausting under a burst (it rarely recovers on its own — a filing storm is already in progress, so look for a REAL incident the app is failing to report); an AUTH/401/403 means \`DR_ISSUES_PAT\` expired, was revoked, or lost \`issues: write\` / search scope, which also stops filing and closing. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
+  elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_WINDOW_INT" ] 2>/dev/null; then
+    resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
+  else
+    log "alert path age/window NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} window=${ALERT_DEFERRED_WINDOW_INT}) — leaving ALERTER_DOWN unchanged"
+  fi
+else
+  log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT}) — leaving ALERTER_DOWN unchanged"
 fi
 
 if [ "$ENABLED" != "true" ]; then

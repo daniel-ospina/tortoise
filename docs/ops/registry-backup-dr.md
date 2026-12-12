@@ -1201,7 +1201,7 @@ warning ahead of it.
 | DRIVER_DOWN | driver heartbeat stale (> 4h) — workflow disabled/dead | Re-enable the workflow; GH 60-day auto-disable |
 | R2_DOWN | #3147: R2 is **UNREACHABLE** — no probe reaches the substrate. The driver files it when its own `head-bucket` preflight fails. Filed by BOTH surfaces: the driver's preflight AND the watcher's R2 read — the watcher files it only when its own read **and** a bucket-level HEAD both fail, so a listing permission fault at the watcher is filed at the listing tier instead (#8422; see §"The two R2 tiers (#3147)") | Check R2 reachability (network/endpoint/billing) and the R2 credentials. **Auto-resolves** on the WATCHER's own evidence: its next R2 probe reaches the substrate. The driver deliberately CANNOT clear it (`resolve_global` refuses a watcher-owned kind) — its passing preflight is not the watcher's evidence |
 | R2_UNLISTABLE | #3147: R2 **answers** (a probe reaches it) but the pool cannot be **listed** — the driver's `R2_LIST_OK=0` class (typically the access key lacks `ListObjects`), or a non-null `/status.storage_error`; **and** the watcher when its own read fails while a bucket-level HEAD **answers** (#8422). The unlistable half of the old single `R2_DOWN` key | Check the R2 access key's `ListObjects` permission (`head-bucket` succeeds while `list-objects-v2` fails), the bucket policy, and — for a `storage_error` filing — the app-side storage. **Auto-resolves** on the DRIVER's whole-pool measurement: preflight OK + `storage_error` clear + `R2_LIST_OK=1`. The watcher deliberately cannot clear it (its probe measures reachability, not the pool) |
-| ALERTER_DOWN | daemon's GitHub PAT dead (`gh_ok: false`) | **NOT EMITTED — no writer exists.** `gh_ok` is not on `/status`, so the driver has nothing to read; the condition currently surfaces only as a red workflow run. See "Kinds with no writer" below (deferred: #3033; the writer is tracked as **#3412**) |
+| ALERTER_DOWN | #3412: the app's own alert path is **deaf** — a filing was DEFERRED inside the app's published window. The concrete cause is a failing GitHub **search**: `AlertStore._become_filer` refuses to file when its search fails (#3029 fail-closed — a failed search is not "no incident"), so every app-side incident is silent until it recovers. Read `/status.alert_deferred`: `count`/`last_at`/`kinds` are since process start, `age_s` is the measurement, `window_s` the app's own "still degraded" window (3 × the RUNNING `BACKUP_WATCHER_POLL_SECONDS`, default 30 min; `alert_store.ALERT_DEFERRED_WINDOW_S` is the fallback when the config cannot be read), and `last_error` is the EXCEPTION TYPE name (never its text) | **This is the alert channel, not the pipeline**: the watcher and driver heartbeats stay healthy while the app cannot file anything, so a backup failure will not page. Triage by `last_error` — a quota/rate-limit error means the search API's ~30 req/min budget is exhausting under an incident burst (a filing storm is already in progress: look for the REAL incident the app is failing to report); an auth (401/403) error means `DR_ISSUES_PAT` expired, was revoked, or lost its search / `issues: write` scope, which also stops filing and closing. Nothing is lost — the deferral retries every poll — but nothing is REPORTED either. **Auto-resolves** on `age_s` beyond the window, which requires the app to keep publishing a measured age, so a freshly deployed (or crash-looping) process leaves the incident UNTOUCHED rather than clearing it |
 | APP_DOWN | app unreachable from the driver | Fly health; cold-start OOM (#545) |
 | WATCHER_DOWN | watcher heartbeat stale (daemon dead) | Check app logs; restart |
 | SWEEP_CONFIG_ERROR | `enabled:false` **with** a non-null `config_error` — the sweep flag says "run" but `load_config()` raised (e.g. missing `REGISTRY_STREAM_KEY`). The pre-#2796 driver exited 0 here. Error text is redacted before filing | Fix the Fly secret/config (`§REGISTRY_STREAM_KEY`); the next healthy run self-heals |
@@ -1262,11 +1262,17 @@ map.
 
 ### Diagnostic blocks on `/status` — read-only, NOT incident kinds
 
-Two blocks on `GET /v1/internal/backups/status` exist so that in-process
-counters have a reader in production. **Neither is an incident kind** and the
-driver's classifier must not start treating either as one: a non-zero count is
-a signal to look, not a condition with a resolution path, so there is nothing
-for `file_alert`/`resolve_global` to own.
+Blocks on `GET /v1/internal/backups/status` exist so that in-process counters
+have a reader in production. **None of them is an incident kind** and the
+driver's classifier must not start treating one as a kind in its own right: a
+non-zero count is a signal to look, not a condition with a resolution path, so
+there is nothing for `file_alert`/`resolve_global` to own.
+
+⚠️ One block is the INPUT to a kind rather than a diagnostic: `.alert_deferred`
+is what `ALERTER_DOWN` is decided from (the kind owns the file/resolve path; the
+block owns only the measurement). It is listed here because it rides the same
+endpoint and follows the same read-only rules for an operator — the difference
+is that the driver is entitled to act on it.
 
 - **`.analytics`** — the #3944 heartbeat (documented in the
   `ANALYTICS_SINK_DEGRADED` row above). Its `.outcomes` sub-map is the #3820
@@ -1313,6 +1319,52 @@ for `file_alert`/`resolve_global` to own.
   the process lives, which is the half that was missing); durability across
   restarts was deliberately NOT taken, because a drop is a diagnostic to act
   on, not a condition that has to outlive the machine that observed it.
+
+- **`.alert_deferred`** — the **#3412** app-side alert-path health, and the
+  signal that finally gives `ALERTER_DOWN` a writer (#3033). Recorded by
+  `AlertStore._become_filer`'s #3029 fail-closed branch: when the GitHub
+  **search** fails, filing is DEFERRED (correct — a failed search is not "no
+  incident") and only an ERROR log line said so, so a persistent search failure
+  left the whole app-side alert path deaf while every heartbeat stayed healthy.
+  The block is:
+
+  | Field | Meaning |
+  |---|---|
+  | `count` | deferrals recorded since process start |
+  | `last_at` | ISO stamp of the most recent deferral (`null` = none since boot) |
+  | `age_s` | seconds since `last_at` — **the measurement the driver decides on**; `null` when there has been no deferral, which is NOT a recovery |
+  | `kinds` | deferral count per incident kind, bounded (`+other` folds the overflow) |
+  | `last_error` | the EXCEPTION TYPE name only (`GitHubSearchError`, …) — never its text, which can carry the request URL or a credential fragment |
+  | `window_s` | the app's own "still degraded" window — `3 × BACKUP_WATCHER_POLL_SECONDS`, derived at the one place the cadence lives (default 600 s → 30 min), with `alert_store.ALERT_DEFERRED_WINDOW_S` as the fallback when the config cannot be read — published so the driver cannot drift from it |
+
+      curl -s -H "Authorization: Bearer $FASTAPI_INTERNAL_KEY" \
+        -m 20 $API/v1/internal/backups/status | jq .alert_deferred
+
+  The driver runs this check on EVERY run, **before** the `enabled` gate (the
+  #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
+  channel. It files `ALERTER_DOWN` when `age_s <= window_s` and resolves on
+  `age_s > window_s`; an absent block, or a `null`/non-numeric `age_s`, leaves
+  the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
+  "no deferrals" is indistinguishable from "no filing attempted", and a fresh
+  deploy (which resets the counters) must not clear a live incident.
+
+  An **unusable** `window_s` (`null`, `0`, or non-numeric) is NOT "unchanged":
+  the driver substitutes its own bound `ALERT_DEFERRED_WINDOW_MIN` (a repository
+  **Variable**, default **30** minutes — a period of three watcher polls), then
+  files or resolves on the measured age and names the substitution in the filed
+  body. A window of 0 must not read as "never degraded". The knob is validated
+  before it is trusted: non-digits fall back to 30, leading zeros are stripped
+  (a shell `$(( 08 * 60 ))` is an OCTAL error that would otherwise compare as
+  8 *seconds* and RESOLVE a live incident), and a value wider than six digits is
+  treated as unusable rather than fed to a comparison.
+
+  **Residual (accepted, stated):** the same per-process scope as `.telemetry`,
+  and it is deliberate here too — the object store is one of the dependencies
+  whose failure this signal must not depend on, and a per-poll write would put a
+  write path inside the channel being measured. Multi-process would miss a deaf
+  peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
+  over a single-attach volume), and a rolling deploy reports `age_s: null`,
+  which is exactly the "unmeasured, change nothing" case above.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
@@ -1578,9 +1630,11 @@ BOTH `DATA_LOSS_CANDIDATE` and `SIZE_GUARD_ABORT` are reported unresolved and th
 app logs `no alert channel on re-baseline of …`. Re-running returns the identical
 field forever, so read that log line first and **fix the channel credentials**
 (`DR_ISSUES_PAT`, the `R2_*` pair); only the failed-close cause is retryable.
-Nothing pages a human about a close failure
-(no `ALERTER_DOWN` writer yet — #3412; the cooldown also means the retry is quiet,
-so watch the logs/`incidents_unresolved`). The driver's `gh_close` mirrors the
+Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
+cover it: that kind fires on a deferred FILING (a failed search), while a close
+is a write, and a credential that can still search but not PATCH is a different
+breakage. The cooldown also means the retry is quiet,
+so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the
 next hourly run retries.
 
@@ -1619,19 +1673,26 @@ Two residuals are known and tracked, not silently absorbed:
   alerting authority and keeps the full audit trail; the driver exists to make
   the outage visible and prefers a clean close.
 
-### Kinds with no writer (`ALERTER_DOWN`, `LIVENESS_NO_WORK`)
+### Kinds with no writer (`LIVENESS_NO_WORK`)
 
 > **#3033 — the taxonomy above and the emitted taxonomy must match exactly.**
-> These two kinds are documented and unit-tested as if they were real alert
-> surfaces, but **no code in either language emits them**, so an operator reading
+> This kind is documented and unit-tested as if it were a real alert
+> surface, but **no code in either language emits it**, so an operator reading
 > the triage table believes a condition will page when it will not.
+
+**#3412 removed the other member of this list.** `ALERTER_DOWN` used to sit
+here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
+reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
+tracking existed, so the driver had nothing to read. It now HAS a real app-side
+signal (`.alert_deferred`, the deferred-filing counter the #3029 fail-closed
+branch writes) and a driver writer, so it left this list on its own evidence
+rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |
 |---|---|---|
-| `ALERTER_DOWN` | The #596 plan (§3.8) specified it as *"`/status` reports `gh_ok:false` (daemon PAT dead)"* — but `/status` has **no `gh_ok` field** and no app-side GitHub-health tracking exists, so the driver has nothing to read. The real failure mode is visible as a **red workflow run** plus a stale `DRIVER_DOWN` / `SWEEP_NO_COVERAGE` signal | Implement only with a real app-side health signal (a new `/status` field). Until then it is declared `emitted=False` in `tortoise/incident_kinds.py` (#4780), and `tests/test_incident_kinds.py` fails if ANY emitter references it or if this cell loses its **NOT EMITTED** marker |
 | `LIVENESS_NO_WORK` | Superseded by `SWEEP_NO_COVERAGE` (#2796) for the enabled-but-0-teams case; no surface ever emitted it | Kept only as a reserved name, declared `emitted=False` (#4780) and pinned by the same registry test — an emitter referencing it is a failure, not a fix |
 
-Both are listed in the table above (with a **NOT EMITTED** triage cell) so an
+It is listed in the table above (with a **NOT EMITTED** triage cell) so an
 operator is never sent to rotate a credential for an alert that cannot fire. The
 drift is caught mechanically in BOTH directions by
 `tests/test_incident_kinds.py` (#4780, generalizing the #3033 check): `KindSpec.emitted`
