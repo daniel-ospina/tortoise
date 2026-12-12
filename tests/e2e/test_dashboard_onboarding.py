@@ -1405,8 +1405,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     assert "active" in (separate_pill.get_attribute("class") or ""), \
         "the 'separate' pill must become the selected mode (pure toggle, no modal)"
     assert "active" not in (included_pill.get_attribute("class") or "")
-    # back to the default mode so the prompt embeds the key (the documented
-    # "easiest" path); both pill states are pure toggles.
+    # back to the default mode so the prompt embeds the key (the mode labelled
+    # "Fastest, puts the key in the prompt"); both pill states are pure toggles.
     included_pill.click()
     assert "active" in (included_pill.get_attribute("class") or "")
     # The wizard mint is Never-only: no expires_in on the wire.

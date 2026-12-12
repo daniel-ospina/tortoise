@@ -36,7 +36,7 @@ export const ONBOARDING_INSTRUCTIONS = `Read and follow the one-time setup instr
 // to prompt the human to save the key in their secret store and let it know
 // once it is available, or read it directly if the agent already has access.
 export const SEPARATE_KEY_GUIDANCE =
-  'Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store and let you know once it is ready as TORTOISE_API_KEY, or read it directly if you already have access to my secret store.'
+  'Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store, and let you know once the tool can read it as TORTOISE_API_KEY (for example by starting the tool through your password manager\'s environment injection), or read it directly if you already have access to my secret store.'
 
 // #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
 // and files its first memory through the ADVERTISED tools in `tools/list`:
@@ -177,7 +177,7 @@ export function wizardPromptText(harness, step, key, mode) {
     // shell profile (M2) before the restart; Claude Code's adding shell expands
     // the header, so it carries no mechanism sentence.
     const keyBlock = keyIncluded
-      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...) or my preferred secret store.`
+      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...).`
       : SEPARATE_KEY_GUIDANCE
     if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('codex')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
@@ -193,7 +193,7 @@ export function wizardPromptText(harness, step, key, mode) {
     // needs it too (Hermes reads `TORTOISE_API_KEY`, or the `$HERMES_HOME/.env`
     // the installer writes).
     const keyBlock = keyIncluded
-      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...) or my preferred secret store.`
+      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...).`
       : SEPARATE_KEY_GUIDANCE
     if (step === 1) return `Add Tortoise MCP at ${url}.\n${keyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('hermes')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
@@ -207,8 +207,8 @@ export function wizardPromptText(harness, step, key, mode) {
     // and uses the same password-manager-safe separate-key guidance whenever
     // local CLI/hook setup needs a key.
     const antigravityKeyBlock = keyIncluded
-      ? `Key: ${key}\nSave it to my secret store or shell profile (export TORTOISE_API_KEY=...) if needed; Antigravity also supports OAuth without an API key.`
-      : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key, ${SEPARATE_KEY_GUIDANCE.charAt(0).toLowerCase() + SEPARATE_KEY_GUIDANCE.slice(1)}`
+      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...). Antigravity also supports OAuth without an API key.`
+      : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key: ${SEPARATE_KEY_GUIDANCE}`
     if (step === 1) return `Add Tortoise MCP at ${url} (global config: ~/.gemini/config/mcp_config.json).\n${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
   }

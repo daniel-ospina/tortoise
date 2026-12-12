@@ -49,6 +49,7 @@ import {
   pinnable,
   renderNodes,
 } from './wizardRenderedCopy.js'
+import { WIZARD_CAPTIONS } from './wizardPrompts.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsxSrc = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -322,9 +323,12 @@ test('#4885 falsifiability: a re-pointed caption (the data it must agree with) f
 
 // The census is load-bearing, not decorative: a data-backed caption replaced by
 // its OWN literal text renders identically, so only the KIND change can see it.
+// The literal is DERIVED from the caption it replaces (#16038 review, cycle 2):
+// re-typing it here made this test pass while asserting a text the product no
+// longer renders, so it demonstrated the opposite of what it claims.
 test('#4885 completeness: a data-backed caption quietly inlined fails the census', () => {
   const mutated = patch(mainJsxSrc, '{WIZARD_CAPTIONS.verify}',
-    'Then give it this prompt to verify the connection and file your first memory:', 'inlined caption')
+    WIZARD_CAPTIONS.verify, 'inlined caption')
   assert.notDeepEqual(census(analyse(mutated).described), PROSE_CENSUS,
     'inlining a data-backed caption must fail the census even though it renders the same text')
 })
