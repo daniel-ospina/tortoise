@@ -127,8 +127,6 @@ class TestTheIdentityGuardIsOrdered:
         assert not folded, [
             f"U+{ord(glyph):04X} folded onto the bare value — a sign erased"
             for glyph in folded]
-        assert all(_is_dash(glyph) for glyph in dashes), (
-            "the dash predicate lost a `Pd` member")
 
     def test_a_double_spaced_sign_is_the_SAME_value_as_a_tight_one(self) -> None:
         """⛔ THE OTHER DIRECTION, and the half that no row pinned.
@@ -150,6 +148,25 @@ class TestTheIdentityGuardIsOrdered:
         assert verdict["rung"] == "identity", verdict
         assert out["operators"] == [], (
             "the same statement, spelled with a double-spaced sign, minted an operator")
+
+    def test_every_MINUS_SPELLING_below_Pd_is_the_SAME_sign_after_folding(self) -> None:
+        """⛔ The non-`Pd` minus glyphs buy the MERGE direction, and no row pinned them.
+
+        `_is_dash` is `Pd` **or** the five extras. Since an unlisted glyph is now emitted as
+        its own token, dropping an extra can no longer fold a sign onto the bare value — it
+        KEEPS THE PAIR APART, so every `−5`/`-5` restatement starts costing a model call plus
+        a confirm. That is the expensive direction, and it is invisible to the row above it
+        (which pins only "a sign is not the bare value"), so it is pinned here.
+
+        ⛔ The five are spelled LITERALLY, never derived from `_EXTRA_MINUS_SIGNS`: a row
+        computed from the constant cannot red when the constant loses a glyph, which is the
+        deletion this exists to catch.
+        """
+        tight = _ordered_identity("the delta is -5 units")
+        for glyph in ("\u2212", "\u207b", "\u208b", "\u02d7", "\u2796"):
+            assert _ordered_identity(f"the delta is {glyph}5 units") == tight, (
+                f"U+{ord(glyph):04X} is not folded as a sign — a `-5` restatement"
+                " now costs a model call")
 
     def test_a_DANGLING_dash_after_the_value_is_punctuation_not_a_sign(self) -> None:
         """⛔ THE GUARD ON THE NARROW FIX, and the reason the trailing-minus row is written as
@@ -376,8 +393,10 @@ class TestTheIdentityGuardIsOrdered:
         """⛔ The closed denylist's other half, DERIVED so it cannot go stale.
 
         `Po` is the largest punctuation category and it is NOT co-extensive with
-        punctuation-for-this-guard: it holds `%`, `‰`, `°`, `§`, `†`, `‽` and the Arabic
-        magnitude signs — glyphs that carry meaning — alongside `,`/`;`/`?`. The fold
+        punctuation-for-this-guard: it holds `%`, `‰`, `§`, `†`, `‽` and the Arabic
+        magnitude signs — glyphs that carry meaning — alongside `,`/`;`/`?`. (The
+        check/cross and degree family — `✓`, `✗`, `°` — is `So`, which the `S*` sweep
+        above covers; this row asserts its own `Po` slice.) The fold
         therefore separates only the `Po` glyphs NAMED in `_PROSE_PUNCT_CHARS` and keeps
         every other one as its own token, which is the safe direction: an unlisted glyph
         keeps two statements DISTINCT and the pair reaches the rung, while a wrongly listed

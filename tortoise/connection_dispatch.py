@@ -2666,16 +2666,29 @@ _CROSS_SOURCE_PROVENANCE = (
 #: seven-glyph literal had already outlived NINE review rounds, because a glyph nobody tests
 #: cannot fail — ``－`` (U+FF0D) and ``﹣`` (U+FE63) were absent while their siblings
 #: ``％``/``﹪``/``＋``/``﹢`` were added one round at a time, so ``－5`` folded onto ``5``.
+#: ⛔ WHAT THESE FIVE BUY IS THE MERGE DIRECTION, not the fail-open one: an unlisted glyph is
+#: now emitted as its OWN token, so a minus left out of here keeps the pair APART (a `−5`
+#: restatement then costs a model call) rather than folding it onto ``5``. That is the cost
+#: direction, so it is pinned where it can fail —
+#: :func:`test_every_MINUS_SPELLING_below_Pd_is_the_SAME_sign_after_folding` spells all five
+#: literally, because a row derived from this constant cannot red when the constant shrinks.
 _EXTRA_MINUS_SIGNS = frozenset("\u2212\u207b\u208b\u02d7\u2796")
 
 #: The general categories that are prose punctuation, and therefore fold to a SEPARATOR.
-#: ``Pd`` is NOT here: a dash is a SIGN, not a joiner, and :func:`_is_dash` owns it. ``Pc``
-#: is not here either — its one common member is ``_``, which :func:`_is_word_char` keeps.
+#: ``Pd`` is NOT here (#15866 review): a dash is a SIGN, not a joiner, and :func:`_is_dash`
+#: owns it — every ``Pd`` glyph is rewritten to ``-`` by the classification pass before either
+#: predicate reads it, so a ``Pd`` member here would be unreachable. ⛔ Listing it anyway is not
+#: harmless: it silently answers "separator" for any dash the sign predicate ever misses, which
+#: turns a missed minus from KEPT-APART into ERASED — the fail-open direction. ``Pc`` is not
+#: here either — its one common member is ``_``, which :func:`_is_word_char` keeps.
 #: ⛔ ``Po`` is NOT here, and that closedness is the whole point (#15866): ``Po`` holds
-#: ``%``, ``‰``, ``°``, ``§``, ``✓``-adjacent noise and the Arabic magnitude signs — glyphs
-#: that CARRY MEANING — so the ``Po`` members that really are separators are ENUMERATED in
+#: ``%``, ``‰``, ``§``, ``†``, ``‽`` and the Arabic magnitude signs — glyphs that CARRY
+#: MEANING — so the ``Po`` members that really are separators are ENUMERATED in
 #: :data:`_PROSE_PUNCT_CHARS` and every other ``Po`` glyph stays CONTENT.
-_PROSE_PUNCT_CATEGORIES = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
+#: ⚠️ The check/degree family (``✓``, ``°``) is ``So``, NOT ``Po``: it is covered by the
+#: ``S*`` sweep, not by the ``Po`` denylist, and it is named here only so the two sweeps are
+#: not confused for one another.
+_PROSE_PUNCT_CATEGORIES = frozenset({"Ps", "Pe", "Pi", "Pf"})
 
 #: The glyphs that fold to a SEPARATOR without being prose punctuation by category.
 #: ⛔ CLOSED on purpose, and the direction of the error is why it is safe: a glyph that is NOT
@@ -2684,11 +2697,16 @@ _PROSE_PUNCT_CATEGORIES = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
 #: the silent-agreement direction — so this holds only glyphs that are punctuation in every
 #: script that uses them. ⚠️ Named residue: ``\u2024`` (ONE DOT LEADER) is deliberately
 #: omitted even though ``\u2025``/``\u2026`` are listed, because a single dot leader is a
-#: decimal spelling in some layouts and erasing it would merge ``1`` and ``15``.
+#: decimal spelling in some layouts and erasing it merges ``1``<U+2024>``5`` onto ``1 5``
+#: (measured) — NOT onto ``15``: this fold turns punctuation into a SEPARATOR, it never deletes,
+#: so a wrong call here merges two statements rather than two numbers.
+#: ⛔ ``\u037e`` (GREEK QUESTION MARK) and ``\u0387`` (GREEK ANO TELEIA) are NOT listed, and
+#: that is not a gap: NFC maps them onto ``;`` and ``·``, which ARE listed, and the guard
+#: normalises BEFORE it classifies — so listing them maintained two members no input can
+#: reach (#15866 review, measured).
 _PROSE_PUNCT_CHARS = frozenset(
     ".,;:!?\x27\""
     "\u00a1\u00bf\u00b7"              # ¡ ¿ ·
-    "\u037e\u0387"                    # ; (NFC -> ;) · (NFC -> ·)
     "\u2022\u2023\u2025\u2026\u2027"  # • ‣ ‥ … ‧  (intentionally omits U+2024 ONE DOT LEADER)
     "\u3001\u3002\u30fb"              # 、 。 ・
     "\u060c\u061b\u061f\u06d4"        # ، ؛ ؟ ۔
@@ -2731,7 +2749,9 @@ def _is_prose_punct(ch: str) -> bool:
 
     ⛔ ``Po`` is content UNLESS the glyph is named in :data:`_PROSE_PUNCT_CHARS`: the
     category is far wider than punctuation, and treating it as punctuation is exactly how
-    ``%``/``‰``/``°``/``✓`` were folded away into a silent claim of agreement.
+    ``%``/``‰``/``§``/``†`` were folded away into a silent claim of agreement. (``✓`` and
+    ``°`` were folded away the same way but are ``So``, so they are the ``S*`` sweep's
+    business, not this predicate's.)
     """
     return ch in _PROSE_PUNCT_CHARS or unicodedata.category(ch) in _PROSE_PUNCT_CATEGORIES
 
