@@ -181,6 +181,11 @@ CensusError = census_mod.CensusError
 #: popped; the census is the authority on when the `point` half closes, and its answer is a
 #: MEASUREMENT taken afresh on every run, never a property of the label — see
 #: `record_vector`'s `Coverage` / `_record_vector_count` and the stripper's header),
+#: the in-graph `:Point` HNSW index is
+#: RETIRED (`#13330`) so nothing reads the property, and `#13971` gates the two writers that
+#: place a genuinely redundant copy (the SDK update door and the DR restore) on the same
+#: measured predicate the entity labels use — so `#5004`'s "a Point vector is RECORD
+#: TRUTH" is exactly the reason a graph copy the record ALSO holds is a mirror that may go.
 #:
 #: ⛔ AND `operator`'s HALF IS NO LONGER UNREACHABLE — this block used to say the opposite
 #: (*"does NOT close from a count at all … unreachable until the denominator is
@@ -194,12 +199,6 @@ CensusError = census_mod.CensusError
 #: (record 94,937 vs graph 39,662), i.e. coverage satisfied — that run was refused on the
 #: WRITER arm alone, which `#14567` then closed. Read the counts off your own run; a
 #: `strip_ready: True` is only ever this process's measurement.
-#:
-#: the in-graph `:Point` HNSW index is
-#: RETIRED (`#13330`) so nothing reads the property, and `#13971` gates the two writers that
-#: place a genuinely redundant copy (the SDK update door and the DR restore) on the same
-#: measured predicate the entity labels use — so `#5004`'s "a Point vector is RECORD
-#: TRUTH" is exactly the reason a graph copy the record ALSO holds is a mirror that may go.
 #:
 #: ⛔ AND THE WRITER HALF IS CLOSED (`#14552`), WITHOUT REVERSING THE FINDING THAT CLOSED IT
 #: TWICE: a label aggregate may not gate a writer whose copy is the sole one on its lane. The

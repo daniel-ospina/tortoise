@@ -1949,18 +1949,24 @@ def test_label_write_gate_requires_every_entity_type_addressing_the_label(monkey
 
 
 class _Projection:
-    """The projection's graph-side vector count for the `point` label, and ONLY for it.
+    """The projection's graph-side vector count for a WHOLE-LABEL entity type.
 
-    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does.
-    `tortoise.projection._label_vector_count` is the ONE aggregate `#13610` added for this
-    denominator, and it is a full-label count of nodes carrying an `embedding` **for the
-    labels that ARE their own label**; for `operator` (⊂ `:Point`) and `document`/`source`
-    (⊂ `:Source`) it splices `record_vector.graph_kind_filter` into the WHERE (#14560), so
-    the two halves compare like with like. This double reproduces only the `point` shape,
-    which is why every assertion built on it is a `point` assertion: a kind-narrowed
-    `operator` denominator is NOT representable here (this `FakeGraph` counts by label and
-    discards the predicate), and citing one of these tests as evidence about the `operator`
-    conjunct is wrong. That arm is asserted against the real SQL in
+    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does — for the
+    one type that is a slice rather than its own label. `tortoise.projection.
+    _label_vector_count` is the ONE aggregate `#13610` added for this denominator, and it is
+    a full-label count of nodes carrying an `embedding` for the types that ARE their own
+    label (`point`, `object`, `subject`, `event`); for `operator` (a slice of `:Point`) it
+    splices `record_vector.graph_kind_filter` into the WHERE (`#14560`). ⛔ `document` and
+    `source` (both slices of `:Source`) are NOT narrowed: `GRAPH_KIND_FILTER` carries no
+    entry for them and `graph_kind_filter` answers ``""`` — a stated GAP, not a population
+    claim — so their `record >= graph` can still be unreachable and their cut-over remains
+    an operator act.
+
+    This double reproduces only the whole-label shape, so every assertion built on it is a
+    whole-label (`point`/`object`/`subject`/`event`) assertion. A kind-narrowed `operator`
+    denominator is NOT representable here — this `FakeGraph` counts by label and discards
+    the predicate — so citing one of these tests as evidence about the `operator` conjunct
+    is wrong. That arm is asserted against the real SQL in
     `tests/test_13610_graph_vector_copy.py::
     test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
     and in `tests/test_14560_operator_vectors.py`. What this double still buys is the

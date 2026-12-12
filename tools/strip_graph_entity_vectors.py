@@ -394,25 +394,17 @@ exactly where the record answers no vector for that id), and both are pinned by 
 
 ⛔ **AND THE COVERAGE ARM IS MEASURABLE FOR THIS LABEL TOO — DO NOT READ IT AS A PERMANENT
 REFUSAL.** This paragraph used to say the opposite, that the coverage verdict *"is
-unreachable while a plain point carries an embedding"*, and that sentence described the
-`#14560` world backwards: `operator`'s graph denominator WAS the whole `:Point` label while
-its record numerator was the operator subset, so `record_vectors >= graph_vectors` could
-never be satisfied — until `#14560` made the denominator KIND-AWARE
-(`record_vector.GRAPH_KIND_FILTER` splices `(n.is_operator = true OR n.op_type IS NOT NULL)`
-into the graph count). The empty operator slice now verifies as ``trivial``, with a reason
-naming why there is nothing to copy, so BOTH of `:Point`'s conjuncts can answer stop and the
-label CAN reach `strip_ready: True`. ⛔ THE KIND-AWARE DENOMINATOR AND THE ``trivial`` ARM
-ARE PINNED BY `tests/test_13610_graph_vector_copy.py::
-test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
-(the operator statement carries the predicate, the point statement does not, and `0` vs `0`
-verifies as ``trivial``) and by `tests/test_14560_operator_vectors.py`. ⚠️ Do NOT cite
+unreachable while a plain point carries an embedding"*; `#14560` reversed that by making
+`operator`'s graph denominator kind-aware, so the empty operator slice verifies as
+``trivial`` and BOTH of `:Point`'s conjuncts can answer stop. ⛔ THE MECHANISM, ITS SCOPE AND
+ITS TWO PINS ARE STATED ONCE IN THIS DOCSTRING, in the coverage-prong note above — read them
+there rather than from a second copy here. And do NOT cite
 `tests/test_13629_entity_vector_retire.py::
 test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
-pin reaches `strip_ready: True` for the WRITER census, over a stubbed
-`_record_vector_count` and a `FakeGraph` whose count applies no kind predicate, so it
-cannot represent the `operator` slice — its own docstring says so. The capability is real;
-that pin is not the measurement of it. The sibling census's header carried the same stale
-sentence and was corrected with this one.
+pin reaches `strip_ready: True` over a stubbed `_record_vector_count` and a graph double
+that applies no kind predicate, so it cannot represent the `operator` slice — it pins the
+WRITER census. The sibling census's header carried the same stale sentence and was corrected
+with this one.
 
 What refuses `:Point` on ANY GIVEN RUN is that run's own measured counts — and the plan says
 which, naming both the record and graph figures per entity type (`readiness_reason` on the
