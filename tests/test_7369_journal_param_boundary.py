@@ -1007,10 +1007,17 @@ def test_a_RESOLVED_source_key_is_guarded_too(monkeypatch, caplog):
     `link_source_to_entity`, `_materialize_connector_source`) already guard the
     resolved key; this pins the fourth.
     """
+    from tortoise import source_identity as si_mod
     from tortoise.projection import entities as ent_mod
 
+    # #15702 slice 2 — `_upsert_source` resolves through `resolve_source` now
+    # (it needs the canonical id as well as the stored url), so this is the name
+    # that carries the resolved key onto the statement. Same defect, same guard.
     monkeypatch.setattr(
-        ent_mod, "resolve_source_key", lambda g, url: "bad\x00resolved")
+        ent_mod, "resolve_source",
+        lambda g, url: si_mod.SourceKey(id="bad\x00resolved",
+                                        url="bad\x00resolved",
+                                        exists=True))
 
     driver = _StrictDriver()
     stub = type("P", (), {"g": _guarded(driver)})()

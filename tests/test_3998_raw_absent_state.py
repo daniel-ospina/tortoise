@@ -1320,8 +1320,11 @@ def test_a_url_only_source_stub_is_guarded_like_any_other_source(sdk):
     unmeasured rather than absent.
 
     (1) FAILS if either refusal is missing: acceptance IS the payload landing.
-    (2) REACHABLE: the stub is minted by the real `link_source_to_entity` path
-        and asserted to carry `url` and no `id`.
+    (2) REACHABLE: the source is minted by the real `link_source_to_entity`
+        path and addressed by its `url` — the LOOKUP property — which is the
+        addressing a caller (and a pre-#15735 journal) uses. ⛔ Its canonical
+        `id` now EXISTS (`#15735`): the guard must cover the node whichever key
+        reaches it, which is the property this test exists for.
     """
     s, _events = sdk
     body = "STUB_PAYLOAD " + ("z" * 2000)
@@ -1331,7 +1334,7 @@ def test_a_url_only_source_stub_is_guarded_like_any_other_source(sdk):
     stubs = s._get_proj().g.query(
         "MATCH (n:Source {url:$u}) RETURN n.id", params={"u": RAW_URL}
     ).result_set
-    assert stubs and stubs[0][0] is None, "the fixture node is not an id-less stub"
+    assert stubs and stubs[0][0], "the fixture minted no :Source to address"
 
     with pytest.raises(ValueError, match="retired field"):
         s.update_knowledge(RAW_URL, content=body)
@@ -1571,8 +1574,10 @@ def test_the_declaration_covers_an_id_less_source_stub(sdk):
 
     (1) FAILS if the guard and the write use different predicates — the
         declared-key update raises ``ValueError`` here.
-    (2) REACHABLE: the stub is minted by the real ``link_source_to_entity``
-        path, so it has the shape the guard got wrong.
+    (2) REACHABLE: the source is minted by the real ``link_source_to_entity``
+        path and addressed by its ``url`` lookup, which is the addressing the
+        guard must accept (its canonical ``id`` exists since ``#15735``, so the
+        write resolves on the primary key while the CALLER names the url).
     """
     s, _events = sdk
     _memory(s)  # the Point whose raw the stub Source will belong to
@@ -1581,7 +1586,7 @@ def test_the_declaration_covers_an_id_less_source_stub(sdk):
     stubs = s._get_proj().g.query(
         "MATCH (n:Source {url:$u}) RETURN n.id", params={"u": RAW_URL}
     ).result_set
-    assert stubs and stubs[0][0] is None, "the fixture node is not an id-less stub"
+    assert stubs and stubs[0][0], "the fixture minted no :Source to address"
     # A declared key: must NOT be refused (previously it raised, describing a
     # node the write could not reach).
     s.update_knowledge(RAW_URL, format="transcript")
