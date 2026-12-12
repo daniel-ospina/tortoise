@@ -959,9 +959,20 @@ def identity_outcome(
     prior_id = str((decision or {}).get("prior_id") or "")
 
     if decision_name == "MERGE":
+        # ⛔ THE SOURCE AXIS IS MEASURED ON THE UNION RUNG TOO (#15700 review P2).
+        # A merge verdict unions the entity attachments; it must not also drop the
+        # new document's provenance, so the measured source state rides the same
+        # record and the write seam can attach the source as well as union.
+        from .dedup_service import _source_outcome
+
+        _merge_outcome, _merge_source_state = _source_outcome(
+            prior_id, prior_sources=prior_sources, source=source, mode=None,
+            union_entities=tuple(
+                (decision or {}).get("union_entities") or ()))
         return {**record, "outcome": "merge", "prior_id": prior_id,
                 "band": "merge", "reason": "near_dup_merge (D12/O4 fusion)",
-                "overlap": float((decision or {}).get("overlap") or 0.0)}
+                "overlap": float((decision or {}).get("overlap") or 0.0),
+                "source_state": _merge_source_state}
 
     if decision_name == "UPDATE":
         return {**record, "outcome": UPDATE, "prior_id": prior_id,

@@ -18875,6 +18875,55 @@ class TortoiseSDK:
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
                       **props) -> dict:
+        """Serialize the check-then-create window, then delegate (#9879).
+
+        ⛔ WHY THIS WRAPPER EXISTS (#15700 review P2). `_create_point` resolves a
+        dedup hit and then CREATES — a check-then-create window with no lock
+        around it, so two writers on one claim could both miss and both mint a
+        Point for the same fact (#9879). `dedup_service.claim_write_lock` is the
+        striped lock that closes it, and it was exported and unit-tested but
+        wired into NOTHING: an inert enforcer, the same category-A shape as a
+        guard whose verdict is never read. This wrapper is the wiring.
+
+        ⛔ The KEY IS THE CLAIM'S IDENTITY, never the content string: the id when
+        the caller named one (an id is the address, and two writes to one address
+        must serialize), else the caller's `key`, else `_content_hash` — the same
+        `(pointKind, identity)` pair `_resolve_dedup_hit` resolves on, so the two
+        concurrent writers that #9879 describes land on the same stripe.
+
+        ⛔ It wraps RATHER THAN REINDENTS the body: the body is ~2,000 lines and
+        re-indenting it would bury a three-line concurrency fix in an unreviewable
+        diff. The rename keeps every caller and every `self._create_point(...)`
+        spelling unchanged.
+
+        Scope, stated rather than overstated: this serialises writers in THIS
+        process (see `claim_write_lock`). Across processes the backstop is the
+        identity itself — a content-addressed id makes a duplicate impossible to
+        create — and the caller's idempotent MERGE. A distributed lock is not
+        claimed.
+        """
+        from .dedup_service import claim_write_lock
+
+        _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
+        if not _folds:
+            # No check-then-create window: a journal kind or an explicit
+            # `dedup=False` MINTS by definition, so nothing must be serialised.
+            return self._create_point_locked(
+                kind, content, is_episodic=is_episodic,
+                credibility=credibility, claim_class=claim_class, **props)
+        _identity = str(
+            props.get("id") or props.get("key") or _content_hash(content))
+        with claim_write_lock(
+                str(getattr(self, "_graph_name", "") or ""), kind, _identity):
+            return self._create_point_locked(
+                kind, content, is_episodic=is_episodic,
+                credibility=credibility, claim_class=claim_class, **props)
+
+    def _create_point_locked(self, kind: str, content: str, *,
+                             is_episodic: bool | None = None,
+                             credibility: str | int | float | None = None,
+                             claim_class: str | None = None,
+                             **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
         # _sanitize_props rejects). Internal capture/extractor callers pass it
@@ -64931,13 +64980,18 @@ class TortoiseSDK:
         answering exactly as they did, which is what the shipped shim serves.
 
         ⛔ THE TRANSIENT KEYS MOVE, THEY ARE NOT COPIED. `create_point` returns
-        two things that are NOT node properties — `advisories` (the #8171/#9964
-        note, never journaled) and the `valid_to_shaped` receipt (#9202) — and
-        leaving `advisories` inside `node` would put it where every other arm
-        does not, so a caller switching on `result.get("advisories")` would see
-        nothing on the point arm alone. The receipt stays ON the node: it is a
-        statement about THIS caller's `validTo`, which is exactly where the point
-        door puts it.
+        several things that are NOT node properties — `advisories` (the
+        #8171/#9964 note, never journaled), the three #15700 dedup receipts
+        (`folded_into`, `dedup_outcome`, `dedup_match`) and the `valid_to_shaped`
+        receipt (#9202) — and leaving any of them inside `node` would put it
+        where every other arm does not, so a caller switching on
+        `result.get("advisories")` would see nothing on the point arm alone.
+        ⛔ The #15700 triple is popped for a SECOND reason (#15700 review P3):
+        `node` must be shape-consistent with `_get_point` on the same id, and a
+        reader that round-trips `node` cannot tell a transient receipt from a
+        stored property while the same key sits in both places. The receipt
+        `valid_to_shaped` stays ON the node: it is a statement about THIS
+        caller's `validTo`, which is exactly where the point door puts it.
 
         Nudges are COMPUTED here rather than returned empty. An empty list is
         indistinguishable from "this claim relates to nothing", and a claim is
@@ -64949,6 +65003,13 @@ class TortoiseSDK:
         """
         node = dict(point)
         advisories = node.pop("advisories", None)
+        # #15700 review P3: the dedup receipts are container-level, never node
+        # properties. Popping them makes `node` shape-consistent with
+        # `_get_point` for the same id (the rule the `advisories` pop above
+        # already follows).
+        node.pop("folded_into", None)
+        node.pop("dedup_outcome", None)
+        node.pop("dedup_match", None)
         _conn = self._connection_report({"written": text},
                                         exclude_ids=[node.get("id")])
         return {

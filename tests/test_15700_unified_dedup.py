@@ -176,13 +176,26 @@ def test_a_user_forced_alias_folds_deterministically():
     assert decision.match_method == "user_merged_alias"
 
 
-def test_the_entity_identity_is_parent_scoped_and_never_mints():
-    """Rung 1's entity leg: `(kind, folded_name)` through the ONE resolver.
+def test_the_entity_identity_is_parent_scoped_and_never_mints(sdk_factory):
+    """Rung 1's entity leg, EXERCISED against real holders (not just key maths).
 
-    Only a single LIVE holder resolves; two holders is ambiguous and NOT a fold,
-    and no holder never mints (a fold-time mint cannot be journaled, so replay
-    would create a different id — `entity_identity`'s recorded rule).
+    ⛔ The #15700 review's P3: this row used to assert only that
+    `entity_identity_key` returns equal strings for two spellings — nothing
+    called the resolver, so a mutant that returned the FIRST holder
+    unconditionally left it green while the docstring claimed three properties.
+    `resolve_entity_identity` was trimmed from `dedup_service` because it had no
+    caller (the canonical `entity_identity.resolve_fold_name` is what the real
+    entity-fold sites call), so this test pins the CANONICAL resolver — the
+    contract the trim now names.
+
+    All three properties in one test because they are one contract (the
+    resolver's answer set), and each is a different branch of it:
+      * one live holder → that id (the link is wired on it);
+      * two live holders → ambiguous, NOT a fold;
+      * no holder → never mints, NOT a fold.
     """
+    from tortoise.entity_identity import resolve_fold_name
+
     key_a = svc.entity_identity_key("Object", "Acme Ltd.")
     key_b = svc.entity_identity_key("object", "  acme ltd. ")
     assert key_a == key_b, "a folded name must be kind-bounded and case-folded"
@@ -190,6 +203,38 @@ def test_the_entity_identity_is_parent_scoped_and_never_mints():
     # A different name is a different identity — the alias table, never a
     # similarity score, is what collapses two spellings.
     assert svc.entity_identity_key("Object", "Acme") != key_a
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+
+        def _raw(node_id: str, name: str, ts: str) -> None:
+            props = {"id": node_id, "name": name, "objectKind": "organization",
+                     "status": "live", "createdAt": ts}
+            assigns = ", ".join(f"{k}: ${k}" for k in props)
+            g._query(f"CREATE (n:Object {{{assigns}}})", params=props)
+
+        # 0 holders → no fold and NOTHING minted (a fold-time mint cannot be
+        # journaled, so replay would create a different id).
+        assert resolve_fold_name(g, "Object", "Never Registered Ltd.") is None
+        before = g._query(
+            "MATCH (o:Object) RETURN count(o)").result_set[0][0]
+        assert resolve_fold_name(g, "Object", "Never Registered Ltd.") is None
+        after = g._query(
+            "MATCH (o:Object) RETURN count(o)").result_set[0][0]
+        assert after == before, "the resolver minted a holder — it never may"
+
+        # 1 live holder → its id, so the edge is wired on the entity itself.
+        _raw("obj_solo", "Solo Holdings", "2026-01-01")
+        assert resolve_fold_name(g, "Object", "Solo Holdings") == "obj_solo"
+
+        # 2 live holders → AMBIGUOUS: two twins are not one entity, so no fold.
+        _raw("obj_twin_a", "Twin Holdings", "2026-01-01")
+        _raw("obj_twin_b", "Twin Holdings", "2026-01-02")
+        assert resolve_fold_name(g, "Object", "Twin Holdings") is None, (
+            "two live holders must be ambiguous, never a silent pick")
+    finally:
+        sdk.close()
 
 
 # ── Rung 3: the paraphrase fold, and D12/O4's two halves ───────────────────
@@ -363,7 +408,7 @@ def test_two_source_assessments_with_one_rationale_stay_distinct(sdk_factory):
             "an assessment of a DIFFERENT source folded onto the first: "
             + repr(second))
 
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g._query(
             "MATCH (p:Point {pointKind:'assessment'}) "
             "RETURN p.id, p.targetSource, p.assessor, p.score, p.createdAt"
         ).result_set
@@ -615,6 +660,14 @@ def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():
     The lock is process-local and striped; what is pinned here is that the SAME
     identity serializes and DIFFERENT identities do not, which is the property
     the write door relies on (a global lock would serialize the whole capture).
+
+    ⛔ THE KEYS ARE CHOSEN SO NO TWO SHARE A STRIPE (#15700 review P3).
+    `claim_write_lock` maps the key to `hash(key) % 1024`, so eight arbitrary
+    keys collide with probability ~3% per run — and on a collision one worker
+    blocks forever on the held stripe while the holder waits on `join(2.0)`, so
+    the row flaked on a property the striped implementation does not provide.
+    Searching for keys with DISTINCT stripes makes the "different identities are
+    not blocked" probe test exactly that, deterministically.
     """
     import threading
 
@@ -637,17 +690,37 @@ def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():
 
     assert order == ["first-in", "first-out", "second-in"], order
 
-    # A DIFFERENT identity is never blocked by a held stripe: acquire many while
-    # one is held, which would deadlock or time out under a single global lock.
+    # A DIFFERENT identity on a DIFFERENT stripe is never blocked by a held
+    # stripe: acquire many while one is held, which would deadlock or time out
+    # under a single global lock.
+    held = svc.claim_write_lock("g", "statement", "held")
+    held_stripe = hash("g\x00statement\x00held") % 1024
+
+    def _stripe(key: str) -> int:
+        return hash(f"g\x00statement\x00{key}") % 1024
+
+    keys: list[str] = []
+    used: set[int] = {held_stripe}
+    n = 0
+    while len(keys) < 8 and n < 100_000:
+        cand = f"k{n}"
+        stripe = _stripe(cand)
+        if stripe not in used:
+            used.add(stripe)
+            keys.append(cand)
+        n += 1
+    assert len(keys) == 8, (
+        "could not find 8 distinct stripes — the mod-1024 mapping changed; "
+        "re-read claim_write_lock before weakening this probe")
+
     acquired: list[str] = []
 
     def other(key: str) -> None:
         with svc.claim_write_lock("g", "statement", key):
             acquired.append(key)
 
-    with svc.claim_write_lock("g", "statement", "held"):
-        threads = [threading.Thread(target=other, args=(f"k{i}",))
-                   for i in range(8)]
+    with held:
+        threads = [threading.Thread(target=other, args=(k,)) for k in keys]
         for t in threads:
             t.start()
         for t in threads:

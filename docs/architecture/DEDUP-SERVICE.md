@@ -31,7 +31,12 @@ disagreed about defaults, about matching, and about what a fold may touch:
 One engine, one vocabulary, one guard. Every site above now calls
 `dedup_service` (or `canonical_fold`, its single fold test), and
 `tests/test_15700_unified_dedup.py` pins the behaviours;
-`tools/measure_reingest_dedup.py` measures them.
+`tools/measure_reingest_dedup.py` measures them. **`near_dup_merge` included**:
+its safety guard is re-derived from the two claims by
+`hard_never_across_difference` + `canonical_fold` (see §4.1), so the
+`flagged`/`difference`/`identity` operands its caller passes are an optimisation
+and never the guarantee — a direct caller passing an empty identity set cannot
+fuse a distinguishing pair.
 
 ## 2. The five outcomes
 
@@ -114,6 +119,16 @@ when the candidate names an entity the prior does not, the outcome is
 `MERGE_ATTACHMENTS` carrying the union, never a `NOOP` that silently drops the
 candidate's evidence.
 
+⛔ **The union and the source link are TWO axes, and `MERGE_ATTACHMENTS` carries
+both.** They are independent: a claim can arrive from a source the prior does
+not carry *and* name a new entity. `_source_outcome` therefore measures the
+source axis FIRST and reports it as `source_state` (`absent`/`present`/`unknown`)
+alongside `MERGE_ATTACHMENTS`, so the write seam attaches the source as well as
+unions the entities. Returning the union "instead of" the source answer is how
+the provenance loss #7704 fixed for the exact-match fold came back through the
+union door, and `batch_normalise.identity_outcome` measures the same axis on its
+`merge` rung for the same reason.
+
 **Write-time only.** Nothing here runs in `dream.py`, which stays Belief
 recomputation. The service is called by the write door that already holds the
 candidate.
@@ -129,18 +144,36 @@ is deliberately stored as a **new** claim with `possible_update` instead of
 superseding: an 800 ms adjudicator guess must never retire a live authored
 belief.
 
+## 4.1 The fusion (`near_dup_merge`) asks the same guard
+
+The `MERGE` verdict from `S2.2b VET` authorises a lossless FUSION: the prior's
+text survives byte-identical and the union of both sides' attachments is written
+onto it. Because a fusion WRITES, its guard is re-derived inside
+`near_dup_merge._service_never_across` from the two claims themselves —
+`hard_never_across_difference` refuses any D12/O4-named dimension (numbers,
+dates, negations, conditions, scopes, languages, role inversions), and
+`canonical_fold` decides the `substituted_content` class, which is where the pure
+token REORDER the lexical band has always folded on the capture lane lives
+(`#5329`). The caller's pre-computed `identity`/`difference` operands are still
+honoured, but they are an OPTIMISATION: the re-derivation is what makes
+`flagged=True` + an empty identity set insufficient to fuse two rival claims.
+
 ## 5. The residuals, stated rather than hidden
 
-1. **A multi-slot predicate substitution** between two value-equal, name-free
+1. **A non-contiguous multi-position substitution** between two value-equal
    statements still folds. "The deploy succeeded under load at 3pm" and "the
-   deploy failed under stress at 3pm" differ in two content positions, carry the
-   same values and no name — nothing in the deterministic vocabulary can read the
-   predicate swap. The arm is bounded by the value-agreement precondition (the
-   first dimension D12/O4 names) and by the shared anchor; a variant differing in
-   **one** content position is refused (`_pure_single_slot_substitution`), a
-   re-ordering is refused (`_reordered_content`), and a re-bound value pair is
-   refused (the anchor-permutation check). Measured against the whole committed
-   `#5080` corpus: **0 of 77** rows are folded by the arm.
+   deploy failed under stress at 3pm" change TWO separate content positions and
+   nothing is inserted or dropped, so the alignment is two independent
+   one-token swaps rather than one swapped block — and the fold guard's
+   substitution arms read a contiguous block (`_pure_single_slot_substitution`
+   for arity 1, `_pure_block_substitution` for arity ≥ 2). The same holds for an
+   UNEQUAL-length substitution with nothing added or dropped ("migration claim" →
+   "sighting report log"). Both are bounded by the value-agreement precondition
+   (the first dimension D12/O4 names) and by the shared anchor; a CONTIGUOUS
+   substitution of any arity is refused, a re-ordering is refused
+   (`_reordered_content`), and a re-bound value pair is refused (the
+   anchor-permutation check). Measured against the whole committed `#5080`
+   corpus: **0 of 77** rows are folded by the arm.
 2. **The authored candidate window** is the most recently updated live claims of
    the same `pointKind`, capped by the policy budget's fan-out. A paraphrase
    whose prior falls outside it is minted, not folded — the fail-safe direction
@@ -148,9 +181,13 @@ belief.
    Postgres-backed deployment the claim text is full-text indexed
    (`record_lexical`) and the FTS/vector leg should seed the window.
 3. **`claim_write_lock` is process-local.** It serialises the check-then-create
-   window inside one process (`#9879`); across processes the backstop is the
-   identity itself (a content-addressed id makes the duplicate impossible) and
-   the caller's idempotent merge. A distributed lock is not claimed.
+   window inside one process (`#9879`), and it is WIRED into `._create_point`'s
+   check-then-create window (the wrapper whose key is the claim's identity:
+   the caller's `id`, else its `key`, else the content hash); across processes
+   the backstop is the identity itself (a content-addressed id makes the
+   duplicate impossible) and the caller's idempotent merge. A distributed lock
+   is not claimed. Journal kinds and `dedup=False` writes take no lock — they
+   mint by definition and have no check-then-create window.
 4. **Rung 0 is opt-in** (see §3), so the "+0 model calls" indicator is delivered
    to callers that ask for it rather than to every existing capture.
 

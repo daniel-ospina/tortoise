@@ -99,8 +99,6 @@ __all__ = [
     "DedupDecision",
     "DedupOutcome",
     "DedupPolicy",
-    "adjudicate_paraphrase_batch",
-    "apply_dedup_outcome",
     "apply_document_fingerprint_hit",
     "canonical_fold",
     "check_document_fingerprint",
@@ -109,7 +107,6 @@ __all__ = [
     "entity_identity_key",
     "record_document_fingerprint",
     "resolve_claim",
-    "resolve_entity_identity",
     "retrieve_claim_candidates",
 ]
 
@@ -310,19 +307,16 @@ def entity_identity_key(label: str, name: str) -> str:
     return f"{str(label).strip().lower()}\x00{_fold(name)}"
 
 
-def resolve_entity_identity(g: Any, label: str, name: str, *,
-                            context: str = "", mention: bool = False) -> str | None:
-    """Rung 1's ENTITY leg — delegate, never re-implement.
-
-    ``entity_identity.resolve_fold_name`` is the one resolver: one live holder →
-    its id, two or more → recorded ambiguous and NOT folded, none → not folded.
-    A fold-time mint cannot be journaled (replay would mint a different id), so
-    this never creates anything — that is a property of the resolver, not a
-    policy of this wrapper.
-    """
-    from tortoise.entity_identity import resolve_fold_name
-
-    return resolve_fold_name(g, label, name, context=context, mention=mention)
+# ⛔ Rung 1's ENTITY leg has no wrapper here ON PURPOSE (#15700 review P2).
+# `entity_identity.resolve_fold_name` is the ONE resolver and it is already
+# called at the two real entity-fold sites (`projection/entities.py`, the
+# Object and Subject attach paths). The `resolve_entity_identity` wrapper this
+# module used to export had zero callers — a second doorway onto the same
+# resolver looks like an available seam and is really a place a future caller
+# can pick INSTEAD of the canonical one, which is the drift this whole module
+# exists to remove. `entity_identity_key` above is kept because it is the
+# identity SPELLING (used by tests and by the key space), while the RESOLUTION
+# stays owned by its canonical module.
 
 
 # ── Rung 2 — hybrid candidate retrieval, on a DEDICATED claim budget ───────
@@ -497,15 +491,33 @@ def _source_outcome(prior_id: str, *, prior_sources, source: str | None,
     ⛔ An UNKNOWN source set never licenses ``ATTACH_SOURCE``: "this is a new
     source" is a claim about the graph, and a read that did not run cannot
     support it. ``unknown`` therefore stays ``NOOP`` and says so.
+
+    ⛔ TWO INDEPENDENT AXES, and the source axis is computed FIRST (#15700 review
+    P2). A union of the entity attachments does NOT subsume the source link: a
+    new document's claim can name a new entity AND arrive from a source the
+    prior does not carry, and those are two separate pieces of evidence. The
+    first version returned ``MERGE_ATTACHMENTS`` with ``"unknown"`` *instead of*
+    computing the source axis, so the union outcome silently DROPPED the source
+    link — the exact provenance loss #7704 fixed for the exact-match fold,
+    reintroduced through the union door. The state is therefore always measured,
+    and ``MERGE_ATTACHMENTS`` carries it so whatever executes the decision (the
+    capture seam, the authored door) can attach the source as well as union the
+    entities.
     """
+    source_state = "unknown"
+    attach_needed = False
+    if source and prior_sources is not None and prior_id in prior_sources:
+        present = {str(s) for s in (prior_sources.get(prior_id) or ()) if s}
+        if source in present:
+            source_state = "present"
+        else:
+            source_state = "absent"
+            attach_needed = True
     if union_entities:
-        return DedupOutcome.MERGE_ATTACHMENTS, "unknown"
-    if not source or prior_sources is None or prior_id not in prior_sources:
-        return DedupOutcome.NOOP, "unknown"
-    present = {str(s) for s in (prior_sources.get(prior_id) or ()) if s}
-    if source in present:
-        return DedupOutcome.NOOP, "present"
-    return DedupOutcome.ATTACH_SOURCE, "absent"
+        return DedupOutcome.MERGE_ATTACHMENTS, source_state
+    if attach_needed:
+        return DedupOutcome.ATTACH_SOURCE, source_state
+    return DedupOutcome.NOOP, source_state
 
 
 def _advisory(code: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -635,12 +647,22 @@ def resolve_claim(
             advisories=((_new_decision_point_advisory(record.prior_id),)
                         if mode is CallerMode.AUTHORED else ()))
     if record.decision == "MERGE":
+        # ⛔ THE SOURCE AXIS IS STILL MEASURED ON THE UNION RUNG (#15700 review
+        # P2): a merge verdict unions the entity attachments, and it must NOT
+        # also drop the new document's provenance. `_source_outcome` returns
+        # MERGE_ATTACHMENTS (the union is the outcome) TOGETHER WITH the
+        # measured source state, so the write seam can do both.
+        _merge_outcome, _merge_source_state = _source_outcome(
+            str(record.prior_id or ""), prior_sources=prior_sources,
+            source=source, mode=mode,
+            union_entities=tuple(record.union_entities or ()))
         return DedupDecision(
             outcome=DedupOutcome.MERGE_ATTACHMENTS, mode=mode,
             prior_id=str(record.prior_id or ""), match_method="near_dup_merge",
             reason=record.reason or "near_dup_merge",
             overlap=float(record.overlap or 0.0), evidence=record.evidence,
             union_entities=tuple(record.union_entities or ()),
+            source_state=_merge_source_state,
             candidates=len(priors), near_miss=record.near_miss)
     if record.decision == "UPDATE":
         return _supersede_decision(record, mode=mode, policy=policy,
@@ -870,81 +892,6 @@ def _run_adjudicator(adjudicator: Callable[[str, str], Any], content: str,
             verdict.get("updates_prior"), bool):
         return None
     return verdict
-
-
-def adjudicate_paraphrase_batch(
-    candidates: Sequence[Mapping[str, Any]],
-    priors: Sequence[Mapping[str, Any]],
-    *,
-    mode: CallerMode = CallerMode.EXTRACTION,
-    adjudicator: Callable[[str, str], Any] | None = None,
-    policy: DedupPolicy | None = None,
-) -> list[DedupDecision]:
-    """Resolve a BATCH through the one ladder (the extraction caller's door).
-
-    A batch is the same question asked N times, so it is the same service — one
-    implementation, one vocabulary, one guard. The only batching that happens is
-    in the caller's adjudicator, which is free to answer several candidates at
-    once; this loop must not grow a second decision path for it.
-    """
-    if not isinstance(mode, CallerMode):
-        mode = CallerMode(str(mode))
-    return [
-        resolve_claim(candidate, priors, mode=mode, policy=policy,
-                      adjudicator=adjudicator)
-        for candidate in candidates
-    ]
-
-
-# ── executing an outcome — ONE journaled write path ────────────────────────
-
-def apply_dedup_outcome(
-    decision: DedupDecision,
-    *,
-    link_source: Callable[[str, str], Any] | None = None,
-    union_attachments: Callable[[str, Sequence[str]], Any] | None = None,
-    bind_subjects: Callable[[str, Sequence[str]], Any] | None = None,
-    contains: Callable[[str], Any] | None = None,
-    source: str | None = None,
-) -> dict[str, Any]:
-    """Execute a decided outcome through the caller's JOURNALED appliers.
-
-    ⛔ Every argument is an applier the caller already owns, and none of them
-    rewrites a canonical claim's text. The service decides; the caller writes,
-    through the same writers live wiring and rebuild replay share — which is
-    what keeps a fold from diverging between live and rebuilt graphs.
-
-    Returns a receipt: what was applied, in the caller's own vocabulary plus the
-    service's ``outcome``.
-    """
-    receipt: dict[str, Any] = {
-        "outcome": decision.outcome.value,
-        "prior_id": decision.prior_id,
-        "match_method": decision.match_method,
-        "applied": [],
-    }
-    if not decision.is_fold:
-        return receipt
-
-    if decision.outcome is DedupOutcome.MERGE_ATTACHMENTS \
-            and decision.union_entities and union_attachments is not None:
-        union_attachments(decision.prior_id, list(decision.union_entities))
-        receipt["applied"].append("union_attachments")
-
-    if decision.outcome is DedupOutcome.ATTACH_SOURCE \
-            and source and link_source is not None:
-        link_source(decision.prior_id, source)
-        receipt["applied"].append("attach_source")
-
-    if bind_subjects is not None and decision.union_entities:
-        bind_subjects(decision.prior_id, list(decision.union_entities))
-        receipt["applied"].append("bind_subjects")
-
-    if contains is not None:
-        contains(decision.prior_id)
-        receipt["applied"].append("contains")
-
-    return receipt
 
 
 # ── concurrency — one striped lock space, keyed on the claim's identity ────
