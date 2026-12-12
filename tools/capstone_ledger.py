@@ -331,8 +331,9 @@ _CHAIN_WORDS: Final[frozenset[str]] = frozenset({"run", "exec", "x"})
 #: names everything, which is the vacuity `cmd:pytest .` is refused for
 #: (`_names_artifact`, "a bare `*`/`.`/`/` is not a citation"). A lane recording that
 #: shape must spell the target as a path (`ruff check tools/`, `ruff check <file>`).
-#: Pinned as REFUSED by
-#: `test_a_subcommand_verb_is_admitted_per_runner_and_nowhere_else`. Admitting `.`
+#: Pinned as REFUSED by `test_a_subcommand_verb_is_admitted_per_runner_and_nowhere_else`
+#: — RETIRED with that suite in #14948, so the rule below is now UNPINNED and stated
+#: here so it is disclosed rather than silently open. Admitting `.`
 #: under a consumed subcommand is a defensible narrowing (it would confer nothing,
 #: like `cmd:make`), but it weakens a load-bearing vacuity rule and belongs in its
 #: own change with its own measurement — not folded in here.
@@ -834,8 +835,10 @@ def _split_segments(text: str) -> list[str]:
     35ea7658e, which handles that case; this branch's first version did not).
     (2) UNQUOTED, `\\` + newline is a LINE CONTINUATION: bash joins the lines, so
     `cmd:… -q \\` NEWLINE `  --maxfail=1` is ONE command and splitting it there is a
-    measured false block (exit 1, and exit 1 prints no uncovered list). Both are
-    pinned in `test_the_commands_agents_md_hands_a_lane_are_not_false_blocked`
+    measured false block (exit 1, and exit 1 prints no uncovered list). Both were
+    pinned in `test_the_commands_agents_md_hands_a_lane_are_not_false_blocked`,
+    which was RETIRED with its suite in #14948 — so both are UNPINNED now, stated
+    here so the behaviour is disclosed rather than silently open
     (the `… -q \\` NEWLINE and `… && \\` NEWLINE params).
     """
     segments: list[str] = []
@@ -1002,8 +1005,9 @@ _WRAPPER_VERBS: Final[frozenset[str]] = frozenset(
         # resolved from it. (Their operand being a directory is not the reason — the
         # `cd` arm grades a directory operand too, and carries the same disclosed
         # box-dependence as `source`.) A record using them is refused as prose — the
-        # same known-open false block as `mkdir` (#11520), and pinned by
-        # `test_a_pushd_or_popd_segment_is_a_known_false_block`.
+        # same known-open false block as `mkdir` (#11520). Its pin,
+        # `test_a_pushd_or_popd_segment_is_a_known_false_block`, was RETIRED in
+        # #14948 — the false block itself is UNPINNED and disclosed, not closed.
         "exit",
         "return",
         "shift",
@@ -1770,8 +1774,10 @@ def _evidence_is_real(
                 # finding is worse than the weaker arm", and exit 1 prints no report.
                 # WITHOUT an artifact the same spelling is still REFUSED (the
                 # `unread_prose` arm at the end of this scan), so the naked case stays
-                # closed. Pinned by
-                # `test_the_known_residual_false_PASSes_are_pinned_as_OPEN`.
+                # closed. Its pin,
+                # `test_the_known_residual_false_PASSes_are_pinned_as_OPEN`, was
+                # RETIRED with its suite in #14948 — the residual is disclosed here
+                # and tracked on #11520, not pinned.
                 if any(char.isspace() for char in token):
                     if unread_prose is None:
                         unread_prose = token

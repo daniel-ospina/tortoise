@@ -10837,8 +10837,8 @@ surfaces:
   # fallback — which is exactly why BOTH arms below are needed and neither is redundant. Also
   # pins the v4 design document and `docs/evidence/11086/gate-rate.json`. ⛔ Those two artifacts
   # are reached by `tier1`, NOT by any SOURCE_PATTERNS row: a docs-only diff to the design record
-  # measures `surfaces: []` (`docs/` is dropped by `_keep_changed`), which is the contract
-  # `test_ci_selection.py::test_v4_membership_gate_runs_on_both_architecture_docs` pins. The
+  # measures `surfaces: []` (`docs/` is dropped by `_keep_changed`), a contract MEASURED in this
+  # very file by `test_a_docs_only_edit_to_the_design_record_selects_the_step_pins`. The
   # `tier1` row at the bottom of this file is therefore load-bearing and must not be deleted as
   # redundant with these two.
   # The load-bearing pin is

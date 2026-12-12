@@ -91,8 +91,10 @@
 #         that position and refusing the record would be a false block. The sixth,
 #         (6), sits in the same ungraded ARGUMENT POSITION but carries the OPPOSITE
 #         harm — a measured FALSE PASS — so it is declared and pinned rather than
-#         closed. All six are tracked on #11520, and every one is pinned by a test
-#         that reds if it changes state:
+#         closed. All six are tracked on #11520. ⛔ NONE of the six carries a pin any
+#         more — the suite that held them (`tests/test_9664_capstone_verdict_ledger.py`)
+#         was DELETED in #14948, so these are DECLARED AND UNPINNED, stated here so
+#         each is disclosed rather than silently open:
 #           (1) a later RUNNER-HEADED segment (root 4 above);
 #           (2) prose INSIDE the graded command's own segment;
 #           (3) a `#` COMMENT;
@@ -113,11 +115,12 @@
 #               key). The defect this enumeration fixes was never the admission —
 #               it was that these went UNLISTED while the surrounding text claimed
 #               the wrapper half was closed, so an unlisted carriage read as
-#               closed. Tracked in #11520 and pinned by
-#               `test_the_assignment_carriage_is_open_and_declared`, which READS this
-#               file and by `test_wrapper_flags_and_option_names_the_shell_REJECTS_are_refused`
-#               for the enforced half — so neither declaration can be deleted
-#               while the tests stay green.
+#               closed. Tracked in #11520. ⛔ The two tests that recorded this
+#               (`test_the_assignment_carriage_is_open_and_declared`, which READ this
+#               file, and `test_wrapper_flags_and_option_names_the_shell_REJECTS_are_refused`
+#               for the enforced half) were DELETED in #14948 — so this declaration is
+#               UNPINNED: nothing reds if it changes state, and it must not be read as
+#               "cannot be deleted while the tests stay green".
 #           (6) ⛔ A SIXTH CARRIAGE, and unlike (1)-(5) it is a FALSE PASS rather
 #               than inert data: a READER/SINK head `: {cat,grep,wait,tee,ls,sed,
 #               jq,sort,wc,head,tail,cut,tr,uniq}` placed BEFORE the graded
@@ -125,10 +128,12 @@
 #               operand that does not resolve, so the `&&` short-circuits exactly as
 #               the wrapper family does. Measured at `22668a11` and re-measured at this
 #               head, each reaching `uncovered: 0` / CLEAN / exit 0 in the examples
-#               below. ⛔ WHAT IS PINNED, exactly: the DECLARATION of this set is
-#               pinned by `test_the_reader_head_carriage_enumerates_every_decorative_head`
+#               below. ⛔ WHAT WAS PINNED, exactly — all of it RETIRED in #14948, so every
+#               claim that follows is now UNPINNED and kept as the record of what the
+#               deleted suite asserted: the DECLARATION of this set was pinned by
+#               `test_the_reader_head_carriage_enumerates_every_decorative_head`
 #               (it must equal `_DECORATIVE` minus the measured-inert six), and THREE
-#               of the fourteen — `cat`, `grep`, `cut` — are pinned BEHAVIOURALLY by
+#               of the fourteen — `cat`, `grep`, `cut` — were pinned BEHAVIOURALLY by
 #               `test_a_reader_head_before_the_command_is_a_known_false_PASS`. The other
 #               eleven are declared and derived from the same code branch
 #               (`_wrapper_argument_defect` returns None for any `_DECORATIVE` head,
@@ -596,8 +601,9 @@ measured_at:
 # truncated commit with every line in the tree. The sibling tool already states the rule
 # in code: `tools/capstone_ledger.py::_commit_state` returns `unprovable`, NEVER
 # `absent`, for an ancestor in a shallow checkout — "blaming the record reds the required
-# check on a legitimate ledger (#9075 r4 P1)", pinned by
-# `test_a_shallow_checkout_is_unprovable_never_absent`.
+# check on a legitimate ledger (#9075 r4 P1)". Its pin,
+# `test_a_shallow_checkout_is_unprovable_never_absent`, was DELETED in #14948, so the
+# code states the rule but nothing reds if it changes — UNPINNED, disclosed.
 # Resuming after that block: the two arms are recorded rather than harmonised, because
 # each is a real rendering of the same function. The OTHER arm prints `'name' (gid)` — the
 # name `repr`-quoted and the gid BARE — NOT the unquoted `name (gid)` an earlier cut of
@@ -629,17 +635,21 @@ criteria:
     # NEGATIVE, not caution. The criterion asks for (a) a verdict on every step,
     # (b) an EXPLICIT uncovered list, and (c) that an empty uncovered list be the
     # only clean exit. It does not ask for the list to be EMPTY. All three clauses
-    # are properties of THIS file, mechanically enforced on every run, and each is
-    # pinned by a test that ALREADY EXISTED before this pass:
+    # are properties of THIS file, mechanically enforced on every run, and each WAS
+    # pinned by a test — ⛔ all of them DELETED with `tests/test_9664_capstone_verdict_ledger.py`
+    # in #14948, so the three clauses below are UNPINNED and kept as the record of what
+    # that suite asserted, not as a live coverage claim:
     #   (a) every step has a verdict — `§A` carries all TEN run steps (S1..S10),
-    #       each with a verdict, and `EXPECTED_IDS` pins that row set IN ORDER
-    #       (`test_committed_ledger_*` asserts it), so a dropped step reds;
+    #       each with a verdict, and the deleted suite pinned that row set IN ORDER
+    #       against an `EXPECTED_IDS` tuple it defined itself — so a dropped step no
+    #       longer reds anywhere, and this clause is a reading of the file, not a gate;
     #   (b) the uncovered list is explicit — `render()` prints every uncovered row
-    #       WITH its reason, pinned by
+    #       WITH its reason; that was pinned (RETIRED in #14948, now UNPINNED) by
     #       `test_one_uncovered_row_exits_two_and_names_the_row` and, for a row whose
     #       reason is missing, by `test_uncovered_row_without_a_reason_is_invalid`;
     #   (c) empty is the only clean exit — `main()` returns `EXIT_CLEAN` only when
-    #       `uncovered()` is empty, pinned by `test_all_verified_is_the_only_clean_exit`
+    #       `uncovered()` is empty; that was pinned (RETIRED in #14948, now UNPINNED)
+    #       by `test_all_verified_is_the_only_clean_exit`
     #       (and the `off`/`advisory` switches return 3/4, never 0).
     #
     # ⛔ THE RELATION TO E3 IS OVERLAP, NOT SUBSUMPTION. An earlier draft of this
