@@ -50,14 +50,11 @@ Supported stores:
   - ``antigravity``: Google Antigravity's per-conversation transcript
     (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
     transcript.jsonl``, the path its hook payload hands us as
-    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
-    Antigravity's docs name the file and its location but not its schema, and
-    no live install exists on the machine this was written on. The reader is
-    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
-    two shapes every other harness in this family uses (a record-level
-    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
-    and skips anything else. A schema this cannot read yields 0 turns and a
-    recorded parse failure, never a wrong transcript.
+    ``transcriptPath``). Live transcripts use ``type`` records
+    (``USER_INPUT`` / ``PLANNER_RESPONSE``), mapped in
+    ``_antigravity_role_content`` (#16011 / #16012); the union of the sibling
+    harness shapes is kept as a fallback. An unrecognised schema yields 0 turns
+    and a recorded parse failure, never a wrong transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent

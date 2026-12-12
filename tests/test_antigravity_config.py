@@ -25,11 +25,11 @@ What these tests pin, and why each one is worth a test rather than a comment:
    a non-object ``mcpServers``, a non-UTF-8 file, and an unwritable directory
    each produce a refusal naming the file.
 
-⛔ NOTHING HERE IS EVIDENCE THAT ANTIGRAVITY ACCEPTS THE ENTRY. ``agy`` is not
-installed on the machine this was written on and no Antigravity account exists,
-so the OAuth handshake against our hosted endpoint (unknown #2 on #15607) is
-unproven — these tests prove the FILE SHAPE we write, not the client's
-acceptance of it.
+⛔ NOTHING HERE IS EVIDENCE THAT ANTIGRAVITY ACCEPTS THE ENTRY. The OAuth
+handshake itself is live-verified (#16011 / #16022: it completes against our
+hosted endpoint), but these tests are hermetic — they prove the FILE SHAPE we
+write, not the client's acceptance of it, which needs a real Antigravity
+install.
 """
 from __future__ import annotations
 
@@ -252,12 +252,12 @@ def test_install_writes_both_scopes_and_reports_each_write(tmp_path):
 
 def test_an_api_key_with_a_workspace_target_is_refused(tmp_path):
     """⛔ THE LOAD-BEARING RULE OF THIS MODULE — a token in `.agents/` may be
-    committed, and Antigravity documents BOTH no env-var indirection for
-    `headers` and no precedence between the two config files. So a token plus a
-    workspace target is refused outright: writing the bearer form to the global
-    file and the OAuth form to the project file would leave two DIFFERENT
-    entries with no documented winner, and the key the user pasted could be
-    inert with nothing on screen saying so.
+    committed, and Antigravity documents no env-var indirection for `headers`
+    while no source settles which of two DIFFERING entries wins. So a token plus
+    a workspace target is refused outright: writing the bearer form to the
+    global file and the OAuth form to the project file would leave two
+    DIFFERENT entries and the key the user pasted could be inert with nothing
+    on screen saying so.
 
     Mutation: replace the refusal with "workspace gets OAuth, global gets the
     key" (the first cut) — this REDs, and that shape is exactly the silent-inert
