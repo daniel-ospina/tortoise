@@ -266,6 +266,28 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
     assert cold_fold["id"] == live_fold["id"] == "e-fold"
     assert cold_fold["eventId"] == live_fold["eventId"] == "e-fold"
 
+    # ⛔ THE PRESENT-NULL PRODUCER (#15937 review cycle 2, finding 1). A payload
+    # that sends `eventKind: null` and one that omits the key both land in the
+    # record as `event_kind IS NULL`, so the fold must write the SAME thing for
+    # both — otherwise the cold fill is right for one and fabricates for the
+    # other. Measured here on a real engine: `SET e += $props` removes a null map
+    # value, so before `or ""` this node carried NO `eventKind` at all and this
+    # assertion is what reds.
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-null-kind")
+    rec._upsert_event({"type": "EventRecorded",
+                       "event": {"eventId": "e-null", "name": "probe",
+                                 "eventKind": None}})
+    live_null = _props(rec, "Event", "id", "e-null")
+    assert live_null.get("eventKind") == "", (
+        "a producer that sent `eventKind: null` left the live node WITHOUT the "
+        "ONTOLOGY §4.5-REQUIRED discriminator while the record stores the "
+        "absence — then a NULL column does not decide the name, and the cold "
+        f"fill fabricates on this node (got {live_null.get('eventKind')!r})")
+    # …and the cold twin of that row agrees with it.
+    cold_null = cp.node_from_row(
+        "Event", dict(blank, id="e-null", event_id="e-null", props={})).props
+    assert cold_null["eventKind"] == live_null["eventKind"] == ""
+
     # ── 2. a SESSION-shaped event: warm == cold, with NOTHING invented ──
     # The live node is written the way `sdk._session_event_write` writes it: the
     # same MERGE clause and the same prop names, and it never sets

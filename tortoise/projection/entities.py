@@ -6599,7 +6599,19 @@ class _EntityHandlers:
             # this dict) while the guard's SUFFIX branch did not — see
             # `_event_guarded_merge`.
             "eventId": eid,
-            "eventKind": inner.get("eventKind", ""),
+            # ⛔ `or ""`, NOT `inner.get("eventKind", "")` (#9721 review cycle 2,
+            # P2). `dict.get`'s default fires on an ABSENT key only: a producer
+            # that sends `eventKind: null` got `None` here, `SET e += $props`
+            # REMOVED the property (Cypher drops a null map value), and the
+            # journaled record still landed as `event_kind IS NULL` — so a
+            # record-sourced rebuild could not tell that producer apart from one
+            # that omitted the key, and the two live nodes genuinely differed
+            # (absent vs `''`). `or ""` makes ABSENT and PRESENT-NULL the same
+            # write, which is the #9572/`#7936` rule the record→cache fill in
+            # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on: this name is
+            # ONTOLOGY §4.5-REQUIRED, and it is now `''` in every case the record
+            # can express as silence.
+            "eventKind": inner.get("eventKind") or "",
             "subject": inner.get("subject", ""),
             "object": inner.get("object", ""),
             "startedAt": inner.get("startedAt", ""),

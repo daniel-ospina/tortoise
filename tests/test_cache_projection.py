@@ -785,8 +785,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         # NOT DECLARED and are pinned ABSENT below: `:Event` has other writers
         # that never set them, so a NULL column cannot decide which writer made
         # the row (#15940).
+        # ⛔ `or ""`, not `inner.get(..., "")` (#15937 review cycle 2, finding 1):
+        # a PRODUCER THAT SENDS `eventKind: null` must write the same value as one
+        # that omits the key, or the record (where both land as NULL) cannot
+        # decide the name — the #9572/#7936 rule this table lives by.
         ("Event", "eventKind"): (
-            r'"eventKind":\s*inner\.get\("eventKind", ""\)',),
+            r'"eventKind":\s*inner\.get\("eventKind"\)\s*or\s*""',),
     }
     declared = {
         (label, prop): value
@@ -897,9 +901,20 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
     # ⛔ AND EVERY `:Event` WRITER MUST STILL SUPPLY `eventKind`, or the one
     # declared name stops being decidable: a writer that omitted it would make a
     # NULL column mean "absent on the live node" instead of "the fold wrote ''".
+    # ⛔ EVERY writer the declaration block tabulates, not the two that happened
+    # to spell one literal (#15937 review cycle 2, finding 2: the corpus entry and
+    # both `hosted_api` sites were uncovered, so deleting one stayed green).
     for writer_file, pattern in (
-            ("sdk.py", r'"eventKind":\s*"AgentSession"'),
+            # `sdk._session_event_write`
+            ("sdk.py", r'"name":\s*metadata\.get\("summary", name\),\s*\n'
+                       r'\s*"eventKind":\s*"AgentSession"'),
+            # the corpus `DocumentCreated` props dict
+            ("sdk.py", r'"eventKind":\s*"DocumentCreated"'),
+            # `session_indexer`'s props dict
             ("session_indexer.py", r'"eventKind":\s*"AgentSession"'),
+            # `hosted_api`'s two `:Event` SET clauses
+            ("hosted_api.py", r"e\.eventKind='AgentSession'"),
+            ("hosted_api.py", r"e\.eventKind=\$ek"),
     ):
         src = (REPO_ROOT / "tortoise" / writer_file).read_text()
         assert re.search(pattern, src), (
