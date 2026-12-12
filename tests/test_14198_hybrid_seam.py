@@ -1188,8 +1188,11 @@ class TestTheReplacementDirectionGate:
         "LABEL: replacement",
         # A direction named inside the REASON prose is not on a NEWER: line.
         "REASON: NEWER: B.\nLABEL: replacement",
+        # ⛔ Direction AFTER the label: the label is already committed, so the side
+        # reads as a rationalisation of it rather than an independent observation.
+        "REASON: the second statement updates the first.\nLABEL: replacement\nNEWER: B",
     ], ids=["missing", "empty-then-value", "trailing-empty", "none", "both",
-            "both-words", "statement-b", "prose-embedded"])
+            "both-words", "statement-b", "prose-embedded", "direction-after-label"])
     def test_an_ABSENT_or_AMBIGUOUS_direction_FAILS_CLOSED(
             self, confirm: str) -> None:
         answer, stats = self._ask(confirm)
@@ -1204,6 +1207,23 @@ class TestTheReplacementDirectionGate:
         assert out["nand"][0]["verdict"] == "held", out["nand"][0]
         assert out["supersede_pairs"] == []
         assert out["operators"] == []
+
+    def test_a_REVERSED_direction_with_NO_neutral_offered_FAILS_CLOSED(self) -> None:
+        """`NEWER: A` becomes `neutral` only when that label is actually on offer.
+
+        An offered set without a `neutral` has no spelling for "the update already
+        happened", so substituting one would return a label the caller never allowed.
+        The pair is held instead. ⚠️ This is a UNIT test on purpose: `ask()` only runs
+        Stage 2 for a set `_is_nli_question` recognises, and every such set contains a
+        `neutral`, so the branch is a defensive guard rather than a reachable path —
+        which is exactly why it needs a test that does not depend on a caller shape.
+        """
+        label, vetoed = llm_choice._parse_confirm(
+            "REASON: the update cue sits on the first statement.\n"
+            "NEWER: A\nLABEL: replacement",
+            ("contradiction", "replacement", "entailment", "none"))
+        assert label is None, f"a label outside the offered set was returned: {label!r}"
+        assert vetoed is True
 
     @pytest.mark.parametrize("label_line, newer_line", [
         (NLI_CONTRADICTION, "NEWER: NONE\n"),

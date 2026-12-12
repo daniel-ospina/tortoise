@@ -463,7 +463,16 @@ def _parse_confirm(reply: object, offered: Sequence[str]) -> tuple[str | None, b
       ``statement b``, prose, ``LABEL: replacement`` with no direction at all — is
       ``(None, True)``: no verdict, the pair is HELD, nothing is written.
 
-    Several ``NEWER:`` lines behave like several ``LABEL:`` lines: the LAST one wins.
+    ⛔ **THE DIRECTION MUST PRECEDE THE LABEL, and that is enforced here, not only asked
+    for in the prompt.** The whole reason the slot is elicited *before* the categorical
+    label is that a verdict emitted first anchors the direction written after it: an
+    answer-first model states ``replacement`` and then a ``NEWER:`` that rationalises a
+    label it has already committed to, which is exactly the reversed write this gate
+    exists to stop. A ``NEWER:`` line that starts AFTER the deciding ``LABEL:`` line is
+    therefore treated like a missing one — ``(None, True)``, held.
+
+    Several ``NEWER:`` lines behave like several ``LABEL:`` lines: the LAST of each
+    wins, and the ordering test compares those two deciding lines.
     """
     label_matches = list(_LABEL_LINE_RE.finditer(str(reply or "")))
     if not label_matches:
@@ -476,6 +485,9 @@ def _parse_confirm(reply: object, offered: Sequence[str]) -> tuple[str | None, b
         return label, False
     newer_matches = list(_NEWER_LINE_RE.finditer(str(reply or "")))
     if not newer_matches:
+        return None, True
+    # ⛔ A direction stated AFTER the label cannot be trusted to be independent of it.
+    if newer_matches[-1].start() > label_matches[-1].start():
         return None, True
     side = _normalise(newer_matches[-1].group("side"))
     if side == "b":
