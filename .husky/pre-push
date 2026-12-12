@@ -6,6 +6,14 @@
 #   1. deterministic (tools/public_repo_hygiene.py --diff <base>) — BLOCKS. It is the
 #      same rule set CI runs over the whole tree; here it runs over what this push is
 #      about to publish, so the refusal arrives before the object leaves the machine.
+# ⚠️ THIS FILE RUNS ONLY WHEN HUSKY IS INSTALLED. `core.hooksPath` is unset in a fresh
+# checkout (#672), so on a bare clone git consults `.git/hooks/pre-push` — this file never
+# runs, and the manual command (`uv run python tools/public_repo_hygiene.py --staged` /
+# `--diff origin/main`) IS the local layer until husky is live. Activating it is a deliberate
+# step, not a default: `core.hooksPath=.husky` supersedes whatever `.git/hooks/pre-push`
+# currently is (on a fleet box that is the branch-claim hook), so point the chain at both
+# rather than replacing one gate with another.
+#
 #   2. semantic (--semantic) — NEVER blocks a push by failing. It asks the `jev` model
 #      whether a new/modified markdown document reads as public technical documentation
 #      or as private strategy/commercial material, and it fails OPEN on a missing key,

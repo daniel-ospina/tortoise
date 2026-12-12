@@ -494,7 +494,13 @@ uv run python tools/public_repo_hygiene.py --diff origin/main --semantic   # .hu
 ```
 
 A refusal prints **why** (the rule), **where the content belongs** (`premise-labs/<path>`), and
-**how to override** it. The override is deliberate and takes one of two forms, in the file itself:
+**how to override** it.
+
+⚠️ **The two hooks run only once husky is installed** — `core.hooksPath` is unset in a fresh
+checkout (`#672`), so on a bare clone `.husky/pre-commit` and `.husky/pre-push` are inert and CI is
+the only enforcement, which is *after* the push. Until they are live, **run the command yourself as
+the last step before pushing** (`--staged`, or `--diff origin/main`), and do not read "the hook is
+in the repo" as "the hook ran". The override is deliberate and takes one of two forms, in the file itself:
 `audience: public` in YAML frontmatter, or a `# public-repo-ok: <reason>` line among the first 20.
 ⛔ Both LOSE to an `audience: private` / `confidential: true` in the same file, and neither is a
 substitute for asking whether the document should be public at all. `--semantic` (Layer 1.5) asks

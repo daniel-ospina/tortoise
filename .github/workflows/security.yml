@@ -10,7 +10,8 @@
 # WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
 # REQUIREDNESS BELOW: detecting is not the same as blocking, and only the two PR-path jobs can
 # block a merge at all — they have been required ENTRY conditions since #15291. The third is
-# scheduled and can never be required.
+# scheduled and can never be required. The fourth is `hygiene`, which is PR-path and
+# deliberately NOT in either set (see its own entry below and `docs/ci/required-contexts.json`).
 #   secrets            — a credential committed in a PR. GitHub's own secret scanning
 #                        (provider patterns) covers pushes and is already on with push
 #                        protection, but it runs AFTER the push and only knows provider
@@ -41,6 +42,16 @@
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the deployed requirements.txt
 #                        vulnerable today" and is deliberately NOT on the PR path.
+#   hygiene            — PRIVATE COMPANY MATERIAL committed to a public repo (#15919): company
+#                        strategy, competitor intelligence, GTM/sales playbooks, unit
+#                        economics. The deterministic layer of `tools/public_repo_hygiene.py`
+#                        (`--all`), stdlib-only, ~1.2 s. ⛔ ADVISORY BY DESIGN, like `secrets`
+#                        and `dependencies` on the day they landed (#15287): it is in NEITHER
+#                        `queue_conditions` NOR `merge_conditions`, and a red still blocks the
+#                        land rail (which merges with `--admin` and grades the PR tree). The
+#                        PREVENTION layers are the local hooks (`.husky/pre-commit`,
+#                        `.husky/pre-push`); this job is the after-the-push detection, which
+#                        is why it is not made required before it has run green on real PRs.
 #
 # ⛔ REQUIREDNESS — READ THIS BEFORE BELIEVING THE SENTENCES ABOVE.
 #   `secrets (gitleaks)` and `dependencies (dependency-review)` ARE in this repo's
@@ -1224,7 +1235,8 @@ jobs:
   hygiene:
     name: hygiene (public-repo confidentiality)
     # Every event except the schedule: this is a property of the TREE a PR or a push
-    # carries, and a cron re-check of a tree nobody changed has nothing to add.
+    # carries, and a cron re-check of a tree nobody changed has nothing to add — the rule
+    # set is deterministic, so a weekly run would re-derive yesterday's answer.
     #
     # ⛔ FORK PRs SKIP (#15267 A / #15408): this job RUNS CODE FROM THE CHECKOUT
     # (`python3 tools/public_repo_hygiene.py`), so outsider code must not reach a runner —
@@ -1234,8 +1246,9 @@ jobs:
     # comparison against an absent `head.repo` skips the job on `push` to main too, i.e.
     # silently disables it everywhere (`tests/test_fork_pr_pool_guard.py`).
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # Measured locally: `--all` over 5,562 tracked files takes ~1.1 s. The cap bounds a
     # hung runner, not a slow check.

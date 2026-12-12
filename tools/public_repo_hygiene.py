@@ -65,6 +65,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -251,7 +252,13 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(char))
         i += 1
-    return re.compile("^" + "".join(out) + "$")
+    # ⛔ IGNORECASE, because a path rule names a DIRECTORY and a directory has no
+    # case: on the fleet's macOS boxes `product/Strategy/` and `product/strategy/`
+    # are the same folder, and an agent writing `Docs/Sales/` is a normal thing to
+    # do. Measured before this: `product/Strategy/x.md` exited 0 while
+    # `product/strategy/evil.md` exited 1 — the verdict turned on the spelling in
+    # the index rather than on which directory the file is in.
+    return re.compile("^" + "".join(out) + "$", re.IGNORECASE)
 
 
 _PRIVATE_PATH_MATCHERS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
@@ -287,7 +294,15 @@ def _head_text(path: Path) -> str | None:
         return None
     if b"\x00" in head[:8192]:
         return None
-    return head.decode("utf-8", errors="replace")
+    # ⛔ "utf-8-sig", NOT "utf-8": a leading BOM decodes to U+FEFF under plain utf-8,
+    # so `frontmatter()`'s `lines[0].strip() == "---"` test fails on a file that
+    # visibly starts with `---` and the override-marker scan never matches either.
+    # Measured before this: `\xEF\xBB\xBF---\nconfidential: true\n---` exited 0 —
+    # the whole "a document that SAYS it is private" half was off for any file a
+    # Windows editor or a generator had touched, and the two escapes the refusal
+    # block prints did not work on it either. A BOM is an encoding artifact, not an
+    # evasion, which is exactly why it must not be able to disarm a security check.
+    return head.decode("utf-8-sig", errors="replace")
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -449,15 +464,54 @@ def paths_staged(root: Path = ROOT) -> list[str]:
 
 
 def paths_diff(ref: str, root: Path = ROOT) -> list[str]:
-    """Files this branch changes against `ref` (added/modified), incl. uncommitted.
+    """Files this PUSH publishes: the branch's divergence from `ref`, plus history.
+
+    Two properties, and the second is the one that matters:
+
+    * **The merge base, not the base's tip.** A two-dot diff against `origin/main`
+      grades files whose content merely DIFFERS between main's tip and this tree —
+      so the moment a branch fetches a main that deleted a private document, a tree
+      that still carries it (and never touched it) is refused, with advice pointing
+      at a file the author never added. Two-dot is the wrong question: what this
+      push publishes is the branch's own divergence.
+    * **Paths ADDED anywhere in the range, not just those present now.** A git push
+      publishes COMMITS; a document added in one commit and deleted in the next is
+      still in the history of the public repo forever (`CONTRIBUTING.md`). A
+      tree-shaped population cannot see it, so `--diff` would report clean over the
+      one failure that cannot be undone — measured: add `product/strategy/evil.md`
+      then delete it, and a tree diff reports "0 file(s) checked". Paths that no
+      longer exist are graded by the path rules alone (there is no text to read),
+      which is enough: the location IS the disclosure.
+
+    ⚠️ STATED RESIDUAL: for a file that was added and deleted inside the range, the
+    content-only signals (private frontmatter, a private `type:`) cannot be read — the
+    tree no longer holds it. The path rules do not depend on content, so a private
+    LOCATION is caught in both directions; a document that is public by location and
+    private only in its frontmatter, added and deleted inside one push, is not. Reading
+    the blob out of the range would close that, at one `git show` per such path on the
+    pre-push path; it is not done here, and this paragraph is the reason a later reader
+    should not assume the arm is complete.
 
     `ref` is resolved by git, so `origin/main`, a sha and `main` all work; a ref
     that does not resolve is a :class:`UsageError` rather than an empty set — an
     unresolvable base that silently checked nothing is the false pass this guard
-    exists to prevent."""
+    exists to prevent. A repository where `ref` is not an ancestor (a force-push,
+    an orphan base) makes `merge-base` fail; that degrades to `ref` itself, which
+    is a wider population, never a narrower one."""
     _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
-    out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", ref)
-    return [line for line in out.split("\0") if line]
+    try:
+        base = _git(root, "merge-base", ref, "HEAD").strip() or ref
+    except UsageError:
+        base = ref
+    out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base)
+    changed = [line for line in out.split("\0") if line]
+    # `--pretty=format:` keeps the sha/date noise out; every path here was ADDED in
+    # `base..HEAD`, so a file removed later in the same range is still listed.
+    added_out = _git(
+        root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..HEAD"
+    )
+    added = [line for line in added_out.split("\0") if line.strip()]
+    return sorted(set(changed) | set(added))
 
 
 # ── the refusal (AX) ───────────────────────────────────────────────────────
@@ -670,6 +724,13 @@ def semantic_findings(
             continue
         if _declares_public(frontmatter(text)):
             continue
+        # ⛔ The SAME override Layer 1 honours, or a Layer 1.5 refusal would tell an
+        # author to add a marker that does not clear the layer that refused them —
+        # the remedy printed but not implemented, which is how a gate teaches
+        # `--no-verify`. Layer 1 already accepted the declaration; asking the model
+        # to re-litigate it is a billed call against a decision the author made.
+        if override_reason(text) is not None:
+            continue
         candidates.append(path)
 
     if not candidates:
@@ -699,7 +760,25 @@ def semantic_findings(
         except urllib.error.HTTPError as exc:
             _warn(f"semantic layer SKIPPED for {path} (http {exc.code}) — FAILING OPEN")
             continue
-        except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
+        except (
+            # ⛔ `http.client.HTTPException` and `ArithmeticError` are NOT OSError
+            # subclasses: `IncompleteRead`/`BadStatusLine`/`LineTooLong` inherit from
+            # Exception, and an unrepresentable timeout raises OverflowError. Left
+            # out, a truncated or proxied response escapes as a TRACEBACK whose exit
+            # status is 1 — the same code this tool defines as "refused" — so a
+            # flaky endpoint blocks a push and reads as a confidentiality verdict.
+            # Measured before this fix, by driving main() with `_post` raising
+            # `http.client.BadStatusLine`: traceback, exit 1, no warning line.
+            # `tortoise/s2_decision_seam.py` carries the identical tuple for the
+            # identical call shape ("Miss either and a malformed response escapes as
+            # a traceback instead of a degraded step").
+            urllib.error.URLError,
+            OSError,
+            ValueError,
+            TimeoutError,
+            http.client.HTTPException,
+            ArithmeticError,
+        ) as exc:
             _warn(f"semantic layer SKIPPED for {path} ({type(exc).__name__}: {exc}) — FAILING OPEN")
             continue
         if verdict is None:

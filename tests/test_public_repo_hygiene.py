@@ -26,6 +26,8 @@ as protection while protecting nothing (fails open by accident, or refuses nothi
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -265,6 +267,31 @@ def test_the_semantic_layer_blocks_only_private_strategy_and_commercial(
     assert "audience: public" in out
 
 
+def test_the_semantic_layer_honours_the_override_it_prints(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal must not print a remedy that does not work on the layer that refused.
+
+    The Layer 1.5 refusal prints the same block as Layer 1, including
+    `# public-repo-ok: <reason>`. Measured before this was pinned: that marker cleared
+    Layer 1 but was never consulted by the Layer 1.5 candidate filter, so an author who
+    did exactly what the refusal asked was refused again with an identical message — the
+    shape that teaches `--no-verify`, on a gate whose whole design is "the override is
+    the point"."""
+    _configure_key(monkeypatch, key="k")
+    monkeypatch.setattr(guard, "_post", lambda p, k, t: _answer("private_strategy_or_commercial"))
+
+    marked = _write(repo, "docs/research/marked.md", "# public-repo-ok: published survey\n\n# T\n")
+    unmarked = _write(repo, "docs/research/unmarked.md", PUBLIC_DOC)
+
+    code, out, _ = _run(capsys, "--root", str(repo), marked, "--semantic")
+    assert code == 0, out
+
+    code, out, _ = _run(capsys, "--root", str(repo), unmarked, "--semantic")
+    assert code == 1, out
+    assert "semantic" in out
+
+
 def test_the_semantic_layer_fails_open_on_every_way_the_call_can_fail(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -328,3 +355,134 @@ def test_the_repository_itself_is_clean(capsys: pytest.CaptureFixture[str]) -> N
     code, out, err = _run(capsys, "--all")
     assert code == 0, out + err
     assert "OK" in out
+
+
+# ── the three target modes: what each one grades ────────────────────────────
+
+
+def _git(root: Path, *args: str) -> str:
+    """One git call in the throwaway repo, with an identity configured in it.
+
+    `-c user.name/email` per invocation rather than a global config: the test must not
+    depend on the box's git identity (CI has none) and must not touch the developer's.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return proc.stdout
+
+
+def _git_repo(root: Path) -> None:
+    """A throwaway git repo — the file-set derivation is git's answer, not ours."""
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "-q", "-b", "main")
+    _write(root, "docs/architecture/STORAGE.md", PUBLIC_DOC)
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "base")
+
+
+def test_each_target_mode_grades_the_file_set_it_claims(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--staged`, `--diff` and `--all` answer different questions, and each one is right.
+
+    This is the mode that decides *what* is graded — the whole of both hooks — and it is
+    the arm where a silent regression disables the prevention layer while the suite stays
+    green. Three properties, in the order they matter:
+
+    1. `--staged` grades what the commit is about to record;
+    2. `--diff <base>` grades the HISTORY the push publishes, so a document added in one
+       commit and deleted in the next is still refused — the deletion does not unpublish it
+       (`CONTRIBUTING.md`), and a tree-shaped population cannot see it at all;
+    3. `--all` grades the tree, which by then is clean — the two answers differ because
+       they are different questions, not because one of them is broken.
+    """
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    # 1. Staged: the file is in the index, not yet a commit.
+    _write(repo, "product/strategy/launch.md", "# Sequencing\n")
+    _git(repo, "add", ".")
+    code, out, _ = _run(capsys, "--root", str(repo), "--staged")
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
+
+    # 2. Committed, then DELETED in the same branch: still published by the push.
+    _git(repo, "commit", "-qm", "add")
+    _git(repo, "rm", "-q", "product/strategy/launch.md")
+    _git(repo, "commit", "-qm", "remove")
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
+
+    # 3. The tree itself is clean now — same repository, different question.
+    code, out, _ = _run(capsys, "--root", str(repo), "--all")
+    assert code == 0, out
+
+
+def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No git repository must not read as "nothing to check".
+
+    An empty population is the shape of a false PASS: the check would report OK over the
+    zero files it managed to enumerate. Exit 2 is a third state — "could not run" — and it
+    is distinguishable from 0 (clean) and 1 (refused) on purpose."""
+    code, _, err = _run(capsys, "--root", str(tmp_path), "--all")
+    assert code == 2, err
+    assert "cannot determine the file set" in err
+
+    code, _, err = _run(capsys, "--root", str(tmp_path), "--diff", "no-such-ref")
+    assert code == 2, err
+
+
+# ── two encodings that must not be able to disarm the guard ─────────────────
+
+
+def test_a_byte_order_mark_cannot_disarm_the_frontmatter_or_the_marker(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A BOM is an encoding artifact, so it must not turn a check off.
+
+    Measured before this was pinned: a file whose first bytes are `EF BB BF` decoded its
+    `---` as `\\ufeff---`, so `frontmatter()` returned `{}` and the override-marker scan
+    never matched — the "a document that SAYS it is private" half was off for any file a
+    Windows editor or a generator had touched, AND the two escapes the refusal block prints
+    did not work on it either. Both directions are graded here, because a fix that only
+    makes the refusal fire would leave the override broken."""
+    bom = "\ufeff"
+
+    refused = _write(repo, "docs/notes/bom-private.md", f"{bom}---\nconfidential: true\n---\n")
+    code, out, _ = _run(capsys, "--root", str(repo), refused)
+    assert code == 1, out
+    assert "confidential: true" in out
+
+    allowed = [
+        _write(repo, "docs/notes/bom-public.md", f"{bom}---\naudience: public\n---\n"),
+        _write(repo, "docs/gtm/bom-marked.md", f"{bom}# public-repo-ok: published example\n"),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *allowed)
+    assert code == 0, out
+
+
+def test_a_path_rule_names_a_directory_and_directories_have_no_case(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`product/Strategy/` is the same directory on the fleet's macOS boxes.
+
+    A case-sensitive rule made the verdict depend on the spelling stored in the index
+    rather than on which directory the file is in — and a capitalised directory is a normal
+    thing for an agent to write."""
+    refused = [
+        _write(repo, "product/Strategy/launch.md", "# Sequencing\n"),
+        _write(repo, "docs/Sales/playbook.md", "# Playbook\n"),
+        _write(repo, "Docs/gtm/motion.md", "# Motion\n"),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code == 1, out
+    assert out.count("── ") == len(refused)

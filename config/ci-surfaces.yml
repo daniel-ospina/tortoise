@@ -4262,6 +4262,14 @@ surfaces:
   # the committed map) and its `classify` row is already described there as
   # belt-and-braces for the same reason.
   - test_stdlib_shadow_guard.py
+  # #15919: DUAL-REGISTERED with `core` (see that row). `tools/public_repo_hygiene.py`
+  # is in `NON_PYTHON_PREFIXES`, so a tool-only diff selected no surface at all and
+  # this suite never ran — measured on the PR head: `--changed-files
+  # tools/public_repo_hygiene.py` -> `surfaces []`, seven tests unexecuted. The file
+  # that most needs it is the RULE SET (`PRIVATE_PATH_RULES`, the frontmatter
+  # overrides, `# public-repo-ok`), which is precisely what a future PR will loosen.
+  # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
+  - test_public_repo_hygiene.py
   core:
   # #13207: the record can HOLD an author-set prior and a rebuild re-derives the
   # EP pair. `core` because every subject is `core`-selecting (`sdk.py`'s baseline
