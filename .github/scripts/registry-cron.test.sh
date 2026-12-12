@@ -1967,6 +1967,18 @@ assert_eq "$(run_find STALE '' '[{"number":557,"title":"[DR] STALEISH — x"}]')
   "68. a longer KIND is not the subject-less incident"
 assert_eq "$(run_find POOL_STALE '' '[{"number":42,"title":"[DR] POOL_STALE — 3 team default archive(s) older than 90m"}]')" "42" \
   "68. the pooled incident is adopted by its own subject-less title shape"
+# #3402: a tail whose first segment is a PLATFORM SPELLING is a REAL subject's
+# title, so the subject-less read must not adopt it — it would close that
+# subject's issue. Mirrors `github_issue.incident_title_matches` (pinned by
+# tests/test_github_issue.py), and the subject-scoped read still matches it.
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — global"}]')" "" \
+  "68. a subject-less incident does NOT adopt a real subject named global"
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — _"}]')" "" \
+  "68. …nor one named _"
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — global — last backup 3h"}]')" "" \
+  "68. …nor with a prose segment after it"
+assert_eq "$(run_find STALE global '[{"number":559,"title":"[DR] STALE — global"}]')" "559" \
+  "68. the SUBJECT-scoped read still matches that title exactly"
 rm -f "$FIND_EXT"
 
 # ── 69. #3032: unsupported IfNoneMatch + ambiguous HEAD → LOUD, never a blind put

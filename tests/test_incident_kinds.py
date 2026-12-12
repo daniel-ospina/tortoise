@@ -950,6 +950,32 @@ def test_driver_file_alert_resets_the_count_on_adoption(tmp_path):
 
 
 
+def test_the_recovery_window_ignores_another_incidents_sentinel(tmp_path):
+    """#3402: the recovery count is only read from, and written to, OUR object.
+
+    A platform spelling can hold a real subject's sentinel (`global`/`_`), and
+    its ``healthy_streak`` is THAT incident's counter. Reading it would let the
+    platform's healthy readings clear the team's window (a fabricated recovery);
+    writing it would stamp the platform's count onto the team's object. Both
+    loops therefore skip an object whose body names another subject — exercised
+    on the shipping functions, so removing either guard reds this test.
+    """
+    seed = {"ops/alerts/R2_UNLISTABLE/_.json": {
+        "kind": "R2_UNLISTABLE", "team_id": "global", "issue_number": 42,
+        "filed_at": "2026-01-01T00:00:00Z", "healthy_streak": 1}}
+    proc, store, _close_log = _driver_window_harness(
+        tmp_path, seed=seed,
+        body=("alert_streak_get R2_UNLISTABLE ''\n"
+              "alert_streak_set R2_UNLISTABLE '' 0 || true\n"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "0", (
+        f"the foreign counter was READ into the platform window: {proc.stdout!r}")
+    body = json.loads((store / "ops_alerts_R2_UNLISTABLE__.json").read_text())
+    assert body["healthy_streak"] == 1, (
+        f"the platform count was WRITTEN into the team's sentinel: {body}")
+
+
 def test_driver_recovery_streak_config_precedence(tmp_path):
     """The driver's env contract, executed (the IFS/parse half is bash-only).
 

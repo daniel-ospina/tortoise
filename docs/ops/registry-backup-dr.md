@@ -934,10 +934,14 @@ leg is subject-checked too: a subject-less incident does not adopt a title whose
 ` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
 subject's title and adopting it would close that subject's issue
 (`incident_title_matches`, mirrored in the driver's `gh_find_open`). When every
-spelling of an incident is occupied by someone else's object, both writers refuse
-LOUDLY (the store raises, the driver files nothing and reds the run) rather than
-adopt one: a missing incident that pages is worth more than a silent false
-"tracked". Nothing in the driver files a subject-scoped
+spelling of an incident is occupied by someone else's object, neither writer
+adopts one: the store RAISES and the driver files nothing and reds the run
+(`LOUD=1`) — a missing incident is worth more than a silent false "tracked".
+Their reach differs and that is worth knowing: the driver's red is visible on the
+run, while the app reports the refusal through the sweep response's
+`alerts_failed` and a log line, and nothing consumes that field yet (#15981 —
+this is the pre-existing shape for every filing failure, not new here). Nothing
+in the driver files a subject-scoped
 incident today (every `file_alert` call site passes `""`), so those keys exist
 for the contract, not for a live write path.
 Resolution is delete-to-resolve — the

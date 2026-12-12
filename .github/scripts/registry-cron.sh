@@ -736,7 +736,15 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
         | ($t[($p | length):]) as $rest
         | select(
             if ($id == "") then
-              ($rest == "" or ($rest | startswith(" — ")))
+              # #3402: a tail whose first segment is a PLATFORM SPELLING is the
+              # title of a REAL subject (DR KIND — global), not of this
+              # subject-less incident, and adopting it would close that issue.
+              # Platform prose tails never start with a bare reserved name
+              # (enabled=false…, 3 team …). Mirrors
+              # github_issue.incident_title_matches.
+              ($rest == "") or
+              (($rest | startswith(" — ")) and
+               (((($rest | ltrimstr(" — ")) | split(" — ")[0]) | . != "_" and . != "global")))
             else
               ($rest | startswith(" — "))
               and (($rest | ltrimstr(" — ") | split(" — ")[0]) == $id)
