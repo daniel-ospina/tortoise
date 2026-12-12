@@ -182,7 +182,7 @@ exclusion dropped they read **2,211** and **2,536**. The 93-occurrence 2,536→2
 ⛔ **RE-DERIVED at this commit's own tree (main `0802c9836a`) rather than carried, and RE-VERIFIED at the rebase onto `e525e5995dd` where every figure in this paragraph reproduces EXACTLY (2,463 / 2,449 / 2,141 / 2,545 / 2,138 / 2,140 / 2,452 — re-run at that tree, not carried):** every verb figure in the two paragraphs above was **5 lower** in the spelling this commit replaces — the deck read 2,458, `rg -io` 2,444, the no-type-filter pair 2,136 / 2,540, the `.py`-population pair 2,133 / 2,444, and the `-t py` pair 2,135 / 2,447 — and those are on this commit's own `-` lines, so the history is re-derivable rather than asserted. No pin could catch the move, because the verb total is not one of the 25. Each figure above is `rg`'s or the tool's own output at THIS tree, re-measured here rather than carried from the earlier `#13094` re-cut, and the next lane re-runs the commands above rather than quoting these. The 14-occurrence whole-text gap and the 93-occurrence non-`.py` gap are UNCHANGED by the re-cut (2,463 − 2,449 = 14; 2,545 − 2,452 = 93), which is the check that this was a re-measurement and not an arithmetic carry.
 
 The first three rows of the block are measured by the tool (`--json` → `rg_totals`); the **−61** and
-the **= 1,655 on a door-call line** are both counts, not differences.⛔ The **residual** row is
+the **= 1,669 on a door-call line** are both counts, not differences.⛔ The **residual** row is
 the only derived one — it is the gap between the regex's own line-based count and the AST's node
 count, printed so a reader can see the arithmetic close, and a NON-zero there is the signal that the
 two measurements have stopped agreeing. It is also the value the first version of this tool silently
@@ -320,7 +320,7 @@ migration candidates: `tortoise/projection/__init__.py` loops over `("db.idx.ful
 as a `plain` READ — the one direction a verdict flips. Both of its un-folded spellings classify
 `ddl`, which is what showed the loss was in the folding and not in the DDL arm. They are not
 "probably fine" — they are exactly the sites a flip would have to re-derive by
-hand, so they are counted and named rather than classified by guesswork. 342 further sites
+hand, so they are counted and named rather than classified by guesswork. 344 further sites
 are **partial**: the literal half carries the shape (e.g.
 `"MATCH (op:Point)-[:" + safe_rel + "]->(t)"` is an adjacency read) and the digest shows `{}`/`???`
 where the folded part was.
@@ -361,10 +361,10 @@ The order a campaign should take, derived from §3 rather than chosen:
 | # | class | why here | size |
 |---|---|---|---|
 | 1 | `plain` reads already served by `record_serve` (`point-by-id`, `node-by-key`) | simplest shape (one node, one key) **and** the seam serving it already shipped with a parity rule | 2 reads, measured in §5 |
-| 2 | `plain` reads by id-list (`WHERE n.id IN $ids`) | same simplicity, one predicate more; needs an IN-list corpus | a large share of the 624 |
-| 3 | `plain` aggregates / counts | no traversal, but a fan-out difference is easy to get wrong → needs a larger corpus and a variance check | a subset of the 624 |
-| 4 | `plain` writes | **not a Cypher→SQL move** — these disappear with the node when `#13083` makes the shape `record_only` | 290 |
-| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 349 |
+| 2 | `plain` reads by id-list (`WHERE n.id IN $ids`) | same simplicity, one predicate more; needs an IN-list corpus | a large share of the 622 |
+| 3 | `plain` aggregates / counts | no traversal, but a fan-out difference is easy to get wrong → needs a larger corpus and a variance check | a subset of the 622 |
+| 4 | `plain` writes | **not a Cypher→SQL move** — these disappear with the node when `#13083` makes the shape `record_only` | 291 |
+| — | `adjacency` / `traversal` / `ep` / `fulltext` | **do not flip without a reopen on `#4051`** | 348 |
 
 ### The first candidate, measured
 
