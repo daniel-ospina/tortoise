@@ -82,8 +82,8 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     label's coverage verdict and was reverted on review: that verdict is
     `record_vectors >= graph_vectors` over a LABEL, so blanking on it wrote those turns'
     vectors to NEITHER store. ⛔ `#14552` CLOSED THE WRITER ARM WITHOUT REVERSING THAT
-    FINDING, and left the COVERAGE arm open: the label aggregate is still never the whole
-    answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
+    FINDING — per ROW, never by the label aggregate, because the aggregate is still never the
+    whole answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
     (`record_read.point_vector_keys`, one bounded read) and asks the label predicate
     (`mirror_required("point")`) only about an id the record ANSWERS, while the capture asks
     the label predicate per row on the lane where the record is
@@ -107,9 +107,11 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     TO THE `operator` CONJUNCT, and stated that way on purpose: `label_write_gate('Point')`
     ANDs every entity type addressing the label (`point` and `operator`), so this change
     removes ONE of the two reasons the coverage arm could refuse — what still refuses
-    `:Point` is whatever the `point` conjunct MEASURES on the run in front of you (the writer
-    census no longer refuses this label at all: it is EMPTY, `#14552`), measured per run and
-    never assumed from this paragraph. The writer half is
+    `:Point` is whatever those conjuncts MEASURE on the run in front of you. The writer census
+    does not refuse this label at all any more (it is EMPTY, `#14552`), and NEITHER conjunct
+    refuses STRUCTURALLY: `operator` refuses only where the run measures the record short of
+    the operator slice (or the count unmeasurable), `point` only where it measures short of
+    the whole label. Measured per run, never assumed from this paragraph. The writer half is
     `#14552`'s subject: two declared `:Point` writers must keep the copy on the lanes where it
     is the sole carrier (`tortoise.sdk::_write_capture_turns`,
     `tortoise.projection::_rebuild_all_replay`).

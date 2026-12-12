@@ -1967,8 +1967,8 @@ class _Projection:
     denominator is NOT representable here — this `FakeGraph` counts by label and discards
     the predicate — so citing one of these tests as evidence about the `operator` conjunct
     is wrong. That arm is asserted against the real SQL in
-    `tests/test_13610_graph_vector_copy.py` (its operator-denominator pin, cited in full on
-    that test's own docstring) and against a real engine in
+    `tests/test_13610_graph_vector_copy.py`'s operator-denominator pin — named in full on the
+    plan test's docstring below — and against a real engine in
     `tests/test_14560_operator_vectors.py`. What this double still buys is the
     statement SHAPE (one label-scoped count carrying an `embedding` filter), so a supplier
     that asked a different question would red here instead of passing on a constant.
@@ -2117,18 +2117,20 @@ def test_the_plan_is_STRIP_READY_from_a_fresh_process_when_the_record_covers(
         stores, monkeypatch):
     """`strip_ready: True` and a reason an operator can check — acceptance #13796 (a).
 
-    ⛔ IT IS MET WITH THE WRITER HALF HELD CLOSED, AND END-TO-END ON ZERO LABELS ON THIS
-    TREE. The two halves ask different questions: coverage asks *"does the record hold this
-    label's vectors?"* (`#13796`, fixed here) and the writer check asks *"will a writer
-    re-add them?"* (`#13647`). On this tree the second still refuses every label, because
-    `hosted_backup::restore_graph` and `sdk::_update_entity` (and, for `:Event`/`:Source`,
-    several more) store an `embedding` without asking the gate — measured, and owned by
-    `#13806`, which needs a write-semantics decision rather than a test change.
+    ⛔ IT IS MET WITH BOTH HALVES ASKED FOR REAL. The two halves ask different questions:
+    coverage asks *"does the record hold this label's vectors?"* (`#13796`, fixed here) and
+    the writer check asks *"will a writer re-add them?"* (`#13647`). ⚠️ This docstring used
+    to say the second still refused every label, because `hosted_backup::restore_graph` and
+    `sdk::_update_entity` (and, for `:Event`/`:Source`, several more) stored an `embedding`
+    without asking the gate. That was true when it was written and `#13806` has since closed:
+    every declared writer of every label now asks, and `_fold_consults_gate` answers ready for
+    all five (`:Point`'s four included — the census pin is
+    `test_the_gate_OPENS_when_every_declared_writer_asks` in this file). Nothing is driven
+    closed on the writer side here.
 
-    So the writer check is DRIVEN CLOSED here on purpose, and what this test pins is the
-    half this issue is about: with writers certified, a covering record makes the plan ready
-    IN A FRESH PROCESS and the reason beside `strip_ready` is the measurement, not the bare
-    word "ready".
+    What this test pins is the half this issue is about: a covering record makes the plan
+    ready IN A FRESH PROCESS and the reason beside `strip_ready` is the measurement, not the
+    bare word "ready".
     """
     graph, record = stores
     graph.add("Object", "obj-1")
