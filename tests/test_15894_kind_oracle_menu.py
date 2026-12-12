@@ -36,6 +36,7 @@ Hermetic: no database, no network, no provider key, no model call.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -279,6 +280,264 @@ def test_the_decision_list_consumer_reads_every_scope_and_refuses_a_mismatch(
                        "--only-doc", "S1", "--out", str(tmp_path / "x.md")])
     assert "--only-doc" in str(exc.value)
     assert "outside" in str(exc.value)
+
+
+def test_the_ruling_list_counts_the_blocks_it_renders(monkeypatch, tmp_path):
+    """The header's census and the rendered blocks must be ONE population (#15907).
+
+    The header counts a re-score of the run's assignments against the CURRENT
+    vocabulary, while the blocks used to come from the run's own stored `misses`
+    (scored against the menu it recorded). Once the roster moves the two disagree:
+    MISSES ARE COUNTED AND WITHHELD, so the owner rules on a set smaller than the
+    one the header described. MEASURED on this baseline re-scored against the
+    48-kind menu it records: the file then holds 9 misses, while the census of the
+    same assignments against the current vocabulary finds 14.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    # a stored run whose OWN miss list is empty — what a narrower menu produces —
+    # over a row the current vocabulary scores as a miss.
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "core:other"},
+                  {"id": 2, "assigned": "core:other"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    blocks = text.count("## missed ")
+    unrated_blocks = text.count("- **gold set proposed** — `—`")
+    header = int(re.search(r"(\d+) in-vocabulary miss", text).group(1))
+    assert (blocks, unrated_blocks) == (2, 1), text
+    assert header == blocks - unrated_blocks, (
+        "the header's in-vocabulary count must equal the blocks that document it",
+        text)
+
+
+def test_a_resolved_assignment_is_not_re_scored_from_its_bare_spelling(tmp_path):
+    """The census must re-score the RESOLVED assignment, not the bare one (#15907).
+
+    `score_rows()` records `assigned` as the bare spelling, so feeding it back into
+    `score_rows()` strips the namespace twice: `workflow`/`issue` are each declared on
+    two kinds, and a row the run RESOLVED correctly comes back "ambiguous" — a
+    correct classification rendered as a misfile the owner then has to rule on.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | S1 §1 | alpha | A | f | `core:workflow` |\n")
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "workflow",
+                   "assigned_resolved_to": "core:workflow"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "## missed" not in text, text
+    assert "0 in-vocabulary misses" in text, text
+
+
+def test_reading_one_document_as_ALL_refuses_instead_of_misdescribing(tmp_path):
+    """An S1 run read as `--only-doc ALL` must refuse, not fall through (#15907).
+
+    The guard walks the run's own miss list, which catches an `ALL` oracle read as S1
+    but not the reverse: an S1 run's misses all sit inside the wider scope, so they are
+    all readable and the file's per-row assignments simply do not cover it. That used to
+    reach the legacy header and tell the reader the JSON carries NO per-row assignments
+    — a claim the file itself contradicts.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "core:other"},
+                  {"id": 2, "assigned": "core:other"}],
+    }))
+
+    with pytest.raises(SystemExit) as exc:
+        consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                       "--only-doc", "ALL", "--out", str(tmp_path / "x.md")])
+    assert "--only-doc" in str(exc.value)
+    assert "--only-doc" in str(exc.value)
+
+
+def test_a_document_kind_is_not_reported_as_out_of_vocabulary(tmp_path):
+    """A declared DOCUMENT kind is not a vocabulary gap (#14936's ruling, #15907).
+
+    `dev:architectureDoc` is declared — it is kept out of the CLAIM menu because it
+    labels a whole `:Source`, which is not the same as being undeclared. Stamping it
+    "no declared kind — out of vocabulary" tells the reader the model invented a kind
+    when it reached for a real one — the Source-vs-claim category error the ruling
+    is about, misreported as a model failure.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "architectureDoc"},
+                  {"id": 2, "assigned": "architectureDoc"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "a DOCUMENT kind" in text, text
+    assert "`dev:architectureDoc`" in text, text
+
+
+def test_a_retired_kind_names_its_declared_successor(tmp_path):
+    """A retired kind names the successor's DECLARED key, not a bare word (#15643, #15907).
+
+    `LEGACY_KIND_ALIASES` maps `architecture` -> `component`, and `component` is not a
+    declared key while `product-strategy:component` is; naming the bare form sends a
+    reader to a kind they cannot find. Deleting this branch made the artifact call a
+    declared-but-retired kind "no declared kind — out of vocabulary" — the same
+    invented-kind misreport the document-kind note exists to prevent.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        "items": [{"id": 1, "assigned": "architecture"},
+                  {"id": 2, "assigned": "architecture"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    assert "RETIRED since this run" in text, text
+    assert "successor is `product-strategy:component`" in text, text
+
+
+def test_an_old_format_run_is_read_against_the_pre_15897_construction(tmp_path):
+    """A run that recorded only the bare spelling is not called "ambiguous" (row 32).
+
+    The pre-#15897 JSON carries no `assigned_resolved_to`. `workflow` names one kind in
+    the 48-key construction those runs were scored with and two in today's vocabulary, so
+    reading the bare record against today's kinds alone calls a resolved answer
+    "ambiguous" and blames the model for a resolution the run had made (measured: ladder
+    row 32). ⚠️ That construction is REBUILT from today's roster and its membership has
+    moved since the run, so this pins the reading, not the historical key set.
+    """
+    from tools import kind_miss_decisions as consumer
+    from tortoise import extractor_v2 as v2
+
+    master = v2.build_master_list()
+    # the pre-#15897 construction, derived from the roster rather than pinned: the tool
+    # only rebuilds it when its size equals the menu size the JSON RECORDS.
+    run_menu = {k: d for section in ("pack_kinds", "points")
+                for k, d in (master.get(section) or {}).items() if isinstance(d, str)}
+    # the key that construction picks for the bare word — the row is scored against gold
+    # == that key, so the pre-fix code renders a miss whose TWO SIDES ARE THE SAME KIND.
+    gold, _ = oracle.resolve_kind("workflow", run_menu, oracle.kind_index(run_menu))
+    assert gold, "the construction must single out one key for the bare word"
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        f"| 1 | S1 §1 | alpha | A | f | `{gold}` |\n")
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": len(run_menu),
+        "misses": [],
+        "items": [{"id": 1, "assigned": "workflow"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    # the defect: re-reading the bare record against today's kinds calls a resolved answer
+    # "ambiguous", so the row becomes a phantom miss listed against its OWN kind
+    assert "## missed" not in text, text
+    assert "0 in-vocabulary misses" in text, text
+    # and the reading is DISCLOSED by the header, which names the reconstruction
+    assert "BARE recorded spelling" in text, text
+
+
+def test_a_note_is_never_ranked_as_a_competing_kind(tmp_path):
+    """The confusion set ranks DECLARED definitions only (#15907).
+
+    When neither side resolves, the block carries a NOTE this tool wrote. Scoring that
+    prose against the vocabulary ranks every kind sharing a template word as a rival —
+    measured: the unrated note's word `kind` put `core:other` at sim 0.10 in 12 of 25
+    blocks, and #15643's note put `product-strategy:interface` beside them.
+    """
+    from tools import kind_miss_decisions as consumer
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(
+        "| # | source § | item text | lane | family | kind |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | S1 §1 | alpha | A | f | — |\n")
+    oracle_json = tmp_path / "kind-oracle.json"
+    oracle_json.write_text(json.dumps({
+        "menu_size": 48,
+        "misses": [],
+        # NEITHER side resolves: the answer names two declared kinds, the gold is `—`
+        "items": [{"id": 1, "assigned": "issue"}],
+    }))
+
+    out = tmp_path / "misfiles.md"
+    consumer.main(["--oracle", str(oracle_json), "--ladder", str(ladder),
+                   "--only-doc", "S1", "--out", str(out)])
+    text = out.read_text()
+
+    confusion = text.split("**confusion set**", 1)[1].split("**what research says**", 1)[0]
+    assert "(sim " not in confusion, confusion
+    assert "core:other" not in confusion, confusion
+    assert "*(no declared kind — out of vocabulary)*" not in text, text
+
+
+def test_the_gated_metric_stays_comparable_with_a_stored_run():
+    """`kind_match_gated` is the HISTORICAL bare comparator, reported beside the
+    resolved reading (#15907).
+
+    Swapping it to the resolved rule makes a new run incomparable with a stored one —
+    the pair printed side by side then comes from two different rules. The divergence
+    is the out-of-vocabulary population this instrument exists to name: a spelling
+    that names TWO declared kinds matches the bare rule and resolves to neither.
+    """
+    menu = {"core:workflow": "a sequence", "product-strategy:workflow": "a sequence"}
+    res = oracle.score_rows(
+        [{"id": 1, "lane": "A", "kind": "`core:workflow`", "text": "x"}],
+        ["workflow"], menu)
+    assert res["kind_match_gated"] == 1
+    assert res["kind_match_gated_choosable"] == 0
 
 
 def test_a_tool_only_diff_selects_its_own_pins():

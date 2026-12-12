@@ -227,7 +227,11 @@ def score_rows(rows: list[dict], got: list[str], menu: dict[str, str]) -> dict:
         # one metric over).
         "gated_total": len(gated),
         "gated_choosable": sum(1 for x in gated if x["choosable"]),
-        "kind_match_gated": sum(1 for x in gated if x["match"]),
+        # the HISTORICAL comparator (bare equality), for the same reason as
+        # `kind_match_all`: the pre-#15894 instrument printed this pair on the bare
+        # rule, so a re-run must be comparable with a stored run. `match` is the
+        # resolved reading and is reported beside it.
+        "kind_match_gated": sum(1 for x in gated if x["match_bare"]),
         "kind_match_gated_choosable": sum(1 for x in gated if x["choosable"] and x["match"]),
         "assigned_counts": dict(collections.Counter(x["assigned"] for x in items)),
         # only in-vocabulary rows can be model MISSES; an oov/ambiguous gold label
