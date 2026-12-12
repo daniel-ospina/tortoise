@@ -2059,10 +2059,11 @@ def test_the_gate_is_measured_from_a_fresh_process_when_the_population_is_suppli
     The second half supplies what a caller holding the graph handle always could — the
     denominator — plus the tenant this run declared on its command line, and the answer
     becomes the MEASUREMENT: the coverage half clears and the gate reaches `answers False`.
-    ⚠️ What refuses after that is a DIFFERENT question, `#13647`'s writer check, which
-    refused every label when this test was written because the writers were not gated
-    (`#13806`, since CLOSED). This test pins the coverage half being measured and its counts
-    reported; it does not claim the label is strippable.
+    ⚠️ `#13647`'s writer check is a DIFFERENT question and refuses nothing after this: it
+    refused every label when this test was written, because the writers were not gated
+    (`#13806`, since CLOSED), and every declared writer asks at this head. This test pins the
+    coverage half being measured and its counts reported; it does not claim the label is
+    strippable.
     """
     supply = _fresh_record_leg(monkeypatch, record_vectors=9200, graph_vectors=9200)
 
@@ -2677,8 +2678,11 @@ def test_the_census_write_gate_degrades_to_the_unmeasured_fallback_on_an_old_str
     (`#13806`, since CLOSED), so an unpatched run answered `ready is False` for the WRITER's
     reason and a `strip_readiness` that invented a denominator still passed (measured: **112
     passed** under `readiness_probe(graph_population=lambda _: 0)` before this correction).
-    The patch below therefore holds the writer half open on purpose — it is no longer the
-    only gate that needs holding — and an AMBIENT TENANT is installed as well, because
+    The patch below still certifies the writer half on purpose, but it is no longer
+    LOAD-BEARING at this head: the census already passes for `:Object`, and the first arm
+    returns at the unmeasured gate before the census is consulted at all. It stays so this
+    test's subject does not silently change if a future writer stops asking. The AMBIENT
+    TENANT is the one that still has to be installed, because
     without a tenant the verdict refuses at the tenant door and the invented denominator is
     never consulted either.
     """
