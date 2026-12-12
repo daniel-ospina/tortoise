@@ -573,11 +573,10 @@ MCP entries are read at conversation start. In Antigravity CLI you can inspect
 loaded hooks with `/hooks` and MCP servers with `/mcp`; in Antigravity App use
 **Customizations → Installed → MCP Servers**. MCP tools are lazy-loaded by
 default: call them through `call_mcp_tool` with `ServerName "tortoise"`, or read
-their cached schemas under `<app_data_dir>/mcp/tortoise/` — measured at
-`~/.gemini/antigravity/mcp/tortoise/` in the App and
-`~/.gemini/antigravity-cli/mcp/tortoise/` in the CLI; the IDE's `<app_data_dir>`
-is `~/.gemini/antigravity-ide/` per its hooks page, which this install did not
-measure.
+their cached schemas under `<app_data_dir>/mcp/tortoise/` —
+`~/.gemini/antigravity/mcp/tortoise/` in the App **and the IDE**, and
+`~/.gemini/antigravity-cli/mcp/tortoise/` in the CLI (`antigravity.google/docs/mcp`,
+"Schema caching on disk").
 
 Session capture comes from the same pair: `Stop` files the conversation with
 `harness=antigravity`, reading the transcript path from the hook payload
