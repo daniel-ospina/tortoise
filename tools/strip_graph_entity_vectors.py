@@ -182,12 +182,11 @@ not mistake it for the others:
 
 1. **Structural impossibility (⭐, NOT implemented here).** One seam that refuses `embedding`
    for a retired label, being the only path that can put a property on a node — the gate would
-then have nothing to prove. `#13826` is its partial form (writers ask a gate at RUNTIME).
-   ⚠️ `#13806`'s population — the writers that never consult ANY gate, measured at Object
-   2/3, Subject 2/3, Event 9/9 when this was written — has since gone to ZERO (`#13854`
-   closed the entity writers, `#14552` the `:Point` ones), so what remains unclosed by this
-   tool is `#13826`'s wiring, and no amount of scanner quality closes that either. It was
-   never a relaxation here.
+   then have nothing to prove. That seam is still not implemented, and this tool never claims
+   it. Its runtime approximation — "every declared writer asks a gate at RUNTIME" (`#13826`)
+   — HAS landed (`#13854` closed it), which is why `#13806`'s population (the writers that
+   never consult ANY gate, measured at Object 2/3, Subject 2/3, Event 9/9 when that was
+   written) is now ZERO, with the last two closed on `:Point` by `#14552`.
 2. **Fail-closed polarity (✅ IMPLEMENTED).** `gated=True` only for a stop arm the scanner can
    PROVE places nothing: an ALLOW-LIST of key shapes (`_stop_arm_key_values` and the resolvers
    beside it) that each answer with the set of strings they can produce, and **a shape no arm
@@ -626,10 +625,11 @@ FOLD_WRITERS: dict[str, tuple[str, ...]] = {
     # no gate — the `sdk::_update_entity` passthrough class this map exists to cover — and
     # dropping the name would have been a FAIL-OPEN: the day `_upsert_document` learned to
     # ask, `:Source` would clear while an ungated writer still re-added the vector on the next
-    # call. ⚠️ That premise is CLOSED by `#13626`'s WRITE-STOP in `_upsert_source` (the fold
-    # drops a caller-supplied `embedding` unless a mirror is required for `document`/`source`),
-    # so the name stays for the reason above it — the fold PERSISTS the callers' clause —
-    # and not for a residual that no longer exists. A fix may add refusals, never acceptances.
+    # call. ⚠️ That premise is CLOSED: `#13854` added the WRITE-STOP in `_upsert_source` (the
+    # fold drops a caller-supplied `embedding` unless a mirror is required for
+    # `document`/`source` — the source comment there calls the underlying finding `#13626`), so
+    # the name stays for the reason above it — the fold PERSISTS the callers' clause — and not
+    # for a residual that no longer exists. A fix may add refusals, never acceptances.
     #
     # ⚠️ THE RESIDUAL THIS PARAGRAPH USED TO STATE IS CLOSED: it said "neither Source writer
     # asks the gate today", so `:Source` was refused for as long as the passthrough stored an
