@@ -5,10 +5,11 @@ produce the pack's KINDS, CONNECTED? Three instrument defects made that number
 unreachable, so the arm could not be read as evidence either way:
 
 1. **`kind_match` compared a declared kind to a raw ladder cell.** The ladder
-   writes its kinds backticked (`` `agent-ops:rule` ``), and 28 rows carry a
-   namespace the vocabulary does not own (`core:rule`, `core:statement`). An
-   emission never carries a backtick, so the comparison could never be true —
-   `0/45` was arithmetic, not a model failure.
+   writes its kinds backticked (`` `agent-ops:rule` ``), and under a namespace it
+   does not declare: 28 rows carry `core:rule` and 25 carry `core:statement`
+   (53 over those two spellings, 94 over every `core:*` label). An emission never
+   carries a backtick, so the comparison could never be true — `0/45` was
+   arithmetic, not a model failure.
 2. **It searched `points` only.** Points all carry `pointKind: "statement"`,
    while the typed Objects live in `entities` and the typed Events in `events`,
    so two thirds of the operating model were invisible to the scorer.
@@ -346,15 +347,45 @@ def test_an_object_named_by_a_claim_is_connected():
 
 
 def test_the_preexisting_link_paths_still_count():
-    """`about_entities` and filled `slots` remain connectivity (#15960 is additive)."""
-    linked_by_entities = {"content": "retention is ninety days",
-                          "pointKind": "statement", "about_entities": ["Retention"]}
-    linked_by_slots = {"content": "retention is ninety days", "pointKind": "statement",
-                       "slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}
-    assert probe._is_linked(linked_by_entities)
-    assert probe._is_linked(linked_by_slots)
-    assert not probe._is_linked({"content": "retention is ninety days",
-                                 "pointKind": "statement"})
+    """`about_entities` and filled `slots` remain connectivity (#15960 is additive).
+
+    Expressed through `score()` — the probe's OUTPUT — rather than against the
+    private `_is_linked()` helper. That helper has moved its call shape on each of
+    the last two commits (`relations`/`operators`, then `referenced`), so pinning
+    it constrains a signature that is legitimately changing rather than a behaviour
+    (AGENTS.md, "Tests prove the product works": a shape pin is a second, worse
+    copy of the design). The negative half is already pinned by the `lonely` row in
+    `test_connectivity_is_not_only_about_entities_and_slots`.
+    """
+    row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
+    for extra in ({"about_entities": ["Retention"]},
+                  {"slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}):
+        item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
+        res = probe.score([row], {"points": [item]}, 0.45, menu=MENU)
+        assert res["items"][0]["matched"], (extra, res["items"][0])
+        assert res["items"][0]["linked"] is True, (extra, res["items"][0])
+
+
+def test_a_case_only_edge_is_a_real_edge_not_a_self_edge():
+    """Two Objects differing only in CASE are distinct, so their edge is real.
+
+    `execute_embed` dedupes on `(name, kind)`, so `apple` and `APPLE` are two
+    nodes; the writer therefore tests self-relation on RESOLVED names, and a raw
+    fold test is recorded there as explicitly wrong (`tortoise/extractor_v2.py`).
+    A case-folded test would drop this edge and withdraw it from BOTH endpoints,
+    so a correctly-connected row scored as an unlinked bare fact — the same
+    false-negative class this PR exists to remove.
+    """
+    row = _row(1, "A", "apple", "`agent-ops:rule`")
+    embed = {"entities": [{"name": "apple", "kind": "agent-ops:rule"},
+                          {"name": "APPLE", "kind": "agent-ops:rule"}],
+             "relations": [{"src": "apple", "dst": "APPLE", "predicate": "related"}]}
+
+    item = probe.score([row], embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"], item
+    assert item["bucket"] == "entity", item
+    assert item["linked"] is True, item
 
 
 def test_the_raw_arm_keeps_every_relation_it_emitted(monkeypatch, tmp_path):

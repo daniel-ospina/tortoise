@@ -32,8 +32,10 @@ a measurement that cannot report success is not a measurement:
 
   1. **`kind_match` was an exact string comparison** between a declared kind and
      the ladder's RAW cell. The ladder writes its kinds backticked
-     (`` `agent-ops:rule` ``) and, on 28 rows, under a namespace it does not own
-     (`core:rule`, `core:statement`), while an emission never carries a backtick.
+     (`` `agent-ops:rule` ``) and, under a namespace it does not declare, on 28
+     rows as `core:rule` and on 25 as `core:statement` (53 rows over those two
+     spellings; 94 over every `core:*` label), while an emission never carries a
+     backtick.
      No emission could ever equal that cell, so the score was `0` BY
      CONSTRUCTION. The gold and the emission are now both RESOLVED against the
      master vocabulary with `kind_oracle.resolve_kind` — the same resolver, and
