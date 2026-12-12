@@ -48,8 +48,10 @@ def test_fts_query_recency_field_reorders_fused_pool(tmp_path):
     try:
         sdk._create_point("statement", "user adopted a dog", id="old",
                          createdAt="2025-06-01T00:00:00Z")
+        # #15700: the two documents differ only by date, so an authored repeat
+        # folds by default — the twin is asked for explicitly.
         sdk._create_point("statement", "user adopted a dog", id="new",
-                         createdAt="2025-06-14T00:00:00Z")
+                         createdAt="2025-06-14T00:00:00Z", dedup=False)
         # equal RRF (single identical-term queries) → recency must win
         hits_plain = sdk._tortoise_fts_query("dog", entity_type="point", limit=10)
         hits_recent = sdk._tortoise_fts_query(

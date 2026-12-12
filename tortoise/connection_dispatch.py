@@ -54,7 +54,8 @@ type                    candidate search / constraint / decision
    **question-scoped** candidate set, and the two DETERMINISTIC guards decide only
    what is decidable without language understanding: (a) **exact ordered identity**
    — the two statements are the same statement once case, whitespace and
-   punctuation are folded, IN THE SAME ORDER (:func:`_ordered_identity`), which is
+   punctuation are folded and every meaning-bearing symbol is kept IN PLACE, in
+   the same ORDER (:func:`_ordered_identity`), which is
    an entailment and costs no call; and (b) **the arithmetic leg** — a declared
    incompatibility that makes both impossible together
    (:mod:`constraint_incompatibility`, ``#14924``). Everything else — including two
@@ -96,7 +97,6 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
-import functools
 import logging
 import math
 import re
@@ -1257,11 +1257,19 @@ def _dispatch_part_of(
         if not part.get("kind"):
             continue
         part_fold = _fold(part.get("name"))
-        # ⛔ THE PARENT-SCOPE GUARD (#15701). A part the document already placed
+        # ⛔ THE PARENT-SCOPE GUARD (#15701 / #15953). A part the document already placed
         # under a declared container has no open question; offering the stored
         # population beside an answered one is how one feature acquires two parents.
+        # Check ONLY the PART end of each emitted containment edge — matching the
+        # container end suppresses upward parent linking for intermediate hierarchy
+        # nodes (e.g. dev:epic in theme->epic->issue, venture:program in
+        # investment<-program->asset) and makes linking depend on entity list order.
         already_scoped = any(
-            part_fold in (edge[0], edge[1]) and edge[2] in CONTAINMENT_DIRECTION
+            edge[2] in CONTAINMENT_DIRECTION
+            and part_fold == (
+                edge[0] if CONTAINMENT_DIRECTION[edge[2]] == PART_FIRST
+                else edge[1]
+            )
             for edge in emitted)
         claim_tokens = _part_claim_tokens(embed_list, part)
         candidates = part_of_candidates(
@@ -1895,11 +1903,37 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
                 "tokens": tokens, "names": names,
                 # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
                 # `source_ref`) — the standing a replacement must have. Graded by
-                # `_same_source`; an unstated side is not treated as sameness.
-                "source_ref": (item.get("doc_id") or item.get("source_id")
-                               or item.get("source_ref")),
+                # `_same_source`; an unstated side is not treated as sameness. Read
+                # through ONE reader so a `None` / boolean / whitespace-only spelling
+                # is UNSTATED here rather than becoming the string `"None"` — which
+                # would make a single-source capture look cross-source.
+                "source_ref": _clean_source_ref(item),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
+
+
+def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
+    """An assertion's source identity, or ``None`` when it states none (#15892).
+
+    ⛔ THE CONSUMER'S READER, so *unstated* has one meaning. ``None`` / a boolean /
+    a whitespace-only string is not an identity: `str(True)` is ``"True"`` and
+    `str(None)` is ``"None"``, either of which would reach `_same_source` as a
+    STATED source and make two sides of one capture look like two documents. `""`
+    and `None` collapse to the same answer here because both mean "this row says
+    nothing" — the arm `_same_source` documents as an assumption.
+
+    The keys are the same three `extractor_v2._PROVENANCE_KEYS` names, in the same
+    precedence order: the capture stamps a turn's identity onto every item it emits,
+    and the reader that grades it must not prefer a different key than the writer did.
+    """
+    for key in ("doc_id", "source_id", "source_ref"):
+        value = item.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
 
 
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
@@ -2217,26 +2251,28 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
-            # identity that proves it. The one production caller (`extractor_v2`'s
-            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
-            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
-            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
-            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
-            # live on the WRITE payload entries those points become — built later and
-            # separately — and never reach this batch. An earlier version of this comment
-            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
-            # P3; asserting reachability the caller does not have is exactly what item 3
-            # of this PR is about).
+            # ⛔ ONE CAPTURE IS ONE SOURCE — and since `#15892` the batch carries the
+            # identity that PROVES it. `extractor_v2`'s `extract_session_v2` stamps every
+            # item through `stamp_batch_source_identity` (the turn or document the point
+            # resolved to, else `session:<id>` / `session.md` for a single-session
+            # capture) BEFORE this batch is handed over, so `_same_source` now grades real
+            # sides on the shipped path and Guard 5 can fire there. An earlier version of
+            # this comment said the OUTPUT_CONTRACT shape states no `doc_id` / `source_id`
+            # / `source_ref` — true of the batch as it was WRITTEN, and exactly the defect
+            # that left the production write path on the `#15808` measurement's unlabelled
+            # shape. The `source_ref: "session.md"` stamps on the WRITE payload entries are
+            # a SEPARATE, later and still-true mechanism (the Layer-1 document link); a
+            # caller that reaches this function directly with an unlabelled batch still
+            # takes the both-unstated arm, and `tests/test_14198_hybrid_seam.py` pins that
+            # contract.
             # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
             # grades the two SIDES, refusing a replacement when they differ and refusing
             # one stated on only ONE side — that is what keeps "two different sources
             # disagreeing is a conflict, never a replacement" true for a multi-document
             # batch, rather than only for a single-document capture. ⚠️ The corollary is
-            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # still named rather than hidden: a caller that labels NONE of its items is
             # indistinguishable from a single capture and still replaces across documents.
-            # Threading an episode identity into this batch's items is the fix for that, and
-            # it is not done here.
+            # The capture no longer is one (`#15892`); a hand-built batch can be.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -2432,13 +2468,14 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
 
     ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
     batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
-    capture, because nothing on the row says otherwise. It is the arm the one production
-    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
-    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
-    what lets a single-capture replacement land at all. The corollary is named rather than
-    hidden: a multi-document caller that labels NONE of its items is indistinguishable
-    from a single capture and still replaces across documents; threading an episode
-    identity into the batch is what closes that, and it is not done here.
+    capture, because nothing on the row says otherwise. It is what lets a single-capture
+    replacement land at all, and it is the arm a caller that bypasses the capture's
+    stamping still takes — `extractor_v2.stamp_batch_source_identity` puts an identity on
+    every item `extract_session_v2` hands over (`#15892`), so the SHIPPED path grades real
+    sides here rather than this assumption. The corollary is named rather than hidden: a
+    caller that labels NONE of its items is indistinguishable from a single capture and
+    still replaces across documents — the capture no longer is one, a hand-built batch can
+    be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
     """
     if scope.get("same_author") is False:
         return False
@@ -2650,128 +2687,87 @@ _CROSS_SOURCE_PROVENANCE = (
 )
 
 
-#: A number, with its sign and decimal point: stashed WHOLE before punctuation folding so
-#: that ``-5``/``5`` and ``1.5``/``15`` cannot collide (see :func:`_ordered_identity`).
-#: ⛔ A NUMBER IS ONE TOKEN — every spelling of one, and nothing that is not one.
+#: The MINUS SIGNS outside the ``Pd`` category (#15808 gate review, measured). Unicode has
+#: no property for "is a minus", and widening to every name-matching glyph pulls in
+#: ``∖``/``⊖``/``❖`` (measured: 50 chars, most of them not minus signs at all), so the
+#: non-``Pd`` members are listed here and the arbitrary mathematical ones are deliberately
+#: excluded. ⛔ The ``Pd`` category itself is DERIVED (:func:`_is_dash`), never enumerated: a
+#: seven-glyph literal had already outlived NINE review rounds, because a glyph nobody tests
+#: cannot fail — ``－`` (U+FF0D) and ``﹣`` (U+FE63) were absent while their siblings
+#: ``％``/``﹪``/``＋``/``﹢`` were added one round at a time, so ``－5`` folded onto ``5``.
+_EXTRA_MINUS_SIGNS = frozenset("\u2212\u207b\u208b\u02d7\u2796")
+
+#: The general categories that are prose punctuation, and therefore fold to a SEPARATOR.
+#: ``Pd`` is NOT here: a dash is a SIGN, not a joiner, and :func:`_is_dash` owns it. ``Pc``
+#: is not here either — its one common member is ``_``, which :func:`_is_word_char` keeps.
+#: ⛔ ``Po`` is NOT here, and that closedness is the whole point (#15866): ``Po`` holds
+#: ``%``, ``‰``, ``°``, ``§``, ``✓``-adjacent noise and the Arabic magnitude signs — glyphs
+#: that CARRY MEANING — so the ``Po`` members that really are separators are ENUMERATED in
+#: :data:`_PROSE_PUNCT_CHARS` and every other ``Po`` glyph stays CONTENT.
+_PROSE_PUNCT_CATEGORIES = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
+
+#: The glyphs that fold to a SEPARATOR without being prose punctuation by category.
+#: ⛔ CLOSED on purpose, and the direction of the error is why it is safe: a glyph that is NOT
+#: listed stays in the folded string as its own token, so two statements differing in it stay
+#: DISTINCT and the pair reaches the rung. A glyph wrongly LISTED would erase a difference —
+#: the silent-agreement direction — so this holds only glyphs that are punctuation in every
+#: script that uses them. ⚠️ Named residue: ``\u2024`` (ONE DOT LEADER) is deliberately
+#: omitted even though ``\u2025``/``\u2026`` are listed, because a single dot leader is a
+#: decimal spelling in some layouts and erasing it would merge ``1`` and ``15``.
+_PROSE_PUNCT_CHARS = frozenset(
+    ".,;:!?\x27\""
+    "\u00a1\u00bf\u00b7"              # ¡ ¿ ·
+    "\u037e\u0387"                    # ; (NFC -> ;) · (NFC -> ·)
+    "\u2022\u2023\u2025\u2026\u2027"  # • ‣ ‥ … ‧  (intentionally omits U+2024 ONE DOT LEADER)
+    "\u3001\u3002\u30fb"              # 、 。 ・
+    "\u060c\u061b\u061f\u06d4"        # ، ؛ ؟ ۔
+    "\ufe10\ufe11\ufe12\ufe13\ufe14\ufe15\ufe16\ufe19"
+    "\ufe50\ufe51\ufe52\ufe54\ufe55\ufe56\ufe57"
+    "\uff01\uff02\uff07\uff0c\uff0e\uff1a\uff1b\uff1f"
+    "\uff61\uff64\uff65"
+)
+
+#: The EXCLAMATION family — the ONE glyph whose fold depends on its NEIGHBOUR. ``!`` before an
+#: ``Sm`` glyph is half of ``!=``/``!<``/``!>``, an INEQUALITY whose entire meaning is the
+#: pair, so it is preserved as its own token there; everywhere else it folds to a separator
+#: (*"the build is done!"* is the same statement as *"the build is done"*).
+_EXCLAM_CHARS = frozenset("!\uff01\ufe57\ufe15")
+
+#: The NUMERIC CORE — the digits and the separators INSIDE a number, and NOTHING else.
+#: ⛔ MINIMAL on purpose, and that minimality is the fix (#15866). The previous cut stashed a
+#: WHOLE VALUE — modifier, currency, sign, percent, unit — as one opaque token, which made the
+#: token's POSITION invisible: a stash is a bag, so ``✓ task A`` and ``task A ✓`` folded equal
+#: and so did ``$−5`` and ``−$5``. Only the characters that must not become separators are
+#: stashed (``60.5`` must not fold to ``605``); every glyph AROUND the core keeps its own
+#: position and is emitted as its own token by :func:`_ordered_identity`.
 #: The integer part is OPTIONAL before the point (``.5`` is a number; rendering it as ``5``
-#: made ``5 units`` and ``.5 units`` the same statement, measured), the sign may be followed
-#: by ANY whitespace (``-  5`` from a justified PDF kept only one space and lost its sign,
-#: measured), a currency glyph and a percent sign RIDE WITH the value (``5%`` is not ``5``
-#: and ``$5`` is not ``5``), and a decimal comma is a point.
-#: A quantity MODIFIER — the family, declared once, like :data:`_DASHES`. `~5` (about five),
-#: `±5` (give or take), `>=60%` (at least) and `5+` (more than) are NOT `5`, and every one of
-#: them folded onto `5` when its glyph was left to the punctuation fold: Guard 1 then answered
-#: `entailment` — a positive claim of EQUALITY — over an inequality, with the rung never asked.
-#: ⛔ A family, not the spellings someone happened to test: the ASCII digraphs come first so
-#: `<=` is not read as a bare `<`, and the Unicode siblings (`∼` U+223C, `⩽`/`⩾` U+2A7D/2A7E,
-#: `≦`/`≧`, `≲`/`≳`, `≅`, `∓`) are the same concept in the glyph a PDF or a model emits.
-_QTY_MODIFIER = (
-    r"(?:[<>!]=|~=|"
-    r"[~\u00b1\u2213\u2248\u2245\u2243\u2252\u223c\u2244\u2249"
-    r"\u2260\u2262\u2264\u2265\u2266\u2267\u226e\u226f\u2270\u2271\u2272\u2273"
-    r"\u2a7d\u2a7e<>\uff1c\uff1e\uff5e])"
+#: made ``5 units`` and ``.5 units`` the same statement, measured), a decimal comma and the
+#: fullwidth/CJK/small forms are points (``1．5``, ``1﹐5``, ``1﹒5``), and a trailing ATTACHED
+#: minus is the accounting negative (``1,200-``) — ``(?!\d)`` keeps ``5-10`` two numbers.
+_NUMERIC_CORE = re.compile(
+    r"(?:\d+(?:[.,\uff0e\uff0c\ufe52\ufe50]\d+)*|[.,\uff0e\uff0c\ufe52\ufe50]\d+)"
+    r"(?:-(?!\d))?"
 )
 
-#: The PERCENT / PER-MILLE family, declared once like :data:`_QTY_MODIFIER`. The ASCII
-#: ``%`` was the only spelling that rode with the value, so ``5％`` (U+FF05), ``5﹪``
-#: (U+FE6A), ``5٪`` (U+066A), ``5‰`` (U+2030) and ``5‱`` (U+2031) fell to the punctuation
-#: fold and became ``5`` — Guard 1 then answered ``entailment``, a positive claim of
-#: EQUALITY, over a 100×/1000× difference, before Guard 2 and before the rung was ever
-#: asked (#15808 gate review, measured). The fullwidth and Arabic copies are what
-#: PDF/OCR extraction and CJK model output emit; the per-mille signs are ordinary
-#: business data. ⛔ A family, not the spellings someone happened to test.
-#: ``\u0609``/``\u060a`` are the ARABIC-INDIC per-mille / per-ten-thousand signs and they
-#: folded too: ``5؉`` vs ``5`` was answered ``band="identity"`` on the review head. Unicode
-#: has no general category for the ``%`` family (they are all ``Po``), so this one IS
-#: enumerated — and that residue is named rather than hidden: an unlisted MAGNITUDE glyph
-#: folds to nothing instead of erroring the safe way, so the enumeration must be complete
-#: (follow-up filed rather than grown one glyph per review round).
-_PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031\u0609\u060a]"
 
-#: The CURRENCY family — DERIVED from Unicode, never enumerated. Every code point whose
-#: general category is ``Sc`` (Currency Symbol) rides with the value.
-#: ⛔ TWO enumerations already failed here, and the second failed the same way as the first:
-#: the list held 4 ASCII glyphs, then 9, while the category holds **63** — the 54 unlisted
-#: ones (``＄`` U+FF04, ``﹩`` U+FE69, ``₪``, ``₱``, ``฿``, ``¢`` …) all folded to nothing, so
-#: Guard 1 answered ``entailment`` over a different currency. Derived from the category it
-#: cannot go stale, which is the whole point: *"a family, not the spellings someone happened
-#: to test"* is a claim this file makes about the neighbouring constant, and an enumeration
-#: is exactly "the spellings someone happened to test".
-#: ⛔ BUILT LAZILY, NOT AT IMPORT. The scan is bounded (0x110000 code points) and measured at
-#: **~105 ms**; `tortoise/sdk.py` imports this module at module scope, so an eager build taxed
-#: EVERY `import tortoise.sdk` — CLI verbs, the MCP server's start, every test process — by
-#: about a third of its fixed cost, for a pattern only :func:`_ordered_identity` ever uses.
-#: "Pay it once at import" was never the choice: the alternative to lazy is nothing at all,
-#: since :func:`_currency_class` is the same derivation, evaluated on first use and cached.
-@functools.lru_cache(maxsize=1)
-def _currency_class() -> str:
-    return "[" + re.escape("".join(
-        chr(_cp) for _cp in range(0x110000)
-        if unicodedata.category(chr(_cp)) == "Sc")) + "]"
+def _is_dash(ch: str) -> bool:
+    """Is ``ch`` a MINUS SIGN? The whole ``Pd`` category plus the non-``Pd`` minus glyphs."""
+    return ch in _EXTRA_MINUS_SIGNS or unicodedata.category(ch) == "Pd"
 
 
-#: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
-#: postfix), a currency glyph and a unit marker riding inside it.
-#: ⛔ COMPILED LAZILY for the reason :func:`_currency_class` records: the pattern needs the
-#: derived family, and building it here would pay the scan on import. Cached, so a process that
-#: folds statements pays once and a process that never folds pays nothing.
-@functools.lru_cache(maxsize=1)
-def _number_pattern() -> re.Pattern[str]:
-    currency = _currency_class()
-    return re.compile(
-        r"(?:" + _QTY_MODIFIER + r"\s*)?"
-        # ⛔ A UNIT GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
-        # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
-        # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
-        # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
-        # marker and the rung was never asked (#15808 gate review).
-        r"[-+]?\s*(?:" + currency + r"\s*[-+]?|" + _PERCENT + r"\s*[-+]?)?"
-        # ⛔ THE SIGN MAY FOLLOW THE UNIT: ``$-5``/``$+5`` are how European and OCR text place
-        # it, and with the sign slot only BEFORE the unit the match backtracked off the unit,
-        # the ``$`` was orphaned into the punctuation fold, and ``$-5`` folded onto ``-5`` — a
-        # money statement equal to a dimensionless number (#15808 gate review, measured).
-        r"(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:-(?!\d))?\s?(?:" + _PERCENT + r")?\s?"
-        # ⛔ A TRAILING ATTACHED MINUS IS THE ACCOUNTING NEGATIVE (``1,200-``), and it folded
-        # away: two statements differing in SIGN were the same statement. It must be ATTACHED —
-        # ``(?!\d)`` keeps ``5-10`` two numbers, and the attached requirement keeps ``5 —`` (a
-        # dangling dash, punctuation) folding onto ``5`` as it does today. ``_DASHES`` has
-        # already normalised every minus glyph to ``-`` by the time this runs.
-        r"(?:" + currency + r")?"
-        r"(?:" + _QTY_MODIFIER + r"|[+\uff0b\ufe62]|~)?"
-        # ⛔ THE POSTFIX "MORE THAN" GLYPH IS A FAMILY TOO: ``＋`` U+FF0B and ``﹢`` U+FE62 are
-        # what CJK/OCR text emits, and the postfix branch was ASCII-only while the SIBLINGS of
-        # ``<``/``>`` were declared two lines up — so ``5＋`` folded onto ``5`` and a bound was
-        # recorded as an equality (#15808 gate review, measured).
-    )
+def _is_prose_punct(ch: str) -> bool:
+    """Is ``ch`` PROSE PUNCTUATION — the only class that folds to a SEPARATOR?
 
-#: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR
-#: extraction and model output emit ``\u2212`` for a negation, and an en/em dash is a sign
-#: in copy too. Left to the ``[^\w\s]`` fold they became the same separator as a space, so
-#: ``−5``/``–5``/``—5``/``- 5`` all folded onto ``5`` — the silent-agreement defect the number
-#: stash exists to close, on the spelling a lot of real text actually uses.
-#: ⛔ THE LIST IS THE WHOLE ``Pd`` CATEGORY plus the minus signs outside it, and that is
-#: pinned by a test (:func:`test_every_DASH_PUNCTUATION_glyph_is_a_SIGN`), not left to be
-#: re-derived: a 7-glyph literal here had already outlived NINE review rounds, because a
-#: glyph nobody tests cannot fail — ``\uff0d`` (FULLWIDTH HYPHEN-MINUS) and ``\ufe63`` (SMALL
-#: HYPHEN-MINUS) were absent while their siblings ``％``/``﹪``/``＋``/``﹢`` were added one
-#: round at a time, so ``－5`` folded onto ``5``.
-#: ⚠️ This repo had already been taught the same lesson ONE MODULE OVER: ``extractor_v2``'s
-#: sign read was a four-literal tuple until ``#10513`` review cycle 16 measured exactly this
-#: drift and derived it from the ``Pd`` predicate ("two lists that must agree, so read one of
-#: them"). The five extras are the minus signs that are NOT ``Pd`` — there is no Unicode
-#: property for "is a minus", and widening to every name-matching glyph pulls in ``∖``/``⊖``/
-#: ``❖`` (measured: 50 chars, most of them not minus signs at all), so the non-``Pd`` members
-#: are listed and the arbitrary mathematical ones are deliberately excluded.
-_DASHES = re.compile(
-    "[\u002d\u058a\u05be\u1400\u1806\u2010\u2011\u2012\u2013\u2014\u2015\u2e17\u2e1a"
-    "\u2e3a\u2e3b\u2e40\u2e5d\u301c\u3030\u30a0\ufe31\ufe32\ufe58\ufe63\uff0d\U00010ead"
-    "\u2212\u207b\u208b\u02d7\u2796]"
-)
+    ⛔ ``Po`` is content UNLESS the glyph is named in :data:`_PROSE_PUNCT_CHARS`: the
+    category is far wider than punctuation, and treating it as punctuation is exactly how
+    ``%``/``‰``/``°``/``✓`` were folded away into a silent claim of agreement.
+    """
+    return ch in _PROSE_PUNCT_CHARS or unicodedata.category(ch) in _PROSE_PUNCT_CATEGORIES
 
-#: The placeholder :func:`_ordered_identity` restores — alphanumeric only, so it survives
-#: the ``[^\w\s]`` fold it is placed inside, and space-padded so two stashed numbers never
-#: merge across the punctuation that separated them (``10-20`` stays two numbers).
-_STASHED = re.compile(r"zk(\d+)z")
+
+def _is_word_char(ch: str) -> bool:
+    """Is ``ch`` part of a word? ``_`` counts — it is a ``Pc``, and not prose punctuation."""
+    return ch == "_" or ch.isalnum()
 
 
 def _ordered_identity(text: object) -> str:
@@ -2785,8 +2781,9 @@ def _ordered_identity(text: object) -> str:
     and set equality was silently discarding it.
 
     What survives is what is genuinely the same statement said twice: case, whitespace
-    and punctuation folded, the word order kept. Two statements that differ in ANY word
-    reach the seam — which is where "different" is distinguished from "competing".
+    and PUNCTUATION folded, the word order kept. Two statements that differ in ANY word —
+    or in any MEANING-BEARING SYMBOL, and its position — reach the seam, which is where
+    "different" is distinguished from "competing".
 
     ⛔ **PUNCTUATION FOLDS TO A SEPARATOR, NEVER TO NOTHING** (#15808 gate review, measured).
     Deleting it merges the characters AROUND it, so two statements that state DIFFERENT
@@ -2797,41 +2794,110 @@ def _ordered_identity(text: object) -> str:
     ``"Fund A takes 60.5% of the 2027 budget."`` / ``"…605%…"`` → ``verdict="entailment",
     band="identity"``. A decimal, a percentage or a sign is ordinary product data, and this
     is the one guard whose wrong answer is silent agreement.
+
+    ⛔ **ONE IN-PLACE FOLD, NOT A FOLD PLUS A POSITIONLESS SIDE-CHANNEL** (#15866). The
+    previous cut answered the symbol axis with a SECOND read —
+    ``_content_symbols(a) == _content_symbols(b)``, a tuple in order — bolted onto the fold
+    as an extra condition. Two reads of one statement is two chances to disagree, and the
+    symbol read was blind to everything the numeric stash had already absorbed: the stash
+    made a whole VALUE one opaque token, so a sign or a currency glyph riding inside it had
+    no position to keep. Hence ``✓ task A`` == ``task A ✓`` and ``$−5`` == ``−$5`` on the
+    measured head, and the ONLY thing that kept them distinct was a side-channel whose
+    own loss mode was silent. There is one reading here now — the fold — so a glyph is
+    either separated (punctuation), absorbed (a dash as a sign, an attached minus), or kept
+    as its own positioned token (everything else), and nothing is read twice.
+
+    ⛔ **A DASH IS A SIGN BY CONTEXT, RESOLVED IN ONE BACKWARD PASS** (#15866). ``-5`` is
+    negative and ``5 —`` is a value followed by punctuation: the same glyph, opposite
+    meanings, decided by whether an OPERAND is reachable to its RIGHT. The pass walks the
+    marked string right to left carrying ``reach`` (an operand is reachable across spaces
+    and non-prose symbols) and ``reach_ps`` (an operand is reachable only THROUGH an opening
+    bracket, which is what makes the attached ``-(5)``/``-($5)``/``-(-5)`` a sign while the
+    spaced ``- (5)`` is not). One pass, so the fold stays linear in the statement's length
+    rather than rescanning per dash.
     """
-    # ⛔ A NUMBER IS ONE TOKEN, sign and decimal point included: folding punctuation into
-    # a SEPARATOR is not enough on its own, because a leading ``-`` would become the same
-    # separator as a space and ``delta is -5`` would still fold onto ``delta is 5``.
     kept: list[str] = []
 
-    def _stash(m: re.Match[str]) -> str:
-        # ⛔ WHITESPACE INSIDE THE TOKEN IS NOT PART OF THE NUMBER: ``-  5`` and ``-5`` are
-        # the same value spelled differently, so they must fold equal to each other — and
-        # both must stay different from ``5``.
-        kept.append(re.sub(r"\s+", "", m.group(0)))
-        return f" zk{len(kept) - 1}z "
+    def _stash(match: re.Match[str]) -> str:
+        kept.append(match.group(0))
+        return f"\x00{len(kept) - 1}\x01"
 
-    marked = _number_pattern().sub(_stash, _DASHES.sub("-", str(text or "").lower()))
-    folded = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", marked)).strip()
-    return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
+    # ⛔ 1. NORMALISE FIRST, so NFC-equivalent spellings (``é``/``e\u0301``, ``;``/``;``,
+    # ``·``/``·``) are the same text before anything is classified — a fold that classifies
+    # first and normalises second compares two different classifications of one statement.
+    normalized = unicodedata.normalize("NFC", str(text or "")).lower()
+    # ⛔ 2. ONE CLASSIFICATION PASS. A dash glyph becomes ``-`` (so the sign pass sees one
+    # spelling of it); whitespace, ``Cf`` (soft hyphen, ZWSP, ZWNJ) and ``Cc`` become a
+    # SPACE, never nothing. ⛔ ``Cc`` IS LOAD-BEARING FOR THE SENTINELS BELOW: ``\x00`` and
+    # ``\x01`` are this function's own stash markers, and a content string can contain them
+    # (an OCR pass emits them), so neutralising them here is what makes a marker unforgeable.
+    cleaned = "".join(
+        "-" if _is_dash(ch)
+        else " " if (ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"))
+        else ch
+        for ch in normalized
+    )
+    marked = _NUMERIC_CORE.sub(_stash, cleaned)
+    n = len(marked)
 
+    # ⛔ 3. ONE BACKWARD PASS: which dashes are SIGNS. A numeric core is an OPERAND, so the
+    # sentinel for one is what turns ``reach`` on; an opening bracket carries that reach one
+    # step further LEFT without requiring a space, which is the attached-vs-spaced rule.
+    dash_is_sign: set[int] = set()
+    reach = False
+    reach_ps = False
+    i = n - 1
+    while i >= 0:
+        ch = marked[i]
+        if ch == "\x01":
+            i = marked.rfind("\x00", 0, i)
+            reach, reach_ps = True, False
+        elif ch == "-":
+            is_sign = reach or reach_ps
+            if is_sign:
+                dash_is_sign.add(i)
+            reach, reach_ps = is_sign, False
+        elif ch == " ":
+            # A space does not break an already-reached operand (``- 5`` keeps its sign)
+            # but it DOES break the bracket bridge (``- (5)`` drops its dash).
+            reach_ps = False
+        elif unicodedata.category(ch) == "Ps":
+            reach_ps = reach or reach_ps
+            reach = False
+        elif _is_word_char(ch) or _is_prose_punct(ch):
+            reach, reach_ps = False, False
+        else:
+            # A non-prose SYMBOL is content but not an operand: it keeps ``reach`` and
+            # breaks the bracket bridge, exactly like a space.
+            reach_ps = False
+        i -= 1
 
-def _content_symbols(text: object) -> tuple[str, ...]:
-    """The CONTENT symbols in a statement, in order: the glyphs that carry meaning and are
-    NOT punctuation.
-
-    Every code point whose general category starts with ``S`` — ``Sm`` (math/arrows,
-    ``↑``/``↓``/``<``/``>``), ``Sc`` (currency, when it is not attached to a value),
-    ``Sk`` (modifiers) and ``So`` (the check/cross/star family, ``✓``/``✗``/``✅``/``❌``/
-    ``★``). ⛔ DERIVED, never enumerated, for the reason :func:`_currency_class` records one
-    constant up: an enumeration is "the spellings someone happened to test".
-
-    ⛔ THE DASH FAMILY IS EXCLUDED BY CONSTRUCTION, not by a list: the text is passed
-    through :data:`_DASHES` first, exactly as :func:`_ordered_identity` does, so ``−``/``➖``
-    normalise to ``-`` (``Pd``, punctuation) and are graded as SIGNS by their own rows
-    instead of appearing here as two different symbols.
-    """
-    marked = _DASHES.sub("-", str(text or "").lower())
-    return tuple(ch for ch in marked if unicodedata.category(ch)[0] == "S")
+    # ⛔ 4. ONE FORWARD PASS, emitting tokens. Everything here is a POSITIONED token or a
+    # separator; nothing is dropped, and nothing is a bag.
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = marked[i]
+        if ch == "\x00":
+            end = marked.index("\x01", i + 1)
+            out.append(f" {kept[int(marked[i + 1:end])]} ")
+            i = end + 1
+            continue
+        if _is_word_char(ch):
+            out.append(ch)
+        elif ch == " ":
+            out.append(" ")
+        elif ch == "-":
+            out.append(" - " if i in dash_is_sign else " ")
+        elif ch in _EXCLAM_CHARS:
+            out.append(f" {ch} " if i + 1 < n
+                       and unicodedata.category(marked[i + 1]) == "Sm" else " ")
+        elif _is_prose_punct(ch):
+            out.append(" ")
+        else:
+            out.append(f" {ch} ")
+        i += 1
+    return " ".join("".join(out).split())
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
@@ -2965,28 +3031,31 @@ def _triage_one(
             pass
 
     # ── Guard 1: exact ordered identity — the same statement, said twice ──────
-    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION (#15808 gate review, measured).
-    # `_ordered_identity` folds every `[^\w\s]` character to a SEPARATOR, so a meaning-bearing
-    # glyph that is not punctuation — `✓`/`✗`, `✅`/`❌`, `↑`/`↓`, `★★★`/`★`, `priced in $` vs
-    # `priced in €` — folded to NOTHING and two opposite statements became the SAME string:
+    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION, AND ONE READ DECIDES BOTH (#15866).
+    # The defect this closes was a fold plus a POSITIONLESS side-channel: the fold turned
+    # every `[^\w\s]` glyph into a SEPARATOR, so a meaning-bearing symbol — `✓`/`✗`,
+    # `✅`/`❌`, `↑`/`↓`, `priced in $` vs `priced in €` — folded away and two opposite
+    # statements became the SAME string:
     #   "The build is ✓." / "The build is ✗."  -> verdict="entailment", band="identity",
     #                                             rung="identity", model_calls=0
-    # That is this guard's one silent answer, and it is the defect class the rest of the
-    # PR closes on the numeric axis: a family, not the spellings someone happened to test
-    # (`_PERCENT`/`_currency_class`/`_DASHES` are each derived from a Unicode category for exactly
-    # this reason). The symbol families are Sm/Sc/Sk/So, derived the same way.
-    # ⛔ A PRECONDITION, NOT PART OF THE FOLD: the fold's contract is "punctuation becomes a
-    # separator", and a symbol is not punctuation. Expressing it as an extra condition keeps
-    # the ONLY possible effect a refusal to claim identity — the pair falls through to Guard 2
-    # and then the seam — so a wrong answer here costs a call, never a false agreement.
-    if (_ordered_identity(a.get("content")) == _ordered_identity(b.get("content"))
-            and _content_symbols(a.get("content")) == _content_symbols(b.get("content"))):
+    # That is this guard's one silent answer. The first answer to it was a second read
+    # (`_content_symbols(a) == _content_symbols(b)`), and a second read of one statement is
+    # a second chance to disagree: it was blind to whatever the numeric stash had absorbed,
+    # so `✓ task A` == `task A ✓` and `$-5` == `-$5` still held. `_ordered_identity` now
+    # emits every glyph as a POSITIONED token (punctuation separated, a sign absorbed, a
+    # symbol kept in place), so `==` on the one fold decides the whole axis and a glyph
+    # cannot be read two ways.
+    # ⛔ The direction of a wrong answer here is still a REFUSAL, never an agreement: a
+    # glyph that does not fold identically keeps the pair apart, the pair falls through to
+    # Guard 2 and then the seam, and a wrong answer costs a call rather than a false
+    # entailment.
+    if _ordered_identity(a.get("content")) == _ordered_identity(b.get("content")):
         record |= {
             "verdict": NLI_ENTAILMENT, "label": NLI_ENTAILMENT,
             "band": "identity", "rung": "identity",
             "evidence": ("the two statements are the same statement once case, "
                          "whitespace and punctuation are folded, in the same ORDER, "
-                         "with the same meaning-bearing symbols"
+                         "with the same meaning-bearing symbols IN THE SAME POSITIONS"
                          " — an entailment, not a contradiction"),
         }
         stats["identity"] = stats.get("identity", 0) + 1
@@ -3280,36 +3349,83 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
                     "input_tokens": 0, "output_tokens": 0,
                     "attempted": 0, "cost_reported": False,
-                    "calls_without_cost": 0}
+                    "calls_without_cost": 0,
+                    "provider": None, "model": None}
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). `rollup_dispatch_spend` prices every
+    # token of the rung at the single `(provider, model)` it is handed, so naming the
+    # first record's route over a set that failed over invoices the rest at the wrong
+    # rates and reports the row COMPLETE (measured). Name a route only when the
+    # records AGREE; a mixed set names neither.
+    _providers: set[str] = set()
+    _models: set[str] = set()
+    _unnamed_provider = 0
+    _unnamed_model = 0
     for record in records:
         if not isinstance(record, Mapping):
             continue
         choice = record.get("choice")
         if not isinstance(choice, Mapping):
             continue
-        calls = int(choice.get("calls") or 0)
-        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` — and
-        # dropping it here reported the spend as NEVER ASKED, the exact `#15633`
-        # confusion the `attempted` counter exists to prevent.
-        attempted = int(choice.get("attempted") or 0)
+        calls = max(0, int(choice.get("calls") or 0))
+        unavail = max(0, int(choice.get("unavailable") or 0))
+        failed = max(max(0, int(choice.get("failed") or 0)), unavail)
+        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` (or
+        # `unavailable: n` from `s2_decision_seam.classify_tail`) — and dropping it
+        # here reported the spend as NEVER ASKED. Taking `max(explicit, calls + failed)`
+        # per record handles partial failures (`calls=1, unavailable=1` -> 2) without
+        # double-counting when `attempted` already includes `unavailable` (#15953).
+        attempted = max(
+            max(0, int(choice.get("attempted") or 0)),
+            calls + failed,
+        )
         if not calls and not attempted:
             continue
         totals["attempted"] += attempted
         totals["calls"] += calls
-        totals["rounds"] += int(choice.get("rounds") or 0)
-        totals["input_tokens"] += int(choice.get("input_tokens") or 0)
-        totals["output_tokens"] += int(choice.get("output_tokens") or 0)
+        totals["rounds"] += max(0, int(choice.get("rounds") or 0))
+        _rec_in = max(0, int(choice.get("input_tokens") or 0))
+        _rec_out = max(0, int(choice.get("output_tokens") or 0))
+        totals["input_tokens"] += _rec_in
+        totals["output_tokens"] += _rec_out
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
-        # call. `llm_choice` carries `cost_reported`; `s2_decision_seam` reports the
-        # endpoint's own charge and nothing when it has none. The flag is a SESSION
-        # fact — true only if some call reported — so a caller can price the tokens
-        # from the rate table instead of rendering the rung as free.
+        # call. Prefer the producer's exact `calls_without_cost` when non-None so
+        # partial unpriced rounds are never hidden by another round's charge (#15953).
         if choice.get("cost_reported"):
             totals["cost_reported"] = True
-        if charge == 0.0 and not choice.get("cost_reported"):
+        if choice.get("calls_without_cost") is not None:
+            totals["calls_without_cost"] += max(
+                0, int(choice.get("calls_without_cost") or 0))
+        elif charge == 0.0 and not choice.get("cost_reported"):
             totals["calls_without_cost"] += calls
+        _choice_provider = choice.get("provider")
+        if _choice_provider:
+            _providers.add(str(_choice_provider))
+        _choice_model = choice.get("model_served") or choice.get("model")
+        # `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), so `str(list)` would fabricate a model
+        # id — record each version, and a roll then resolves to "no single model".
+        if isinstance(_choice_model, (list, tuple)):
+            for _v in _choice_model:
+                if _v:
+                    _models.add(str(_v))
+        elif _choice_model:
+            _models.add(str(_choice_model))
+        # ⛔ A TOKEN-BEARING RECORD THAT NAMES NO ROUTE IS A DISAGREEMENT, not an
+        # absence (`#15954` review): skipping it would let its tokens be invoiced at
+        # whichever route its siblings happened to name (`cost_complete: True` over
+        # 100k tokens served elsewhere — measured). Only records that spent NOTHING
+        # (a failed attempt) can abstain.
+        if _rec_in or _rec_out:
+            if not _choice_provider:
+                _unnamed_provider += 1
+            if not _choice_model:
+                _unnamed_model += 1
+    if len(_providers) == 1 and not _unnamed_provider:
+        totals["provider"] = next(iter(_providers))
+    if len(_models) == 1 and not _unnamed_model:
+        totals["model"] = next(iter(_models))
     return totals
 
 
@@ -3635,9 +3751,31 @@ def dispatch_connections(
     # figure is reported beside them, labelled, rather than silently added.
     jev = _jev_totals([conn.as_record() for conn in decisions])
     _nand_jev = _jev_totals(nand_verdicts)
+    # Captured BEFORE the accumulation below, when these still describe this side only.
+    _own_calls = int(jev.get("calls") or 0)
+    _own_tokened = bool(jev.get("input_tokens") or jev.get("output_tokens"))
+    _nand_tokened = bool(_nand_jev.get("input_tokens") or _nand_jev.get("output_tokens"))
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
                  "input_tokens", "output_tokens"):
         jev[_key] += _nand_jev[_key]
+    if _nand_jev.get("cost_reported"):
+        jev["cost_reported"] = True
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The two families may have been served
+    # by different routes, and the roll-up prices every token of the merged rung at
+    # the single route it is handed — so a disagreement names NEITHER (→ `unknown`,
+    # the honest unpriced floor). The NAND side's route is adopted only when this side
+    # contributed no calls of its own (otherwise a `None` here already means MIXED),
+    # and a side that spent TOKENS without naming a route withdraws its own route from
+    # the merge — its tokens would otherwise be invoiced at the other side's rates.
+    for _meta in ("provider", "model"):
+        _mine, _nand = jev.get(_meta), _nand_jev.get(_meta)
+        if _mine and _nand and _mine != _nand:
+            jev[_meta] = None
+        elif not _mine and _nand and not _own_calls and not _own_tokened:
+            jev[_meta] = _nand
+        elif (_mine and not _nand and _nand_tokened) or (
+                _nand and not _mine and _own_tokened):
+            jev[_meta] = None
     jev["cost_usd_incl_nand"] = round(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev

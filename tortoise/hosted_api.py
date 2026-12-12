@@ -8717,19 +8717,25 @@ def _change_feed_health() -> dict:
     deploy's liveness/readiness over a single tenant's graph and (worse)
     restart-loop the worker that holds the only acknowledgement path.
 
-    It carries NO graph names or store identities, only counts per stage. This
-    endpoint is unauthenticated; tenant graph names are not ours to publish, and
-    the operator who needs the name gets it from the authenticated 503 detail,
-    from `event_store.degraded_graphs()` inside the worker, or from the boot
-    logs. Never raises: a health path must always answer.
+    ⛔ EVERY RETURN CARRIES THE SAME KEYS (#15857 review, P2). The three
+    `#15857` fields are computed BEFORE the latch read, because all three helpers
+    swallow their own exceptions and cannot raise: an error return that omitted
+    them would `KeyError` a monitor indexing `change_feed["coverage_refusals"]` on
+    exactly the degraded path where it is looking for an answer — the defect this
+    module names for another block at `_capacity_block`'s sibling rule.
     """
+    mode = _change_feed_mode()
+    mirror_deficits = _mirror_deficit_count()
+    coverage_refusals = _coverage_refusal_report()
     try:
         from tortoise.event_store import degraded_graphs
 
         rows = degraded_graphs()
     except Exception as exc:  # liveness must answer, always
         return {"degraded": False, "feeds": 0, "stages": [],
-                "error": str(exc)[:200]}
+                "error": str(exc)[:200],
+                "mode": mode, "mirror_deficits": mirror_deficits,
+                "coverage_refusals": coverage_refusals}
     stages: dict[str, int] = {}
     for row in rows:
         stages[row["stage"]] = stages.get(row["stage"], 0) + 1
@@ -8738,7 +8744,64 @@ def _change_feed_health() -> dict:
         "feeds": len(rows),
         "stages": [{"stage": k, "feeds": v} for k, v in sorted(stages.items())],
         "error": None,
+        # ── #15857: the coverage gate's own state, beside the latch above ──
+        # The GATE is not the LATCH and the two must not be read as one: `degraded`
+        # above is permanent-until-acknowledged (an event is lost); a coverage
+        # refusal is a REMEASURABLE verdict that clears itself within
+        # `event_record.COVERAGE_TTL_SECONDS` of the record catching up. Publishing
+        # only the first would make a backfill look like it had not worked.
+        "mode": mode,
+        # Counts, never names — same rule as `stages` (this route is
+        # unauthenticated, and tenant graph names are not ours to publish).
+        "mirror_deficits": mirror_deficits,
+        "coverage_refusals": coverage_refusals,
     }
+
+
+def _change_feed_mode() -> str | None:
+    """Which rung of the cutover ladder this worker is on (`#15857`).
+
+    Reported because the gate's answer is only meaningful WITH the rung: `null`
+    or ``graph`` says the coverage gate is not consulted at all, and an operator
+    reading a 503 needs to know which home was asked. An unrecognised value raises
+    at every read by design (`event_record.event_store_mode`), so this reports the
+    refusal as a string rather than 5xxing the health route.
+    """
+    try:
+        from tortoise.event_record import event_store_mode
+
+        return event_store_mode()
+    except Exception as exc:  # noqa: BLE001, RUF100 — health must answer
+        return f"invalid: {type(exc).__name__}"
+
+
+def _mirror_deficit_count() -> int:
+    """How many mirror writes this process has seen REFUSED (`#15857`).
+
+    ⛔ THE COUNT IS REFUSED WRITES, not `(graph, stage)` PAIRS (#15857 review,
+    non-blocking note): `deficits()` returns one row per pair, so
+    ``len(deficits())`` answered "how many distinct kinds of failure" while
+    `.env.example` and this block call it a refused-write count — a number that
+    reads as data loss and is not. The process-local limit is the same one
+    `event_record.deficits` states: a peer worker's deficit is invisible here, and
+    the census — not this count — is the authority on coverage.
+    """
+    try:
+        from tortoise.event_record import deficits
+
+        return sum(int(row.get("lost") or 0) for row in deficits())
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return 0
+
+
+def _coverage_refusal_report() -> dict:
+    """Coverage refusals served by this process, by reason (`#15857`)."""
+    try:
+        from tortoise.event_record import coverage_refusals
+
+        return coverage_refusals()
+    except Exception:  # noqa: BLE001, RUF100 — health must answer
+        return {"total": 0, "reasons": []}
 
 
 def _backup_watcher_health() -> dict:
@@ -16334,8 +16397,9 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     ⛔ And coverage is a TWO-FACT conjunction, so no single
     repair clears it: every label a bare id can NAME must be SERVED at parity
     (`record_serve.ENTITY_UNION_JURISDICTION` is the resolver's five labels and
-    this union serves three of them; `Event` AND `Source` are the two it does not,
-    both for want of parity — #9721), AND none of those five may sit in
+    this union serves three of them; `Event` and `Source` are the two it does not,
+    for want of the writer-class gap #15940 and the create-clause parity #9710
+    respectively), AND none of those five may sit in
     `record_serve.ENTITY_UNION_ADDRESS_RESIDUALS` (`Source` does: the record keys
     it `url`, so a bare id does not address it — #13351, a residual that is not
     itself a parity gap but sits on top of one). Nor is the name chosen per label:
@@ -21247,12 +21311,14 @@ _DEMO_EPISTEMIC_POINTS = [
 # (pid, pointKind, content, tags)
 _DEMO_PROCEDURAL_POINTS = [
     ("proc_wf1", "workflow",
-     "CONTEXT-INJECTION: Before any coding task, call tortoise_suggest_entry_points() "
-     "to find related context from past sessions and decisions.",
+     "CONTEXT-INJECTION: When prior goals, decisions, or tradeoffs appear relevant, "
+     "call tortoise_search_knowledge() to find related context from past sessions — "
+     "skip if the task is self-contained.",
      ["workflow", "context"]),
     ("proc_wf2", "workflow",
-     "DECISION-CAPTURE: After making a design decision, call tortoise_create_point() "
-     "with kind='decision' so future agents can trace the reasoning chain.",
+     "DECISION-CAPTURE: After making a durable design decision, call "
+     "tortoise_write_question() (or tortoise_create_entity() for standalone claims) "
+     "so future agents can trace the options, evidence, and reasoning chain.",
      ["workflow", "decision"]),
     ("proc_wf3", "workflow",
      "REVIEW-GATE: Before merging any PR, verify that key decisions are filed in Tortoise. "
@@ -24111,6 +24177,12 @@ class VolunteerContextRequest(BaseModel):
     # (fail-closed) so older hooks/clients omitting the field still obey the
     # Organization -> Graph server ceiling.
     intent: Literal["auto", "manual"] = "auto"
+    # #15948: stateless typed continuity & Turn-2+ AX decay inputs (optional,
+    # additive, backward-compatible — older clients omit them cleanly).
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
 
 
 class ContextSubscriptionRequest(BaseModel):
@@ -28588,25 +28660,41 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # producer below (2b) is the `SessionNarrated` carrier — unchanged, and the
     # only PRODUCER this path contributes. `summary`/`title` stay: they are §4.6
     # metadata, not the prose.
-    proj.g.query(
-        "MERGE (s:Source {url:$did}) "
-        "SET s.id=coalesce(s.id, $did), "
-        "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-        "    s.documentKind=CASE "
-        "        WHEN s.documentKind IS NOT NULL "
-        "             AND s.documentKind <> 'transcript' "
-        "        THEN s.documentKind "
-        "        ELSE 'transcript' END, "
-        "    s.title=$title, s.summary=$summary, "
-        "    s.sessionId=$sid, s.eventId=$eid, "
-        "    s.sourcePath=$srcpath, s.is_episodic=true, "
-        "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
-        "    s.updatedAt=$now",
-        params={"did": doc_id, "title": payload.summary or session_id,
-                "summary": payload.summary,
-                "sid": session_id, "eid": event_id,
-                "srcpath": document_basename, "now": now},
-    )
+    # #15702 slice 2: keyed on the canonical ID; `did` is the `url` LOOKUP
+    # property. ⛔ THE ID IS RESOLVED, NEVER ASSUMED (measured on #15735's
+    # `tests/test_quota.py::TestDocumentsQuota`): keying this MERGE on `$did`
+    # directly minted a SECOND `:Source` beside any node an authoritative writer
+    # had already registered at that url — the duplicate-`:Source` class #5012
+    # closed for url variants, reopened from the id side — and the visible
+    # symptom was the commit's `s.title` landing on the new node while
+    # `MATCH (s:Source {url:$did})` returned the registered one first. The
+    # resolver hands back the EXISTING node's identity when there is one, so
+    # this stays a MINT only for a session whose transcript is genuinely new (it
+    # also heals an id-less pre-#15735 node instead of minting beside it).
+    from tortoise.sdk import _source_merge_lock_for
+    from tortoise.source_identity import resolve_source
+    with _source_merge_lock_for(doc_id):
+        _doc_src = resolve_source(proj.g, doc_id)
+        proj.g.query(
+            "MERGE (s:Source {id:$src_id}) "
+            "SET s.url=coalesce(s.url, $url), "
+            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.documentKind=CASE "
+            "        WHEN s.documentKind IS NOT NULL "
+            "             AND s.documentKind <> 'transcript' "
+            "        THEN s.documentKind "
+            "        ELSE 'transcript' END, "
+            "    s.title=$title, s.summary=$summary, "
+            "    s.sessionId=$sid, s.eventId=$eid, "
+            "    s.sourcePath=$srcpath, s.is_episodic=true, "
+            "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
+            "    s.updatedAt=$now",
+            params={"src_id": _doc_src.id, "url": _doc_src.url or doc_id,
+                    "title": payload.summary or session_id,
+                    "summary": payload.summary,
+                    "sid": session_id, "eid": event_id,
+                    "srcpath": document_basename, "now": now},
+        )
 
     # ── 2b. THE NARRATIVE'S JOURNAL CARRIER (#9555 / R7, §9.1). ──────────────
     # This carrier is now the narrative's only PRODUCER on the commit path
@@ -28713,9 +28801,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                 "kw": [session_id], "now": now},
     )
     proj.g.query(
-        "MATCH (e:Event {eventId:$eid}), (s:Source {url:$did}) "
+        "MATCH (e:Event {eventId:$eid}), (s:Source {id:$src_id}) "
         "MERGE (e)-[:produces]->(s)",
-        params={"eid": event_id, "did": doc_id},
+        params={"eid": event_id, "src_id": _doc_src.id},
     )
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points
@@ -39517,6 +39605,12 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
                 "an empty event list would be indistinguishable from an empty "
                 "feed (#13094)")
         if _tenant is not None:
+            # ⛔ THE COVERAGE GATE (`#15857`). An export is a DR/portability
+            # artefact: an `events` list read from an uncovered record is not a
+            # degraded export, it is a WRONG one that a restore would copy. The
+            # gate runs on the export's own projection, so it measures the same
+            # tenant the rows come from.
+            _event_record.require_record_coverage(proj, tenant=_tenant)
             _conn = _event_record.open_record_for_read()
             try:
                 record_events, record_total = _event_record.record_recent_events(
@@ -44677,16 +44771,8 @@ async def session_context(
     if intent == "auto":
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
-            return {
-                "no_prior_sessions": True,
-                "diary_entries": [],
-                "recent_points": [],
-                "recent_events": [],
-                "confidence_changes": [],
-                "degraded_reason": None,
-                "policy_disabled": True,
-                "policy_scope": scope,
-            }
+            from tortoise.recall_neighborhood import empty_session_context
+            return empty_session_context(policy_disabled=True, policy_scope=scope)
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket
@@ -44904,6 +44990,10 @@ async def volunteer_context(
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
@@ -44947,6 +45037,8 @@ async def volunteer_context(
                 window,
                 body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )
@@ -48843,6 +48935,39 @@ def _telemetry_drop_block() -> dict:
         "markers": markers,
         "marker_cap": _TELEMETRY_DROP_MAX_MARKERS,
     }
+
+
+def _alert_deferred_block(cfg=None) -> dict:
+    """#3412: the app's ALERT-PATH health, published for the DR driver.
+
+    Rides the SAME internal endpoint the driver and an operator already read, so
+    a deaf alert path is observable without a scrape and without tailing logs.
+
+    This is the signal the #3033 disposition said was missing ("implement only
+    with a real app-side health signal"): `AlertStore._become_filer` DEFERS a
+    filing when its GitHub search fails (#3029 fail-closed) and nothing
+    human-visible fired, so a persistent search failure left the entire app-side
+    alert path silent while the watcher heartbeat stayed perfectly healthy.
+
+    ``age_s`` is the driver's measurement and ``window_s`` the app's own "how
+    recent is still degraded" window — published together so the two sides
+    cannot drift (`_analytics_heartbeat_block` publishes `silent_threshold_s`
+    for the same reason), and ``uptime_s`` is how long this process has been up —
+    the same device that block uses, because ``age_s: null`` alone cannot tell a
+    fresh boot from a healthy process that has simply never had to defer.
+    Fields are counts, timestamps, kind NAMES and an exception TYPE name: nothing
+    here is caller-supplied text.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The WINDOW is derived from the LIVE watcher cadence, never from a second
+    # copy of it: `BACKUP_WATCHER_POLL_SECONDS` is operator-settable, and the
+    # window exists to exceed the gap between recordings, so a constant here
+    # would stop covering that gap as soon as the knob moved — and the driver
+    # would read a still-deaf channel as RECOVERED (#15957 review). `cfg` is
+    # None on a ConfigError deployment; `alert_path_health` falls back to the
+    # declared default for an unusable cadence.
+    return alert_path_health(watcher_poll_seconds=getattr(cfg, "watcher_poll_seconds", None))
 
 
 _ANALYTICS_FALLBACK_PATH = None
@@ -54256,7 +54381,11 @@ async def backups_status(request: Request):
                 # in-process state, and an unusable object store must not hide
                 # the "always counts" guarantee of `_report_unregistered`.
                 "analytics": _analytics_heartbeat_block(),
-                "telemetry": _telemetry_drop_block()}
+                "telemetry": _telemetry_drop_block(),
+                # #3412: and the same rule for the ALERT PATH's own health. A
+                # storage error is exactly the moment an operator needs to know
+                # whether the alert channel can still file anything.
+                "alert_deferred": _alert_deferred_block(cfg)}
     lock_block = _lock_status_block(cfg)
     watcher = _WATCHER
     now = datetime.now(UTC)
@@ -54402,6 +54531,11 @@ async def backups_status(request: Request):
         # read, so a drop is observable without a scrape (the hosted app serves
         # no `/metrics`) and without waiting for a test run.
         "telemetry": _telemetry_drop_block(),
+        # #3412: the app-side alert path's own health — the writer's input for
+        # ALERTER_DOWN (#3033). Read by the DR driver on EVERY run, before the
+        # sweep switch gate, so a deliberate backups pause cannot hide a deaf
+        # alert channel.
+        "alert_deferred": _alert_deferred_block(cfg),
     }
 
 @app.post("/v1/internal/driver/heartbeat")

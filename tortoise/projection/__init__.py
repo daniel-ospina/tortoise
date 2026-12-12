@@ -5251,7 +5251,7 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     the distinction §2.4/§17.5 exists to keep. It would also write `ep_*` onto
     the row's prop map, which `chk_point_props_no_derived` refuses.
 
-    TWO targeted queries, both index-anchored on `:Point`, and the conditions
+    THREE targeted queries, all index-anchored on `:Point`, and the conditions
     are disjoint by construction:
 
       * author-set — the pair is restored verbatim;
@@ -5261,6 +5261,11 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         freshly created one. Gated on `baseline_source IS NULL` because the
         record refuses the recomputable token, so an absent token plus the birth
         marker IS the system-default shape.
+      * a DERIVED JUDGEMENT claim (#11935 L6) — its prior is re-derived through
+        `goal_judgement.prior_for` from the `judgementState` / `judgementStrength`
+        the claim itself declares, because `record_judgement` writes it through
+        `_set_point_baseline(source='system-default')` and that writer clears
+        `baseline_alpha`/`baseline_beta` — the record carries no pair to restore.
 
     Returns the per-arm counts so a caller can report what it hydrated.
 
@@ -5320,9 +5325,86 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         "RETURN count(n)",
         params={"alpha": default_alpha, "beta": default_beta},
     ).result_set
+
+    # ── Arm 3 (#11935 L6): derived judgement claims ──────────────────────
+    # `goal_judgement.record_judgement` writes its prior through
+    # `_set_point_baseline(..., source='system-default')`, which CLEARS
+    # `baseline_alpha` / `baseline_beta` for a non-author source — so the
+    # record carries NO storable pair for these rows, and `ep_alpha` /
+    # `ep_beta` / `baseline_set` are all in `_POINT_DENY`. Without this arm a
+    # replay left every derived judgement uncalibrated: the goal posterior
+    # collapsed back to 0.500 and `compute_confidence(require_calibration=True)`
+    # raised `CalibrationError` over a graph whose LIVE prior was intact — the
+    # derived-property parity break this arm closes.
+    #
+    # The pair is re-derived from the CLAIM's own declared inputs
+    # (`judgementState` + the #11935 `judgementStrength` the prior was built
+    # from) through the SAME `prior_for` the live writer used, so a
+    # non-default strength round-trips exactly instead of silently reverting
+    # to `DEFAULT_STRENGTH`. Disjoint from the two arms above by construction:
+    # the author arm keys on `baseline_source = 'set-by-author'` (and a
+    # claimed pair), and the system-default arm on
+    # `baseline_system_default = true`, which `_set_point_baseline` CLEARS for
+    # every non-inherited source — a judgement claims neither.
+    #
+    # ⛔ GATED ON NO SOURCE EVIDENCE, the SAME guard arm 2 carries and for the
+    # same measured reason (review finding 3). `baseline_source` does not survive
+    # a replay — `_set_point_baseline` emits no `PointAdded`/`PointRevised` for
+    # this write and the prop is not journaled — so after a replay EVERY derived
+    # judgement satisfies `baseline_source IS NULL` whatever the live row holds.
+    # Without the guard this arm would claim a source-bearing derived judgement
+    # and stamp `system-default` over its inherited prior, putting the point in
+    # the FROZEN provenance class so `_apply_source_inheritance` then skips it and
+    # the inherited belief is lost for ever — arm 2's documented failure, one
+    # claim class over. A point with source evidence is left inherit-eligible,
+    # which is the pre-hydration state the recompute already restores.
+    from tortoise.goal_judgement import (
+        DEFAULT_STRENGTH,
+        JUDGEMENT_STATES,
+        prior_for,
+    )
+
+    judgement_rows = graph._query(
+        "MATCH (n:Point) WHERE n.claimClass = 'derived' "
+        "AND n.judgementState IS NOT NULL "
+        "AND (n.baseline_source = 'system-default' "
+        "     OR n.baseline_source IS NULL) "
+        "AND n.baseline_set IS NULL "
+        "AND NOT (n)-[:extractedFrom]->(:Source) "
+        "RETURN n.id, n.judgementState, n.judgementStrength",
+        params={},
+    ).result_set
+    judgement_params = []
+    for jid, state, raw_strength in judgement_rows or ():
+        if state not in JUDGEMENT_STATES:
+            continue
+        strength = float(raw_strength) if raw_strength is not None else DEFAULT_STRENGTH
+        try:
+            j_alpha, j_beta = prior_for(state, strength)
+        except ValueError:
+            # A malformed strength (out of `(0.5, 1)`) must not brick a
+            # rebuild of an otherwise faithful graph: fall back to the
+            # default prior the claim would have been born with.
+            j_alpha, j_beta = prior_for(state, DEFAULT_STRENGTH)
+        judgement_params.append({"id": jid, "a": j_alpha, "b": j_beta})
+    derived_judgement_count = 0
+    if judgement_params:
+        j_written = graph._query(
+            "UNWIND $rows AS r "
+            "MATCH (n:Point {id: r.id}) "
+            "SET n.ep_alpha = r.a, n.ep_beta = r.b, n.baseline_set = true, "
+            "n.baseline_source = 'system-default' "
+            "RETURN count(n)",
+            params={"rows": judgement_params},
+        ).result_set
+        derived_judgement_count = (
+            int(j_written[0][0]) if j_written and j_written[0] else 0
+        )
+
     return {
         "author_set": int(author_rows[0][0]) if author_rows and author_rows[0] else 0,
         "system_default": int(default_rows[0][0]) if default_rows and default_rows[0] else 0,
+        "derived_judgement": derived_judgement_count,
     }
 
 
@@ -9028,12 +9110,16 @@ _CANONICAL_ENTITY_ID_PROPS: tuple[tuple[str, str], ...] = (
 #: write paths agree with the read path on what an entity's identity is. Two
 #: labels have one:
 #:
-#: * ``Source`` → ``url``: ``url`` is a Source's canonical identity (``#5012``),
-#:   and ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO
-#:   ``id`` — yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every
-#:   write to one matched nothing and ``_update_entity``'s
-#:   ``return self._get_entity(...)`` handed the caller the UNCHANGED node with
-#:   no error (a silent write loss).
+#: * ``Source`` → ``url``: since ``#15702`` slice 2 every ``:Source`` carries an
+#:   immutable ``id`` (the writers MERGE on it, ``_mint_source_stub`` stamps it
+#:   deterministically), so the PRIMARY key resolves. The ``url`` row stays as
+#:   the lookup/fallback arm for two populations it is the only key of: a node
+#:   written by a build that predates the id (healed on touch by
+#:   ``source_identity.resolve_source``, but reachable by url in the window
+#:   before), and a caller that names a Source the way the public surface always
+#:   has — ``update_knowledge(<url>, …)``. Without it those writes matched
+#:   nothing and ``_update_entity``'s ``return self._get_entity(...)`` handed the
+#:   caller the UNCHANGED node with no error (a silent write loss).
 #: * ``Event`` → ``eventId``: ``id`` became the Event's canonical key in #15734,
 #:   and ``eventId`` became its mirrored READ ALIAS — the property every caller
 #:   and every legacy node still names it by. Without this row a
@@ -12127,6 +12213,20 @@ _SOURCE_MINT_RE = re.compile(
     r"(?:MERGE|CREATE)\s*\(\s*[A-Za-z_]\w*\s*:\s*Source\s*\{([^{}]*)\}\s*\)",
     re.I)
 _SOURCE_MINT_URL_KEY_RE = re.compile(r"\burl\s*:\s*\$([A-Za-z_]\w*)")
+#: ⛔ #15735 — the URL is the LOOKUP PROPERTY since `#15702` slice 2, so a mint
+#: no longer carries it in the MERGE pattern: the node is keyed on its immutable
+#: `id` and the url is written in the statement's SET list (`s.url=$url`,
+#: `SET s.url=coalesce(s.url, $did)`). The anchor asks "did a later record
+#: re-materialise `session:<id>`?", so it must read the url from the WRITE'S OWN
+#: assignment — the same structural rule as `_SOURCE_MINT_RE`, never an
+#: enumerated list of shapes. Missing this silently DISARMED the anchor:
+#: `_replay_mint_seq` stayed empty, every deferred `SessionDeleted` re-apply ran
+#: with `remove_source=True`, and a Source a later PointAdded had re-materialised
+#: was deleted again (measured: five #7951 failures).
+_SOURCE_MINT_URL_SET_RE = re.compile(
+    r"\.\s*url\s*=\s*(?:coalesce\s*\(\s*[A-Za-z_]\w*\s*\.\s*url\s*,\s*)?"
+    r"\$([A-Za-z_]\w*)",
+    re.I)
 # #7951 round 3: the same write-chokepoint observation for the `:Session`
 # container. The container anchor was still a PRE-SCAN type list (SessionRecorded
 # + `PointAdded`/`OperatorAdded` `contains_session`), which is the same
@@ -15201,24 +15301,43 @@ class FalkorProjection(
             return
         self._record_replay_mint(
             self._replay_mint_seq, cypher, params,
-            _SOURCE_MINT_RE, _SOURCE_MINT_URL_KEY_RE)
+            _SOURCE_MINT_RE,
+            # #15735: the url is in the MERGE pattern on a pre-slice-2 mint, and
+            # in the statement's SET list on an id-keyed one. The BLOCK is tried
+            # first and the statement-wide arm only when the block yields
+            # nothing, so a `url:` belonging to some other node pattern in the
+            # same statement can never shadow the mint's own key.
+            ((_SOURCE_MINT_URL_KEY_RE, False), (_SOURCE_MINT_URL_SET_RE, True)))
         self._record_replay_mint(
             self._replay_session_mint_seq, cypher, params,
-            _SESSION_MINT_RE, _SESSION_MINT_ID_KEY_RE)
+            _SESSION_MINT_RE, ((_SESSION_MINT_ID_KEY_RE, False),))
 
-    def _record_replay_mint(self, mints, cypher, params, stmt_re, key_re) -> None:
+    def _record_replay_mint(self, mints, cypher, params, stmt_re, key_res):
         """Record `{key: seq}` for one observed mint of `stmt_re`; no-op when
-        the anchor is disarmed (`mints is None` = not rebuilding)."""
+        the anchor is disarmed (`mints is None` = not rebuilding).
+
+        `key_res` is a sequence of `(pattern, whole_statement)` pairs, tried in
+        order: the same mint names its identity key in the node PATTERN on one
+        slice and as a `SET` assignment on another (#15735), and the anchor must
+        read either without enumerating shapes. The first pattern that resolves
+        to a non-empty string param wins.
+        """
         if mints is None:
             return
         m = stmt_re.search(cypher)
         if m is None:
             return
-        km = key_re.search(m.group(1))
-        if km is None:
-            return
-        key = params.get(km.group(1))
-        if not isinstance(key, str) or not key:
+        block = m.group(1)
+        key = None
+        for pattern, whole_statement in key_res:
+            km = pattern.search(cypher if whole_statement else block)
+            if km is None:
+                continue
+            candidate = params.get(km.group(1))
+            if isinstance(candidate, str) and candidate:
+                key = candidate
+                break
+        if key is None:
             return
         # Keep the LATEST seq per key. `max` (not assignment) so a mint issued
         # outside a numbered replay loop can never lower an already-observed
@@ -20536,6 +20655,22 @@ class FalkorProjection(
             config_reset_read_failed = True
         if snapshot_pending:
             _clear_prewipe_snapshot(snapshot_path)
+        # ── #11935 L6 / #13207: re-derive the EP baseline scalars ─────
+        # `ep_alpha` / `ep_beta` / `baseline_set` are DERIVED (§2.0 / §17.5)
+        # and in `_POINT_DENY`, so a replay materialises every `:Point` with
+        # no belief pair — including every DERIVED JUDGEMENT, whose prior the
+        # record states only as `judgementState` + `judgementStrength`. Left
+        # un-hydrated, a rebuild changed derived properties across a journal
+        # replay: the goal posterior collapsed to 0.500 and
+        # `compute_confidence(require_calibration=True)` raised on a graph
+        # whose live prior was intact. Runs AFTER every replay pass and
+        # inside the caller's `_replay_write_scope()`, exactly as
+        # `rebuild_from_record` does it.
+        self._hydrated_baselines = _hydrate_rebuilt_point_baselines(self.g)
+        if any(self._hydrated_baselines.values()):
+            logger.info(
+                "rebuild_all: re-derived EP pairs from the journal's recorded "
+                "priors — %s (#11935 L6)", self._hydrated_baselines)
         # Both counts are pure READS, so they go to the read-only verb (with a
         # `.query` fallback for test doubles that do not define `ro_query`).
         node_count = self._ro_query(
@@ -20557,6 +20692,13 @@ class FalkorProjection(
                 # graph is missing records the journal once held.
                 "corrupt_lines": corrupt_lines,
                 "torn_lines": torn_lines,
+                # #11935 L6: the EP pairs this replay re-derived from the
+                # journal's recorded priors, per arm (`author_set` /
+                # `system_default` / `derived_judgement`) — the same reporting
+                # shape `rebuild_from_record` uses (#13207), for the same
+                # reason: a rebuild that re-baselined N points is a fact an
+                # operator must be able to see.
+                "baselines_hydrated": self._hydrated_baselines,
                 # #2814: additive. `config_expected`/`config_restored` are
                 # COUNTS of (label, identity) pairs (the staged marker is in
                 # neither); `config_reset` is a BOOL — named distinctly from
@@ -20984,7 +21126,8 @@ class FalkorProjection(
             "dropped_vectors": dropped_vector_total,
             "dropped_vector_labels": sorted(dropped_vectors),
             # #13207: the EP pairs this rebuild re-derived from the record's
-            # PRIMARY baseline triple, per arm (`author_set` / `system_default`).
+            # PRIMARY baseline triple, per arm (`author_set` / `system_default`
+            # / `derived_judgement` — the third arm is #11935 L6).
             # Reported rather than swallowed, for the same reason the vector
             # drop one field up is: a rebuild that re-baselined N points is a
             # fact an operator must be able to see, and an unread attribute is

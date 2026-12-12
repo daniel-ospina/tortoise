@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -229,6 +229,92 @@ def test_github_failure_does_not_block_telegram_push():
     assert len(ch.telegram) == 1
 
 
+def test_a_create_failure_is_also_recorded_as_a_deferred_filing():
+    """BOTH ways `_become_filer` defers are published, not just the search arm.
+
+    A fine-grained token's `search`, `issues: write` and `Contents: write` grants
+    are SEPARATE (#10930), so a credential can search perfectly while every WRITE
+    403s — the app can then file NOTHING. Recording only the search failure left
+    `/status.alert_deferred` byte-identical to a healthy path for that class, so
+    the driver filed no ALERTER_DOWN while the whole alert path was deaf: the
+    exact #3033 condition this signal exists to expose, and the class the runbook
+    row and the filed body's triage paragraph both already promise is covered
+    (#15957 review).
+    """
+    from tortoise.alert_store import alert_path_health, reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    ch = _FakeChannels()
+    ch.fail_file = True          # the SEARCH succeeds; only the WRITE fails
+    store = _store(ch)
+    assert store.open_incident("STALE") is True
+
+    block = alert_path_health()
+    assert block["count"] == 1, "a refused WRITE is a deferral too"
+    assert block["kinds"] == {"STALE": 1}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what tells an operator this is a write/auth fault, "
+        "not the search quota the sibling arm reports")
+    assert block["last_error_status"] is None, (
+        "a non-HTTP fault carries NO status — unmeasured, never a fabricated 0")
+    assert block["age_s"] is not None
+    reset_alert_path_health_for_tests()
+
+
+def test_the_deferred_filing_publishes_the_http_status_not_only_the_type():
+    """#15957 review: the numeric status is the datum the triage keys on.
+
+    `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
+    the TYPE NAME is identical for an expired PAT (401), a search quota (403/429)
+    and a transport fault (0). The runbook row and the filed body both tell the
+    operator to pick a remedy by that distinction, so publishing only the type
+    name made the guidance unactionable. The status is an INT, which keeps the
+    "never publish the error TEXT" invariant (a number cannot carry a request URL
+    or a credential fragment).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+    from tortoise.github_issue import GithubApiError
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+
+    block = alert_path_health()
+    assert block["last_error"] == "GithubApiError"
+    assert block["last_error_status"] == 401, (
+        "the 401 is what separates an expired PAT from a quota — the type name "
+        "cannot, and `Bad credentials` must never be published")
+    assert "Bad credentials" not in json.dumps(block), (
+        "the exception TEXT stays out of the block published into a public issue")
+
+    # A non-int status is UNMEASURED, not coerced: a string "401" from a proxy
+    # or a rolling-deploy revision must not read as a number the driver trusts.
+    class _Odd(RuntimeError):
+        status = "401"
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=_Odd("x"))
+    assert alert_path_health()["last_error_status"] is None
+
+    # ⛔ The PAIR moves together. A status-less fault AFTER a status-bearing one
+    # must CLEAR the status, or `/status` publishes two different faults at once
+    # and the driver files the previous fault's remedy — an expired-PAT
+    # instruction for a JSON decode error (#15957 review). Deliberately no
+    # `reset` between the two calls: the transition IS the behaviour.
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+    assert alert_path_health()["last_error_status"] == 401
+    record_deferred_filing("NEVER_BACKED_UP", error=RuntimeError("no status"))
+    block = alert_path_health()
+    assert block["last_error"] == "RuntimeError"
+    assert block["last_error_status"] is None, (
+        "the new fault carries no status, so the OLD fault's 401 must not survive it")
+    reset_alert_path_health_for_tests()
+
+
 def test_all_alert_kinds_push_telegram_on_open():
     """Every alert kind in the taxonomy sends a Telegram message on open."""
     # Alert kinds from the DR runbook taxonomy (docs/ops/registry-backup-dr.md).
@@ -243,6 +329,15 @@ def test_all_alert_kinds_push_telegram_on_open():
         "WATCHER_DOWN",
         "SIZE_GUARD_ABORT",
         "DATA_LOSS_CANDIDATE",
+        # #3412 restored this entry: the list had to drop it while the kind had
+        # no writer (#3033). ⚠️ For THIS kind the row is INERT in production: it
+        # is filed by the DRIVER from `/status.alert_deferred` via `file_alert`,
+        # and nothing in the app calls `open_incident("ALERTER_DOWN")` (the store
+        # has no per-kind gate, so this row pins the store's generic contract, not
+        # this kind's notification path). The leg that ACTUALLY pages a human for
+        # a driver-filed ALERTER_DOWN is asserted in `registry-cron.test.sh`
+        # case 141 (#15957 review P3).
+        "ALERTER_DOWN",
     ]
     for kind in kinds:
         ch = _FakeChannels()
@@ -435,6 +530,119 @@ def test_search_failure_defers_filing_fail_closed():
     ch.fail_search = False
     assert store.open_incident("STALE") is True
     assert len(ch.issues) == 1
+
+
+def test_a_deferred_filing_is_recorded_as_alert_path_health():
+    """#3412: N failed searches are RECORDED, and the `/status` block carries them.
+
+    The #3029 branch above deliberately does not file, and before #3412 its only
+    trace was an ERROR log line — so the app-side alert path could be deaf for
+    days while every heartbeat stayed healthy (`ALERTER_DOWN` had no writer).
+    This asserts the signal the DR driver's arm decides on: the count, the age,
+    the kind, and the exception TYPE (never its text — the block is published
+    into a public issue body).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+
+    reset_alert_path_health_for_tests()
+    # No deferral yet is UNMEASURED (`age_s` null), not "fresh": the driver
+    # leaves an open incident alone on exactly this shape.
+    assert alert_path_health()["age_s"] is None
+
+    ch = _FakeChannels()
+    ch.fail_search = True
+    store = _store(ch, MemoryStorage())
+    for _ in range(3):
+        store.open_incident("STALE")  # each poll re-enters the deferred branch
+
+    block = alert_path_health()
+    assert block["count"] == 3
+    assert block["kinds"] == {"STALE": 3}
+    assert block["last_error"] == "RuntimeError"
+    assert block["age_s"] is not None and block["age_s"] >= 0
+    assert block["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on: the
+    # counters are per-process and a deploy lands on every push touching
+    # `tortoise/**`, so `age_s: null` alone can never age out and an incident open
+    # across a deploy would stay open for ever. It must also track the caller's
+    # clock, or a long-lived process cannot be simulated (#15957 review).
+    assert block["uptime_s"] >= 0, "uptime_s must be published and non-negative"
+    # The AGE is the measurement, so it must move with the clock.
+    later = alert_path_health(now=datetime.now(UTC) + timedelta(seconds=600))
+    assert later["age_s"] >= 600
+    assert later["uptime_s"] > block["uptime_s"], (
+        "uptime_s must follow the clock the caller supplies, not a frozen import-time value")
+    # ⛔ But the property the driver's resolve arm depends on is "time since BOOT,
+    # INDEPENDENT of deferrals". A mutant that reports the last deferral's age as
+    # the uptime (0 exactly when `age_s` is null, making the arm unreachable and
+    # silently restoring "stranded OPEN for ever") passes every assertion above,
+    # and the harness cannot catch it because it stubs `uptime_s`. So age the BOOT
+    # STAMP with NO deferral recorded and require the uptime to show it — the same
+    # shape the `.analytics` pin uses (#15957 review).
+    from tortoise import alert_store as _alert_store
+
+    booted = datetime.now(UTC) - timedelta(seconds=1000)
+    # Set under the lock, then RELEASE it: `alert_path_health` takes the same
+    # non-reentrant lock itself.
+    with _alert_store._ALERT_PATH_LOCK:
+        saved_last = _alert_store._alert_deferred["last_at"]
+        _alert_store._alert_deferred["last_at"] = None
+        original_boot = _alert_store._ALERT_PATH_BOOT_AT
+        _alert_store._ALERT_PATH_BOOT_AT = booted
+    try:
+        aged = _alert_store.alert_path_health()
+    finally:
+        with _alert_store._ALERT_PATH_LOCK:
+            _alert_store._ALERT_PATH_BOOT_AT = original_boot
+            _alert_store._alert_deferred["last_at"] = saved_last
+    assert aged["age_s"] is None, "control: this shape must carry NO deferral age"
+    assert aged["uptime_s"] >= 995, (
+        "uptime_s must be time since boot even with no deferral — the only datum "
+        "that lets a deployed process clear a stranded incident")
+
+    # A recovered search records nothing new, so the age keeps growing past the
+    # window and the driver resolves — a healthy path never RE-arms the signal.
+    reset_alert_path_health_for_tests()
+    ch.fail_search = False
+    store.open_incident("NEVER_BACKED_UP")
+    assert alert_path_health()["count"] == 0
+
+    # The reported kind set is BOUNDED: `kind` is a plain string argument, so an
+    # unbounded map would be caller-supplied memory growth.
+    for i in range(20):
+        record_deferred_filing(f"KIND_{i}")
+    kinds = alert_path_health()["kinds"]
+    assert len(kinds) == 13, "12 named kinds plus the shared overflow entry"
+    assert kinds["+other"] == 8
+
+
+def test_the_published_window_follows_the_live_watcher_cadence():
+    """`window_s` is 3 * the LIVE `BACKUP_WATCHER_POLL_SECONDS`, never a second
+    copy of it.
+
+    The window exists to exceed the gap between two recordings, so that a
+    persisting deferral cannot age out of it and be mistaken for RECOVERY. The
+    gap is the operator's poll period (`backup_config.py`), so a pinned 1800 s
+    stops covering it the moment that knob exceeds 600 s — the driver would then
+    resolve a live ALERTER_DOWN and delete its dedup sentinel (#15957 review).
+
+    One behaviour, one test: derive it, and keep the declared default for a
+    caller that cannot supply the cadence.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The default cadence must reproduce the declared 30m window.
+    assert alert_path_health(watcher_poll_seconds=600)["window_s"] == 1800.0
+    # A slower watcher moves the window with it — the whole point.
+    assert alert_path_health(watcher_poll_seconds=1800)["window_s"] == 5400.0
+    # No/unusable cadence falls back to the DECLARED default, never to 0 (which
+    # the driver would read as "never degraded", the fail-open direction).
+    for bad in (None, 0, -60, "abc", float("nan"), float("inf"), 10**9):
+        assert alert_path_health(watcher_poll_seconds=bad)["window_s"] == 1800.0, bad
 
 
 def test_a_filed_incident_is_adopted_from_the_object_without_any_search():

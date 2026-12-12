@@ -1,4 +1,4 @@
-# tortoise-hook-version: 3
+# tortoise-hook-version: 4
 """tortoise-hermes-plugin — the Hermes seam: volunteering memory (read) and
 session capture (write).
 
@@ -87,6 +87,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -343,15 +344,11 @@ def _prompt_text(user_message) -> str:
 def _reflex_block(user_message: str, session_id: str) -> str:
     """Run the shared reflex over one turn; "" on any failure (fail-open).
 
-    ``--session-id`` is Hermes' ``session_id`` — the reflex's continuity
-    input, which is what suppresses re-mentioning a pointer it already
-    surfaced earlier in the same session (cross-turn dedupe). No session id
-    means no continuity, never an error.
-
-    A turn where NO reflex resolves, or where every resolved reflex FAILS, is
-    an inert install or a broken one — not an empty graph — so it leaves an
-    ``install-inert`` breadcrumb before returning "" (an empty graph exits 0
-    and stays silent, which is the documented content fail-open).
+    #15948: pipes `json.dumps(user_message)` so raw user text can never parse as
+    a `{window, ...}` control dict; validates `session_id` and passes
+    `--session-id=<sid>` (`=` syntax); appends `--json` here (not in
+    `_tortoise_candidates`) with JSON-first + plain-text fallback and logs
+    `degraded_reason` to stderr (`#13041`).
     """
     if not user_message.strip():
         return ""
@@ -362,21 +359,40 @@ def _reflex_block(user_message: str, session_id: str) -> str:
             "PATH, the installer's ~/.tortoise/hook-src-dir record, and "
             "$VIRTUAL_ENV) and injected nothing")
         return ""
+    sid = ""
+    if isinstance(session_id, str):
+        sid = session_id.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+    wrapped_prompt = json.dumps(user_message)
     last_error = ""
     for argv in candidates:
-        cmd = list(argv)
-        if session_id:
-            cmd += ["--session-id", session_id]
+        cmd = [*argv, "--json"]
+        if sid:
+            cmd.append(f"--session-id={sid}")
         try:
             proc = subprocess.run(
-                cmd, input=user_message, capture_output=True, text=True,
+                cmd, input=wrapped_prompt, capture_output=True, text=True,
                 timeout=_REFLEX_TIMEOUT_S,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
         if proc.returncode == 0:
-            return (proc.stdout or "").strip()
+            raw_out = (proc.stdout or "").strip()
+            if not raw_out:
+                return ""
+            try:
+                parsed = json.loads(raw_out)
+            except ValueError:
+                return raw_out
+            if isinstance(parsed, dict):
+                if parsed.get("policy_disabled") or parsed.get("status") == "error":
+                    return ""
+                deg = parsed.get("degraded_reason")
+                if isinstance(deg, str) and deg.strip():
+                    sys.stderr.write(f"tortoise: volunteer degraded: {deg.strip()}\n")
+                block = parsed.get("block")
+                return block.strip() if isinstance(block, str) else ""
+            return raw_out
         last_error = f"exit {proc.returncode}"
     _record_install_inert(
         "every resolved tortoise reflex failed "

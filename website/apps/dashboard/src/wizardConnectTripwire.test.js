@@ -608,12 +608,73 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   assert.match(connect, /\{activeFamily && surfaces\.length > 0 && \(/, 'the surface row is conditional')
   assert.match(connect, /aria-label=\{`\$\{activeFamily\.name\} surface`\}/,
     'the surface row is labelled per family')
-  // #14907 wave 3 (DECISION 13): the picker is a CHECKLIST. A family click still
-  // only REVEALS its surfaces (a multi-surface family selects nothing), and a
-  // single-surface family's click TOGGLES that leaf; a surface click TOGGLES its
-  // membership — "sets the leaf" became "ticks it".
-  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
-    'a family click REVEALS its surfaces and toggles only a single-surface family (#14907)')
+  // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
+  // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
+  // single-surface family's click TOGGLES that leaf.
+  // ⛔ WHAT IS ASSERTED IS SEMANTICS, NOT SPELLING (review P2s #15970, mutation-checked
+  // in round 3 AND round 4): the handler must delegate to `nextWizardFamilyOpen`, and the
+  // value it hands over must be THIS FAMILY's ticked-leaf count. ⛔ The argument itself is
+  // what gets pinned, not the mere PRESENCE of `picked.length > 0` somewhere nearby — the
+  // first attempt matched a 900-char window around the call, which the `aria-pressed` and
+  // `data-picked` attributes on the same button satisfy on their own, so every wrong
+  // argument (`picked.length === 0`, `false`, `true`) stayed GREEN and re-broke #15970
+  // invisibly. Spelling stays free: a hoisted `const wasPicked = picked.length > 0` (at
+  // component or handler scope) is accepted, because a better implementation of the same
+  // behaviour must not redden this. The decision TABLE is covered in harnesses.test.js.
+  const delegateAt = connect.indexOf('nextWizardFamilyOpen(prev, f,')
+  assert.ok(delegateAt > 0, 'the family row delegates its open-state decision to nextWizardFamilyOpen (#14907/#15970)')
+  const openStateArg = (connect.slice(delegateAt, delegateAt + 200)
+    .match(/^nextWizardFamilyOpen\(prev, f, (.+?)\)/)?.[1]) || ''
+  // ⛔ THE SCOPE MATTERS: `picked` only exists inside the family `.map` body, so a
+  // hoisted local must be declared AFTER `picked` and before the click handler. Testing
+  // the declaration against the whole file accepted a COMPONENT-scope
+  // `const wasPicked = picked.length > 0`, where `picked` is not in scope at all — a
+  // guaranteed ReferenceError on the first family click, green everywhere (review P2
+  // #15970, round 5, mutation-verified).
+  const pickedDeclAt = connect.indexOf('const picked = leaves.filter(')
+  const hoistedAt = connect.indexOf(`const ${openStateArg} = picked.length > 0`)
+  assert.ok(
+    openStateArg === 'picked.length > 0'
+      || (pickedDeclAt > 0 && hoistedAt > pickedDeclAt && hoistedAt < delegateAt),
+    `the open-state decision must be fed THIS family's own ticked-leaf count, not \`${openStateArg}\` (#15970):
+`
+      + 'the global pick list is the wrong input — ticking Pi while Claude is ticked would stop opening Pi — '
+      + 'and a hoisted local must sit inside the family .map body, after `picked` is declared',
+  )
+  // ⛔ EXACTLY ONE WRITER: the handler may set the open state once, through the
+  // delegating call. A second `setWizardFamilyOpen(f.id)` appended after it is a
+  // last-writer-wins REVERT of #15970 that every other assertion here survives (review P2
+  // #15970, round 5, mutation-verified).
+  const clickAt = connect.lastIndexOf('onClick={() => {', delegateAt)
+  const handlerBody = connect.slice(clickAt, connect.indexOf('}}', delegateAt) + 2)
+  assert.equal((handlerBody.match(/setWizardFamilyOpen\(/g) || []).length, 1,
+    'the family click sets the open state EXACTLY once, through the delegating call (#15970)')
+  assert.match(handlerBody, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, /,
+    'that single write is the delegated call (#15970)')
+  // ⛔ THE STEP'S WHOLE WRITE SET, not just this handler: the open state has exactly TWO
+  // legitimate writers in the connect step — the family-click delegate above and the
+  // surface row's `setWizardFamilyOpen(activeFamily.id)` — and NEITHER of them may live
+  // inside `toggleWizardHarness`. Both halves are needed because either one alone was
+  // evadable: a write inside a helper the handler calls is invisible to the handler-body
+  // scope, and a third writer elsewhere in the step (an `onPointerDown` on the same
+  // button re-steals the state before the click, so the delegate's `prev` is already
+  // `f.id`) is invisible to a handler-scoped count. (Review P2s #15970, round 5 and
+  // round 6, both mutation-verified.)
+  const toggleAt = mainJsx.indexOf('function toggleWizardHarness(leaf) {')
+  assert.ok(toggleAt > 0, 'toggleWizardHarness is declared (the leaf tick/un-tick helper)')
+  const toggleBody = mainJsx.slice(toggleAt, mainJsx.indexOf('\n  }', toggleAt) + 4)
+  assert.doesNotMatch(toggleBody, /setWizardFamilyOpen\(/,
+    'ticking a leaf must not write the open state — a helper-side write silently reverts #15970')
+  assert.equal((connect.match(/setWizardFamilyOpen\(/g) || []).length, 2,
+    'the connect step has exactly TWO open-state writers: the family-click delegate and the surface row')
+  assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
+    'the second writer is the surface row (#2912)')
+  const familyClick = handlerBody
+  const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
+  assert.equal(familyTicks.length, 1,
+    'the family row may tick a leaf ONLY through the single-surface guard, never for a multi-surface family (#14907)')
+  assert.match(familyClick, /if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+    'a family click toggles only a single-surface family (#14907)')
   assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
     'a surface click toggles the leaf')
   // the checkmark: present only from per-harness evidence, in BOTH rows

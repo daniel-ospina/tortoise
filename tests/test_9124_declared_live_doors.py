@@ -634,6 +634,14 @@ _UNRESOLVED = {
     # the function still performs one id scan per call.
     "_edged_claim_ids",
     "_propagation_counts",
+    # #11935 L4: `_stamp_counts` interpolates `live._live_only('n.status')`
+    # into its population query, so the census cannot unfold the statement and
+    # counts it as unresolved. Checked by hand: the only handle reach is that
+    # ONE `MATCH (n:Point) WHERE … RETURN count(n), sum(…)` read — no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record. It is the cheap O(points) population probe two surfaces share
+    # (`coverage_pct`, and `_propagation_counts` via `stamp_pair`).
+    "_stamp_counts",
     # #3590: `_refuse_ambiguous_rename` interpolates the LABEL into its probe
     # (`f"MATCH (n:{label} {{id: $id}}) RETURN n.name"` over a literal
     # `("Object", "Subject")` loop), so the resolver cannot unfold the
@@ -4491,10 +4499,13 @@ def test_the_event_store_declares_every_writer():
             f"{name}:{fact['lineno']} {fact['writes'][0][1]}: "
             f"{fact['writes'][0][2]!r}" for name, fact in undeclared.items()))
     # The store is small enough to pin exactly: a NEW write here must be a
-    # deliberate declaration, never an accident.
+    # deliberate declaration, never an accident. `#15857` consolidated
+    # `purge_expired`, `purge_overflow`, and `delete_graph_events`'s `:GraphEvent`
+    # delete call into the single `_delete_graph_events` helper (which declares
+    # `_graph_metadata_write_scope`).
     assert set(surface) == {
         "ensure_event_schema", "next_seq", "reestablish_watermark",
-        "append_event", "purge_expired", "purge_overflow", "_refresh_first_seq",
+        "append_event", "_delete_graph_events", "_refresh_first_seq",
     }, f"unexpected event_store handle surface: {sorted(surface)}"
 
 
@@ -5050,6 +5061,20 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
     # reach the write handle.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
+    # #15700 Rung 2 — the CLAIM-candidate window an authored write folds onto.
+    # Its ONLY handle reach is one `ro_query` (the vendor's READ verb):
+    # `MATCH (n:Point) WHERE <the caller's pointKind + the shared non-operator
+    # predicate> AND n.content IS NOT NULL RETURN n.id, n.content,
+    # n.content_hash, n.status ORDER BY n.updatedAt DESC LIMIT $limit`. No
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and the function
+    # appends no record — it returns the candidate rows the dedup service then
+    # judges. ⛔ NOT an `_UNRESOLVED` row, for the reason the `_hydrate_evidence`
+    # entry above gives: that inventory satisfies the census test but leaves the
+    # flip gate permanently unproven. The statement is BUILT (its WHERE clause is
+    # `" AND ".join(clauses)`), which is why the census cannot flatten it — the
+    # clauses themselves are `_dedup_match_clauses`', the one identity predicate
+    # the fold and the probe share.
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5114,6 +5139,10 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
     # `_is_unresolved_only` True.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
+    # ONE, and it is the claim-candidate window's only handle reach (#15700
+    # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
+    # is: a READ must not reach the write handle (§17.1's own subject).
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
 }
 
 

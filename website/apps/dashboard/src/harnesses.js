@@ -1035,6 +1035,25 @@ export function harnessFamilyOf(leaf) {
   return null
 }
 
+// #15970: which family stays "open" (highlighted / revealing its surface sub-pills)
+// when a top-level family pill is clicked on the Step 3 Connect checklist.
+// - A multi-surface family (Claude / Codex) always opens its surfaces.
+// - Ticking a single-surface family (Pi / Cursor / ...) ON focuses it.
+// - Unticking a single-surface family OFF never claims `wizardFamilyOpen`: if
+//   another family was already open (e.g. Claude), keep it open so its surface
+//   sub-pills do not collapse; if this family was open, clear to `null` so
+//   `activeFamily` falls back to the remaining primary ticked harness (or none).
+export function nextWizardFamilyOpen(prevOpen, family, wasPicked) {
+  if (!family) return null
+  if (Array.isArray(family.surfaces) && family.surfaces.length > 0) {
+    return family.id
+  }
+  if (wasPicked) {
+    return prevOpen === family.id ? null : prevOpen
+  }
+  return family.id
+}
+
 // The surface a family switch should land on: stay on the surface the user
 // already picked when it belongs to the new family (re-clicking a family is
 // non-destructive), else the family's preferred default — the terminal/CLI

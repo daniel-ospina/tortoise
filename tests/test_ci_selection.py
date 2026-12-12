@@ -503,6 +503,18 @@ def test_a_graphevent_census_tool_only_diff_selects_its_pins():
         "that can weaken them (a refused read returning 1, a dropped READERS "
         "row, an event-type set that stopped matching `sdk._GRAPH_EVENT_TYPES`)"
     )
+    # #15857: the SAME arm for the CUTOVER instrument. Its write half — a preview
+    # that stopped being the default, a `strip` that lost the same-process census,
+    # its digest binding or its `record_only` precondition — is exactly the diff
+    # class that must not merge with every falsifier asleep.
+    cut = _sel(["tools/graphevent_cutover.py"])
+    assert cut["full"] is False
+    assert cut["surfaces"] == ["core"], (
+        "the cutover instrument's own entry is what keeps a tool-only diff out "
+        f"of the docs-only early return; got {cut['surfaces']!r}")
+    assert "test_13094_graphevent_cutover.py" in cut["test_files"], (
+        "the entry exists so the write half's refusals run on the only diff "
+        "class that can weaken them")
 
 
 def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
@@ -15147,6 +15159,10 @@ ROWED_BY_THIS_FOLD = (
     # row from anywhere else; named here so the entry-rule pin sees it and a later edit
     # cannot drop its `durations:` row silently.
     "test_mcp_selection_eval.py",
+    # #15761 Slice 2 — the document + `url=` arms of `tortoise_ingest_knowledge`.
+    # A file this lane ADDED, so it cannot have a row from anywhere else; named
+    # here so a later edit cannot drop its `durations:` row silently.
+    "test_15761_slice2_documents_and_urls.py",
     # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
     # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
     # two-orientation read. A file this lane ADDED, so it cannot have a row from
@@ -15260,6 +15276,11 @@ ROWED_BY_THIS_FOLD = (
     "test_13722_health_capacity.py",
     # #15734 (PR #15814) — `:Event` canonical `id` identity & heal contract pins.
     "test_15734_event_canonical_id.py",
+    # #15735 (parent #15702 slice 2) — `:Source` on the immutable canonical id.
+    # Explicit for the reason this tuple's header gives: this pin iterates a
+    # LITERAL, so a file nobody lists is a file whose row can be deleted without
+    # a red.
+    "test_15735_source_canonical_id.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,

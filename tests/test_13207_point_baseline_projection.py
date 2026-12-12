@@ -230,6 +230,17 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
             "point_kind": "decision", "status": "live",
             "props": {"baseline_system_default": True},
         }),
+        # Arm 3 (#11935 L6): a DERIVED JUDGEMENT claim. Its prior is stated
+        # ONLY by the claim's own `judgementState` + `judgementStrength` —
+        # `record_judgement` writes it through
+        # `_set_point_baseline(source='system-default')`, which clears the
+        # storable pair, and `ep_alpha`/`ep_beta`/`baseline_set` are derived.
+        cp.node_from_row("Point", {
+            "id": "p-judgement", "content": "a derived judgement",
+            "point_kind": "statement", "status": "live",
+            "props": {"claimClass": "derived", "judgementState": "met",
+                       "judgementStrength": 0.8},
+        }),
     ))
 
     report = proj.rebuild_from_record(view, confirm_destructive=True)
@@ -237,7 +248,7 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
     rows = proj.g._query(
         "MATCH (n:Point) RETURN n.id, properties(n)").result_set
     rebuilt = {row[0]: dict(row[1]) for row in rows}
-    assert set(rebuilt) == {"p-author", "p-default"}, rebuilt
+    assert set(rebuilt) == {"p-author", "p-default", "p-judgement"}, rebuilt
 
     author = rebuilt["p-author"]
     assert author["ep_alpha"] == pytest.approx(author["baseline_alpha"])
@@ -249,8 +260,17 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
     assert default["ep_alpha"] is not None and default["ep_beta"] is not None
     assert default["baseline_set"] is True
 
+    # The judgement arm re-derives the SAME pair the live writer's
+    # `prior_for('met', 0.8)` produced — Beta(8, 2), not the default Beta(9, 1).
+    judgement = rebuilt["p-judgement"]
+    assert judgement["baseline_source"] == "system-default"
+    assert judgement["ep_alpha"] == pytest.approx(8.0)
+    assert judgement["ep_beta"] == pytest.approx(2.0)
+    assert judgement["baseline_set"] is True
+
     assert report["baselines_hydrated"] == {"author_set": 1,
-                                            "system_default": 1}
+                                            "system_default": 1,
+                                            "derived_judgement": 1}
 
 
 def test_a_caller_cannot_forge_the_records_baseline_names(armed):
@@ -323,6 +343,61 @@ def test_a_hydrated_point_with_sources_stays_inherit_eligible(armed):
         "carries source evidence — the recompute then treats it as frozen and "
         "the inherited prior is lost")
     assert node.get("baseline_set") is None
+
+
+def test_a_derived_judgement_with_sources_stays_inherit_eligible(armed):
+    """Arm 3 must carry arm 2's provenance guard (#11935 review finding 3).
+
+    `baseline_source` does not survive a replay — `_set_point_baseline` emits no
+    `PointAdded`/`PointRevised` for the judgement write and the prop is not
+    journaled — so after a replay every derived judgement reads
+    `baseline_source IS NULL` whatever the live row held. Arm 3 therefore claimed
+    a SOURCE-BEARING derived judgement and stamped `system-default` over it,
+    putting the point in the FROZEN provenance class so the recompute skipped it
+    and the inherited belief was lost for ever: exactly the failure arm 2's own
+    `AND NOT (n)-[:extractedFrom]->(:Source)` guard was measured against.
+
+    Two points in ONE fixture, on purpose: the sourced one must be left
+    inherit-eligible, and the source-less one MUST still be hydrated — otherwise
+    a guard that disabled the whole arm would read as a pass.
+    """
+    sdk, _log = armed
+    proj = sdk._get_proj()
+    sourced = sdk._create_point(
+        "statement", "a derived judgement with a source",
+        claim_class="derived", extractedFrom=["https://example.com/derived"],
+        judgementState="met", judgementStrength=0.8)
+    bare = sdk._create_point(
+        "statement", "a derived judgement with no source",
+        claim_class="derived", judgementState="met", judgementStrength=0.8)
+    for point_id in (sourced["id"], bare["id"]):
+        proj.g._query(
+            "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
+            "n.baseline_set, n.baseline_source",
+            params={"id": point_id})
+
+    # The fixture is only meaningful if the source edge is really there — the
+    # guard keys on `extractedFrom`, not on the prop bag it was created with.
+    edge_count = proj.g._query(
+        "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) RETURN count(*)",
+        params={"id": sourced["id"]}).result_set
+    assert int(edge_count[0][0]) == 1, edge_count
+
+    with _replay_write_scope():
+        _hydrate_rebuilt_point_baselines(proj.g)
+
+    left_alone = sdk._get_point(sourced["id"])
+    assert left_alone.get("baseline_source") is None, (
+        "the derived-judgement arm stamped the frozen system default onto a "
+        "point that carries source evidence — the recompute then skips it and "
+        "the inherited prior is lost for ever")
+    assert left_alone.get("baseline_set") is None
+
+    hydrated = sdk._get_point(bare["id"])
+    assert hydrated["baseline_source"] == "system-default"
+    assert hydrated["ep_alpha"] == pytest.approx(8.0)
+    assert hydrated["ep_beta"] == pytest.approx(2.0)
+    assert hydrated["baseline_set"] is True
 
 
 def test_an_inherited_recompute_does_not_red_the_consistency_gate(armed):

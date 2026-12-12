@@ -936,7 +936,7 @@ _DUE_PREDICATE = (
 _BEHIND_PREDICATE = "(s.cursor IS NULL OR s.cursor < $head)"
 
 
-def _record_head_seq(tenant: tuple[str, str] | None) -> int:
+def _record_head_seq(tenant: tuple[str, str] | None, graph=None) -> int:
     """The change feed's head from the RECORD (#13094 PR 1).
 
     `event_head_seq`'s events fallback on a record-reading rung: the graph's
@@ -961,6 +961,13 @@ def _record_head_seq(tenant: tuple[str, str] | None) -> int:
             f"({event_record.MODE_ENV}={event_record.event_store_mode()}) but no "
             "(org_id, graph_id) tenant is resolvable — answering 0 would stall "
             "every subscription's delivery (#13094).")
+    # ⛔ THE COVERAGE GATE RUNS HERE TOO (#15857). The head is the `$head` of
+    # `_BEHIND_PREDICATE`, so a head read from an UNCOVERED record is not a
+    # degraded answer — it is a WRONG one in the silent direction: too low and
+    # deliveries stall, and the cursor then advances past events the record never
+    # held. `graph` is threaded in precisely because the census measures the
+    # record AGAINST the graph, and this door is handed the graph handle.
+    event_record.require_record_coverage(tenant=resolved, graph=graph)
     org_id, graph_id = resolved
     conn = event_record.open_record_for_read()
     try:
@@ -1109,7 +1116,7 @@ def event_head_seq(graph, *, tenant: tuple[str, str] | None = None) -> int:
         from . import event_record
 
         if event_record.reads_from_record():
-            return _record_head_seq(tenant)
+            return _record_head_seq(tenant, graph)
         rows = graph.query(
             "MATCH (e:GraphEvent) RETURN max(e.seq)").result_set
         raw = rows[0][0] if rows else None

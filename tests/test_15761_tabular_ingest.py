@@ -636,14 +636,15 @@ def test_tabular_refusals_are_named_and_never_silent(monkeypatch, tmp_path):
         assert str(wire_cap) in wire_over["error"] or f"{wire_cap:,}" in wire_over["error"]
         assert f"{MAX_TABULAR_BYTES:,}" in wire_over["error"]
 
-        # `filename=` is the PARSER SELECTOR: a name this door cannot parse is
-        # refused rather than silently ingested as plain text, which would tell
-        # a caller their PDF was "extracted" when it was read as a text blob.
+        # `filename=` is the PARSER SELECTOR: a name this door cannot parse on
+        # the `text=` arm is refused rather than silently ingested as plain
+        # text, pointing callers at `content_base64=` / `url=` for PDF/DOCX/HTML.
         unparsed = ms.tortoise_ingest_knowledge(
             text="some report body", filename="report.pdf")
         assert isinstance(unparsed, ms._SafeError), unparsed
         assert unparsed["code"] == ms.ERR_INVALID
-        assert "14718" in unparsed["error"], unparsed["error"]
+        assert "content_base64=" in unparsed["error"], unparsed["error"]
+        assert "url=" in unparsed["error"], unparsed["error"]
     finally:
         ms._transport_mode.reset(tok)
 

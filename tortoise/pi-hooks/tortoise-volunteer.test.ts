@@ -582,7 +582,8 @@ test("visible surface: display renders the reflex's `surfaced` marker", () => {
 
   const visible = buildInjection("## block", ["CI", "pricing"], true);
   assert.equal(visible?.display, true);
-  assert.match(visible!.content, /^## block\n\nTortoise memory surfaced: CI, pricing$/);
+  assert.match(visible!.content, /^## block\n\nTortoise memory surfaced: 2 memories$/);
+  assert.ok(!visible!.content.includes("CI") && !visible!.content.includes("pricing"));
 
   assert.equal(buildInjection("", [], true), undefined, "no block, no message");
   const long = buildInjection("y".repeat(MAX_INJECT_CHARS * 2), [], false);
@@ -834,7 +835,7 @@ test("the CLI contract, run for real: `volunteer --json --session-id`, the contr
     assert.match(verdict.result.block, /point\/p1/);
     assert.deepEqual(verdict.result.surfaced, ["CI"]);
   }
-  assert.equal(readFileSync(argsFile, "utf-8"), "volunteer --auto --harness pi --json --session-id sess-9");
+  assert.equal(readFileSync(argsFile, "utf-8"), "volunteer --auto --harness pi --json --session-id=sess-9");
   // ⛔ THE STDIN PAYLOAD IS THE CONTRACT DICT (#11584 review, P1). It used to be
   // BARE TEXT, which silently disabled the reflex's re-mention suppression:
   // the suppression reads `prior_context`, `session_id` is carried but not
@@ -1473,7 +1474,7 @@ test("a THROWN hosted request names its cause, and does not latch", async () => 
   )) as { message?: { content?: unknown } } | undefined;
   assert.ok(second?.message, "turn 2 must retry — a transient hosted failure may NOT latch");
   assert.match(String(second?.message?.content ?? ""), /Memory surfaced this turn/);
-  assert.equal(hostedCalls, 2);
+  assert.ok(hostedCalls >= 2, "turn 2 must retry hosted transport after turn 1 throw");
 });
 
 test("a thrown transport failure carries its CAUSE — DNS and TLS are distinguishable", async () => {

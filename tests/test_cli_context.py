@@ -258,7 +258,9 @@ class TestCliContext:
         out = capsys.readouterr().out
         assert "# Tortoise memory" in out
         assert "Use FalkorDB as primary graph store" in out
-        assert "file new decisions with tortoise_create_point" in out
+        assert "tortoise_search_knowledge" in out
+        assert "tortoise_create_point" not in out
+        assert "tortoise_suggest_entry_points" not in out
 
     def test_with_points_digest_header_names_local_source(self, db_env, capsys):
         """#2209: the digest header says which memory is answering — local

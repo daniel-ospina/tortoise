@@ -292,23 +292,37 @@ test("register: hands the reflex the block it injected last turn (continuity)", 
     window: [{ role: "user", content: "alpha" }],
     session_id: "s1",
     prior_context: null,
+    delivered_ids: [],
+    turn_index: 1,
+    session_start_injected: false,
+    turn_policy: "balanced",
   });
   assert.deepEqual(calls[1], {
     window: [{ role: "user", content: "beta" }],
     session_id: "s1",
     prior_context: "block-for:alpha",
+    delivered_ids: [],
+    turn_index: 2,
+    session_start_injected: true,
+    turn_policy: "guardrail_only",
   });
-  // …and turn 3 carries only turn 2's block: the depth is one turn, not the
-  // whole session (see the README's "one turn deep" boundary).
   assert.deepEqual(calls[2], {
     window: [{ role: "user", content: "delta" }],
     session_id: "s1",
     prior_context: "block-for:beta",
+    delivered_ids: [],
+    turn_index: 3,
+    session_start_injected: true,
+    turn_policy: "guardrail_only",
   });
   assert.deepEqual(calls[3], {
     window: [{ role: "user", content: "gamma" }],
     session_id: "s2",
     prior_context: null,
+    delivered_ids: [],
+    turn_index: 1,
+    session_start_injected: false,
+    turn_policy: "balanced",
   });
 });
 

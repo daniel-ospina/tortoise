@@ -946,45 +946,20 @@ def _operator_partners(item_texts: set[str], operators: object) -> list[str]:
     return partners
 
 
-def is_standalone_minutiae_point(
-    point: Mapping,
+def _is_telemetry_without_event_escape(
+    item: Mapping,
     *,
     operators: object = None,
-    events: Sequence[Mapping] = (),
 ) -> bool:
-    """Is this POINT standalone operational telemetry with no epistemic bearing?
+    """Is ``item`` standalone operational telemetry ignoring hatch (c)?
 
-    TWO conditions must both hold for the point to be blocked:
-
-    1. **Telemetry-dominated** — ≥2 signal families from 1-5, or a pure
-       single-status CI log line.
-    2. **No epistemic bearing** — none of three escape hatches fires:
-
-       a. an ``IMPL``/``NAND``/``MITIGATES``/``coherence`` operator joins it to a
-          surviving non-telemetry item;
-       b. inline causal/decision framing (`because`/`decided to`/`shipped`…) wraps
-          a non-telemetry clause;
-       c. a surviving ``decision``/``humanApproval``/``approval`` Event shares a
-          non-minutiae entity with it. This is an OTHER-item escape: the item
-          under judgement is excluded from ``events`` by the caller, so an event
-          can never be its own escape (which would make the hatch a tautology
-          for events).
-          ⛔ **Residual, deliberately not fixed here:** the escape set for an
-          EVENT is the GROUNDED survivors (``kept_events``); a POINT is judged
-          against ``final_events``, the events that survived this gate. Because
-          an event's escape set is the pre-gate one, TWO telemetry decision
-          events sharing a non-minutiae entity mutually rescue and neither is
-          demoted. Closing that is a design decision for its own issue
-          (``#15751``): either both events demote, or hatch (c) is redefined as
-          an escape onto a *substantive* decision event. It is not a change to
-          slip into a review-fix lane. (A naive order-independent fixed point
-          does NOT close it: the pair rescues itself at every iteration, which
-          #15751 measured.)
-
-    A durable subject (`target`, `slo`, `price`, `deadline`, `incident`,
-    `regression`, …) is a hard negative: it is business knowledge, never noise.
+    Evaluates telemetry dominance, durable-subject hard negatives, inline
+    causal/substance framing (hatch b), and non-telemetry operator partners
+    (hatch a). Keeping this independent of ``events`` lets hatch (c) judge
+    whether a candidate decision/approval event is substantive on its own
+    merits — order-independently and without mutual-rescue cycles (#15751).
     """
-    content = _norm_grounding_text(point.get("content") or point.get("name"))
+    content = _norm_grounding_text(item.get("content") or item.get("name"))
     if not content:
         return False
     if _DURABLE_SUBJECT_RE.search(content):
@@ -1009,7 +984,7 @@ def is_standalone_minutiae_point(
     # (a) an operator joins it to a surviving, non-telemetry item.
     item_texts = {content}
     for key in ("content", "name"):
-        value = _norm_grounding_text(point.get(key))
+        value = _norm_grounding_text(item.get(key))
         if value:
             item_texts.add(value)
     partners = _operator_partners(item_texts, operators)
@@ -1019,20 +994,60 @@ def is_standalone_minutiae_point(
             continue
         if not _minutiae_signals(partner_norm):
             return False
-    # (c) a surviving decision/approval Event sharing a non-minutiae entity.
+    return True
+
+
+def is_standalone_minutiae_point(
+    point: Mapping,
+    *,
+    operators: object = None,
+    events: Sequence[Mapping] = (),
+) -> bool:
+    """Is this POINT standalone operational telemetry with no epistemic bearing?
+
+    TWO conditions must both hold for the point to be blocked:
+
+    1. **Telemetry-dominated** — ≥2 signal families from 1-5, or a pure
+       single-status CI log line.
+    2. **No epistemic bearing** — none of three escape hatches fires:
+
+       a. an ``IMPL``/``NAND``/``MITIGATES``/``coherence`` operator joins it to a
+          surviving non-telemetry item;
+       b. inline causal/decision framing (`because`/`decided to`/`shipped`…) wraps
+          a non-telemetry clause;
+       c. a **substantive** ``decision``/``humanApproval``/``approval`` Event
+          (non-empty and not itself standalone telemetry under conditions 1 and
+          2a–2b) shares a non-minutiae entity with it (#15751). This is an
+          order-independent OTHER-item escape: an item can never be its own
+          escape, and two telemetry decision events cannot mutually rescue each
+          other.
+
+    A durable subject (`target`, `slo`, `price`, `deadline`, `incident`,
+    `regression`, …) is a hard negative: it is business knowledge, never noise.
+    """
+    if not _is_telemetry_without_event_escape(point, operators=operators):
+        return False
+    # (c) a substantive decision/approval Event sharing a non-minutiae entity.
     names = {_norm_grounding_text(n) for n in (point.get("about_entities") or ())
              if str(n or "").strip()}
     names = {n for n in names if n and not is_minutiae_entity(n)}
     if names:
         for event in events:
-            if not isinstance(event, Mapping):
+            if not isinstance(event, Mapping) or event is point:
                 continue
             kind = str(event.get("eventKind") or "").strip().casefold()
             if kind not in {"decision", "humanapproval", "approval"}:
                 continue
+            event_content = _norm_grounding_text(
+                event.get("content") or event.get("name"))
+            if not event_content:
+                continue
             event_names = {_norm_grounding_text(n)
                            for n in (event.get("about_entities") or ())}
-            if names & event_names:
+            if not (names & event_names):
+                continue
+            if not _is_telemetry_without_event_escape(
+                    event, operators=operators):
                 return False
     return True
 
@@ -1179,11 +1194,9 @@ def _assess_points_events(
     operators = embed_list.get("operators")
     final_events: list[Mapping] = []
     for event in kept_events:
-        # Hatch (c) is an OTHER-item escape. Judging an event against the set
-        # that CONTAINS it makes the hatch a tautology: every decision/approval
-        # event would satisfy its own escape and could never be demoted.
-        # ⛔ Residual (``#15751``): the escape set is the GROUNDED survivors, so
-        # two telemetry decision events sharing an entity mutually rescue.
+        # Hatch (c) is an order-independent escape onto a SUBSTANTIVE
+        # decision/approval Event (#15751): an event cannot rescue itself and
+        # two telemetry decision events cannot mutually rescue each other.
         if is_standalone_minutiae_point(
                 event, operators=operators,
                 events=[e for e in kept_events if e is not event]):

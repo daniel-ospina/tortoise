@@ -86,8 +86,10 @@ import contextlib
 import functools
 import json
 import logging
+import math
 import os
 import threading
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -108,6 +110,35 @@ class ChangeFeedDegraded(RuntimeError):
     `promote_point`, the dedupe folds), so a raise there would report a failed
     mutation that actually landed. The FEED's consumer is the party that can
     act on a dead feed, so the signal belongs there.
+    """
+
+
+class RecordCoverageRefused(ChangeFeedDegraded):
+    """The RECORD does not provably cover the graph, so no row may be served.
+
+    `#15857` (`#13094` PR 2). A subclass of :class:`ChangeFeedDegraded` on purpose,
+    and NOT a second exception type beside it:
+
+    * the two states need the SAME transport answer — ``GET /v1/events`` maps
+      ``ChangeFeedDegraded`` to **503** ("the feed's store is broken, not your
+      request"), and an uncovered record is exactly that, one diagnosis over;
+    * they must stay DISTINGUISHABLE in the message, and the subclass carries its
+      own (which population, how many rows short, what to run).
+
+    ⛔ WHAT IT IS NOT: the ``#9208`` ``_DEGRADED`` latch. That latch is permanent
+    for the process and is cleared only by an operator call, which is correct for
+    an event that is LOST (it can never be recovered by a later write) and WRONG
+    here: an uncovered record is repaired by a BACKFILL, and a latch would keep
+    503ing every poll on the box until a restart even after the record caught up.
+    So this refusal is raised from a re-measurable verdict (:func:`event_record.
+    verify_record_coverage`, cached for :data:`event_record.COVERAGE_TTL_SECONDS`)
+    and it latches nothing: at most 30 s after the backfill, the gate passes on
+    its own evidence.
+
+    ⛔ And it is NEVER raised on the ``graph`` or ``mirror`` rungs. Those read the
+    graph, whose population IS the authority, so a record-side shortfall is not a
+    reason to refuse a poll — latching on `mirrors_to_record()` was the rejected
+    `#9208` proposal this class deliberately does not resurrect.
     """
 
 
@@ -218,6 +249,49 @@ def _store_identity(proj) -> str:
 def _graph_key(proj) -> tuple[str, str]:
     """The store partition key: (store identity, graph name)."""
     return (_store_identity(proj), str(getattr(proj, "graph_name", None) or ""))
+
+
+def coverage_store_key(proj=None, *, graph=None,
+                       graph_name: str | None = None) -> tuple[str, str] | None:
+    """The SAME ``(store identity, graph name)`` key, from a proj OR a raw handle.
+
+    `#15857`: the coverage verdict's cache key includes the store+graph pair, and
+    two of the doors that consult it hold a RAW graph handle rather than a
+    projection (`webhook_delivery.event_head_seq` is handed ``proj.g`` or
+    ``db.select_graph(name)`` on purpose — the sweep must not open an SDK to ask).
+
+    ⛔ THE RAW ARM MUST NOT GUESS, AND IT MUST NOT SILENTLY MISS EITHER (review
+    finding 2). Keying it on the graph NAME alone would let two stores that both
+    hold a graph called ``tortoise`` share one verdict — the exact cross-store
+    conflation :func:`_store_identity` refuses for a projection (this repo's own
+    environment runs two servers on loopback, both with that default name). So the
+    identity comes from ``graph.client`` through `cypher_guard._client_store_key`,
+    the repo's ONE raw-handle derivation: it already handles BOTH shapes (a vendor
+    client keeps its pool under ``.connection``, a raw redis-like client keeps it
+    directly) and carries the Redis DB index.
+
+    ⛔ THE EARLIER CUT READ ``graph.connection``, WHICH NO HANDLE HAS — measured on
+    the pinned client: ``falkordb.Graph.__init__`` sets ``_name``, ``client``,
+    ``schema`` and ``execute_command``, and nothing else, so that arm returned
+    ``None`` on EVERY production handle and the key degenerated to the ``id()``
+    fallback. Since `hosted_api` and the webhook dispatch build a FRESH
+    ``select_graph(...)`` handle per call, the id differed every time and the
+    verdict never hit the cache: the webhook sweep paid a full two-store census per
+    graph per pass, which is exactly the cost R5 exists to remove.
+
+    So: ``None`` when the handle cannot name its store — which the CALLER must read
+    as "do not cache" (a key it cannot trust is not a key). An uncacheable handle
+    costs a measurement per call and can never falsely share one.
+    """
+    if proj is not None:
+        return _graph_key(proj)
+    from .cypher_guard import _client_store_key
+
+    name = graph_name if graph_name is not None else getattr(graph, "name", None)
+    ident = _client_store_key(getattr(graph, "client", None))
+    if ident is None:
+        return None
+    return ident, str(name or "")
 
 
 def record_degraded(proj, stage: str, event_type: str, event_id: str | None,
@@ -1348,6 +1422,13 @@ def _read_after_record(proj, after_seq: int, types: list[str] | None,
             "(`_bind_record_tenant`), enter `use_record_tenant`, or declare the "
             "single-tenant env pair (#13094).")
     org_id, graph_id = tenant
+    # ⛔ THE COVERAGE GATE (`#15857`). A page served from a record that does not
+    # provably hold what the graph holds is the silent subscriber gap: `[]`, a
+    # short page, or a permuted one, with no 410 and no error. It runs AFTER the
+    # tenant resolves (the gate measures a TENANT's record against a graph) and
+    # BEFORE the page is read, so no row reaches a caller an unproven home
+    # answered. On a verified tenant it is one dict lookup.
+    event_record.require_record_coverage(proj, tenant=tenant)
     conn = event_record.open_record_for_read()
     try:
         return event_record.record_rows(
@@ -1429,6 +1510,11 @@ def latest_for_node(proj, type_: str, node_id: str, *,
                 "— `None` would claim this node never changed, which this read "
                 "cannot know (#13094).")
         org_id, graph_id = tenant
+        # ⛔ THE COVERAGE GATE (`#15857`): `None` from this read means "no such
+        # event in the newest window", which a caller renders as "this node never
+        # changed" — a claim only an authoritative home can make. See
+        # `_read_after_record` for the ordering rule.
+        event_record.require_record_coverage(proj, tenant=tenant)
         conn = event_record.open_record_for_read()
         try:
             return event_record.record_latest_for_node(
@@ -1464,6 +1550,257 @@ def latest_for_node(proj, type_: str, node_id: str, *,
         out["payload"] = payload
         return out
     return None
+
+
+#: The FLOOR of the population the coverage census will WALK (`#15857`).
+#:
+#: The census is `compare()`, which pairs the two populations row for row, so its
+#: cost and its memory are linear in the feed. ⛔ Refusing rather than walking an
+#: unbounded population is the fail-closed direction (a tenant that cannot be
+#: measured is not served from a home nobody proved) — but the bound must never be
+#: BELOW what the product itself calls normal, and that is what this constant was
+#: (`#15857` review, P1): it read 250 000 while the store's OWN retention cap is
+#: `TORTOISE_EVENT_MAX_PER_TEAM`, default **500 000** (`sdk.py`'s
+#: `purge_overflow(proj, max_events=cap)`), so every tenant in the 250k–500k band
+#: — the population a change-feed cutover exists FOR — was refused forever, and the
+#: remedy the 503 named (`tools/graphevent_cutover.py verify`) inherited the same
+#: bound and answered `NO VERDICT`.
+#:
+#: So the bound is DERIVED (:func:`coverage_max_rows`): the store's declared cap,
+#: floored here. ONE number, never two. The memory cost is real and is stated
+#: rather than discovered — the census keeps the GRAPH's rows (the RECORD is
+#: streamed), so a tenant at the cap is a few hundred MB of transient dicts in ONE
+#: worker, once per verdict window (`event_record.COVERAGE_VERIFIED_TTL_SECONDS` for
+#: an accepted one, `COVERAGE_TTL_SECONDS` for a refused or `graph_empty` one).
+#: That is the price of being able to measure a legal
+#: tenant at all; a 503 for a whole permitted population is not a cheaper answer.
+COVERAGE_MAX_ROWS_FLOOR = 250_000
+
+#: ⛔ THERE IS NO SECOND CONSTANT HERE ANY MORE. An alias named
+#: ``COVERAGE_MAX_ROWS = COVERAGE_MAX_ROWS_FLOOR`` was briefly kept for callers
+#: that might still spell the old name; nothing read it, and keeping the
+#: ``250_000`` spelling alive is exactly how a bound BELOW the store's own cap can
+#: be adopted again (#15857 review, P1). The ONE bound is
+#: :func:`coverage_max_rows`, derived from the store's cap.
+
+#: The store's own per-team event cap — the population above which `purge_overflow`
+#: trims the graph, i.e. the largest feed the product permits.
+_EVENT_CAP_ENV = "TORTOISE_EVENT_MAX_PER_TEAM"
+_EVENT_CAP_DEFAULT = 500_000
+
+
+def coverage_max_rows(env: Mapping[str, str] | None = None) -> int:
+    """The census bound: the STORE's own cap, floored at :data:`COVERAGE_MAX_ROWS_FLOOR`.
+
+    ⛔ ONE NUMBER GOVERNS THE BOUND AND THE STORE (`#15857` review, P1). The gate,
+    both walks and the operator tool all read this, so a feed the product permits
+    is a feed the census can measure — the contradiction that made a legal tenant
+    permanently unservable was two numbers that disagreed.
+
+    An unparseable or non-positive value falls back to the default rather than
+    answering 0 (a bound of 0 refuses EVERY tenant, which is a worse failure than
+    a large walk).
+    """
+    source = os.environ if env is None else env
+    try:
+        cap = int(str(source.get(_EVENT_CAP_ENV, _EVENT_CAP_DEFAULT)).strip())
+    except (TypeError, ValueError):
+        cap = _EVENT_CAP_DEFAULT
+    if cap <= 0:
+        cap = _EVENT_CAP_DEFAULT
+    return max(COVERAGE_MAX_ROWS_FLOOR, cap)
+
+
+#: ⛔ THE TWO CENSUS READS BELOW SPELL ``graph.ro_query(...)`` DIRECTLY, never
+#: through a local alias. `tools/cypher_inventory.py` classifies a `file:line` by
+#: the door it is handed (`.query(` / `.ro_query(` / `.execute(`), so a statement
+#: passed to an aliased bound method (`door("MATCH …")`) matches no door and is
+#: INVISIBLE to the census — a new `:GraphEvent` reader hidden from the inventory
+#: that sequences the Cypher→Postgres migration (`#13082`/`#13098`), which is the
+#: one population it must not miss. The alias was written for a test-double
+#: fallback; the doubles carry `ro_query` the same way a real handle does, so the
+#: fallback bought nothing and cost the census its sight.
+
+
+def graph_event_count(graph) -> int:
+    """How many ``:GraphEvent`` nodes this graph holds — ONE aggregate.
+
+    The O(1) half of the coverage gate (`#15857`): a tenant whose graph holds no
+    events has nothing to cover, so the gate answers without opening the record at
+    all (a fresh tenant, and a post-strip ``record_only`` one — both common, and a
+    Postgres round trip each poll for either would be pure cost).
+
+    ⛔ An UNREADABLE count RAISES rather than answering 0. ``0`` is the verdict
+    "the graph is empty", and a store that could not be read is not an empty store
+    — answering 0 would pass the gate over a graph nobody measured.
+
+    ⛔ ``ro_query``, NOT ``query``: this is a READ, and ``query`` is GRAPH.QUERY —
+    the verb that CREATES the named graph when it does not exist. A census must not
+    mint the store it was asked to measure.
+    """
+    rows = graph.ro_query("MATCH (e:GraphEvent) RETURN count(e)").result_set
+    if not rows or not rows[0]:
+        raise RuntimeError(
+            "the :GraphEvent count returned no row — a count that could not be "
+            "read is not an empty graph, and the coverage gate must not pass on "
+            "it (#15857)")
+    return int(rows[0][0] or 0)
+
+
+def graph_events_for_compare(graph, *, page: int = MAX_PAGE,
+                             limit: int | None = None,
+                             ) -> tuple[list[dict], int]:
+    """The graph's WHOLE ``:GraphEvent`` population, for `event_record.compare()`.
+
+    Returns ``(rows, total)`` where ``total`` is the graph's own aggregate, taken
+    first — `compare()` uses it to prove the walk reached the end of the feed
+    (``graph_total``), which is the difference between a census and a page.
+
+    ⛔ KEYSET-PAGED BY ``(seq, event_id)``, the same total order the record's own
+    readers page by (`event_record.record_journal_rows` says why: ``seq`` is an
+    ordering coordinate with a plain index, not a unique key, so two rows can share
+    one and an offset page would shift under a concurrent append). Written as
+    ``seq > $seq OR (seq = $seq AND event_id > $id)`` rather than a row-value
+    comparison, because the row-value form is not in the dialect every supported
+    server evaluates.
+
+    ⛔ ``limit`` BOUNDS THE WALK, and exceeding it is a REFUSAL (``ValueError``),
+    never a truncated population: a census over part of a feed would certify holes
+    it never looked at. :func:`coverage_max_rows` is the bound and the caller names
+    the remedy.
+
+    Only the three fields `compare()` decides on are read (``seq``, ``event_id``,
+    ``type``) — ``payload`` and ``ts`` are not part of a coverage verdict, and
+    shipping them would make the census cost scale with row SIZE as well as count.
+    """
+    if limit is None:
+        limit = coverage_max_rows()
+    total = graph_event_count(graph)
+    if total > limit:
+        raise ValueError(
+            f"the :GraphEvent population holds {total} row(s), above the coverage "
+            f"census bound of {limit} — refusing rather than measuring part of it. "
+            "Run `python -m tools.graphevent_cutover verify` (no request budget) "
+            "to census this tenant (#15857)")
+    rows: list[dict] = []
+    last_seq = -1
+    last_id = ""
+    while True:
+        batch = graph.ro_query(
+            "MATCH (e:GraphEvent) "
+            "WHERE e.seq > $seq OR (e.seq = $seq AND e.event_id > $id) "
+            "RETURN e.seq, e.event_id, e.type "
+            "ORDER BY e.seq ASC, e.event_id ASC LIMIT $page",
+            params={"seq": last_seq, "id": last_id, "page": int(page)},
+        ).result_set
+        if not batch:
+            return rows, total
+        for seq, event_id, type_ in batch:
+            rows.append({"seq": seq, "event_id": event_id, "type": type_})
+        last_seq = batch[-1][0]
+        last_id = batch[-1][1]
+        if len(batch) < page:
+            return rows, total
+
+
+def assert_integral_seq(value: Any, *, what: str) -> int:
+    """``value`` as an integer `seq`, or a REFUSAL — never a floor (#15857 review).
+
+    ``seq`` is stored as the writer's own number, and a FRACTIONAL one is a
+    measured shape in this store (``webhook_delivery`` records a hand-written
+    ``3.5``). Anything that COPIES a `seq` between the two homes must refuse such a
+    value rather than floor it: ``int(3.5) == 3`` would write the record row at a
+    coordinate the graph does not have, permanently — the record is append-only and
+    its INSERT is ``ON CONFLICT DO NOTHING``, so re-running with the right value is
+    a silent no-op — and it then makes the tenant un-``covered`` forever (a
+    fractional `seq` is an ``unorderable`` coordinate to `compare()`), hence
+    un-strippable.
+
+    ⛔ The same domain the FEED's own parser accepts (`read_after`/`next_seq`): a
+    ``bool`` is refused (it is an ``int`` subclass), an ``int`` is itself, a
+    ``float`` only when finite AND integral, a numeric ``str`` that parses as an
+    integer; everything else raises.
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"{what}: {value!r} is not a `seq` (a bool is not a coordinate)")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        raise ValueError(f"{what}: {value!r} is a FRACTIONAL `seq` — copying it into "
+                         "the record would write the row at a coordinate the graph "
+                         "does not have, permanently (append-only, ON CONFLICT DO "
+                         "NOTHING), so it is refused rather than floored")
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise ValueError(f"{what}: {value!r} is not an integer `seq` — refused rather "
+                     "than coerced")
+
+
+
+def _delete_graph_events(graph, statement: str, params: dict) -> int:
+    """Issue ONE ``:GraphEvent`` delete and answer how many nodes it removed.
+
+    ⛔ THE TREE HAS EXACTLY ONE ``.query(`` SITE FOR A ``:GraphEvent`` DELETE, and
+    this is it (`#15857`). It is not ceremony: the privatisation ratchet
+    (`tools/sdk_privatise.py --check`) reds on any ADDED untyped ``.query(``
+    receiver, and a FalKorDB handle cannot be typed — so a second copy of this
+    call in a tool would be a gate failure with no honest way out. Sharing the one
+    site makes every caller's delete counted once and measured once.
+
+    Returns the driver's own count, ``0`` when the statement returned no row (a
+    batch that landed but reported nothing is not a shortfall this function can
+    see; the caller's own verification is what proves the population).
+    """
+    # §17.1 (#9124): `:GraphEvent` cutover strip is store bookkeeping (the same
+    # lane the retention purges declare), so it enters `_graph_metadata_write_scope`
+    # instead of arriving at a journal-backed handle undeclared.
+    from .projection import _graph_metadata_write_scope
+    with _graph_metadata_write_scope("event-store-cutover-strip"):
+        rows = graph.query(statement, params=params).result_set
+    return int(rows[0][0]) if rows and rows[0][0] is not None else 0
+
+
+def delete_graph_events(graph, event_ids: Sequence[str], *,
+                        batch: int = 10_000) -> int:
+    """Delete ``:GraphEvent`` nodes **by `event_id`**, in bounded batches.
+
+    The ONE write door for a cutover strip (`tools/graphevent_cutover.py`, #15857)
+    and the same statement shape the retention purges use. It deletes the ids it
+    is GIVEN and nothing else:
+
+    * ⛔ NEVER by label. ``MATCH (e:GraphEvent) WITH e LIMIT $batch DETACH DELETE
+      e`` deletes whatever the label holds WHEN THE LOOP RUNS, so a row written
+      between an operator's approved plan and the first batch — from any process
+      still writing this graph — would be deleted although it is in no plan and,
+      if its record row has not landed, in no record either: the graph's only
+      copy.
+    * ``:GraphEventMeta`` IS NEVER TOUCHED (#12894): the statement names
+      ``(:GraphEvent)`` only, so the allocator's ``last_seq``/``first_seq`` — the
+      watermark every subscriber's cursor is expressed against — is out of its
+      reach by construction rather than by a promise.
+    * ⛔ NO ``_graph_metadata_write_scope`` HERE. Retention (`purge_expired` /
+      `purge_overflow`) is the store's OWN bookkeeping and runs inside that lane;
+      a strip is an operator action over a population the census has already
+      proved is fully mirrored, and it has been exercised against a real server in
+      that shape (the #15857 disposable-tenant proof). Wrapping it here would be a
+      different write lane, not a safer one.
+    """
+    ids = [str(event_id) for event_id in event_ids]
+    if not isinstance(batch, int) or isinstance(batch, bool) or batch < 1:
+        raise ValueError(f"batch must be a whole number >= 1, got {batch!r}")
+    deleted = 0
+    for start in range(0, len(ids), batch):
+        deleted += _delete_graph_events(
+            graph,
+            "MATCH (e:GraphEvent) WHERE e.event_id IN $ids "
+            "DETACH DELETE e RETURN count(*)",
+            {"ids": ids[start:start + batch]})
+    return deleted
 
 
 def purge_expired(proj, retention_days: int = 30) -> int:
@@ -1503,12 +1840,11 @@ def purge_expired(proj, retention_days: int = 30) -> int:
     # bookkeeping, deleted by policy, and a rebuild recreates nothing here because
     # it never replays them (#4664).
     with _graph_metadata_write_scope("event-store-purge"):
-        rows = proj.g.query(
+        deleted = _delete_graph_events(
+            proj.g,
             "MATCH (n:GraphEvent) WHERE n.ts < $cutoff "
             "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)",
-            params={"cutoff": cutoff},
-        ).result_set
-    deleted = int(rows[0][0]) if rows and rows[0][0] is not None else 0
+            {"cutoff": cutoff})
     _refresh_first_seq(proj)
     return deleted
 
@@ -1540,12 +1876,11 @@ def purge_overflow(proj, max_events: int) -> int:
     # §17.1 (#9124): the size-cap purge is the same graph-metadata lane as
     # `purge_expired` above (retention by policy, never replayed by a rebuild).
     with _graph_metadata_write_scope("event-store-purge"):
-        del_rows = proj.g.query(
+        deleted = _delete_graph_events(
+            proj.g,
             "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow "
             "DETACH DELETE n RETURN count(*)",
-            params={"overflow": overflow},
-        ).result_set
-    deleted = int(del_rows[0][0]) if del_rows and del_rows[0][0] is not None else 0
+            {"overflow": overflow})
     _refresh_first_seq(proj)
     return deleted
 

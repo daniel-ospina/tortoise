@@ -688,7 +688,10 @@ def test_an_ambiguous_member_name_is_member_unresolved(lane):
     """`<name>` matched 2+ entities is `member unresolved`, exactly like 0."""
     me = lane.product()
     lane.point("Twin")
-    lane.point("Twin")
+    # #15700: an authored repeat folds by default; the premise here is TWO
+    # entities sharing a name (which is what makes the name ambiguous), so the
+    # twin is asked for explicitly.
+    lane.point("Twin", dedup=False)
 
     result = lane.write(operation="add", word="mutuallyExclusive", source=me,
                         members=["Twin"])

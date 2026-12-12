@@ -80,8 +80,10 @@ _NAME_PROPERTIES = ("name", "canonical_name")
 #: The labels an id-typed edge endpoint is resolved over by the write path
 #: (``projection.__init__``'s ``_RESOLVE_BRANCHES``). A resolved id's
 #: uniqueness is checked in the CALLER's space: ``create_edge`` resolves by
-#: id|eventId|url for the SOURCE and id|eventId for the TARGET, dedupes by the
-#: node's own identity property, and MERGEs one edge per resolved endpoint — so
+#: id|eventId|url for BOTH the source and the target (since #15702 slice 2 a
+#: `:Source`'s id is opaque, so a target named by its url needs the url branch
+#: too), dedupes by the node's own identity property, and MERGEs one edge per
+#: resolved endpoint — so
 #: an id two endpoints would resolve to silently wires the edge to BOTH, or
 #: re-targets it. ``Event`` keys on ``id`` (#15734: ``eventId`` is the mirrored
 #: read alias, and the CALLER may still hand one in — it resolves through the
@@ -91,9 +93,12 @@ _ID_ENDPOINT_BRANCHES = (("Point", "id"), ("Subject", "id"),
                          ("Event", "id"), ("Event", "eventId"))
 _URL_ENDPOINT_BRANCHES = (("Source", "url"),)
 
-#: ``addressing`` modes: the SOURCE OR-set includes ``Source.url``; the TARGET
-#: OR-set does not (a url-only stub is not a valid target — preserving prior
-#: ``create_edge`` behaviour).
+#: ``addressing`` modes: which side of an edge the caller is resolving. Since
+#: ``#15702`` slice 2 BOTH sides' OR-sets include ``Source.url`` — a `:Source`'s
+#: `id` is opaque now, so a target named by its url (`create_edge(target_id=…)`,
+#: `create_about_edge`, the `aboutDocument` contract) would otherwise resolve
+#: nothing. The mode is kept because the two sides are still separate questions
+#: to a caller, and a future OR-set change may move one without the other.
 ADDRESSING_SOURCE = "source"
 ADDRESSING_TARGET = "target"
 
@@ -1228,8 +1233,10 @@ def _require_unique_id(g, label: str, node_id: str, *,
         _refuse(label, node_id, [node_id] * len(claimants),
                 shape="duplicate-id")
     if addressing:
-        idents = _endpoint_idents(
-            g, node_id, include_url=addressing == ADDRESSING_SOURCE)
+        # ⛔ `include_url=True` for BOTH sides (#15702 slice 2): the resolver's
+        # target OR-set gained `Source.url`, so a collision the source side was
+        # checked for is now reachable on the target side too.
+        idents = _endpoint_idents(g, node_id, include_url=True)
         if len(idents) > 1:
             _refuse(label, node_id, sorted(idents),
                     shape="endpoint-collision")

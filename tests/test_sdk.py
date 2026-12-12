@@ -47,6 +47,18 @@ def sdk():
 
 
 def _make_point(sdk: TortoiseSDK, **kw):
+    """A FRESH point carrying ``content`` (default "test content").
+
+    ⛔ ``dedup=False`` (overridable by passing ``dedup=True`` in ``kw``) because
+    the helper's contract is "a point", and tests call it more than once per
+    test to get TWO independent rows (``TestPromotePoint`` promotes one and
+    checks the other is still draft). Since #15700 ``create_point`` folds
+    identical content by default, so ``_make_point`` twice returned ONE point:
+    the operator's two endpoints became the same node, and the promotion
+    assertions read the wrong row (``KeyError: 'operator_nodes_promoted'``).
+    Every assertion is unchanged.
+    """
+    kw.setdefault("dedup", False)
     return sdk._create_point(kw.pop("kind", "statement"),
                             kw.pop("content", "test content"), **kw)
 

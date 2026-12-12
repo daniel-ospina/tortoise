@@ -46,6 +46,7 @@ Usage::
     python -m tools.longmem_eval.run_protocol run 5                    # 500-Q baseline
     python -m tools.longmem_eval.run_protocol run 7 --expected-direction "up on KU/TR"
     python -m tools.longmem_eval.run_protocol run 8 --owner-approve "needed for CIs"
+    python -m tools.longmem_eval.run_protocol slice --n 10              # type-stratified ladder rung
     python -m tools.longmem_eval.run_protocol smoke [--mock]           # pre-pilot wiring check
     python -m tools.longmem_eval.run_protocol full-context --limit 50  # option-5 cell
 """
@@ -635,6 +636,7 @@ def _load_cached_instances(split: str = "s") -> list[dict]:
 def _build_stratified_slice(state: ProtocolState, n: int = PILOT_SLICE_N, *,
                             materialize: bool = True,
                             instances: list[dict] | None = None,
+                            out_path: Path | None = None,
                             ) -> tuple[Path, dict[str, int]]:
     """Write the step-3 pilot slice as a dataset file the runner reads via
     ``--data`` — a TYPE-STRATIFIED ``n``-question slice, never the split's
@@ -644,7 +646,10 @@ def _build_stratified_slice(state: ProtocolState, n: int = PILOT_SLICE_N, *,
     cache is a loud ``SystemExit``, not a silent fallback to ``--limit n``.
     The composition is returned so the caller records it in the run state.
     ``materialize=False`` (plan/dry-run) resolves the same path +
-    composition without writing.
+    composition without writing. ``out_path`` overrides the default
+    ``<run_dir>/pilot_stratified_<n>.json`` name (the ``slice`` subcommand
+    materialises sub-pilot ladder slices of any size, and two of those at
+    the same ``n`` must be distinguishable).
     """
     if instances is None:
         instances = _load_cached_instances("s")
@@ -659,7 +664,8 @@ def _build_stratified_slice(state: ProtocolState, n: int = PILOT_SLICE_N, *,
             "(#2516: a single-type slice cannot see the categories it does "
             "not contain)")
     run_dir = Path(state.data.get("run_dir", DEFAULT_RUN_DIR))
-    out = run_dir / f"pilot_stratified_{n}.json"
+    out = (Path(out_path).expanduser() if out_path
+           else run_dir / f"pilot_stratified_{n}.json")
     if materialize:
         run_dir.mkdir(parents=True, exist_ok=True)
         subset = [instances[i] for i in indices]
@@ -1055,6 +1061,39 @@ def cmd_run(state: ProtocolState, args: argparse.Namespace) -> None:
           f"`gate {step.number} --pass --note '...'`")
 
 
+def cmd_slice(state: ProtocolState, args: argparse.Namespace) -> None:
+    """Materialise a TYPE-STRATIFIED ``n``-question dataset slice for the
+    escalation ladder's sub-pilot rungs, and print the runner command that
+    consumes it.
+
+    Why this exists. The ladder below the pilot is driven by ``run.py``'s
+    ``--limit N``, which takes the split's HEAD — and the head is ~100%
+    ``single-session-user`` (measured on the 2026-12-12 rung 10: **10 of 10**
+    questions were that one type). A rung that returns clean has then
+    exercised 1 of 6 question types, so it cannot have found breakage in the
+    multi-session / knowledge-update / temporal-reasoning / preference /
+    assistant classes — the same head-slice defect #2516 fixed for the
+    pilot, still open one rung down. ``run_protocol.py`` already REFUSES a
+    head slice for step 3 (``_load_cached_instances``); this exposes the same
+    selection at any ``n`` so a cheap rung is representative at no extra
+    cost.
+
+    Reads the CACHED corpus only (``_load_cached_instances``) and reuses
+    ``_build_stratified_slice``, so the slice a ladder rung measures is the
+    selection the pilot uses — one implementation, not two.
+    """
+    out, composition = _build_stratified_slice(
+        state, n=args.n, materialize=not args.dry_run,
+        out_path=Path(args.output).expanduser() if args.output else None)
+    print(json.dumps({"slice": str(out), "n": args.n,
+                      "composition": composition}, indent=2))
+    print(f"\n# ladder rung on that slice ({args.n} questions, "
+          f"{len(composition)} question type(s)):\n"
+          f"python -m tools.longmem_eval.run --data {out} --retrieval-only")
+    if args.dry_run:
+        print("[dry-run] slice not written")
+
+
 def cmd_smoke(state: ProtocolState, args: argparse.Namespace) -> None:
     """Pre-pilot wiring smoke: 1 real-extractor question end-to-end. Uses the
     committed MINI fixture so it needs no dataset download; --mock for the
@@ -1155,6 +1194,16 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("extra", nargs="*", help="extra flags for the runner")
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("slice",
+                        help="materialise a TYPE-STRATIFIED n-question slice "
+                             "for the escalation ladder's sub-pilot rungs")
+    sp.add_argument("--n", type=int, default=10,
+                    help="slice size (default 10 — the ladder's first rung)")
+    sp.add_argument("--output", default=None,
+                    help="slice path (default <run_dir>/pilot_stratified_<n>.json)")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_slice)
 
     sp = sub.add_parser("smoke", help="pre-pilot 1-question real-extractor smoke")
     sp.add_argument("--mock", action="store_true")

@@ -293,65 +293,6 @@ def test_bound_a_source_endpoint_is_declined_not_restored(env):
         "must be widened (and this bound test updated with it)")
 
 
-def test_bound_a_url_only_source_stub_emits_no_record_and_reports_it(env):
-    """BOUND: a stub `:Source` minted by `_mint_source_stub` carries NO `id`
-    property, so no record is written — a DIFFERENT mechanism from the bound
-    above (a label the fold does not sweep) and from the self-edge (deliberate).
-
-    ⛔ The edge IS minted live: the source OR-set carries `by_url=True`
-    precisely so a url-only stub resolves. An edge minted live with nothing
-    journaled is a data-loss signal, not an ordinary absent identity — so the
-    skip must be REPORTED (`projection._log_identity_skip`,
-    `absent_is_ordinary=False, drops_record=True`) rather than dropped in
-    silence, which is what `#9553`'s review P2 found.
-    """
-    from tortoise.projection.nonfolded import collect_identity_skips
-
-    sdk, events = env
-    widget = sdk._create_object("Widget Stub Source", "product")
-    stub_url = "https://docs9553.example/url-only-stub"
-    # `_link_source` mints the `:Source` through `_mint_source_stub`, which
-    # writes sourceKind/title/canonicalUrl/urlAliases/contentHash/ingestedAt
-    # and NO `id`.
-    sdk._link_source_to_entity(stub_url, widget["id"], "Object")
-    proj = sdk._get_proj()
-    assert proj.g.query(
-        "MATCH (s:Source {url:$u}) RETURN s.id",
-        params={"u": stub_url}).result_set[0][0] is None, (
-        "the url-only stub now carries an `id` — re-derive this bound (the "
-        "emission WOULD write a record)")
-
-    with collect_identity_skips() as skips:
-        assert sdk._create_edge("references", stub_url, widget["id"])["created"] is True
-    live_by_url = proj.g.query(
-        "MATCH (s:Source {url:$u})-[r:references]->(t {id:$t}) RETURN count(r)",
-        params={"u": stub_url, "t": widget["id"]}).result_set[0][0]
-    assert live_by_url == 1, (
-        "the live write did not land — the rest of this test would be vacuous")
-    assert not [
-        e for e in _journal(events)
-        if e.get("type") == "DirectEdgeCreated"
-        and e.get("tgt") == widget["id"] and e.get("edge_type") == "references"
-    ], "a record was emitted for a stub with no `id` — re-derive this bound"
-    reported = [s for s in skips if "structural edge" in s.what]
-    assert reported, (
-        "the emission skipped an endpoint with no writable `id` in SILENCE — a "
-        "live-only edge with no carrier and no signal is indistinguishable at "
-        "runtime from the two DECLARED skips, and an operator cannot tell a "
-        "deliberate degradation from data loss")
-    assert all(s.drops_record for s in reported), (
-        "a skipped endpoint means NO record for an edge that IS in the live "
-        "graph, so the skip must be counted as a dropped RECORD, not as a "
-        "lost derived edge")
-
-    proj.rebuild_all(str(events), confirm_destructive=True)
-    assert proj.g.query(
-        "MATCH (s:Source {url:$u})-[r:references]->(t {id:$t}) RETURN count(r)",
-        params={"u": stub_url, "t": widget["id"]}).result_set[0][0] == 0, (
-        "a url-only `:Source` stub's edge now survives a rebuild — the bound in "
-        "projection/edges.py and record_projection.py must be closed with it")
-
-
 def test_the_mint_carries_the_node_property_lane(env):
     """FIXED (was `#9827`'s bound 1): `sdk.create_object(..., ownedBy=…)` calls
     `proj.create_owned_by` DIRECTLY — it never passes the SDK's `create_edge`

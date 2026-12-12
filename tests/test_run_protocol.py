@@ -252,6 +252,40 @@ def test_stratified_slice_indices_round_robin_and_deterministic():
     assert rp.stratified_slice_indices(types, n=0) == []
 
 
+def test_slice_subcommand_emits_a_stratified_rung_and_the_command_that_runs_it(
+        tmp_path, capsys):
+    """The escalation ladder's sub-pilot rungs (`--limit 10`, `--limit 50`)
+    take the split's HEAD, which is ~100% `single-session-user` — measured on
+    the 2026-12-12 rung 10: **10 of 10** questions of that one type. A rung
+    that returns clean has then exercised none of the other five classes, so
+    it cannot have found breakage in them.
+
+    `run_protocol slice` gives those rungs the SAME type-stratified selection
+    the step-3 pilot uses, at any size, and prints the runner command that
+    consumes it — `--data <slice>`, never `--limit n` (the head slice IS the
+    defect #2516 fixed for the pilot). RED mutation: print `--limit n`, or
+    emit a source-order head slice → the composition collapses to one type
+    and this fails.
+    """
+    out = tmp_path / "rung4.json"
+    rp.run_main(["--state", str(tmp_path / "state.json"), "slice",
+                 "--n", "4", "--output", str(out)])
+    printed = capsys.readouterr().out
+
+    assert out.is_file()
+    payload = json.loads(
+        printed[printed.index('{\n  "slice"'):printed.index("}\n\n# ladder") + 1])
+    # every type the corpus holds is represented — the property a head lacks
+    assert payload["composition"] == {
+        "knowledge-update": 1, "multi-session": 1,
+        "single-session-user": 1, "temporal-reasoning": 1}
+    # and the printed rung consumes the slice, not the split head
+    rung = printed.split("# ladder rung")[1]
+    assert f"--data {out}" in rung
+    assert "--limit" not in rung
+    assert "--retrieval-only" in rung
+
+
 def test_confirmation_subset_from_recorded_runs(tmp_path):
     """The confirmation set (step 7) = pilot questions ∪ regression sample of
     500-Q failures — read from the recorded run artifacts."""

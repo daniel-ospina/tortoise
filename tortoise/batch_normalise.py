@@ -554,26 +554,88 @@ def _majority_choice(
                    # and vanished from the session spend row, reading as "never asked"
                    # (`#15701` review round 3).
                    "attempted": 0, "failed": 0,
-                   "cost_reported": False}
+                   "cost_reported": False,
+                   "calls_without_cost": 0,
+                   "provider": None, "model": None}
     if decider is None or len(offered) < 2:
         return None, stats
+    # ⛔ ONE ROUTE, OR NONE (`#15954` review). The session roll-up prices EVERY token
+    # of a rung at the single `(provider, model)` it is handed, so naming the FIRST
+    # round's route on a rung whose rounds FAILED OVER invoices the later rounds'
+    # tokens at the wrong rates and reports the row COMPLETE (measured). Collect the
+    # routes the rounds actually served and name one only when they AGREE; a mixed
+    # rung names neither, which resolves to `unknown` and lands on the honest
+    # `calls_without_cost` floor instead of being mispriced.
+    _routes: dict[str, set[str]] = {"provider": set(), "model": set()}
+    # Rounds that SPENT and named no route are a disagreement, not an abstention — the
+    # same veto `_jev_totals` applies per record (`#15954` review). Without it a rung
+    # that failed over FROM an unnamed route latches the later named one and ROUNDS may
+    # price the earlier tokens at it; only a round that spent NOTHING may abstain.
+    _spent_unnamed: dict[str, int] = {"provider": 0, "model": 0}
+
+    def _note_route(sub: Mapping) -> None:
+        _spent = bool(int(sub.get("input_tokens") or 0)
+                      or int(sub.get("output_tokens") or 0))
+        _sub_provider = sub.get("provider")
+        if _sub_provider:
+            _routes["provider"].add(str(_sub_provider))
+        elif _spent:
+            _spent_unnamed["provider"] += 1
+        _sub_model = sub.get("model_served") or sub.get("model")
+        # ⛔ `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), and `str(list)` would fabricate a model
+        # id that is not one — record each version, so a roll resolves to "no single
+        # model" instead of naming an invented one.
+        if isinstance(_sub_model, (list, tuple)):
+            _named = [str(_v) for _v in _sub_model if _v]
+            for _v in _named:
+                _routes["model"].add(_v)
+            if not _named and _spent:
+                _spent_unnamed["model"] += 1
+        elif _sub_model:
+            _routes["model"].add(str(_sub_model))
+        elif _spent:
+            _spent_unnamed["model"] += 1
+
+    def _flush_route() -> None:
+        for _key in ("provider", "model"):
+            _seen = _routes[_key]
+            stats[_key] = (next(iter(_seen))
+                           if len(_seen) == 1 and not _spent_unnamed[_key] else None)
+
     votes: dict[str, int] = {}
     for _ in range(CHOICE_ROUNDS):
         stats["rounds"] += 1
         try:
             got, sub = decider([(item_id, text, list(offered))])
         except Exception as exc:
+            stats["attempted"] += 1
+            stats["failed"] += 1
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
         sub = sub or {}
-        stats["calls"] += int(sub.get("calls") or 0)
-        stats["cost_usd"] += float(sub.get("cost_usd") or 0.0)
-        stats["input_tokens"] += int(sub.get("input_tokens") or 0)
-        stats["output_tokens"] += int(sub.get("output_tokens") or 0)
-        stats["attempted"] += int(sub.get("attempted") or 0)
-        stats["failed"] += int(sub.get("failed") or 0)
+        round_calls = max(0, int(sub.get("calls") or 0))
+        unavail = max(0, int(sub.get("unavailable") or 0))
+        round_failed = max(max(0, int(sub.get("failed") or 0)), unavail)
+        round_attempted = max(
+            max(0, int(sub.get("attempted") or 0)),
+            round_calls + round_failed,
+        )
+        round_charge = float(sub.get("cost_usd") or 0.0)
+        stats["calls"] += round_calls
+        stats["cost_usd"] += round_charge
+        stats["input_tokens"] += max(0, int(sub.get("input_tokens") or 0))
+        stats["output_tokens"] += max(0, int(sub.get("output_tokens") or 0))
+        stats["attempted"] += round_attempted
+        stats["failed"] += round_failed
         if sub.get("cost_reported"):
             stats["cost_reported"] = True
+        if sub.get("calls_without_cost") is not None:
+            stats["calls_without_cost"] += max(
+                0, int(sub.get("calls_without_cost") or 0))
+        elif round_charge == 0.0 and not sub.get("cost_reported"):
+            stats["calls_without_cost"] += round_calls
+        _note_route(sub)
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1
@@ -582,8 +644,10 @@ def _majority_choice(
         if count >= CHOICE_AGREE:
             stats["agreed"] = best
             stats["votes"] = dict(votes)
+            _flush_route()
             return best, stats
         stats["votes"] = dict(votes)
+    _flush_route()
     return None, stats
 
 
@@ -959,9 +1023,20 @@ def identity_outcome(
     prior_id = str((decision or {}).get("prior_id") or "")
 
     if decision_name == "MERGE":
+        # ⛔ THE SOURCE AXIS IS MEASURED ON THE UNION RUNG TOO (#15700 review P2).
+        # A merge verdict unions the entity attachments; it must not also drop the
+        # new document's provenance, so the measured source state rides the same
+        # record and the write seam can attach the source as well as union.
+        from .dedup_service import _source_outcome
+
+        _merge_outcome, _merge_source_state = _source_outcome(
+            prior_id, prior_sources=prior_sources, source=source, mode=None,
+            union_entities=tuple(
+                (decision or {}).get("union_entities") or ()))
         return {**record, "outcome": "merge", "prior_id": prior_id,
                 "band": "merge", "reason": "near_dup_merge (D12/O4 fusion)",
-                "overlap": float((decision or {}).get("overlap") or 0.0)}
+                "overlap": float((decision or {}).get("overlap") or 0.0),
+                "source_state": _merge_source_state}
 
     if decision_name == "UPDATE":
         return {**record, "outcome": UPDATE, "prior_id": prior_id,
@@ -988,20 +1063,28 @@ def identity_outcome(
         (decision or {}).get("evidence")
         or (decision or {}).get("reason")
         or "D1 consolidation verdict")
-    sources = {str(s) for s in (prior_sources.get(prior_id) or ())}
-    if not source or not sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact; source state unknown",
-                   "source_state": "unknown"}
+    # ── #15700 WU 5: DELEGATED, never re-derived ──────────────────────────
+    # The NOOP-vs-ATTACH_SOURCE question is the SOURCE axis of the one
+    # deduplication decision, so it is answered by the one service
+    # (`dedup_service._source_outcome`) rather than by a second copy of the
+    # rule here. Before this delegation the seam, the authored door and the
+    # classifier each answered it independently — which is how "the same fact
+    # from a new document" could be an attach on one surface and a silent no-op
+    # on another.
+    from .dedup_service import DedupOutcome, _source_outcome
+
+    outcome, source_state = _source_outcome(
+        prior_id, prior_sources=prior_sources, source=source, mode=None)
+    if outcome is DedupOutcome.ATTACH_SOURCE:
+        record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
+                   "band": "attach", "reason": "same fact, new source",
+                   "source_state": source_state}
         return record
-    if str(source) in sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact + same source",
-                   "source_state": "present"}
-        return record
-    record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
-               "band": "attach", "reason": "same fact, new source",
-               "source_state": "absent"}
+    record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
+               "reason": ("same fact + same source"
+                          if source_state == "present"
+                          else "same fact; source state unknown"),
+               "source_state": source_state}
     return record
 
 
@@ -1015,7 +1098,12 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
     """
     if not content.strip():
         return None
-    from .extractor_v2 import NOOP_MIN_OVERLAP, fold_allowed
+    # ── #15700 WU 5: DELEGATED to the one composition ───────────────────────
+    # `canonical_fold` is the same test the in-capture seam and the authored
+    # door use, so "same fact" cannot mean one thing here and another there. Its
+    # lexical arm is still `fold_allowed` (the strict #5080 boundary) plus
+    # `NOOP_MIN_OVERLAP`; its value-anchored arm is the service's.
+    from .dedup_service import canonical_fold
 
     best: dict | None = None
     for prior in priors:
@@ -1026,12 +1114,10 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
             continue
         if _fold(other) == _fold(content):
             return {**dict(prior), "_overlap": 1.0, "_why": "exact same fact"}
-        if not fold_allowed(other, content):
-            continue
-        ov = _token_overlap(other, content)
-        if ov < NOOP_MIN_OVERLAP:
+        may_fold, basis, ov = canonical_fold(other, content)
+        if not may_fold:
             continue
         if best is None or ov > float(best.get("_overlap") or 0.0):
             best = {**dict(prior), "_overlap": ov,
-                    "_why": f"paraphrase of the same fact (overlap {ov:.2f})"}
+                    "_why": f"{basis} of the same fact (overlap {ov:.2f})"}
     return best

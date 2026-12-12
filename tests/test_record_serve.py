@@ -610,7 +610,10 @@ def test_a_not_projectable_column_is_EXPLAINED_and_not_a_projection_gap():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     # The map the serve path returns for that row.
     served = dict(node_from_row("Source", row).props)
 
@@ -693,7 +696,10 @@ def test_a_not_projectable_column_in_the_RECORD_is_NOT_an_invention():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     served = dict(node_from_row("Source", row).props)
 
     diff = rs.parity_difference(served, dict(row), label="Source")
@@ -759,7 +765,8 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # `node_from_row`'s map). A raw row's COLUMN spelling (`source_kind`) would
     # differ from the property's (`sourceKind`) on the five ambiguous columns and
     # the arm would then be testing the placement table, not this rule.
-    episodic_row = {"url": "session:s-1", "source_kind": "agentSession",
+    episodic_row = {"id": "src_s1", "url": "session:s-1",
+                   "source_kind": "agentSession",
                    "summary": "the captured turns", "_search_text": "a, b"}
     served = dict(node_from_row("Source", episodic_row).props)
     assert "summary" not in served, sorted(served)   # the decline, pre-condition
@@ -780,7 +787,7 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # node's OWN identity, so on a DOCUMENT Source the same name is not declared
     # at all — a record that claims one there has genuinely invented it.
     doc_served = dict(node_from_row(
-        "Source", {"url": "docs/transcript.md",
+        "Source", {"id": "src_transcript", "url": "docs/transcript.md",
                    "source_kind": "document"}).props)
     assert "summary" not in doc_served, sorted(doc_served)
     doc_diff = rs.parity_difference(doc_served, {**doc_served, "summary": "a label"},
@@ -1366,26 +1373,53 @@ def test_node_by_key_parity_is_declared_measured_for_point_only():
     """The served capability's parity bound is DECLARED, and it is real.
 
     `node-by-key` is served for any record label, but parity was measured for
-    `Point` only: a record-sourced `:Event` loses the fold's `ON CREATE`
-    defaults (including the ONTOLOGY §4.5-required `eventKind`), which
-    `FOLD_ON_CREATE_DEFAULTS` does not cover — the open gap in #9721. The
-    registry must say so, and the rule must actually redden, or "served" would
-    be read as "parity proven for every label".
+    `Point` only. The asymmetry is the fold's `ON CREATE` DEFAULT: the cache fold
+    WRITES a value for a key a producer omitted, while the record stores the
+    ABSENCE — and `cache_projection.FOLD_ON_CREATE_DEFAULTS` is the ONE
+    declaration that turns that difference from an UNEXPLAINED projection gap
+    into an explained one, for the names the record can DECIDE. `Subject`/`Object`
+    are decided (#9634); for `:Event` only `eventKind` is (#9721), because the
+    label has other writers that leave five of the remaining six bare (the sixth,
+    `classificationLevel`, is decidable and sequenced behind them) — so the rule
+    must
+    explain the first and still redden on the others, or "served" would be read
+    as "parity proven for every label" (#15940).
     """
     reason = rs.ANCHORED_READS[rs.READ_NODE_BY_KEY].reason
-    assert "9721" in reason and "Point" in reason
+    assert "Point" in reason and "9710" in reason, reason
+    assert "15940" in reason, (
+        "the disclosure must name the `:Event` writer-class gap by issue — a "
+        "reader told only #9710 cannot tell why `Event` is still unserved")
 
-    # The claim is about the fold's `ON CREATE` DEFAULT, not about a field the
-    # row cannot carry: the record DOES map `event_kind` (so the second half
-    # below must be clean). What it does not do is invent `''` for a key the
-    # producer omitted, which is the difference pinned here.
-    diff = rs.parity_difference(
-        {"eventId": "e-1", "eventKind": "", "startedAt": "",
+    # The DECIDABLE half: `eventKind` is the name every `:Event` writer supplies
+    # and only the fold writes as `''`, so a silent row's value is explained.
+    decided = rs.parity_difference(
+        {"eventId": "e-1", "eventKind": ""}, {"eventId": "e-1"}, label="Event")
+    assert decided.clean is True, (
+        "a DECLARED fold default still read as a projection gap — #9721's "
+        f"declaration is not reaching parity_difference: {decided.as_dict()}")
+    assert "eventKind" in decided.explained_missing, decided.as_dict()
+
+    # ⛔ AND THE UNDECIDABLE HALF STILL REDDENS, on the same label: these are
+    # `_upsert_event`'s own defaults, but another `:Event` writer leaves them
+    # bare, so the table may not declare them and this rule must not forgive
+    # them (#15940).
+    undecided = rs.parity_difference(
+        {"eventId": "e-1", "subject": "", "startedAt": "",
          "participants": []},
         {"eventId": "e-1"}, label="Event")
-    assert diff.clean is False, (
-        "the declared #9721 gap did not redden — the disclosure is stale")
-    assert "eventKind" in diff.unexplained_missing
+    assert undecided.clean is False, (
+        "parity_difference forgave a name FOLD_ON_CREATE_DEFAULTS does not "
+        f"declare — the explanation is too wide to be a signal: "
+        f"{undecided.as_dict()}")
+    assert {"subject", "startedAt", "participants"} <= set(
+        undecided.unexplained_missing), undecided.as_dict()
+
+    # A name NEITHER side declares is a plain control: the rule is not vacuous.
+    control = rs.parity_difference(
+        {"eventId": "e-1", "eventStatus": "completed"}, {"eventId": "e-1"},
+        label="Event")
+    assert control.clean is False and "eventStatus" in control.unexplained_missing
 
     carried = rs.parity_difference(
         {"eventId": "e-1", "eventKind": "AgentSession"},
