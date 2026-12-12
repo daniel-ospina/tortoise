@@ -381,6 +381,18 @@ def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
     assert res["emitted_relations"] == 1 and res["kept_relations"] == 1, res
     assert res["items"][0]["linked"] is True, res["items"][0]
 
+    # ⛔ the two counts must share the WRITER's units. `_relation_candidates` expands
+    # a mapping ITEM into its entries, so one list holding one id-keyed mapping is
+    # TWO relations to the write path — a second reader called it one and the report
+    # contradicted itself: `1 relations (2 the write path would keep)`.
+    pair = {**embed,
+            "relations": [{"r1": {"src": "Release gate", "dst": "Retention",
+                                   "predicate": "dependsOn"},
+                           "r2": {"src": "Retention", "dst": "Release gate",
+                                   "predicate": "dependsOn"}}]}
+    res = probe.score(rows, pair, 0.45, menu=MENU)
+    assert res["emitted_relations"] == res["kept_relations"] == 2, res
+
 
 def test_an_operator_with_one_minted_endpoint_still_connects_the_emitted_side():
     """Operator connectivity is a LOWER bound, and the bound is stated (#15960).
@@ -492,14 +504,61 @@ def test_the_preexisting_link_paths_still_count():
     (AGENTS.md, "Tests prove the product works": a shape pin is a second, worse
     copy of the design). The negative half is already pinned by
     `test_an_unconnected_item_stays_unlinked`.
+
+    ⛔ The named entity must be EMITTED: Layer 1 resolves these references by
+    equality against `payload.entities`, so a claim about a name the emission never
+    produced is not connectivity — it is a session Layer 1 refuses. That half lives
+    in `test_a_reference_the_writer_refuses_is_not_connectivity`.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     for extra in ({"about_entities": ["Retention"]},
                   {"slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}):
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
-        res = probe.score([row], {"points": [item], "entities": [{"name": "Retention", "objectKind": "core:other"}]}, 0.45, menu=MENU)
+        res = probe.score([row], {"entities": [{"name": "Retention", "kind": "core:target"}],
+                                 "points": [item]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"], (extra, res["items"][0])
         assert res["items"][0]["linked"] is True, (extra, res["items"][0])
+        assert res["dangling_entity_refs"] == [], res
+
+
+def test_a_reference_the_writer_refuses_is_not_connectivity():
+    """A reference must RESOLVE, and an unresolved one fails the WHOLE session.
+
+    Layer 1 (`commit_schema`) checks `about_entities` and the typed subject/object
+    slots against the emitted entities by EQUALITY, and `sdk.commit_session` folds
+    a `not l1.ok` into `ok=False` WITHOUT POSTing. So a truthy field is not
+    connectivity: it reports a connected row from a session the graph never
+    receives, the false-PASS direction this instrument exists to remove.
+
+    The failure is a property of the SESSION, not of a row, so it cannot be a
+    per-item flag — it is reported once, as `dangling_entity_refs`, and the report
+    line names it.
+    """
+    row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
+    emitted = {"entities": [{"name": "Retention", "kind": "core:target"}]}
+
+    # a name no emitted entity carries — dangling, so no connectivity
+    for extra in ({"about_entities": ["Retention policy"]},
+                  {"slots": {"object": [{"name": "Retention policy"}]}},
+                  # case is KEPT by Layer 1: this is a name it refuses, not one it folds
+                  {"about_entities": ["retention"]}):
+        item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
+        res = probe.score([row], {**emitted, "points": [item]}, 0.45, menu=MENU)
+        assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
+            (extra, res["items"][0])
+        assert res["dangling_entity_refs"], (extra, res)
+
+    # `slots.event` binds event-as-CONTENT and Layer 1 does not validate the role,
+    # so it connects only to an EVENT that was actually emitted.
+    slot = {"slots": {"event": [{"name": "we froze the schema"}]}}
+    item = {"content": "retention is ninety days", "pointKind": "statement", **slot}
+    assert probe.score([row], {**emitted, "points": [item]},
+                       0.45, menu=MENU)["items"][0]["linked"] is False
+    res = probe.score([row], {**emitted, "points": [item],
+                              "events": [{"content": "we froze the schema",
+                                          "eventKind": "core:decision"}]},
+                      0.45, menu=MENU)
+    assert res["items"][0]["linked"] is True, res["items"][0]
 
 
 def test_an_operator_the_writer_never_receives_does_not_connect():
@@ -764,15 +823,14 @@ def test_a_tool_only_diff_selects_its_own_pins():
     assert "test_14936_operating_model_probe.py" in result["test_files"]
 
 
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_dangling_about_entities_does_not_credit_connectivity():
-    """P1 regression (#15962 review): a point naming an about_entities target that
-    is not in emitted entities must not be credited as linked."""
-    import tools.operating_model_probe as probe
+    """P1 regression: a reference the write path cannot resolve is not connectivity.
 
+    Ordinary shape of the bug — a Point whose `about_entities` names an Object the
+    emission never produced. Layer 1 refuses it and the capture POSTs nothing, so
+    every row of that session is unwritten; counting the row as `linked` reports
+    the opposite of what the graph receives.
+    """
     rows = [{"id": 1, "lane": "A", "kind": "`core:statement`",
              "text": "The retry budget resets every 24 hours."}]
     embed = {
@@ -788,13 +846,17 @@ def test_dangling_about_entities_does_not_credit_connectivity():
     assert res["all"]["matched"] == 1
     assert res["all"]["linked"] == 0
     assert res["all"]["matched_and_linked"] == 0
+    assert res["dangling_entity_refs"] == ["GhostService"], res
 
 
 def test_mapping_shaped_non_relation_sections_rejected_by_matcher_and_referenced():
-    """P2 regression (#15962 review): dict-shaped points/entities/events must not
-    match candidates or credit referenced-entity connectivity."""
-    import tools.operating_model_probe as probe
+    """P2 regression: a mapping section is ZERO items, not its values.
 
+    The writer iterates `entities`/`points`/`events` as a sequence and skips every
+    non-dict entry, so a mapping section commits nothing; only `relations` recovers
+    the mistype (`_relation_candidates`). Reading it tolerantly here credited items
+    the graph never receives.
+    """
     rows = [{"id": 1, "lane": "A", "kind": "`core:statement`",
              "text": "Our Q4 target is 40 restaurant accounts by December."}]
     embed = {
@@ -810,3 +872,7 @@ def test_mapping_shaped_non_relation_sections_rejected_by_matcher_and_referenced
     assert res["emitted_points"] == 0
     assert res["all"]["matched"] == 0
     assert probe._referenced_names(embed) == set()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(pytest.main([__file__, "-v"]))
