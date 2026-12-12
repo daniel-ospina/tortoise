@@ -476,6 +476,9 @@ def test_a_bad_flag_leaves_through_the_report_not_through_argparse(capsys):
     in a `type=` callable, i.e. by argparse, which is the path this pin removes.
     """
     for argv in (["--org-id", "o", "--graph-id", "g", "--label", "bogus"],
+                 # ⛔ "" is the arm a shell produces: `--label "$TABLES"` with TABLES
+                 # unset. It must be REFUSED, not widened to all four tables.
+                 ["--org-id", "o", "--graph-id", "g", "--label", ""],
                  ["--org-id", "o", "--graph-id", "g", "--label", " "],
                  ["--graph-id", "g"],                                  # no --org-id
                  ["--org-id", "o", "--graph-id", "g", "--batch-size", "0"],

@@ -856,7 +856,12 @@ def main(argv: list[str] | None = None) -> int:
         return _usage(f"{', '.join(missing)} is required — this tool repairs ONE "
                       "tenant's rows")
     try:
-        surfaces = _parse_labels(args.label) if args.label else list(SURFACES)
+        # ⛔ `is None`, NOT TRUTHINESS. `--label "$TABLES"` with `TABLES` unset expands to
+        # `--label ""`, which is falsy — and a truthiness test would substitute all four
+        # tables for it, so the one spelling a shell produces most often would WIDEN the
+        # run instead of being refused. The empty value must reach `_parse_labels` and
+        # then the `not surfaces` arm below.
+        surfaces = list(SURFACES) if args.label is None else _parse_labels(args.label)
     except argparse.ArgumentTypeError as exc:
         return _usage(str(exc))
     if not surfaces:
