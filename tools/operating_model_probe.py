@@ -170,8 +170,10 @@ only where it is not:
 * the OPERATOR IDENTITY is one reader (`_emit_identity`): the writer's `_resolve` over
   the emitted atoms with its own three ref spellings, its `src == dst` self-edge gate
   on RESOLVED ids — where an UNRESOLVED ref's identity is the MINT's own key
-  (`_norm(_write_span(ref, _MAX_CONTENT))`, so two over-cap refs that clamp to one
-  content are one node) — the `emitted_edges` pair ledger as it ACCUMULATES a
+  (`_norm(_write_span(ref, _MAX_CONTENT))`), AND the keys the #2552 mint pre-pass
+  registers, which the operator pass' maps already hold because the mint runs first
+  (so a ref that names no emitted atom can still resolve, to a node ANOTHER ref minted —
+  two refs folded onto one minted node are one side) — the `emitted_edges` pair ledger as it ACCUMULATES a
   materialised target IMPL, and the NAND-direction canonicalization the writer applies
   BEFORE that ledger records the pair. Its turns come from the writer's own
   `_resolve_source_turn` over the TRANSCRIPT — the verbatim quote is the anchor and the
@@ -901,6 +903,23 @@ _EMIT_IDENTITY = collections.namedtuple(
     "_EMIT_IDENTITY", "atoms points resolve_ref ident canonical_pair")
 
 
+def _operator_refs(embed_list: dict):
+    """Every ref the #2552 mint pre-pass walks, in the writer's own order.
+
+    That pre-pass runs BEFORE the operator pass and reads `src`/`dst` of every
+    operator, then a `MITIGATES`' `target`/`target_edge` sides — so a ref naming no
+    emitted atom can still be MINTED, and the operator pass' `_resolve` can then find
+    a node ANOTHER ref created.
+    """
+    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
+        for side in ("src", "dst"):
+            yield str(op.get(side) or "")
+        target = op.get("target") or op.get("target_edge") or {}
+        if isinstance(target, dict):
+            for side in ("src", "dst"):
+                yield str(target.get(side) or "")
+
+
 def _emit_identity(embed_list: dict,
                    edus: list[dict] | None = None) -> _EMIT_IDENTITY:
     """The writer's operator identity for a ref — ONE reader for the whole module.
@@ -944,31 +963,57 @@ def _emit_identity(embed_list: dict,
     atoms = points + _payload_items(embed_list, "event", "events")
     # ⛔ `_name_of` answers `_item_content` for BOTH labels, so a bucket argument here
     # is a no-op carrying an O(n) dict-equality probe (`a in points`).
-    resolve = _resolver([_name_of(a, "point") for a in atoms])
+    atoms_resolve = _resolver([_name_of(a, "point") for a in atoms])
+    W = _writer_population()
+
+    def _resolves_to_atom(ref: str) -> bool:
+        """Would `_resolve` find an EMITTED atom for this ref, in any of its 3 forms?"""
+        return any(atoms_resolve(form) for form in _ref_forms(str(ref or "")))
+
+    def _mint_key(ref: str) -> str:
+        """The node key `_mint_endpoint` registers for a ref: its CLAMPED content."""
+        return _fold(W["write_span"](str(ref or "").strip(), W["MAX_CONTENT"]))
+
+    # ⛔ The writer's `_resolve` maps ALSO hold the #2552 MINT pre-pass' keys: it runs
+    # BEFORE the operator pass and registers `_norm(_write_span(ref, _MAX_CONTENT))`
+    # plus the `_norm(ref)` alias when truncation changed it. A ref naming no emitted
+    # atom can therefore RESOLVE to a node ANOTHER ref minted — two refs the writer
+    # folds onto one minted node are ONE side, and its `src == dst` gate drops the
+    # operator. Interning each unresolved ref against its own key kept them two, so the
+    # operator was counted and its endpoints credited (#15960 round-21 review).
+    # The index is built in the writer's own walk order, `setdefault` mirrors its
+    # first-wins registration, and a ref the mint would REFUSE (an entity name)
+    # registers nothing — leaving it unresolved exactly as the writer leaves it.
+    entity_folds = {_fold(_item_name(e))
+                    for e in _payload_items(embed_list, "entity", "entities")} - {""}
+    minted: dict[str, str] = {}
+    for ref in _operator_refs(embed_list):
+        text = ref.strip()
+        if not text or _resolves_to_atom(text) or _fold(text) in entity_folds:
+            continue
+        content = W["write_span"](text, W["MAX_CONTENT"])
+        if not content:
+            continue
+        key = _fold(content)
+        node = minted.get(key) or f"mint:{key}"
+        minted.setdefault(key, node)
+        minted.setdefault(_fold(text), node)
 
     def resolve_ref(ref: str):
-        """`_resolve` with the writer's three spellings of the ref (see `_ref_forms`)."""
-        for form in _ref_forms(ref):
-            hit = resolve(form)
+        """`_resolve`: the writer's three spellings, over the atoms THEN the mints."""
+        for form in _ref_forms(str(ref or "")):
+            hit = atoms_resolve(form)
             if hit:
                 return hit
+            node = minted.get(_fold(form))
+            if node:
+                return node
         return None
 
     def ident(ref: str) -> str:
-        """The node's identity: the resolved name, else the MINT's own clamped key.
-
-        ⛔ The unresolved branch is not `_fold(ref)`: the mint keys its node on
-        `_norm(_write_span(ref, _MAX_CONTENT))` (`extractor_v2`, `content =
-        _write_span(...)` → `n = _norm(content)` → `point_ids[n] = pid`), so two
-        unresolved refs that CLAMP to one content are one node to the writer and its
-        `src == dst` gate drops the operator. Folding the raw ref kept that operator and
-        counted it (#15960 round-20 review).
-        """
+        """The node's identity: the node `_resolve` reaches, else the mint's own key."""
         hit = resolve_ref(ref)
-        if hit:
-            return _fold(hit)
-        return _fold(_writer_population()["write_span"](str(ref or "").strip(),
-                                                         _writer_population()["MAX_CONTENT"]))
+        return _fold(hit) if hit else _mint_key(ref)
 
     # the NAND-direction canonicalizer's input — the writer's OWN derivation, not the
     # emission's `source_turn_id`.
@@ -1000,28 +1045,24 @@ def _emit_identity(embed_list: dict,
     # ordered turns was not swapped, the target pair then looked "already emitted" and
     # an IMPL the payload receives was dropped (writer 3, probe 2; #15960 round-20
     # review).
-    W = _writer_population()
-    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
-        refs = [str(op.get(side) or "") for side in ("src", "dst")]
-        _target = op.get("target") or op.get("target_edge") or {}
-        if isinstance(_target, dict):
-            refs += [str(_target.get(side) or "") for side in ("src", "dst")]
-        for ref in refs:
-            text = ref.strip()
-            if not text or resolve_ref(text):
-                continue
-            content = W["write_span"](text, W["MAX_CONTENT"])
-            if not content:
-                continue
-            key = _fold(content)
-            if key in turns:
-                continue
-            quote = W["write_span"](content, W["MAX_QUOTE"],
-                                     hard_cut_single_token=False)
-            turn = _resolve_source_turn({"content": content, "quote": quote},
-                                        edus, warnings=[])
-            if type(turn) is int:
-                turns[key] = turn
+    for ref in _operator_refs(embed_list):
+        text = ref.strip()
+        # ⛔ skip only a ref that resolves to an EMITTED ATOM: a ref the MINT creates is
+        # exactly what this loop is for, and `resolve_ref` would count it as resolved.
+        if not text or _resolves_to_atom(text):
+            continue
+        content = W["write_span"](text, W["MAX_CONTENT"])
+        if not content:
+            continue
+        node = minted.get(_fold(content))
+        if not node or _fold(node) in turns:
+            continue
+        quote = W["write_span"](content, W["MAX_QUOTE"],
+                                hard_cut_single_token=False)
+        turn = _resolve_source_turn({"content": content, "quote": quote},
+                                    edus, warnings=[])
+        if type(turn) is int:
+            turns[_fold(node)] = turn
 
     def canonical_pair(src: str, dst: str, op_type) -> tuple[str, str]:
         """The pair as `emitted_edges` records it: resolved, and NAND-canonicalized."""
@@ -1233,6 +1274,9 @@ def _operator_endpoints(embed_list: dict,
 
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
+        if str(resolved).startswith("mint:"):
+            # the #2552 mint creates a statement POINT, never an event
+            return "point"
         return "point" if _fold(resolved) in point_names else "event"
     for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
         op_type = str(op.get("op_type") or "").upper()

@@ -1719,6 +1719,30 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "dst": over + " and one more clause"}]}, 0.45, menu=MENU)
     assert clamped_self["emitted_operators"] == 0, clamped_self
 
+    # ── ONE MINTED node is ONE side: `_resolve` reaches a node ANOTHER ref minted ──
+    # The mint pre-pass runs BEFORE the operator pass, so its keys (the clamp, plus the
+    # `_norm(ref)` alias when truncation changed it) are in the maps `_resolve` reads.
+    # Two refs the writer folds onto one minted node are one side and its `src == dst`
+    # gate drops the operator; interning each ref against its OWN key kept them two.
+    # (a) the hard-cut form hits another ref's mint key
+    budget = "the budget rule says " + "pad " * 244 + "12.5 seconds"
+    assert len(budget) > 1000, len(budget)
+    cut_hits_mint = probe.score([op_row], {
+        "points": [{"content": budget, "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": budget,
+                       "dst": budget[:1000]}]}, 0.45, menu=MENU)
+    assert cut_hits_mint["emitted_operators"] == 0, cut_hits_mint
+    # (b) a ref whose RAW form hits the mint's `_norm(ref)` alias
+    spaced = ("ab" + "  ") * 400        # >cap, and its 1000-char clamp folds
+    single = ("ab" + " ") * 400         # differently from it
+    assert spaced != single
+    assert probe._fold(spaced) == probe._fold(single), "fixture must fold together"
+    alias_self = probe.score([op_row], {
+        "points": [{"content": "a", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": spaced,
+                       "dst": single}]}, 0.45, menu=MENU)
+    assert alias_self["emitted_operators"] == 0, alias_self
+
 
 
 def test_one_reader_for_an_items_name_and_content():
