@@ -10,13 +10,15 @@ read 2026-12-08):
 * **global** — ``~/.gemini/config/mcp_config.json``
 * **workspace** — ``<workspace>/.agents/mcp_config.json``
 
-⚠️ **Antigravity documents NO precedence between the two.** The MCP page says the
-global file applies to all projects and the workspace file to that workspace;
-the precedence question is answered only for skills and custom agents
-(``customization-discovery``), never for ``mcpServers``. This module therefore
-writes the SAME entry into both by default, so the question cannot change the
-answer — and it REFUSES to put a token in the workspace file, which is the one
-way the two files could disagree in a way that matters (see below).
+⚠️ **The public MCP page states NO precedence; the client's built-in docs DO.**
+``antigravity.google/docs/mcp`` says only which file applies where, and
+``customization-discovery`` answers the precedence question for skills and
+custom agents — but Antigravity's own built-in ``agy-customizations`` docs give
+``workspace .agents/ → declared configs → global ~/.gemini/config/ → built-in``
+(#16022, read live 2026-12-12). Either way this module writes the SAME entry
+into both by default, so the ranking cannot change which entry wins — and it
+REFUSES to put a token in the workspace file, which is the one way the two
+files could disagree in a way that matters (see below).
 
 Without an entry the ``tortoise_*`` tools do not exist for an Antigravity user
 at all, so the installer has to write one — the same gap
@@ -132,9 +134,9 @@ GLOBAL_CONFIG_DIR = ".gemini/config"
 WORKSPACE_CONFIG_DIR = ".agents"
 
 #: The two places an entry can live, and the value ``tortoise install
-#: antigravity --scope`` takes beyond them. ``both`` is the default because
-#: Antigravity documents NO precedence between the files — with the SAME entry
-#: in both, the question cannot matter (see the module docstring).
+#: antigravity --scope`` takes beyond them. ``both`` is the default because the
+#: SAME entry in both makes the workspace-over-global ranking moot (see the
+#: module docstring).
 SCOPES = ("global", "workspace", "both")
 
 #: ⛔ NO MARKER KEY IS WRITTEN INSIDE THE ENTRY. An earlier cut added a
@@ -629,18 +631,19 @@ def install_mcp_entry(*, home: str | os.PathLike[str] | None = None,
         # ⛔ A TOKEN AND A WORKSPACE TARGET CANNOT BOTH BE HONOURED. The token
         # cannot go in a project file (it may be committed, and Antigravity
         # documents no `${VAR}` indirection for `headers`), and the two files
-        # would then carry DIFFERENT entries while Antigravity documents no
-        # precedence between them — so the key the user just pasted could be
-        # inert with nothing on screen saying so. Refuse and let them choose,
-        # rather than write a pair only one of which can be authoritative.
+        # would then carry DIFFERENT entries while the built-in docs rank the
+        # workspace file above the global one — so the key the user just pasted
+        # could be inert with nothing on screen saying so. Refuse and let them
+        # choose, rather than write a pair only one of which can be authoritative.
         return MergeResult(refusal=(
             "--scope "
             f"{scope} cannot carry an API key: the workspace "
             f"({WORKSPACE_CONFIG_DIR}/{CONFIG_NAME}) is a project file that may "
             "be committed and Antigravity documents no environment-variable "
-            "indirection for headers, while Antigravity documents no precedence "
-            "between the two files. Pass --scope global (bearer, global file "
-            "only) or drop --api-key (OAuth form in both)."))
+            "indirection for headers, while Antigravity's built-in docs rank "
+            "the workspace file ABOVE the global one — so a key written to the "
+            "global file could be silently inert. Pass --scope global (bearer, "
+            "global file only) or drop --api-key (OAuth form in both)."))
     targets: list[tuple[Path, str | None]] = []
     if scope in ("global", "both"):
         targets.append((global_config_path(home), api_key))
