@@ -652,11 +652,12 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     #    would otherwise ignore, and ignoring a declaration is the fail-open direction.
     #    A `public-repo-ok` marker still lifts it, because it is not a known-private
     #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
+    #    (`unreadable_flow` is NOT here: a flow collection that names a guard key is refused
+    #    as a PRIVATE DECLARATION in step 1, which is the precedence the module docstring
+    #    states, so appending it here again would be dead code behind an earlier return.)
     unreadable = sorted(
         key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
     )
-    if fields.unreadable_flow:
-        unreadable.append("a flow mapping (`{…}` / `[…]`)")
     if unreadable:
         return Finding(
             path=path,
@@ -664,9 +665,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             rule="unparsed-frontmatter-block",
             reason=(
                 "the frontmatter writes "
-                + ", ".join(
-                    part if part.startswith("a flow") else f"`{part}:`" for part in unreadable
-                )
+                + ", ".join(f"`{part}:`" for part in unreadable)
                 + " as a value this parser does not read — a `>`/`|` block with more than "
                 "one line, a nested mapping or sequence, or a flow mapping. State the "
                 "value inline and flat, or declare the file publishable with a "
