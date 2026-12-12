@@ -3236,11 +3236,14 @@ def _main(argv: list[str] | None = None) -> int:
         # exit-code reads that file does make are on the `bless` arm and on
         # failed runs), so the gate was fully exercised and still did not fail.
         #
-        # Deliberately AFTER the `--out` write and the `--json` dump (the
-        # `#10773` write-then-fail rule, which the `bless` and
-        # `validate-receipt` arms below already follow): the invalid artifact is
-        # the evidence an auditor re-runs `validate_receipt` over, so it must
-        # survive the refusal.  `EXIT_RUNNER_ERROR` (1) — not 2 — because a
+        # Deliberately AFTER the `--out` write and the `--json` dump: the
+        # `#10773` write-then-fail rule — the invalid artifact is the evidence
+        # an auditor re-runs `validate_receipt` over, so it must survive the
+        # refusal.  (`bless` and `validate-receipt` share the FAIL-THE-PROCESS
+        # half of that rule and neither follows its write-then-fail ORDER:
+        # `bless` refuses before it writes a baseline, and `validate-receipt`
+        # writes nothing at all.  This arm is the only one that both writes the
+        # artifact it refused and must therefore do it before refusing.)  `EXIT_RUNNER_ERROR` (1) — not 2 — because a
         # receipt that fails its own shape check is a RUNNER error, never the
         # benign "inconclusive" state `2` documents.
         if issues:

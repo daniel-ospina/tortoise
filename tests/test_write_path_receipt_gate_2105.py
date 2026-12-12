@@ -40,11 +40,10 @@ What this module pins, and what each assertion kills:
 * ``test_a_valid_receipt_still_exits_ok`` — the positive control. Without it
   the pin is satisfied by a runner that returns non-zero for everything.
 * ``test_every_receipt_arm_refuses_an_invalid_receipt`` — the three arms that
-  validate a receipt TODAY must agree, so a later arm cannot be added by
-  copying the print-only shape this module removes. ⚠️ It pins those three by
+  validate a receipt TODAY must agree. ⚠️ It pins those three by
   name; it cannot see a FOURTH arm a later PR adds (a literal mapping does not
   enumerate the parser's receipt-reading subcommands), so that arm owes its own
-  case here.
+  case here — it does NOT inherit coverage from this one.
 
 ⛔ THIS FILE LIVES AT `tests/`, NOT THE `tests/eval/write_path/` SUBTREE
 (#10194, owner decision A 2026-10-27). That subtree is subtracted from every
@@ -70,16 +69,12 @@ import pytest
 from tests.eval.write_path import corpus, judge, runner, schema
 
 #: The full graded-metric vocabulary, so the ONLY thing wrong with the report
-#: below is the clause under test. Derived from the schema rather than
-#: restated: a metric added to the vocabulary moves this dict, not the pin.
-COMPLETE_METRICS = {
-    "salient_unit_survival_macro": 0.9,
-    "salient_unit_survival_strict": 0.8,
-    "distractor_leakage_per_run": 0,
-    "sessions_emitting": 1.0,
-    "quote_fidelity": 1.0,
-    "provenance_accuracy": 1.0,
-}
+#: below is the clause under test. DERIVED from the schema rather than
+#: restated, so a metric added to the vocabulary moves this dict instead of
+#: reddening the positive control with a missing-metric message. Presence is
+#: what `validate_receipt` checks (`schema.METRIC_VALUES - set(metrics)`), so a
+#: uniform value is enough; no range is asserted over these numbers.
+COMPLETE_METRICS = {metric: 1.0 for metric in schema.METRIC_VALUES}
 
 
 def _report(*, judge_pin: str | None = judge.JUDGE_PIN_MECHANICAL) -> dict:
