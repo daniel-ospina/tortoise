@@ -1573,6 +1573,61 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
     # ONE entry carrying `target_edge`, so this offset is the normal shape.
     assert distinct["emitted_operators"] == 2, distinct
 
+    # ── TWO MITIGATES over ONE target pair get ONE materialised IMPL ────────
+    # `emitted_edges` ACCUMULATES the materialised target IMPL, so the second
+    # MITIGATES over the same pair is not given a second one (`_target_emitted`).
+    # Counting each MITIGATES against a STATIC set reported 4 payload operators
+    # where the writer appends 3 — the false-PASS direction this module removes.
+    shared = probe.score([op_row], {
+        "points": [{"content": "claim one", "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"},
+                   {"content": "retention is thirty days", "pointKind": "statement"},
+                   {"content": "the p95 hit four seconds", "pointKind": "statement"}],
+        "operators": [
+            {"op_type": "MITIGATES", "src": "claim one",
+             "dst": "the schema freeze",
+             "target": {"src": "retention is thirty days",
+                        "dst": "the p95 hit four seconds"}},
+            {"op_type": "MITIGATES", "src": "claim one",
+             "dst": "the p95 hit four seconds",
+             "target": {"src": "retention is thirty days",
+                        "dst": "the p95 hit four seconds"}}]}, 0.45, menu=MENU)
+    assert shared["emitted_operators"] == 3, shared
+
+    # ── a target pair spelled with the OTHER form of one node is the same pair ─
+    # The writer compares RESOLVED ids, and `_resolve` probes the verbatim ref AND the
+    # spelling the graph holds — so an IMPL emitted under the verbatim spelling
+    # satisfies `_target_emitted` for a MITIGATES naming the landed one, and no IMPL is
+    # materialised. A fold-only ledger saw two pairs and invented one.
+    long_form = ("the release gate requires a second approval. "
+                 + "context detail " * 100).strip()
+    landed = probe._payload_items(
+        {"points": [{"content": long_form, "pointKind": "statement"}]},
+        "point", "points")[0]["content"]
+    assert landed != long_form, landed  # the emit really is clamped
+    same_pair = probe.score([op_row], {
+        "points": [{"content": long_form, "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"},
+                   {"content": "retention is thirty days", "pointKind": "statement"}],
+        "operators": [
+            {"op_type": "IMPL", "src": long_form,
+             "dst": "the schema freeze"},
+            {"op_type": "MITIGATES", "src": "retention is thirty days",
+             "dst": "the schema freeze",
+             "target": {"src": landed,
+                        "dst": "the schema freeze"}}]}, 0.45, menu=MENU)
+    # an IMPL over the pair is already emitted, so nothing is materialised
+    assert same_pair["emitted_operators"] == 2, same_pair
+
+    # ── one node spelled two ways is ONE side, so the self-edge drop applies ─
+    # The writer's gate is `src == dst` on RESOLVED ids, so the verbatim spelling and
+    # the landed one are a self edge — the operator is dropped, and the count agrees.
+    self_split = probe.score([op_row], {
+        "points": [{"content": long_form, "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": long_form,
+                       "dst": landed}]}, 0.45, menu=MENU)
+    assert self_split["emitted_operators"] == 0, self_split
+
 
 
 def test_one_reader_for_an_items_name_and_content():

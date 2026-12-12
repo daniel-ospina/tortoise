@@ -884,8 +884,46 @@ def _ref_forms(ref: str) -> list[str]:
     return seen
 
 
+def _emit_identity(embed_list: dict):
+    """The writer's operator identity for a ref — ONE reader for the whole module.
+
+    `extractor_v2._resolve` is bucket-ordered (`point_ids` first, then `event_ids`)
+    and probes THREE spellings of a ref (see `_ref_forms`). A ref's identity is the
+    node that search finds and — when it finds none — the fold the mint keys on. Two
+    spellings of ONE node therefore have ONE identity, which is exactly what the
+    writer compares: its self-edge gate is `src == dst` on RESOLVED ids
+    (`extractor_v2.py`, `if not src or not dst or src == dst:`) and the pairs in
+    `emitted_edges` are resolved too (#15960 round-17 review).
+
+    Every reader that asks "is this the same node" — the admission count, its
+    materialised-target ledger and the endpoint leg — goes through this, so they
+    cannot disagree about one emission.
+    """
+    points = _payload_items(embed_list, "point", "points")
+    atoms = points + _payload_items(embed_list, "event", "events")
+    # ⛔ `_name_of` answers `_item_content` for BOTH labels, so a bucket argument here
+    # is a no-op carrying an O(n) dict-equality probe (`a in points`).
+    resolve = _resolver([_name_of(a, "point") for a in atoms])
+
+    def resolve_ref(ref: str):
+        """`_resolve` with the writer's three spellings of the ref (see `_ref_forms`)."""
+        for form in _ref_forms(ref):
+            hit = resolve(form)
+            if hit:
+                return hit
+        return None
+
+    def ident(ref: str) -> str:
+        """The node's identity: the resolved name when it resolves, else the mint's fold."""
+        hit = resolve_ref(ref)
+        return _fold(hit) if hit else _fold(ref)
+
+    return atoms, points, resolve_ref, ident
+
+
 def _operator_admitted(op: dict, atom_names: set[str] | None = None,
-                       entity_names: set[str] | None = None) -> bool:
+                       entity_names: set[str] | None = None,
+                       ident=None) -> bool:
     """Does `execute_embed` put this operator on the payload AT ALL?
 
     The two statically decidable gates, in the writer's order: the mechanism must be
@@ -911,10 +949,13 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
     dst = str(op.get("dst") or "").strip()
     if not src or not dst:
         return False
-    # ⛔ the writer compares the RESOLVED ids, which are `_norm`-keyed, so two
-    # spellings that fold together are ONE node and the self-edge gate drops the
-    # operator. Comparing raw strings kept it (round-11 review).
-    if _fold(src) == _fold(dst):
+    # ⛔ the writer compares the RESOLVED ids (`_resolve` is `_norm`-keyed, and its
+    # self-edge gate is `src == dst` on those ids), so two spellings of ONE node are a
+    # self edge — including the verbatim form and its `_write_span` clamp, which fold
+    # differently but resolve to one id. `ident` is the shared reader for that
+    # (#15960 round-17 review); the raw fold is the fallback when it is not supplied.
+    same = ident or _fold
+    if same(src) == same(dst):
         return False
     if atom_names is not None:
         for side in (src, dst):
@@ -932,11 +973,10 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
         t_dst = str(target.get("dst") or "").strip()
         if not t_src or not t_dst:
             return False
-        # ⛔ and the two target sides must be DISTINCT in the writer's fold space: a
-        # target pair that folds to one key resolves to one node, and
-        # `_mitigation_target_warning` then drops the operator as a self edge — the
-        # same gate the operator leg applies to it (round-12 review).
-        if _fold(t_src) == _fold(t_dst):
+        # ⛔ and the two target sides must be DISTINCT in the writer's identity space:
+        # a target pair that resolves to ONE node is dropped as a self edge — the same
+        # gate the operator leg applies to it (round-12/round-17 reviews).
+        if same(t_src) == same(t_dst):
             return False
         if atom_names is not None:
             # the mint pre-pass applies `_mint_endpoint` to a MITIGATES' TARGET sides
@@ -954,16 +994,30 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
 
 
 def _operator_count(embed_list: dict, atom_names: set[str],
-                    entity_names: set[str]) -> int:
+                    entity_names: set[str], ident) -> int:
     """Operators the payload RECEIVES: the admitted run ops + materialised target IMPLs."""
     admitted = [op for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
-                if _operator_admitted(op, atom_names, entity_names)]
-    # ⛔ only the TARGET-ELIGIBLE mechanisms count as "already emitted": a MITIGATES is
-    # not an IMPL, so its own pair does not satisfy `_target_emitted` and the writer
-    # still appends the target IMPL (round-16 review).
-    declared = {(_fold(str(op.get("src") or "")), _fold(str(op.get("dst") or "")))
-                for op in admitted
-                if str(op.get("op_type") or "").upper() in ("IMPL", "NAND", "COHERENCE")}
+                if _operator_admitted(op, atom_names, entity_names, ident)]
+    # ⛔ `emitted_edges`' exact semantics, in two properties this ledger must share:
+    #
+    #   1. ONLY a TARGET-ELIGIBLE mechanism counts as "already emitted" — a MITIGATES
+    #      is not one, so its own pair does not satisfy `_target_emitted` and the
+    #      writer still appends the target IMPL. The writer also DEFERS every MITIGATES
+    #      to a second pass, so by then `emitted_edges` holds every pass-1 operator
+    #      regardless of list order — which is why a pre-collected set is right (round-16
+    #      review);
+    #   2. the pairs are RESOLVED IDS, and the set ACCUMULATES: the target IMPL
+    #      materialised for one MITIGATES is added to `emitted_edges`, so a second
+    #      MITIGATES over the same pair is NOT given a second IMPL, and a pair already
+    #      spelled differently on both sides is the same pair. Counting each MITIGATES
+    #      against a static folded set over-counted in both shapes (#15960 round-17
+    #      review), and this module's whole job is not to print an operator the graph
+    #      never receives.
+    eligible = ("IMPL", "NAND", "COHERENCE")
+    declared: set[tuple[str, str]] = {
+        (ident(str(op.get("src") or "")), ident(str(op.get("dst") or "")))
+        for op in admitted
+        if str(op.get("op_type") or "").upper() in eligible}
     extra = 0
     for op in admitted:
         if str(op.get("op_type") or "").upper() != "MITIGATES":
@@ -971,9 +1025,12 @@ def _operator_count(embed_list: dict, atom_names: set[str],
         target = op.get("target") or op.get("target_edge") or {}
         if not isinstance(target, dict):
             continue
-        pair = (_fold(str(target.get("src") or "")), _fold(str(target.get("dst") or "")))
-        if pair not in declared:
-            extra += 1
+        pair = (ident(str(target.get("src") or "")),
+                ident(str(target.get("dst") or "")))
+        if pair in declared:
+            continue
+        extra += 1
+        declared.add(pair)
     return len(admitted) + extra
 
 
@@ -1039,14 +1096,11 @@ def _operator_endpoints(embed_list: dict,
     # raw section let a `#10360`-refused point own a spelling the writer resolves to a
     # surviving EVENT, so the operator was credited to the wrong bucket and the row
     # read as unconnected (round-11 review).
-    points = _payload_items(embed_list, "point", "points")
-    events = _payload_items(embed_list, "event", "events")
-    atoms = points + events
-    # ⛔ `_name_of` answers `_item_content` for BOTH labels, so the former
-    # `"point" if a in points else "event"` here was a no-op carrying an O(n)
-    # dict-equality probe (`a in points`) — bucket-awareness lives on the ENTITY
-    # branch, below (round-16 review).
-    resolve = _resolver([_name_of(a, "point") for a in atoms])
+    # ⛔ the RESOLVER is shared with the admission count and its materialised-target
+    # ledger (`_emit_identity`), so this leg, that count and the writer's `src == dst`
+    # / `emitted_edges` pairs are ONE decision about which node a ref addresses
+    # (#15960 round-17 review).
+    _atoms, points, resolve_ref, _ident = _emit_identity(embed_list)
     entities = {_fold(n) for n in entity_names if n}
     # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
     # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
@@ -1059,14 +1113,6 @@ def _operator_endpoints(embed_list: dict,
     point_names = {_fold(_name_of(a, "point")) for a in points}
     out: dict[str, set[str]] = {"point": set(), "event": set()}
 
-    def _resolve_ref(resolve, ref: str):
-        """`_resolve` with the writer's three spellings of the ref (see `_ref_forms`)."""
-        for form in _ref_forms(ref):
-            hit = resolve(form)
-            if hit:
-                return hit
-        return None
-
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
         return "point" if _fold(resolved) in point_names else "event"
@@ -1078,7 +1124,7 @@ def _operator_endpoints(embed_list: dict,
         dst = str(op.get("dst") or "").strip()
         if not src or not dst:
             continue
-        left, right = _resolve_ref(resolve, src), _resolve_ref(resolve, dst)
+        left, right = resolve_ref(src), resolve_ref(dst)
         # the writer resolves FIRST and refuses an entity only through the mint,
         # which a resolved ref never reaches — so the entity test keys on the
         # UNRESOLVED side (#15960 review)
@@ -1107,8 +1153,8 @@ def _operator_endpoints(embed_list: dict,
             # so the operator and its own edge survive
             if not raw_src or not raw_dst:
                 continue
-            t_src = _resolve_ref(resolve, raw_src)
-            t_dst = _resolve_ref(resolve, raw_dst)
+            t_src = resolve_ref(raw_src)
+            t_dst = resolve_ref(raw_dst)
             # the entity refusal keys on the UNRESOLVED side, exactly as for the
             # operator's own endpoints: a resolved name never reaches the mint.
             if ((t_src is None and _fold(raw_src) in entities)
@@ -1506,6 +1552,10 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
                   for label, key in (("point", "points"), ("event", "events"))
                   for a in _payload_items(embed_list, label, key)} - {""}
     entity_folds = {_fold(n) for n in entity_names if n}
+    # ⛔ the SAME identity reader the endpoint leg uses (`_emit_identity`), so the
+    # operator count and the connectivity it is read beside cannot disagree about
+    # which node a spelling addresses (#15960 round-17 review).
+    _op_atoms, _op_points, _op_resolve_ref, op_ident = _emit_identity(embed_list)
 
     results = []
     for r in rows:
@@ -1619,7 +1669,8 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # output contract declares a MITIGATES as ONE entry carrying `target_edge` — so
         # on contract-compliant data this offset is SYSTEMATIC, not an edge case
         # (round-16 review).
-        "emitted_operators": _operator_count(embed_list, atom_folds, entity_folds),
+        "emitted_operators": _operator_count(embed_list, atom_folds, entity_folds,
+                                             op_ident),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),
