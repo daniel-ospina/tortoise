@@ -7486,6 +7486,23 @@ def _skos_mutation_statements(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
         )
+        # ⛔ `behavior` must not be ASSIGNED blindly (#16015 review P1).
+        # `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so the INSERT always
+        # binds a real jsonb and `EXCLUDED.behavior` is `'{}'` — never NULL — when the
+        # record omits the value. `behavior = EXCLUDED.behavior` therefore WIPED the
+        # stored payload, while the FalkorDB fold of the same event keeps it
+        # (`entities.py::_upsert_concept`, `behaviorJson=coalesce($behavior_json,
+        # c.behaviorJson)`, where an empty dict binds `None`). Core/pack Concept ids are
+        # deterministic by design (`ids.deterministic_concept_id`: re-seeding
+        # reproduces the same canonical id), so a re-seed IS that replay — and the
+        # payload it would have lost is `behavior`, the pack/admin-only governance
+        # config nothing can re-derive (Q3), i.e. the record contradicting itself about
+        # the very thing it is the System of Record for. The guard is expressed as an
+        # EMPTY-OBJECT test rather than an extra parameter, because the empty object is
+        # exactly what the INSERT binds in the omission case; it also removes the
+        # inverse divergence the same review measured (an explicit `{}` clearing the
+        # column while the graph kept its value — now neither store clears).
+        behavior_json = json.dumps(dict(beh))
         return [
             Statement(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -7503,13 +7520,14 @@ def _skos_mutation_statements(
                 "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
                 "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
                 "status = EXCLUDED.status, origin = EXCLUDED.origin, "
-                "behavior = EXCLUDED.behavior, "
+                "behavior = CASE WHEN EXCLUDED.behavior = '{}'::jsonb "
+                "THEN public.concept.behavior ELSE EXCLUDED.behavior END, "
                 f"{_coalesce_assigns}, "
                 "props = EXCLUDED.props, updated_at = now()",
                 (
                     org_id, graph_id, cid, cid, scheme_id, slug, pref_label,
                     json.dumps(alts), definition, status, origin, pack_id,
-                    json.dumps(dict(beh)), emb_json, sup_by, sup_at,
+                    behavior_json, emb_json, sup_by, sup_at,
                     json.dumps(tail),
                 ),
             ),

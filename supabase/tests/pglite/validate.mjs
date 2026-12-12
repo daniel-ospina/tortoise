@@ -1581,6 +1581,61 @@ rp.replay_plan([{"type": "PointTeleported", "id": "p1"}], org_id="o", graph_id="
   process.exit(1);
 }
 
+// ── #16015: a replay that OMITS `behavior` must not wipe what is stored ─────
+//
+// `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so a replay always binds a
+// real jsonb — which is why `behavior = EXCLUDED.behavior` silently overwrote the
+// pack/admin-only payload the System of Record exists to hold (Q1=B), while the
+// FalkorDB fold of the SAME event coalesced and kept it. Core/pack Concept ids are
+// DETERMINISTIC (`ids.deterministic_concept_id`: "re-seeding … produces the exact
+// same canonical ID"), so a re-seed IS that replay, and the payload it would have
+// lost is the governance config nothing can re-derive (Q3). Asserted on the
+// COLUMN, because the emitter cannot say it and the fold's own arm cannot see it.
+try {
+  const org = '16015-org';
+  const graph = '16015-graph';
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('${org}', '${org}', 'org_${org}');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('${graph}', '${org}', '${graph}', 'org_${org}_${graph}');
+  `);
+  const stamp = '2026-12-12T00:00:00Z';
+  const journalPath = join(tmpdir(), 'pglite-16015-skos-journal.jsonl');
+  writeFileSync(journalPath, [
+    { type: 'ConceptSchemeUpserted', ts: stamp, id: 'cs_kinds', slug: 'kinds', role: 'kind' },
+    { type: 'ConceptCreated', ts: stamp, id: 'cpt_claim', scheme_id: 'cs_kinds',
+      scheme_slug: 'kinds', scheme_role: 'kind', slug: 'claim', pref_label: 'Claim',
+      origin: 'core', behavior: { ep_prior: 0.5 } },
+    // The re-seed: same canonical id, no `behavior`.
+    { type: 'ConceptCreated', ts: stamp, id: 'cpt_claim', scheme_id: 'cs_kinds',
+      scheme_slug: 'kinds', slug: 'claim', pref_label: 'Claim', origin: 'core' },
+  ].map((record) => JSON.stringify(record)).join('\n') + '\n', 'utf8');
+  const skosPlan = JSON.parse(execFileSync('python3', ['-c', PROJECTION_PY,
+    join(REPO_ROOT, 'tortoise', 'record_projection.py'), journalPath, org, graph],
+  { encoding: 'utf8' }));
+  await db.exec('BEGIN');
+  for (const statement of skosPlan.plan) {
+    await db.query(statement.sql, statement.params);
+  }
+  await db.exec('COMMIT');
+  const keptBehavior = await db.query(
+    `SELECT behavior, status FROM public.concept WHERE node_key = 'cpt_claim'`);
+  if (keptBehavior.rows.length !== 1) {
+    throw new Error(`the Concept row did not land: ${JSON.stringify(keptBehavior.rows)}`);
+  }
+  const behaviour = keptBehavior.rows[0].behavior;
+  const prior = (typeof behaviour === 'string' ? JSON.parse(behaviour) : behaviour)?.ep_prior;
+  if (Number(prior) !== 0.5) {
+    throw new Error('a replay that omits `behavior` WIPED the stored payload: '
+      + `${JSON.stringify(behaviour)}`);
+  }
+  console.log('✓ #16015: a replayed ConceptCreated that omits `behavior` keeps the stored payload');
+} catch (e) {
+  console.error(`✗ #16015 SKOS record replay FAILED:\n  ${e.message.split('\n').slice(0, 6).join('\n  ')}`);
+  process.exit(1);
+}
+
 // ── #9553 (R5 class 2): the capture's CONTAINS edge lands a `relation` row ──
 //
 // `contains_session` rides the `PointAdded` ENVELOPE, not the point payload

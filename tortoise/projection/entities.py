@@ -8706,6 +8706,14 @@ class _EntityHandlers:
         if not _writable_id(pref_label):
             return 0
         scheme_role = ev.get("scheme_role") or ev.get("schemeRole") or "topic"
+        # ⛔ ON MATCH must not re-type the node with a DEFAULT (#16015 review P2).
+        # `scheme_role` is the CREATE value, so it falls back to "topic" — but a
+        # `ConceptCreated` replayed over an existing concept that omits the field
+        # (`scheme_role` is derivable from `scheme_id`, so omitting it is reasonable)
+        # would then rewrite a `kind` as a `topic`. `ConceptCache.apply_event` falls
+        # back to the SCHEME's own role instead, so the two hydration routes disagreed
+        # about the same concept. Only a STATED value may overwrite on match.
+        scheme_role_stated = ev.get("scheme_role") or ev.get("schemeRole")
         alt_labels = self._skos_alt_labels(ev.get("alt_labels", ev.get("altLabels")))
         status = ev.get("status") or "live"
         pack_id = ev.get("pack_id") or ev.get("packId")
@@ -8724,7 +8732,8 @@ class _EntityHandlers:
             "              c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
             "              c.status=$status, c.origin=$origin, c.packId=$pack_id, "
             "              c.definition=$definition, c.behaviorJson=$behavior_json "
-            "ON MATCH SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
+            "ON MATCH SET c.id=$id, c.schemeId=$scheme_id, "
+            "             c.schemeRole=coalesce($scheme_role_stated, c.schemeRole), "
             "             c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
             "             c.status=coalesce($status, c.status), "
             "             c.origin=coalesce($origin, c.origin), "
@@ -8736,6 +8745,7 @@ class _EntityHandlers:
                 "id": cid,
                 "scheme_id": scheme_id,
                 "scheme_role": scheme_role,
+                "scheme_role_stated": scheme_role_stated,
                 "slug": slug,
                 "pref_label": pref_label,
                 "alt_labels": alt_labels,

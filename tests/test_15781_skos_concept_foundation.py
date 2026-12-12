@@ -399,6 +399,40 @@ def test_record_projection_emits_skos_plan_and_read_record_view_isolates_concept
     assert any("src_label = 'Concept' AND tgt_label = 'Concept'" in s for s in seen_sql)
 
 
+# ── 4b. A replayed ConceptCreated keeps what it does not carry ───────────────
+
+def test_a_replay_without_behavior_or_scheme_role_keeps_the_stored_values() -> None:
+    """Both stores keep the payload an omitted field does not restate (#16015).
+
+    Core/pack Concept ids are DETERMINISTIC by design (``deterministic_concept_id``:
+    "re-seeding … produces the exact same canonical ID"), so a re-seed IS a replay of
+    ``ConceptCreated`` over an existing Concept. The graph fold has always coalesced
+    (``_upsert_concept``: ``behaviorJson=coalesce(...)``), so the RECORD must too —
+    otherwise the System of Record (Q1=B) silences the pack/admin-only ``behavior``
+    payload that nothing can re-derive, and the two stores answer the governance
+    question differently.
+    """
+    proj = _embedded_proj("replay_carry.db")
+    cid = deterministic_concept_id("kinds", "claim")
+    cs_id = deterministic_scheme_id("kinds")
+    for ev in (
+        {"type": "ConceptSchemeUpserted", "id": cs_id, "slug": "kinds", "role": "kind"},
+        {"type": "ConceptCreated", "id": cid, "scheme_id": cs_id, "scheme_role": "kind",
+         "slug": "claim", "pref_label": "Claim", "origin": "core",
+         "behavior": {"ep_prior": 0.5}},
+        # The re-seed: same canonical id, neither field restated.
+        {"type": "ConceptCreated", "id": cid, "scheme_id": cs_id,
+         "slug": "claim", "pref_label": "Claim", "origin": "core"},
+    ):
+        proj.apply(ev)
+    row = proj.g.ro_query(
+        "MATCH (c:Concept {id:$id}) RETURN c.behaviorJson, c.schemeRole", {"id": cid}
+    ).result_set
+    behavior_json, scheme_role = row[0]
+    assert json.loads(behavior_json) == {"ep_prior": 0.5}, behavior_json
+    assert scheme_role == "kind", scheme_role
+
+
 # ── 5. ConceptCache traversal, label lookup, & invalidation ──────────────────
 
 def test_concept_cache_traversal_label_lookup_and_invalidation() -> None:
