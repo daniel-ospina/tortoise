@@ -2222,11 +2222,10 @@ fi
 # channel — a paused deployment still wants to page when something else breaks.
 #
 # ⛔ An ABSENT block or an UNMEASURED age (`age_s: null` — no deferral since boot,
-# which includes every freshly deployed process) leaves the incident UNCHANGED.
-# Neither is evidence that the path recovered: the app publishes a last-DEFERRAL
-# stamp, so "no deferrals" cannot be distinguished from "no filing was
-# attempted", and resolving on it would erase a real incident on every deploy
-# that has not yet tried to file.
+# which includes every freshly deployed process) never FILES. Neither is evidence
+# that the path recovered, so neither can manufacture an incident: the app
+# publishes a last-DEFERRAL stamp, so "no deferrals" cannot be distinguished from
+# "no filing was attempted".
 #
 # ⚠️ An UNUSABLE window is deliberately NOT in that set, and reading the three
 # shapes as one invariant is how the fallback below gets deleted as dead code:
@@ -2235,8 +2234,10 @@ fi
 # age (a window of 0 must not read as "never degraded"), disclosing the
 # substitution in the body. Only an absent block or an unmeasurable AGE is inert.
 #
-# The RESOLVE arm below is the ONE place a deferral's ABSENCE is read as recovery,
-# and it is deliberately not extended to those two shapes. `age_s` is
+# The RESOLVE arm has exactly TWO extensions, and they are the only two: a measured
+# age older than window + one observation cycle, and a process that has been up
+# longer than that bound having deferred NOTHING (`count: 0`, `age_s: null`).
+# `absent` and `unknown` resolve nothing, ever.
 # `now - last DEFERRAL`, so `age_s > bound` says "nothing has been deferred for
 # three watcher polls AND one full driver run" — which is this signal's only
 # recovery measurement, not a claim that a search succeeded.
@@ -2263,9 +2264,15 @@ fi
 # same state as an ABSENT age* — and collapsing them here made a drifted
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
 # while the log read exactly like a healthy fresh deploy: the silent-inertness
-# class #3033 exists to end. The MESSAGE distinguishes them; the DECISION does
-# not (all three change nothing — see the arm).
-ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred.age_s) == null then "null" else "unknown" end' 2>/dev/null || echo absent)"
+# class #3033 exists to end. The MESSAGE distinguishes them, and so does the
+# DECISION: `absent` and `unknown` never resolve; `null` resolves only in the
+# `count: 0` + uptime-past-the-bound shape (see the arm).
+# ⛔ `has("age_s")` is load-bearing: `.alert_deferred.age_s` is `null` BOTH when
+# the key is explicitly null and when it is MISSING, so without it a block whose
+# key was dropped or renamed (`age_seconds`) classified as the app's own "no
+# deferral since boot" — and then closed a live incident on the shape that proves
+# the block is not the app's (#15957 review). A missing key is `unknown`.
+ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred|has("age_s")|not) then "unknown" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred.age_s) == null then "null" else "unknown" end' 2>/dev/null || echo absent)"
 ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
 ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 # `uptime_s` disambiguates `age_s: null` — see the resolve arm at the end of §1d.
