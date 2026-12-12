@@ -215,7 +215,13 @@ export function wizardPromptText(harness, step, key, mode) {
     // and uses the same password-manager-safe separate-key guidance whenever
     // local CLI/hook setup needs a key.
     const antigravityKeyBlock = keyIncluded
-      ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...). Antigravity also supports OAuth without an API key.`
+      // #16038 review (cycle 6): Antigravity documents NO `${VAR}` indirection
+      // for `headers`, so a shell-profile export never reaches the server. The
+      // only supported key path is a literal bearer in the GLOBAL config, via
+      // `--api-key <key> --scope global` (owner: HARNESS_INSTALL.antigravity,
+      // harnesses.js:735-740, which refuses a bare `--api-key` at the default
+      // `both` scope; the workspace file never carries a token).
+      ? `Key: ${key}\nPut it in Antigravity's global MCP entry: tortoise install antigravity --api-key ${key} --scope global. Antigravity only reads the key from that global file, not from a shell variable.`
       : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
     if (step === 1) return `Add Tortoise MCP at ${url} (global config: ~/.gemini/config/mcp_config.json).\n${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT

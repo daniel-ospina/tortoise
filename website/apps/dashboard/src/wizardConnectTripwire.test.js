@@ -143,6 +143,20 @@ test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no
     'owner/admin can paste a key they already hold')
 })
 
+// #16038 review (cycle 6): the rewritten "already has an API key" paragraph is
+// live prose that the rendered-copy census cannot see (`p.dim.small` is not a
+// `wizard-caption`/`wizard-note` family), so a revert to the old em-dash copy
+// would have shipped green. Pinned inside the declaration it belongs to.
+test('#16016: the existing-key paragraph tells the user how to reuse their saved key', () => {
+  const affordance = slice('const wizardExistingKeyAffordance = (',
+                           'const wizardLoadingKeyAffordance = (',
+                           'wizardExistingKeyAffordance')
+  assert.match(affordance, /Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys\./,
+    'the paragraph names BOTH recovery routes: paste the saved key, or manage it in API Keys')
+  assert.doesNotMatch(affordance, /[\u2013\u2014]/,
+    'the paragraph is humanized copy: no em or en dash')
+})
+
 // #16038 review: the two key-mode pills are a LIVE surface (they render on every
 // connect step and carry the whole argument for the safer mode), and nothing else
 // pinned their subtitles — a future edit would ship with no diff and no failing
@@ -335,7 +349,8 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
-    'with no key the prompt uses the existing KEYLESS variant ("I\'ll give you the API key when you need it")')
+    'with no key the prompt uses the existing KEYLESS variant (SEPARATE_KEY_GUIDANCE, ' +
+    '#16016: keep the key out of chat and store it in a password manager)')
   // ⛔ #14918 review cycle 6: pinning the DECLARATION alone let a revert at the
   // two CALL SITES survive. Measured: restoring `wizardKeyMode` at both
   // `wizardPromptText(…)` calls keeps every relevant test green, and
