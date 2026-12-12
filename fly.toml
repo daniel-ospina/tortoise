@@ -597,9 +597,27 @@ kill_timeout = 30
   #
   # Phase 2 arms `TORTOISE_PROJECTION_EVICTION_ARMED = "1"` and
   # `TORTOISE_RESIDENCY = "1"` together: when an org approaches its graph
-  # storage cap, the write-path make-room hook evicts cold Postgres-backed nodes
-  # ordered by the verified usage signal instead of refusing writes, and the
-  # residency router faults evicted nodes back in from Postgres on read.
+  # storage cap, the write-path make-room hook ranks by the sanctioned usage
+  # signal (`projection_eviction.rank_from_usage_signal`) and evicts cold
+  # Postgres-backed nodes; the residency router faults an evicted node back in
+  # from Postgres on read.
+  #
+  # ⛔ THE TWO ARMED FLAGS DO NOT, ON THEIR OWN, MAKE THE WRITE SUCCEED EVERYWHERE.
+  # State the delivered behaviour here, because this comment is what an operator
+  # reads before deploying during a cap incident:
+  #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
+  #    is larger than a single graph, and `build_production_make_room` then
+  #    short-circuits with `return False` — no deletes, "nothing to gain by
+  #    sweeping it". On a MULTI-GRAPH org whose excess no one graph can absorb
+  #    the write is therefore STILL REFUSED; that is the recorded production
+  #    shape (#15914, OPEN — its four-graph drain is what closes it).
+  #  * the fault-in has no consumer on the text/keyword search door unless
+  #    `TORTOISE_RECORD_TEXT_LEG` is armed (`record_lexical.ARMING_ENV`,
+  #    `.env.example` DEFAULT OFF, and NOT set here). The traversal door and the
+  #    dense vector leg fault in without it; the text leg does not, so after a
+  #    successful sweep a keyword search misses an evicted node with no
+  #    `residency: faulted-in` marker. Order that flag with the resident-window
+  #    arming (#16053 review).
   #
   # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
