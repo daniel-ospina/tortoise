@@ -616,8 +616,14 @@ class QueryNodesSim:
         self.widen_from = widen_from
         self.calls: list[str] = []
 
+    #: The `#4199` dense-scope probe's answer: nodes in scope, NONE of them embedded.
+    #: A hollow scope, which must clear any shortfall the leg measured.
+    HOLLOW_SCOPE_TOTAL = 2
+
     def query(self, cypher, params=None, timeout=None):
         self.calls.append(cypher)
+        if "count(n.embedding)" in cypher:
+            return MockResultSet([[self.HOLLOW_SCOPE_TOTAL, 0]])
         k = int((params or {}).get("limit") or 0)
         if self.widen_from is not None and k > self.widen_from:
             raise RuntimeError(
@@ -985,6 +991,50 @@ class TestRunVectorQuery:
         }, f"a fully-eaten window must be declared (entry: {entry})"
         assert not any("vec.euclideanDistance" in c for c in sim.calls), (
             "the declaration must not turn the no-scan verdict into a label scan")
+
+    def test_a_floor_trimmed_full_window_is_a_relevance_verdict_not_a_shortfall(self):
+        """#13911: a `min_similarity` floor over a FULL window is not a corpus shortfall.
+
+        The `cause` vocabulary is about the CORPUS (a filter ate rows, a widen was
+        abandoned). A relevance floor trimming a window the engine DID fill is
+        `BELOW_RELEVANCE_FLOOR`'s axis — the caller asked for neighbours at least that
+        similar and fewer qualify — so declaring "6 of 10" there would send an
+        operator to repair a cohort that is not short. The widening loop never runs
+        (the first window is already full), so the leg has measured nothing to
+        declare; this pins that reading rather than the accident of a variable never
+        being set.
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(40, 0))
+        out = run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                               min_similarity=0.9995, leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert 0 < len(out) < 10, (
+            f"the fixture must TRIM a full window, not empty it (got {len(out)})")
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            "a relevance floor is not a corpus shortfall — the engine filled the "
+            f"window the floor then trimmed: {entry}")
+
+    def test_a_hollow_scope_clears_the_measured_shortfall(self):
+        """#13911 R4: the payload cannot contradict the entry it rides on (`#4199`).
+
+        A hollow scope (the label holds nodes, none of them embedded) relabels the
+        record to `no_embeddings`/count 0, so a payload saying "9 of 10 returned"
+        would contradict its own row. The clear rides `_record`'s existing `#4199`
+        branch — the reason the payload must not survive — and nothing else exercises
+        the pair, so the guard was unpinned (measured: deleting it reddened nothing).
+        """
+        trace: list[dict] = []
+        sim = QueryNodesSim(self._sim_cohort(100, 10), widen_from=10)
+        run_vector_query(sim, self.QUERY_VEC, limit=10, is_embedded=False,
+                         entity_type="point", scope_kinds=("event",),
+                         leg_trace=trace)
+        entry = [e for e in trace if e.get("leg") == "vector"][-1]
+        assert entry["reason"] == "no_embeddings" and entry["count"] == 0, (
+            f"the hollow scope must keep its #4199 relabelling: {entry}")
+        assert VECTOR_SHORTFALL_KEY not in entry, (
+            "a shortfall payload contradicts a no_embeddings/0 row: "
+            f"{entry.get(VECTOR_SHORTFALL_KEY)!r}")
 
     def test_both_index_signatures_project_the_window_column(self):
         """#13911: the window measurement rides BOTH `_sig_cypher` forms.

@@ -5068,6 +5068,11 @@ def run_vector_query(
                 # predicate for the answer in hand — the number that makes "8 of
                 # 10 because the filter ate two" tellable from "8 of 10 because
                 # the cohort holds eight" (which carries no key at all).
+                # ⛔ `_shortfall_cause` is set ONLY on the abandonment branches,
+                # which keep a window that is still short of `k`, so the second
+                # conjunct is belt-and-braces rather than the guard that excludes a
+                # floor-trimmed full window (that case carries no cause at all) —
+                # pinned by `test_a_floor_trimmed_full_window_is_a_relevance_verdict…`.
                 _measured_shortfall = None
                 if _shortfall_cause is not None and len(out) < limit:
                     _measured_shortfall = {
