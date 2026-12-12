@@ -208,7 +208,7 @@ ALTER TABLE public.concept FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS concept_scheme_read_org ON public.concept_scheme;
 CREATE POLICY concept_scheme_read_org ON public.concept_scheme
     FOR SELECT TO authenticated
-    USING (org_id IN (SELECT public.user_org_ids()));
+    USING (org_id = current_setting('app.current_org_id', true));
 
 DROP POLICY IF EXISTS concept_scheme_service_role_all ON public.concept_scheme;
 CREATE POLICY concept_scheme_service_role_all ON public.concept_scheme
@@ -218,7 +218,7 @@ CREATE POLICY concept_scheme_service_role_all ON public.concept_scheme
 DROP POLICY IF EXISTS concept_read_org ON public.concept;
 CREATE POLICY concept_read_org ON public.concept
     FOR SELECT TO authenticated
-    USING (org_id IN (SELECT public.user_org_ids()));
+    USING (org_id = current_setting('app.current_org_id', true));
 
 DROP POLICY IF EXISTS concept_service_role_all ON public.concept;
 CREATE POLICY concept_service_role_all ON public.concept

@@ -228,12 +228,60 @@ const PGLITE_MISSING_EXTENSIONS = {
   vector: 'pgvector — applied for real by the test-record-postgres job '
         + '(pgvector/pgvector:pg16, running tests/test_11642_vector_move_live.py)',
 };
+// ⛔ THE PROBE READS EXECUTABLE SQL, NEVER PROSE (#16015). A `CREATE EXTENSION
+// vector` inside a `--` comment is not an extension requirement, and matching it
+// SILENTLY dropped that migration from this drill — the file skipped, the run
+// still exited 0, and a `CREATE POLICY … USING (org_id IN (SELECT
+// public.user_org_ids()))` naming a function that does not exist anywhere in the
+// tree was reported as covered. That is the fail-open shape this harness exists
+// to prevent, so comments are stripped before the probe. String literals are
+// preserved (a `'--'` inside a literal is data, not a comment), and over-stripping
+// can only make this stricter: an extension the probe then misses is attempted
+// and raises here (red), never skipped silently.
+function stripSqlComments(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      // Single-quoted literal, with '' as the escape — copy verbatim.
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { out += sql[i + 1]; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
+      i += 2;
+      // A newline keeps `--` line structure (and line numbers) intact.
+      out += '\n';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 const skipped = [];
 for (const f of files) {
   const sql = readFileSync(`${MIG_DIR}/${f}`, 'utf8');
+  const executable = stripSqlComments(sql);
   const needs = Object.keys(PGLITE_MISSING_EXTENSIONS).filter((ext) =>
     new RegExp(`CREATE\\s+EXTENSION\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["']?${ext}\\b`, 'i')
-      .test(sql));
+      .test(executable));
   if (needs.length) {
     skipped.push(`${f} (needs ${needs.join(', ')})`);
     console.log(`⊘ migration ${f} SKIPPED — needs the \`${needs.join(', ')}\` `

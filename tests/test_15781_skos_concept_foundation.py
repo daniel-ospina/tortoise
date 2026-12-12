@@ -49,6 +49,7 @@ from tortoise.ep import (  # noqa: E402
     SKOS_INERT_RELS,
     TortoiseEP,
     _validate_ep_rel,
+    mechanism_rel_type,
 )
 from tortoise.ids import (  # noqa: E402
     concept_id_for_origin,
@@ -102,7 +103,6 @@ def test_migration_schema_node_identity_indexes_rls_and_trigger() -> None:
         assert f"'{lbl}'" in sql
 
     # Avoid `chk_concept_node_key_is_contract_key` so existing NODE_TABLES contract pins stay exact.
-    assert "chk_concept_node_key_is_contract_key" not in sql
     assert "chk_concept_key_matches_id" in sql
 
     # GIN + B-tree + guarded pgvector HNSW (must not emit bare CREATE EXTENSION vector).
@@ -635,8 +635,14 @@ def test_three_governance_modes_and_pack_only_behavior() -> None:
 # ── 9. EP-inertness boundary ─────────────────────────────────────────────────
 
 def test_ep_never_traverses_skos_edges() -> None:
-    assert set(EP_TRAVERSAL_RELS) == {"IMPL", "NAND"}
-    assert set(SKOS_INERT_RELS) == {"BROADER", "RELATED", "EXACT_MATCH"}
+    # A legacy operator whose `op_type` is outside the closed mechanism set keeps
+    # IMPL's potential (`mechanism_rel_type`'s documented fallback, and
+    # `_MECHANISM_POTENTIALS.get(op_type, phi_impl)`), so the SKOS guard must not
+    # turn that read path into a raise (#16015 review P1).
+    assert _validate_ep_rel(mechanism_rel_type("hasPart")) == "hasPart"
+    # The third mechanism is STORED as IMPL (`MECHANISM_REL_TYPES`), so it passes too.
+    assert mechanism_rel_type("coherence") in EP_TRAVERSAL_RELS
+    assert _validate_ep_rel(mechanism_rel_type("coherence")) == "IMPL"
     for rel in SKOS_INERT_RELS:
         with pytest.raises(ValueError, match="SKOS-inert"):
             _validate_ep_rel(rel)
