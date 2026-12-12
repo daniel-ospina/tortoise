@@ -1439,6 +1439,22 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "graph_min_seq", "record_max_seq", "missing_types", "missing_event_ids",
         "extra_event_ids", "reason", "reordered_event_ids", "graph_by_type",
         "record_by_type", "record_only_reading", "unorderable_seqs",
+        # `#15857` review (P1): published so the GATE can answer the live-write-race
+        # question without the record rows, which it now STREAMS rather than
+        # materialises. Deliberate, not incidental: a new key is red here until it
+        # is declared.
+        "missing_only_at_tail",
+        # `#15857`: the MACHINE-READABLE half of the retention reading, set on the
+        # SAME branch as the text key. Declared deliberately: the text key is the
+        # operator-facing instruction and stays pinned to ONE spelling, so the
+        # coverage gate reads this count instead of spelling the key a second time.
+        "record_only_rows",
+        # `#15857` review: the count of `event_id`s that sit at the same `seq` but
+        # carry a DIFFERENT `type` in the two populations — the only way a consumer
+        # can see a same-size population that reads `covered` while a type-filtered
+        # read would serve the wrong row. `event_record.record_covers` is the one
+        # predicate built on it (shared with the cutover tool).
+        "type_mismatched",
     }
     # ⛔ …AND THE CARRIER LIST WAS STILL ONE SHORT — THREE TIMES (round-36 review, P2). The
     # collection above read `verdict` by NAME, from four statement shapes, and returned

@@ -503,6 +503,18 @@ def test_a_graphevent_census_tool_only_diff_selects_its_pins():
         "that can weaken them (a refused read returning 1, a dropped READERS "
         "row, an event-type set that stopped matching `sdk._GRAPH_EVENT_TYPES`)"
     )
+    # #15857: the SAME arm for the CUTOVER instrument. Its write half — a preview
+    # that stopped being the default, a `strip` that lost the same-process census,
+    # its digest binding or its `record_only` precondition — is exactly the diff
+    # class that must not merge with every falsifier asleep.
+    cut = _sel(["tools/graphevent_cutover.py"])
+    assert cut["full"] is False
+    assert cut["surfaces"] == ["core"], (
+        "the cutover instrument's own entry is what keeps a tool-only diff out "
+        f"of the docs-only early return; got {cut['surfaces']!r}")
+    assert "test_13094_graphevent_cutover.py" in cut["test_files"], (
+        "the entry exists so the write half's refusals run on the only diff "
+        "class that can weaken them")
 
 
 def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
