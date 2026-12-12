@@ -206,7 +206,10 @@ test('#15763: Step 5 starter prompts offer 3 role options, default to DECIDE_PRO
 })
 
 test('#16016: separate-key mode never emits a Key: placeholder or forces shell profile, and prompts for password manager / secret store', () => {
-  for (const harness of ['pi', 'cursor', 'claude', 'codex', 'hermes', 'antigravity']) {
+  // Derived, not hand-listed (#16038 review, cycle 5): a hand-list is not forced
+  // to grow with a new self-install leaf, which is how the Antigravity prompt
+  // shipped unpinned. A new leaf must be asserted against these properties.
+  for (const harness of HARNESS_SELF_INSTALL) {
     const prompt = wizardPromptText(harness, 1, KEY, 'separate')
     assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
     assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)

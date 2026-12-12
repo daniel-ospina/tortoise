@@ -35,8 +35,16 @@ export const ONBOARDING_INSTRUCTIONS = `Read and follow the one-time setup instr
 // chat or hardcoding ~/.zshrc. Never emit a paste placeholder; tell the agent
 // to prompt the human to save the key in their secret store and let it know
 // once it is available, or read it directly if the agent already has access.
+//
+// #16038 review (cycle 5): every step-1 prompt carrying this also carries
+// ONBOARDING_INSTRUCTIONS, and the served doc it points at still makes a shell
+// profile edit a mandatory step ("Export the key to your shell profile"), with
+// no password-manager path at all. So the explicit profile constraint has to
+// live HERE, in the user's own words, or the agent reads the doc and appends the
+// key to ~/.zshrc: the exact mechanism the decision refuses for this mode. A
+// specific user instruction outranks the doc's generic step.
 export const SEPARATE_KEY_GUIDANCE =
-  'Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store, and let you know once the tool can read it as TORTOISE_API_KEY (for example by starting the tool through your password manager\'s environment injection), or read it directly if you already have access to my secret store.'
+  'Keep my API key out of this chat. Ask me to save my Tortoise API key in my password manager (like 1Password) or preferred secret store, and let you know once the tool can read it as TORTOISE_API_KEY (for example by starting the tool through your password manager\'s environment injection), or read it directly if you already have access to my secret store. Do not add the key to my shell profile; it belongs in my password manager.'
 
 // #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
 // and files its first memory through the ADVERTISED tools in `tools/list`:
