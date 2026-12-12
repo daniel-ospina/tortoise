@@ -398,7 +398,8 @@ SPECS: dict[str, KindSpec] = {
         # hysteresis.
         WRITER_DRIVER, resolve_streak=DR_RECOVERY_STREAK,
         meaning="the app's alert path deferred filing (its GitHub search "
-                "failed) — read from /status.alert_deferred (#3412)"),
+                "failed, or the CREATE it needs was refused) — read from "
+                "/status.alert_deferred (#3412)"),
     # app: the drill resolves on its own success signal.
     KIND_RESTORE_DRILL_FAILED: _spec(
         WRITER_APP, meaning="scheduled restore drill failed or breached the RTO"),

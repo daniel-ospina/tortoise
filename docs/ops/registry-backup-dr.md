@@ -1650,9 +1650,12 @@ app logs `no alert channel on re-baseline of …`. Re-running returns the identi
 field forever, so read that log line first and **fix the channel credentials**
 (`DR_ISSUES_PAT`, the `R2_*` pair); only the failed-close cause is retryable.
 Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
-cover it: that kind fires on a deferred FILING (a failed search), while a close
-is a write, and a credential that can still search but not PATCH is a different
-breakage. The cooldown also means the retry is quiet,
+cover it: that kind fires on a deferred FILING — its search failing, or the
+CREATE it needs being refused — while a CLOSE is a separate write against an
+issue that already exists, and nothing records a refused PATCH. A credential that
+lost `issues: write` outright trips ALERTER_DOWN through the create arm; one that
+is refused only on close is silent here and stays in this log line. The cooldown
+also means the retry is quiet,
 so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the
 next hourly run retries.
