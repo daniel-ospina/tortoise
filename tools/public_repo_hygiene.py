@@ -460,13 +460,27 @@ _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 def _flow_depth(line: str) -> int:
     """How many flow collections this line OPENS (negative when it closes more).
 
-    Quotes and a `#` comment are respected, because `{"a: b"}` opens one collection and a
-    `#` after a value opens nothing. `(`/`)` are not YAML flow delimiters and are ignored."""
+    Quotes, ESCAPES and a `#` comment are respected, because `{"a: b"}` opens one
+    collection and a `#` after a value opens nothing. `(`/`)` are not YAML flow delimiters
+    and are ignored.
+
+    ⛔ A backslash escapes the next character INSIDE A DOUBLE-QUOTED span. Without that, an
+    escaped quote closed the quote early and a `}` in the VALUE was counted as the
+    collection's close, so the rest of the collection fell into the "indented line,
+    therefore not a key" branch and its declarations were INVISIBLE: measured at #15929
+    review (P0), `---\n{"title": "a \\" } b",\n "confidential": true}\n---` was accepted
+    while the same mapping written without the quoted value was refused."""
     depth = 0
     quote = ""
+    escaped = False
     for char in line:
+        if escaped:
+            escaped = False
+            continue
         if quote:
-            if char == quote:
+            if char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
                 quote = ""
         elif char in {'"', "'"}:
             quote = char
@@ -510,6 +524,10 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     #  "confidential": true\n}` published while the block spelling was refused (#15929
     # review). `_flow_depth` already ends a line at `#`; this is the same rule for the scan.
     visible = re.sub(r"#[^\n]*", "", _QUOTED_SPAN.sub(swap, text))
+    # A NODE PREFIX between the delimiter and the key (`{? confidential: true}`,
+    # `{!!str confidential: true}`, `{&a confidential: true}`) names how the node is
+    # written, not what it is — strip it and the key is where it was (#15929 review).
+    visible = re.sub(r"([{,\[])\s*(?:[?&!]\S*\s+)+", r"\1 ", visible)
     return bool(_GUARD_KEY_IN_FLOW.search(visible))
 
 

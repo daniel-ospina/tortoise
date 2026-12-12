@@ -403,6 +403,23 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             "docs/notes/flow-outbidden.md",
             "---\naudience: public\n{confidential: true}\n---\n",
         ),
+        # An ESCAPED QUOTE inside a double-quoted value. Counted as the end of the quote, it
+        # made the `}` in the value close the collection, and every line after it was skipped
+        # as "indented, therefore not a key" — the declaration was invisible (P0 at #15929
+        # review).
+        _write(
+            repo,
+            "docs/notes/flow-escaped-quote.md",
+            '---\n{"title": "a \\" } b",\n "confidential": true}\n---\n',
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-escaped-quote-audience.md",
+            '---\n{"title": "a \\" ] b",\n "audience": private}\n---\n',
+        ),
+        # A NODE PREFIX between the delimiter and the key names how the node is written.
+        _write(repo, "docs/notes/flow-key-prefix-q.md", "---\n{? confidential: true}\n---\n"),
+        _write(repo, "docs/notes/flow-key-prefix-tag.md", "---\n{!!str confidential: true}\n---\n"),
     ]
     # Published: a collection naming NO guard key, a value that merely mentions one, and the
     # two escapes doing their documented job on an unknown form.
@@ -412,6 +429,12 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             repo,
             "docs/notes/flow-note.md",
             '---\n{note: "see, audience: private above"}\n---\n',
+        ),
+        # …and an escaped quote in a value is just a value: no guard key here, so no finding.
+        _write(
+            repo,
+            "docs/notes/flow-escaped-value-only.md",
+            '---\n{"title": "a \\" } b"}\n---\n',
         ),
         _write(
             repo,
