@@ -81,11 +81,15 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. Two residuals remain, both stated at their source rather than
+  gate can drift. Three residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; and
-  operator connectivity is a LOWER bound, because the writer MINTS an endpoint it
-  cannot resolve (#2552) and this probe does not model the mint.
+  operator connectivity errs in BOTH directions — it UNDER-counts because the
+  writer MINTS an endpoint it cannot resolve (#2552), and it OVER-counts a
+  `MITIGATES` whose target pair carries a mechanism a target cannot declare, whose
+  drop needs the whole emitted-edge set. Operator-derived `linked` is therefore not
+  a conservative bound in one direction: read it as approximate, and read
+  relation-derived connectivity as the exact half.
 """
 from __future__ import annotations
 
@@ -248,44 +252,34 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     return [r for r in kept if isinstance(r, dict)]
 
 
-def _operator_pairs(op: dict) -> list[tuple[str, str]]:
-    """The endpoint PAIRS one operator states.
-
-    Only the fields the writer reads: `src`/`dst`, plus a `MITIGATES` operator's
-    `target`/`target_edge` pair (which the writer wires as its own edge). ⛔ NOT
-    `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
-    path, so reading them can only invent connectivity the graph never receives.
-    """
-    pairs = [(str(op.get("src") or "").strip(), str(op.get("dst") or "").strip())]
-    if str(op.get("op_type") or "").upper() == "MITIGATES":
-        target = op.get("target") or op.get("target_edge")
-        if isinstance(target, dict):
-            pairs.append((str(target.get("src") or "").strip(),
-                          str(target.get("dst") or "").strip()))
-    return pairs
-
-
 def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
-    """The emitted point/event names an operator names as an endpoint.
+    """The emitted point/event names an operator wires — only the operators it keeps.
 
     The operator path has no pure writer-side predicate to call, so this is a
-    deliberately SIMPLE reading with stated residuals in BOTH directions:
+    deliberately SIMPLE reading that models the writer's drop arms it CAN decide
+    statically, and states the residuals in BOTH directions:
 
-    * an endpoint counts when it resolves to an emitted point/event;
-    * an operator whose `op_type` is missing or outside `OPERATOR_TYPES` is
-      skipped — the writer drops it before resolving anything;
+    * an operator whose `op_type` is missing or outside `OPERATOR_TYPES` is skipped
+      — the writer drops it before resolving anything;
+    * only `src`/`dst` are read, plus a `MITIGATES` operator's `target`/
+      `target_edge` pair (which the writer wires as its own edge). ⛔ NOT
+      `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
+      path, so reading them can only invent connectivity;
     * an operator whose endpoint folds to an emitted ENTITY is skipped — the writer
-      drops it (an entity is wired through `about_entities`, not through an
-      operator);
+      drops it (an entity is wired through `about_entities`, not an operator);
     * a resolved self-edge is skipped, as the writer skips it;
+    * a `MITIGATES` whose target pair is absent, degraded or a self-edge is skipped
+      ENTIRELY — the writer drops the whole operator, its own edge included
+      (`_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`,
+      then `continue`s before the payload append);
     * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
       mint-before-wire), so an operator naming one emitted claim and one
-      never-emitted claim IS kept by the product — this probe credits only the
-      emitted side rather than modelling the mint;
+      never-emitted claim IS kept by the product — this credits only the emitted
+      side rather than modelling the mint;
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
-      cannot declare is dropped by the writer (`_mitigation_target_warning`),
-      which needs the whole emitted-edge set — this probe credits the operator's
-      own endpoints regardless.
+      cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
+      and deciding that needs the whole `emitted_edges` set — so such an operator's
+      endpoints are credited here.
     """
     atoms = (_as_dicts(embed_list.get("points") or [])
              + _as_dicts(embed_list.get("events") or []))
@@ -294,17 +288,26 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
 
     out: set[str] = set()
     for op in _as_dicts(embed_list.get("operators") or []):
-        if str(op.get("op_type") or "").upper() not in OPERATOR_TYPES:
+        op_type = str(op.get("op_type") or "").upper()
+        if op_type not in OPERATOR_TYPES:
             continue
-        for src, dst in _operator_pairs(op):
-            if not src or not dst:
+        src = str(op.get("src") or "").strip()
+        dst = str(op.get("dst") or "").strip()
+        if not src or not dst or _fold(src) in entities or _fold(dst) in entities:
+            continue
+        left, right = resolve(src), resolve(dst)
+        if left is not None and left == right:
+            continue
+        if op_type == "MITIGATES":
+            target = op.get("target") or op.get("target_edge") or {}
+            if not isinstance(target, dict):
                 continue
-            if _fold(src) in entities or _fold(dst) in entities:
+            t_src = resolve(str(target.get("src") or "").strip())
+            t_dst = resolve(str(target.get("dst") or "").strip())
+            if not t_src or not t_dst or t_src == t_dst:
                 continue
-            left, right = resolve(src), resolve(dst)
-            if left is not None and left == right:
-                continue
-            out |= {_fold(n) for n in (left, right) if n}
+            out |= {_fold(t_src), _fold(t_dst)}
+        out |= {_fold(n) for n in (left, right) if n}
     return out
 
 

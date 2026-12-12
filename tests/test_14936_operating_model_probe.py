@@ -459,6 +459,39 @@ def test_an_operator_the_writer_never_receives_does_not_connect():
         assert item["linked"] is False, (operator, item)
 
 
+def test_a_mitigates_without_a_useable_target_pair_does_not_connect():
+    """The writer drops the WHOLE MITIGATES when its target pair is unusable.
+
+    `_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`, and
+    the pass `continue`s before the payload append — so the operator's OWN edge is
+    dropped with it and nothing it names reaches the graph. Crediting its `src`/
+    `dst` anyway reported connectivity that does not exist: a false pass in the
+    direction the relation arm had already closed.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    points = [{"content": "retention is ninety days", "pointKind": "statement"},
+              {"content": "the schema freeze", "pointKind": "statement"}]
+
+    for operator in (
+        # no target pair at all
+        {"src": "retention is ninety days", "dst": "the schema freeze",
+         "op_type": "MITIGATES"},
+        # a target pair that resolves to ONE node on both sides
+        {"src": "retention is ninety days", "dst": "the schema freeze",
+         "op_type": "MITIGATES",
+         "target_edge": {"src": "retention is ninety days",
+                         "dst": "retention is ninety days", "op_type": "IMPL"}},
+        # a target pair naming nothing this emission produced
+        {"src": "retention is ninety days", "dst": "the schema freeze",
+         "op_type": "MITIGATES",
+         "target_edge": {"src": "ghost one", "dst": "ghost two", "op_type": "IMPL"}},
+    ):
+        item = probe.score(rows, {"points": points, "operators": [operator]},
+                           0.45, menu=MENU)["items"][0]
+        assert item["matched"], (operator, item)
+        assert item["linked"] is False, (operator, item)
+
+
 def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():
     """A kept relation names its endpoints EXACTLY (#15960 review).
 
