@@ -138,7 +138,13 @@ RETURN CODES
 ``3``  `--execute` finished with rows still NULL (``residual``), or a batch write
        failed part-way (``write-failed``). The report names which and how much is
        durable; the run is restartable.
-``1``  the command line itself is unusable (argparse's own code).
+``1``  the command line itself is unusable — a missing `--org-id`/`--graph-id`, an unknown
+       ``--label``, an out-of-range batch size. ⛔ ALL THREE LEAVE THROUGH THE REPORT
+       (``outcome: "usage"``, exit 1), never through argparse's own ``error()``: argparse
+       exits **2**, which is this tool's refused/unreadable code, so an operator gating a
+       pipeline could not tell a bad flag from a store that would not answer. The one
+       residue is an argument argparse cannot PARSE at all (a non-numeric
+       ``--batch-size``), which still exits 2 before any report exists.
 
 A residual is not always a defect: a table whose remaining rows are the DESIGNED
 skips the report prints by reason (a `meeting` event, a session `:Source`, a `:Source`
@@ -759,7 +765,7 @@ def _render(report: Mapping[str, Any]) -> str:
                       for reason in entry["skipped"]})
     if reasons:
         lines.append("")
-        lines.append("Rows no route can fill, by the derivation's own reason:")
+        lines.append("Rows left NULL, by the derivation's own reason:")
         for reason in reasons:
             count = sum(entry["skipped"].get(reason, 0) for entry in report["tables"])
             lines.append(f"  {count:>8}  {reason}")
@@ -786,14 +792,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--org-id", required=True,
+    parser.add_argument("--org-id", default=None,
                         help="the tenant whose rows are repaired (RLS scope)")
-    parser.add_argument("--graph-id", required=True,
+    parser.add_argument("--graph-id", default=None,
                         help="the graph whose rows are repaired (RLS scope)")
     parser.add_argument("--record-dsn", default=None,
                         help="the record DSN; defaults to TORTOISE_RECORD_DSN, the "
                              "one arming surface")
-    parser.add_argument("--label", default=None, type=_parse_labels,
+    parser.add_argument("--label", default=None,
                         help="comma list of tables to repair; default all four "
                              f"({', '.join(s.table for s in SURFACES)})")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH,
@@ -818,16 +824,32 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    surfaces = args.label or list(SURFACES)
+
+    def _usage(message: str) -> int:
+        """⛔ THROUGH THE REPORT, NEVER `parser.error`. argparse exits 2, and 2 is this
+        tool's refused/unreadable code — an operator gating a pipeline could not tell a
+        bad flag from a store that would not answer. `--label` used to be validated in a
+        `type=` callable, which is exactly the argparse path this avoids.
+        """
+        report = _payload("usage", [], org_id=args.org_id or "",
+                          graph_id=args.graph_id or "")
+        report["error"] = message
+        return _emit(report, as_json=args.json, code=1)
+
+    missing = [flag for flag, value in (("--org-id", args.org_id),
+                                        ("--graph-id", args.graph_id))
+               if not value]
+    if missing:
+        return _usage(f"{', '.join(missing)} is required — this tool repairs ONE "
+                      "tenant's rows")
+    try:
+        surfaces = _parse_labels(args.label) if args.label else list(SURFACES)
+    except argparse.ArgumentTypeError as exc:
+        return _usage(str(exc))
     if args.batch_size < 1 or args.batch_size > MAX_BATCH:
-        # ⛔ Through the REPORT, never `parser.error`: argparse exits 2 before any
-        # report exists, and 2 is this tool's "refused/unreadable" code — an operator
-        # gating a pipeline could not tell a bad flag from an unreadable record.
-        return _emit(_payload("usage", [], org_id=args.org_id, graph_id=args.graph_id),
-                     as_json=args.json, code=1)
+        return _usage(f"--batch-size must be between 1 and {MAX_BATCH}")
     if args.limit is not None and args.limit < 1:
-        return _emit(_payload("usage", [], org_id=args.org_id, graph_id=args.graph_id),
-                     as_json=args.json, code=1)
+        return _usage("--limit must be at least 1")
     try:
         with RecordDoor(args.record_dsn, args.org_id, args.graph_id) as door:
             if args.execute:
