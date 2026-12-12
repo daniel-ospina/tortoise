@@ -1743,6 +1743,50 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "dst": single}]}, 0.45, menu=MENU)
     assert alias_self["emitted_operators"] == 0, alias_self
 
+    # ── a falsy-but-PRESENT ref is COERCED by the operator pass ────────────────
+    # `src = _resolve(str(o.get("src", "")))` — NO `or ""` — so `0`/`False` become
+    # their text, and a point of that text resolves. The MINT pre-pass DOES use
+    # `or ""`, so the same ref mints nothing: the asymmetry is the writer's.
+    falsy = probe.score([_row(3, "A", "0", "`core:target`")], {
+        "points": [{"content": 0, "pointKind": "statement"},
+                   {"content": "beta claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": 0, "dst": "beta claim"}]},
+        0.45, menu=MENU)
+    assert falsy["emitted_operators"] == 1, falsy
+    # …and a falsy ref the pre-pass never minted resolves to NOTHING, so the writer
+    # drops the operator (`if not src or not dst: continue`) and the count must too.
+    orphan = probe.score([_row(3, "A", "beta claim", "`core:target`")], {
+        "points": [{"content": "beta claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": False, "dst": "beta claim"}]},
+        0.45, menu=MENU)
+    assert orphan["emitted_operators"] == 0, orphan
+    # the same coercion on a MITIGATES' target side
+    falsy_target = probe.score([_row(4, "A", "0", "`core:target`")], {
+        "points": [{"content": 0, "pointKind": "statement"},
+                   {"content": "beta claim", "pointKind": "statement"},
+                   {"content": "gamma claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "MITIGATES", "src": "beta claim",
+                       "dst": "gamma claim",
+                       "target": {"src": 0, "dst": "gamma claim"}}]},
+        0.45, menu=MENU)
+    # the materialised target IMPL + the MITIGATES
+    assert falsy_target["emitted_operators"] == 2, falsy_target
+
+    # ── the entity guard keys on the writer's OWN truncated spellings ──────────
+    # `_endpoint_keys(ref)` = the ref's truncated/collapsed windows, and the guard set
+    # is built the same way from each entity name. A >cap ref that COINCIDES with an
+    # entity's window is refused by the mint, so the operator drops and the claim it
+    # would have wired is NOT connected. Keying the guard on a raw fold minted a
+    # phantom node and credited that edge — count 0, leg credits.
+    ent_ref = "Acme" + " " * 1000 + "and more words here"
+    guard = probe.score([_row(2, "A", "beta claim", "`core:target`")], {
+        "entities": [{"name": "Acme", "kind": "core:other"}],
+        "points": [{"content": "beta claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": ent_ref,
+                       "dst": "beta claim"}]}, 0.45, menu=MENU)
+    assert guard["emitted_operators"] == 0, guard
+    assert guard["items"][0]["linked"] is False, guard["items"][0]
+
 
 
 def test_one_reader_for_an_items_name_and_content():
@@ -1881,18 +1925,22 @@ def test_identity_and_text_are_the_fields_the_writer_lands():
                        "dst": "the schema freeze"}]}, 0.45, menu=MENU)
     assert wired_over_cap["items"][0]["matched"] is True, wired_over_cap["items"][0]
     assert wired_over_cap["items"][0]["linked"] is True, wired_over_cap["items"][0]
-    leg = probe._operator_endpoints(
-        {"points": [{"content": over_cap, "pointKind": "statement"},
-                    {"content": "the schema freeze", "pointKind": "statement"}],
-         "operators": [{"op_type": "IMPL", "src": over_cap,
-                        "dst": "the schema freeze"}]}, [])
+    leg_emission = {
+        "points": [{"content": over_cap, "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": over_cap,
+                       "dst": "the schema freeze"}]}
+    leg = probe._operator_endpoints(leg_emission,
+                                    probe._emit_identity(leg_emission))
     assert probe._fold("the schema freeze") in leg["point"], leg
     # …and the clamped spelling resolves too (the same rule, the other form)
+    clamped_emission = {
+        "points": [{"content": over_cap, "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": landed,
+                       "dst": "the schema freeze"}]}
     leg_clamped = probe._operator_endpoints(
-        {"points": [{"content": over_cap, "pointKind": "statement"},
-                    {"content": "the schema freeze", "pointKind": "statement"}],
-         "operators": [{"op_type": "IMPL", "src": landed,
-                        "dst": "the schema freeze"}]}, [])
+        clamped_emission, probe._emit_identity(clamped_emission))
     assert probe._fold("the schema freeze") in leg_clamped["point"], leg_clamped
 
     # ── a NAMELESS entity is dropped, so a claim naming it fails Layer 1 ───────
