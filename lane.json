@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-chore-14948-wave5-1797087092-p401215-f3e6cdaa",
+  "_sha": "32c13d62c58153f224b96e52fd53289bdbde56f1",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/chore-14948-wave5.log"
+    },
+    {
+      "kind": "branch",
+      "value": "chore/14948-delete-v4-mechanisms-9664-ledger-wave5"
+    },
+    {
+      "kind": "sha",
+      "value": "e02e90b0a1c2d77f13dc362a7202837e8b31b123"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/chore-14948-wave5"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7226,
+  "ended_at": 1797094318,
+  "exit_code": 0,
+  "heartbeat_at": 1797094318,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-chore-14948-wave5-1797087092-p401215-f3e6cdaa",
+  "lease_until": 1797130918,
+  "pid": 401215,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797087092,
+  "state": "DONE",
+  "tag": "chore-14948-wave5",
+  "worktree": "/home/cmux/tortoise/.worktrees/chore-14948-wave5"
+}
