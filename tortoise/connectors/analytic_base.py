@@ -553,23 +553,6 @@ def _find_live_event_id(sdk: Any, prop: str, value: str) -> str | None:
     return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
 
 
-def _erasure_graph_labels() -> tuple[str, ...]:
-    """The labels an erasure must search — the canonical identity set.
-
-    ``_CANONICAL_ENTITY_ID_PROPS`` is the one place the identity labels are
-    declared, and the sweep below is a STATIC query (the Cypher census must be
-    able to read it), so the two cannot be tied together by construction. They
-    are tied by a TEST instead: ``test_erasure_sweep_covers_every_canonical_
-    label`` reddens when a label is added to the canonical set and not to the
-    sweep. A test is the stronger of the two — it fails loudly instead of
-    deriving quietly — and it keeps this query greppable and statically
-    countable.
-    """
-    from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
-
-    return tuple(label for label, _ in _CANONICAL_ENTITY_ID_PROPS)
-
-
 #: ⛔ LABEL-ANCHORED, one branch per canonical label, in ONE round trip. The
 #: unlabelled ``MATCH (n) WHERE n.externalCoordinate = $coord`` this replaces is
 #: the shape ``docs/plans/2026-08-07-327-db-indexes.md §46`` names as the core
@@ -578,6 +561,13 @@ def _erasure_graph_labels() -> tuple[str, ...]:
 #: product writer can mint, because the only writer of ``externalCoordinate`` in
 #: this tree is this module's own record path, which creates through
 #: ``_create_object`` / ``_create_event`` (labelled).
+#:
+#: ⛔ THE LABEL LIST HERE MUST EQUAL ``projection._CANONICAL_ENTITY_ID_PROPS``
+#: and the query is a LITERAL because the Cypher census has to read it, so the
+#: two are tied by a TEST rather than by construction:
+#: ``test_erasure_sweep_covers_every_canonical_label`` reddens the moment a label
+#: is added to the canonical set and not to this sweep — a test fails loudly
+#: where a derived query would drift quietly, and this query stays greppable.
 _ERASURE_COORDINATE_SWEEP = (
     "MATCH (n:Point) WHERE n.externalCoordinate = $coord RETURN n.id "
     "UNION ALL MATCH (n:Subject) WHERE n.externalCoordinate = $coord RETURN n.id "

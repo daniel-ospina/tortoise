@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import sys
 import uuid
 
@@ -706,16 +707,14 @@ def test_erasure_sweep_covers_every_canonical_label():
     from tortoise.connectors import analytic_base
     from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
 
-    sweep = analytic_base._ERASURE_COORDINATE_SWEEP
-    for label in analytic_base._erasure_graph_labels():
-        assert f"MATCH (n:{label})" in sweep, (
-            f"the erasure sweep does not search :{label} — a node of that label "
-            "carrying the erased coordinate would survive the erasure")
-    assert [label for label, _ in _CANONICAL_ENTITY_ID_PROPS] == list(
-        analytic_base._erasure_graph_labels())
-    # No branch beyond the canonical set: an extra label here would be a second
-    # hand-maintained identity list, which is what this test exists to prevent.
-    assert sweep.count("MATCH (n:") == len(analytic_base._erasure_graph_labels())
+    swept = re.findall(r"MATCH \(n:(\w+)\)", analytic_base._ERASURE_COORDINATE_SWEEP)
+    canonical = [label for label, _ in _CANONICAL_ENTITY_ID_PROPS]
+    # EXACT list equality, not a containment check: a missing label leaves a
+    # whole label unerased, and an extra one is a second hand-maintained
+    # identity list — both redden here.
+    assert swept == canonical, (
+        f"the erasure sweep searches {swept} but the canonical identity labels "
+        f"are {canonical}")
 
 
 def test_erasure_searches_every_canonical_label(sdk):
