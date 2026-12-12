@@ -884,6 +884,18 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     # openSourceModal/closeSourceModal would red nothing). The restore is DEFERRED
     # one animation frame (closeSourceModal → requestAnimationFrame → restoreFocus),
     # so this waits for it exactly as the coming-soon block below does.
+    #
+    # ⛔ THE FOCUS-IN PRECONDITION IS PART OF THE PROOF (#16013 review round 3):
+    # `activeElement` is still the CLICKED TILE if the dialog never took focus, so the
+    # poll below would return on its first tick and the block would go green while the
+    # restore it names is never exercised. The sibling coming-soon block asserts this
+    # too (the focused element is its Close button); here the dialog CONTAINER takes
+    # initial focus (`main.jsx` → `el.focus()` on the `role="dialog"` node).
+    _wait_until(lambda: page.evaluate(
+        "() => document.activeElement && document.activeElement.getAttribute('role')"
+    ) == "dialog", page=page,
+        message="focus moved INTO the source modal before Escape — otherwise the "
+                "restore assertion below cannot distinguish a restore from never leaving")
     page.keyboard.press("Escape")
     expect(source_dialog).to_be_hidden()
     _wait_until(lambda: page.evaluate(
