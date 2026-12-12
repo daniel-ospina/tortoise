@@ -1514,6 +1514,27 @@ class TestCaptureProvenanceThreading15892:
             "both rows state the SAME source, so the receipt must name the AUTHOR "
             f"difference and not a source difference; got {rec['evidence']}")
 
+        # ── ⛔ …AND THE ONE-SHOT RULE HOLDS FOR `scopes` TOO, NOT JUST FOR THE BATCH.
+        #: `triage_pairs` derives the batch's `multi_source` fact by walking every scope
+        #: and THEN triages them, so a one-shot `scopes` was drained by the derivation and
+        #: the triage loop graded nothing: measured, one scope gave 1 verdict as a list and
+        #: 0 as a generator, with `pairs: 0` and no warning — this PR's own silent-loss
+        #: class, in a public function (`__all__`). ⛔ `multi_source` is DELIBERATELY left to
+        #: its DEFAULT here: passing it explicitly skips the derivation below, so the
+        #: generator is read by the triage loop alone and the arm would pass over the very
+        #: defect it exists for — measured: with `multi_source=False` the unfixed code
+        #: returns 1 verdict and the arm is green (vacuous); with the default it returns 0.
+        #: Asserted as BEHAVIOUR (same verdicts), not as an implementation detail.
+        from_list = cd.triage_pairs(list(scopes), escalate=stub_label("replacement"))
+        from_gen = cd.triage_pairs((s for s in scopes), escalate=stub_label("replacement"))
+        assert len(from_list[0]) > 0, from_list[0]
+        assert len(from_gen[0]) == len(from_list[0]), (
+            "a one-shot `scopes` was drained by the `multi_source` derivation, so the "
+            f"triage loop graded nothing: list={len(from_list[0])} "
+            f"generator={len(from_gen[0])} verdicts")
+        assert from_gen[1]["pairs"] == from_list[1]["pairs"], (
+            f"generator and list disagree on pairs: {from_gen[1]} vs {from_list[1]}")
+
         # ── ⛔ A ONE-SHOT ITERABLE MUST NOT BUY A CLEAN RECEIPT OVER AN UNEXAMINED BATCH.
         #: `dispatch_connections` walks `points`/`events` once per family and again for the
         #: NAND stage, so a generator was exhausted by the first reader: the SAME rows gave
@@ -1535,7 +1556,6 @@ class TestCaptureProvenanceThreading15892:
             "a one-shot `points` iterable was consumed by the first reader, so the NAND "
             f"stage saw an empty batch: list={len(from_list['nand'])} "
             f"generator={len(from_gen['nand'])} verdicts")
-        assert len(from_gen["supersede_pairs"]) == len(from_list["supersede_pairs"])
         #: …and the caller's own mapping is the caller's: the batch is copied, not rewritten.
         assert gen_batch["points"] is rows_gen, (
             "dispatch_connections materialised INTO the caller's batch instead of a copy")

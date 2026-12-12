@@ -2490,6 +2490,17 @@ def triage_pairs(
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
+    #: ⛔ ONE MATERIALISATION, BEFORE THE FIRST READER (#16005 review, measured). The
+    #: ``multi_source`` derivation below walks EVERY scope and then the triage loop walks
+    #: them AGAIN, so a one-shot ``scopes`` was drained by the derivation and the loop
+    #: graded an empty sequence: measured, the same scope gave **1** verdict as a list and
+    #: **0** — with ``pairs: 0``, ``pairs_truncated: 0`` and NO warning, i.e. a clean
+    #: receipt over pairs nobody examined. That is this PR's own silent-loss class one
+    #: function away from where it was fixed, so it is fixed the same way
+    #: (:func:`_materialised_sections` does it for the batch's sections; this does it for
+    #: the scopes, and ``triage_pairs`` is in ``__all__``, so a caller can reach it).
+    if not isinstance(scopes, Sequence):
+        scopes = list(scopes)
     if multi_source is None:
         multi_source = _names_more_than_one_source(
             a for scope in scopes for a in (scope.get("assertions") or ()))
@@ -3045,11 +3056,13 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     told the model to write a conflict on the report class the ruling excludes (see the
     constants' docstrings).
 
-    The FOUR shapes are named apart because three are measurements and one is an
-    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only one
+    The FIVE sentences are named apart because four are measurements (SAME, two STATED and
+    different, ONE side stated, and NEITHER stated in a batch that names more than one —
+    the last being the batch fact :func:`_names_more_than_one_source` reads) and one is an
+    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only ONE
     source). A caller whose items carry no source identity is not told "same source" — it
     is told that nothing distinguishes the sides, unless the batch itself names more than
-    one, in which case the unstated side is told that absense is not sameness.
+    one, in which case the unstated side is told that absence is not sameness.
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
@@ -3667,9 +3680,12 @@ def dispatch_connections(
     (the pre-stage-3 behaviour — a quality regression, not a correctness one).
     """
     warnings: list[str] = []
-    #: ⛔ BEFORE ANY READER: a one-shot `points`/`events`/`edus` is exhausted by whichever
-    #: stage touches it first, so the remaining stages see an EMPTY batch and the receipt
-    #: reads clean over rows never examined (`#16005` review, measured).
+    #: ⛔ BEFORE ANY READER: a one-shot `points`/`events` is exhausted by whichever stage
+    #: touches it first, so the remaining stages see an EMPTY batch and the receipt reads
+    #: clean over rows never examined (`#16005` review, measured). `edus` is deliberately
+    #: NOT in :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
+    #: `extractor_v2` owns it, `#15999`), so naming it here would claim a read that does
+    #: not happen.
     embed_list = _materialised_sections(embed_list)
     stored = normalise_store_entities(store_entities)
     #: `#15701`/`#15635`: ONE escalation ceiling for the whole capture. The wrapped
