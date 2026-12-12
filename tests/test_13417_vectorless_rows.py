@@ -45,10 +45,11 @@ real divergence. The last section of this file measures the end state instead of
 the intent: the two folds that rewrite their text on match (`:Event`,
 document `:Source`) clear the preserved vector when a COLD re-write moved the
 text, and the REAL `backfill_embeddings.py` arm then re-encodes the row from the
-text it now holds. (Two arms of the same class are NOT covered here and are
+text it now holds. (Several arms of the same class are NOT covered here and are
 `#15945`: the index path's `suppress_embedding` document re-write, which rewrites
-`_searchText` without attempting an encode, and an `:Event` re-emit whose
-composed text becomes EMPTY.)
+`_searchText` without attempting an encode; an `:Event` re-emit whose composed
+text becomes EMPTY; and a guarded/meeting rewrite of a node that already carries
+a vector.)
 It also pins the shapes that must keep their vector (same text, metadata-only,
 and `#13610`'s record-owns-the-vector arm), because a clear that fires too often
 is a silent regression in the other direction.

@@ -7216,10 +7216,6 @@ class _EntityHandlers:
         # below writes "" over the stored parts — so a partial re-emit that WIPES
         # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
         # covered here) is that arm; do not read this guard as closing the whole class.
-        # ⚠️ AND `encode_attempted` is False when the composed text is EMPTY, while `props`
-        # below writes "" over the stored parts — so a partial re-emit that WIPES
-        # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
-        # covered here) is that arm; do not read this guard as closing the whole class.
         if encode_attempted:
             clear_stale_embedding(
                 self.g, "(e:Event {eventId: $eid})", "e",

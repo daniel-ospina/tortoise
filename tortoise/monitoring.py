@@ -9529,13 +9529,14 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
     in the state that reading collects. Read it as "no NULL vectors here"; for a
     cold window on `Event`/`Document` that is also "no vector for text this row no
     longer holds". ⛔ NOT a property of those two labels in general (#15945): the
-    clear is gated on an encode having been ATTEMPTED, so two arms of the same
-    class still keep a stale vector — the index path's `suppress_embedding`
-    document re-write (the fold is meant to leave the row vectorless and let the
-    sweep produce it, `graph-scripts/backfill_embeddings.py`), and an `:Event`
-    re-emit whose composed text becomes EMPTY (`event_content.strip()` gates the
-    encode off). Neither is repaired by the NULL-only arm, so do not read this
-    number as a whole-label guarantee.
+    clear is gated on an encode having been ATTEMPTED, so every arm that skips the
+    encode keeps a stale vector — the index path's `suppress_embedding` document
+    re-write (the fold is meant to leave the row vectorless and let the sweep
+    produce it, `graph-scripts/backfill_embeddings.py`), an `:Event` re-emit whose
+    composed text becomes EMPTY (`event_content.strip()` gates the encode off), and
+    a guarded/meeting rewrite of a node that already carries one (`_event_guarded_merge`
+    writes no embedding clause at all). None is repaired by the NULL-only arm, so do
+    not read this number as a whole-label guarantee.
 
     ``db`` is the deep-check result ({ok, observed, latency_ms, error}) added
     by #1384 (#3683 added ``observed``); ``falkordb`` keeps the legacy message
