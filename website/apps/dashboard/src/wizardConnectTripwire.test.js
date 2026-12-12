@@ -162,18 +162,25 @@ test('#16016: the existing-key paragraph tells the user how to reuse their saved
 // pinned their subtitles — a future edit would ship with no diff and no failing
 // test, which is the #4885 class this PR fixed for the Antigravity prompt.
 test('#16016: the key-mode pills state the trade-off in plain words', () => {
-  // #16038 review (cycle 8): assert the COPY, not the markup — a JSX wrapper or
-  // a class added around the same words used to red this, which is the shape-pin
-  // false-red class wizardPrompts.js's header exists to eliminate.
-  // #16038 review (cycle 9): assert on the COMMENT-STRIPPED source. Reading raw
-  // `mainJsx` left the pin green while the surface lied — the deleted string
-  // surviving in a `{/* … */}` comment satisfied it. Every other copy pin in
-  // this file goes through slice(), which strips; these bypassed it (#4637).
-  const code = stripBlockAndWholeLineComments(mainJsx)
-  assert.ok(code.includes('Fastest, puts the key in the prompt'),
-    'the included pill says what it costs: the key goes in the prompt')
-  assert.ok(code.includes('More secure, store in your password manager'),
-    'the separate pill names the password manager it is for')
+  // #16038 review (cycles 8, 9, 10): assert the COPY, not the markup; assert on
+  // the QUOTE-AWARE stripped source (the local stripper leaves inline `//`, so a
+  // deleted string hiding in a trailing comment satisfied the pin); and BIND each
+  // sentence to ITS pill — a whole-file `includes` proof passes when the two
+  // subtitles are SWAPPED, which ships copy that steers the user to the wrong
+  // mode (measured: swap kept 1251/1251 green).
+  const pills = stripComments(
+    slice('<div className="key-pills">', '{keyDisplayRow}', 'key mode pills'))
+  const rows = [...pills.matchAll(/<strong>(Key [^<]+)<\/strong>\s*<span>([^<]+)<\/span>/g)]
+  assert.equal(rows.length, 2, 'exactly two key-mode pills, each with a subtitle')
+  assert.deepEqual(
+    rows.map(([, label, hint]) => [label, hint]),
+    [
+      ['Key included in prompt', 'Fastest, puts the key in the prompt'],
+      ['Key separate from prompt', 'More secure, store in your password manager'],
+    ],
+    'each pill carries ITS OWN trade-off: the included pill says the key goes in the prompt, ' +
+    'the separate pill names the password manager it is for',
+  )
 })
 
 test('#2710: wizardMintDurableKey mints with NO expiry (Never-only embed contract, #2426)', () => {

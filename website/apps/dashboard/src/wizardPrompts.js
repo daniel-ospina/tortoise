@@ -225,7 +225,7 @@ export function wizardPromptText(harness, step, key, mode) {
     // left was an OAuth leg nobody has exercised. Measured both directions.
     const configPath = '~/.gemini/config/mcp_config.json'
     const antigravityKeyBlock = keyIncluded
-      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}; if the tortoise CLI is missing, run uv tool install tortoise-graph first). If a Tortoise entry is already there, remove it first with tortoise install antigravity --uninstall --scope global: the installer keeps an existing entry's form and will not add the key to it.`
+      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}; if the tortoise CLI is missing, run uv tool install tortoise-graph first). If a Tortoise entry is already there, remove it first with tortoise install antigravity --uninstall, which clears both the global config and a project's .agents/mcp_config.json: the entry can live in either file, Antigravity documents no precedence between them, and the installer will not add the key to an entry that already exists.`
       : `Add Tortoise MCP at ${url} (global config: ${configPath}).\nAntigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
     if (step === 1) return `${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT

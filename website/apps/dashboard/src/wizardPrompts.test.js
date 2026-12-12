@@ -241,8 +241,21 @@ test('#16038: Antigravity included mode creates the entry WITH the key in one st
   assert.match(prompt,
     new RegExp(`tortoise install antigravity --api-key ${KEY} --scope global`),
     'the key must ride inside the installer command that creates the entry')
-  assert.match(prompt, /already there, remove it first/,
+  // #16038 review (cycle 10): the assertions above only prove the installer is
+  // CALLED somewhere. A prompt that adds the entry first and then runs the
+  // installer (the silent no-op: an existing entry swallows the key) passed
+  // them, and regenerating the snapshot - the documented repair for a red
+  // copy snapshot - put it back green. So the line that NAMES the server must BE
+  // the installer command, and there must be exactly one such line.
+  const urlLines = prompt.split('\n').filter((l) => l.includes('api.premiselabs.co/mcp/'))
+  assert.equal(urlLines.length, 1, 'the MCP url must be named exactly once')
+  assert.match(urlLines[0], /tortoise install antigravity --api-key .* --scope global/,
+    'the url line must BE the one-step installer, never a separate add-the-entry step')
+  assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
     'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
+  assert.doesNotMatch(prompt, /--uninstall --scope global/,
+    'the uninstall must cover BOTH config files: removing only the global one leaves a ' +
+    'divergent pair the installer refuses to create, and the key can be inert')
   assert.ok(!/^Key:/m.test(prompt),
     'never a bare Key: line the agent pastes into a file Antigravity does not read it from')
 })
