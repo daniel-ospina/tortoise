@@ -143,6 +143,17 @@ test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no
     'owner/admin can paste a key they already hold')
 })
 
+// #16038 review: the two key-mode pills are a LIVE surface (they render on every
+// connect step and carry the whole argument for the safer mode), and nothing else
+// pinned their subtitles — a future edit would ship with no diff and no failing
+// test, which is the #4885 class this PR fixed for the Antigravity prompt.
+test('#16016: the key-mode pills state the trade-off in plain words', () => {
+  assert.match(mainJsx, /<span>Fastest, puts the key in the prompt<\/span>/,
+    'the included pill says what it costs: the key goes in the prompt')
+  assert.match(mainJsx, /<span>More secure, store in your password manager<\/span>/,
+    'the separate pill names the password manager it is for')
+})
+
 test('#2710: wizardMintDurableKey mints with NO expiry (Never-only embed contract, #2426)', () => {
   const body = slice('async function wizardMintDurableKey(', '\n  async function ',
                      'wizardMintDurableKey body')

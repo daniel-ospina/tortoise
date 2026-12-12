@@ -262,7 +262,11 @@ export const WIZARD_CAPTIONS = {
   connect: 'Paste this into your agent to connect Tortoise:',
   verify: 'After restarting, paste this to confirm the connection and save your first memory:',
   workflows: 'Start a new chat and paste this prompt:',
-  keyPrivate: 'Your API key is inside this prompt, so keep it private.',
+  // #16038 review: this caption renders on exactly ONE surface — the Codex
+  // Desktop arm (main.jsx:10156), whose block is a TOML file the HUMAN pastes
+  // into its config, not a prompt given to an agent (main.jsx:9977-9981). The
+  // humanizer pass must not rename the only accurate noun: "block below".
+  keyPrivate: 'Your API key is inside the block below, so keep it private.',
   connectLabel: 'Copy the connect prompt',
   verifyLabel: 'Copy the verify prompt',
   workflowsLabel: 'Copy the workflows prompt',

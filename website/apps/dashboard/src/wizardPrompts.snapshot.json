@@ -44,7 +44,7 @@
     "connect": "Paste this into your agent to connect Tortoise:",
     "verify": "After restarting, paste this to confirm the connection and save your first memory:",
     "workflows": "Start a new chat and paste this prompt:",
-    "keyPrivate": "Your API key is inside this prompt, so keep it private.",
+    "keyPrivate": "Your API key is inside the block below, so keep it private.",
     "connectLabel": "Copy the connect prompt",
     "verifyLabel": "Copy the verify prompt",
     "workflowsLabel": "Copy the workflows prompt"

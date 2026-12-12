@@ -276,7 +276,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Your API key is inside this prompt, so keep it private.",
+          "text": "Your API key is inside the block below, so keep it private.",
           "tags": []
         }
       ]
