@@ -196,9 +196,14 @@ def _subject_vector(g, subject_id: str, name: str):
     return rows[0][0] if rows else None
 
 
-def _stored_vector(g, label: str, id_prop: str, key: str):
+def _stored_vector(g, label: str, id_prop: str, key: str, prop: str = "embedding"):
+    """One property off the one node — ``prop`` so a test can also read the TEXT
+    a vector must describe (the `#13451` arms do), without a SECOND door call in
+    this file: `tools/sdk_privatise.py`'s untyped-receiver ratchet counts
+    ``g.query`` here and REFUSES growth. The property name is a test-local
+    literal, never caller data."""
     rows = g.query(
-        f"MATCH (n:{label} {{{id_prop}: $key}}) RETURN n.embedding",
+        f"MATCH (n:{label} {{{id_prop}: $key}}) RETURN n.{prop}",
         params={"key": key},
     ).result_set
     return rows[0][0] if rows else None
@@ -591,7 +596,7 @@ def _event_vector(g, event_id: str):
 
 def _componentwise(a: list[float], b: list[float]) -> bool:
     """Compare a STORED (``vecf32``) vector against a fresh ``float64`` encode."""
-    return all(abs(x - y) <= 1e-6 for x, y in zip(a, b))
+    return all(abs(x - y) <= 1e-6 for x, y in zip(a, b, strict=True))
 
 
 def test_a_cold_rewrite_that_MOVES_the_text_leaves_no_stale_vector_and_the_repair_collects_it(
@@ -678,8 +683,7 @@ def test_a_cold_rewrite_that_MOVES_the_text_leaves_no_stale_vector_and_the_repai
     assert stats["per_label"].get("Document", 0) >= 1, (
         f"the repair must select the cleared document row: {stats}")
     doc_vector = _stored_vector(g, "Source", "url", "doc-13451")
-    moved = g.query("MATCH (s:Source {url: $u}) RETURN s._searchText",
-                    params={"u": "doc-13451"}).result_set[0][0]
+    moved = _stored_vector(g, "Source", "url", "doc-13451", prop="_searchText")
     assert doc_vector is not None and _componentwise(doc_vector, fake(moved)), (
         "the repaired document must encode the `_searchText` it now HOLDS, "
         f"which is {moved!r}")

@@ -1532,8 +1532,33 @@ def clear_embedding(store, match_pattern: str, alias: str, params: dict,
     """
     if vector is None:
         return
+    _remove_embedding(store, match_pattern, alias, params)
+
+
+def _remove_embedding(store, match_pattern: str, alias: str, params: dict, *,
+                      predicate: str | None = None) -> None:
+    """The ONE place this module spells ``MATCH … [WHERE …] REMOVE <alias>.embedding``.
+
+    Two contracts hang off it and they are OPPOSITE by construction, so the
+    POLARITY lives in the public functions and only the statement lives here:
+
+    * :func:`clear_embedding` — the pre-overwrite clear, fires when a vector IS
+      being written (the ``#4524`` vectorf32 overwrite hazard);
+    * :func:`clear_stale_embedding` — the `#13451` clear, fires when NO vector is
+      being written and the text the stored one describes has MOVED.
+
+    ⛔ ONE SITE, NOT TWO, and it is not tidiness: this module's door calls are
+    counted by two ratchets that both refuse growth — `tools/sdk_privatise.py`'s
+    untyped-receiver count (`surface-guard`) and `tools/cypher_inventory.py`'s
+    `sites`/`ast_door_calls`/`partial`/`shape_plain` pins (`differential`). A
+    second `store.query(` here, even behind an `if`, grows BOTH and forces two
+    generated artifacts to be re-cut for a spelling change. ``predicate`` is the
+    caller's own WHERE fragment — a code literal at each call site, never
+    caller/user data.
+    """
+    where = f" WHERE {predicate}" if predicate else ""
     store.query(
-        f"MATCH {match_pattern} REMOVE {alias}.{EMBEDDING_PROPERTY}",
+        f"MATCH {match_pattern}{where} REMOVE {alias}.{EMBEDDING_PROPERTY}",
         params=params)
 
 
@@ -1591,10 +1616,7 @@ def clear_stale_embedding(store, match_pattern: str, alias: str, params: dict,
     """
     if vector is not None:
         return
-    store.query(
-        f"MATCH {match_pattern} WHERE {moved} "
-        f"REMOVE {alias}.{EMBEDDING_PROPERTY}",
-        params=params)
+    _remove_embedding(store, match_pattern, alias, params, predicate=moved)
 
 
 def set_embedding_clause(alias: str,
