@@ -161,9 +161,9 @@ OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
 def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
     """A section as a list of mappings.
 
-    Two shapes are tolerated: an id-keyed mapping (ALL of whose values are
-    mappings) is unwrapped, and a SINGLE item emitted where a list was asked for is
-    kept as one item. The second is not hypothetical — the writer's own RELATION
+    Two shapes are tolerated — but ONLY when ``mapping_ok`` is true: an id-keyed
+    mapping (ALL of whose values are mappings) is unwrapped, and a SINGLE item
+    emitted where a list was asked for is kept as one item. The second is not hypothetical — the writer's own RELATION
     reader recovers "the realistic mistype (the triple where a list was asked for)",
     so treating such a mapping as its VALUES (three strings) would silently drop an
     item the product keeps.
@@ -252,14 +252,6 @@ def _resolver(names: list[str]):
         # operator is wired. The relations leg's "two entities one fold apart resolve
         # to nothing" rule is the writer's, and the writer now applies it itself.
         return hits[0]
-        # 2+ fold hits is AMBIGUOUS for the RELATIONS leg, and the writer refuses it
-        # rather than guessing (`_resolve_relation_endpoint`: "an ambiguous match —
-        # two entities differing only by a fold — resolves to None … guessing which
-        # one the story meant would attribute an edge to the wrong node").
-        # ⛔ That rule does NOT apply to the operator leg: it resolves through the
-        # `point_ids`/`event_ids` DICTS, keyed on `_norm`, so two spellings that fold
-        # together are ONE node there and the operator is wired. Hence the flag.
-        return None
 
     return resolve
 
@@ -389,7 +381,6 @@ def _operator_endpoints(embed_list: dict,
         # and credited an edge the graph does not carry
         if left is not None and right is not None and _fold(left) == _fold(right):
             continue
-            continue
         if op_type == "MITIGATES":
             target = op.get("target") or op.get("target_edge") or {}
             if not isinstance(target, dict):
@@ -437,7 +428,7 @@ def _referenced_names(embed_list: dict) -> set[str]:
     """
     out: set[str] = set()
     for _label, key, *_rest in BUCKETS:
-        for item in _as_dicts(embed_list.get(key) or []):
+        for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
             _walk_names(item.get("about_entities"), out)
             slots = item.get("slots") or {}
             if isinstance(slots, dict):
@@ -561,7 +552,7 @@ def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...],
     """Every emitted operating-model item, with its bucket label, text and rule."""
     out: list[tuple[str, dict, str, tuple[str, ...], bool]] = []
     for label, key, text_fields, kind_fields, by_name in BUCKETS:
-        for item in _as_dicts(embed_list.get(key) or []):
+        for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
             text = " ".join(
                 str(item[f]) for f in text_fields
                 if isinstance(item.get(f), str) and item[f].strip()
@@ -854,7 +845,7 @@ def main(argv=None) -> int:
                 print(f"  raw piece {i}: {len(text)} chars", file=sys.stderr)
                 out = v2.run_s2(model, text, master, edus=chunk)
                 for k in merged:
-                    merged[k].extend(_as_dicts(out.get(k)))
+                    merged[k].extend(_as_dicts(out.get(k), mapping_ok=(k == "relations")))
             embed = merged
         else:
             raise SystemExit(f"unknown arm {arm}")

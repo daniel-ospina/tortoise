@@ -471,6 +471,16 @@ def test_an_object_named_by_a_claim_is_connected():
     assert item["bucket"] == "entity", item
     assert item["linked"] is True, item
 
+    # ⛔ but `slots.event` is event-as-CONTENT: nothing resolves it against emitted
+    # entities (`_SLOT_ENTITY_ROLES` is subject/object, #11021), so a held surface
+    # name there is NOT a reference to the Object and must not connect it.
+    by_event_slot = {"entities": embed["entities"],
+                     "points": [{"content": "a second approval is needed",
+                                 "pointKind": "statement",
+                                 "slots": {"event": [{"name": "Release gate"}]}}]}
+    item = probe.score(rows, by_event_slot, 0.45, menu=MENU)["items"][0]
+    assert item["bucket"] == "entity" and item["linked"] is False, item
+
 
 def test_the_preexisting_link_paths_still_count():
     """`about_entities` and filled `slots` remain connectivity (#15960 is additive).
@@ -518,6 +528,16 @@ def test_an_operator_the_writer_never_receives_does_not_connect():
                            0.45, menu=MENU)["items"][0]
         assert item["matched"], (operator, item)
         assert item["linked"] is False, (operator, item)
+
+    # ⛔ a BARE TRIPLE where a list was asked for is a RELATIONS-only recovery. The
+    # pipeline reads `operators` as a sequence and skips every non-dict entry, so the
+    # single mapping yields no operator at all and nothing is wired.
+    item = probe.score(rows, {"points": points,
+                              "operators": {"src": "retention is ninety days",
+                                            "dst": "the schema freeze",
+                                            "op_type": "IMPL"}},
+                       0.45, menu=MENU)["items"][0]
+    assert item["matched"] and item["linked"] is False, item
 
 
 def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
