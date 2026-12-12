@@ -481,14 +481,20 @@ def _flow_depth(line: str) -> int:
     for char in line:
         if escaped:
             escaped = False
-            previous = char
+            if not char.isspace():
+                previous = char
             continue
         if quote:
             if char == "\\" and quote == '"':
                 escaped = True
             elif char == quote:
                 quote = ""
-        elif char in {'"', "'"}:
+        elif char in {'"', "'"} and (previous == "" or previous in "{[,:"):
+            # A quote opens a span only where a SCALAR can start, as in
+            # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
+            # otherwise opened one that never closed, the braces after it stopped counting,
+            # and the collection read as UNTERMINATED — refused over text it does not read
+            # (#15929 review).
             quote = char
         elif char == "#" and (previous == "" or previous.isspace()):
             break  # a comment runs to end of line — but only where YAML says one starts
@@ -496,7 +502,8 @@ def _flow_depth(line: str) -> int:
             depth += 1
         elif char in "}]":
             depth -= 1
-        previous = char
+        if not char.isspace():
+            previous = char
     return depth
 
 
@@ -564,7 +571,11 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # plain prose opened one: `{a: it's ok, confidential: true, b: ok's}` blanked
             # everything between the two apostrophes, hiding the key (#15929 review), and
             # `{note: it's public, tags: [docs]}` was refused over a text it does not read.
-            previous = text[:index].rstrip()
+            # The previous VISIBLE character, not the previous raw one: a comment sits in
+            # the raw text, and looking past it made a quoted key after a comment line read
+            # as mid-scalar — so `{\n  # generated\n  "confidential": true\n}` stopped
+            # being refused (#15929 review).
+            previous = "".join(visible).rstrip()
             starts_scalar = not previous or previous[-1] in "{[,:"
             end = _quoted_span_end(text, index) if starts_scalar else -1
             if end < 0:
