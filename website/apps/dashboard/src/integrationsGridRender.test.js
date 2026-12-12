@@ -1007,7 +1007,15 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
   // opened anything. The newline is satisfied by `\s*`, which is all the reflow needs.
   assert.match(handlerSrc, /\(\s*isComingSoon\s*\?\s*openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
-  assert.match(handlerSrc, /isSourceModal \? openSourceModal\(t\.source, e\.currentTarget\) : setOpenTile\(t\.source\)/,
+  // ⛔ BOTH ARMS ARE ANCHORED (#16013 review round 2 P2). An unanchored `isSourceModal \? …`
+  // is a SUBSTRING match, so `!isSourceModal ? openSourceModal(…) : setOpenTile(…)`
+  // passed it (measured) — and with that inversion the issues/docs tile takes the
+  // `setOpenTile` arm, whose panel is now gated on `sourceModal`, while the sessions
+  // tile takes `openSourceModal('sessions')`, which `sourceModalArmed` refuses: BOTH
+  // shipped tiles die and this row plus all 1235 static tests stay green (no test
+  // executes `main.jsx`). Anchoring on the else-branch's opening paren also stops
+  // the row grading prettier's spacing, which reddened a correct reflow.
+  assert.match(handlerSrc, /:\s*\(\s*isSourceModal\s*\?\s*openSourceModal\(t\.source, e\.currentTarget\)\s*:\s*setOpenTile\(t\.source\)\)/,
     'shipped GitHub tiles open the source modal; sessions expands inline')
 })
 
