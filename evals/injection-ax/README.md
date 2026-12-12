@@ -7,7 +7,7 @@ Evaluates whether Tortoise's automatic memory injection improves real multi-turn
 | Speed | Instrument | Cost / Runtime | Where It Runs | Question |
 |---|---|---|---|---|
 | **Speed 1 (`E0`)** | `tests/test_injection_ax_gate.py` + `evals/injection-ax/e0_cases.py` + `l2_routing.py --check --transport scripted` | `$0` / `<30s` | PR CI `core` (`config/ci-surfaces.yml`) | Do shipped read, gating, ranking, rendering, continuity, Arm 1, and routing contracts hold on both clean and `CURATION-11469` noisy graphs? |
-| **Speed 2 (`E2`/`E4`)** | `l2_routing.py --transport pi` + `l3_outcomes.py` + `verdict.py` *(Child 4, #15950)* | Scheduled / release | `.github/workflows/injection-eval-ladder.yml` | Does `Arm 2 (SessionStart + Multi-Turn Push)` beat `Arm 1 (SessionStart-only + MCP Pull)` and `Arm 0 (No Memory)` on coding, planning, and negative-control tasks? |
+| **Speed 2 (`E2`/`E4`)** | `l2_routing.py --transport pi` + `l3_outcomes.py` + `verdict.py` (`#15950`) | Scheduled / release | `.github/workflows/injection-eval-ladder.yml` | Does `Arm 2 (SessionStart + Multi-Turn Push)` beat `Arm 1 (SessionStart-only + MCP Pull)` and `Arm 0 (No Memory)` on coding, planning, and negative-control tasks? |
 | **Cadenced (`E1`)** | `e1_coordination.py` *(Child 5, #15951)* | Nightly / milestone | `.github/workflows/injection-eval-ladder.yml` | Does proactive shared-graph push reduce duplicate work and catch mid-flight peer clashes alongside mocked GitHub/Linear SoR? |
 
 ## Running Speed 1 Locally
@@ -21,6 +21,11 @@ python3 evals/injection-ax/l2_routing.py --check --transport scripted
 
 # Live LLM L2 routing (graded, requires `pi` CLI)
 python3 evals/injection-ax/l2_routing.py --transport pi --json
+
+# Speed-2 L3 4-arm paired counterfactual suite & Loop-3 #15816 verdict
+python3 evals/injection-ax/l3_outcomes.py --check
+python3 evals/injection-ax/l3_outcomes.py --transport scripted --json > /tmp/l3.json
+python3 evals/injection-ax/verdict.py --current /tmp/l3.json
 ```
 
 ## Fixtures & Tracked `#15909`/`#15903` Swap Trigger
