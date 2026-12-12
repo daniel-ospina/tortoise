@@ -660,7 +660,7 @@ def t3(receipt: dict, corpus: dict) -> dict:
             "note": ("population is every ENTITY the typed full scan resolves; "
                      "Points are excluded because a Point's edges are epistemic "
                      "bindings the write receipt does not enumerate — recorded "
-                     "as a gap (REPORT §8)"),
+                     "as a gap in the report's gaps section"),
         },
         "orphans_by_write_receipt": {"count": len(orphans_receipt),
                                      "share": None if share_receipt is None
