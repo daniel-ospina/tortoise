@@ -2124,10 +2124,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         id="surface.ingest_knowledge",
         description="Ingest & extract knowledge (#15761 row 16). Pass ONE of: "
                     "`text=` (text/md/CSV), `content_base64=`+`filename=` "
-                    "(CSV/TSV/XLSX), `conversation=` (turns), or `items=` "
-                    "(distilled batch). CONSENT (#3662): calling with "
-                    "`conversation=` is the agreement to record — tell the user "
-                    "before you call.",
+                    "(CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), "
+                    "`conversation=` (turns), or `items=` (batch). CONSENT "
+                    "(#3662): `conversation=` is the agreement to record — "
+                    "tell the user before you call.",
         risk="destructive",
         http_policy=True,
         sdk_method="ingest_knowledge",
