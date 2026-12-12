@@ -352,6 +352,39 @@ class _FakeSDK:
         return _FakeProj(self._graph)
 
 
+class TestTheReceiptCountsEachDecisionOnce:
+    """One NAND decision is ONE row on the receipt, and ONE charge."""
+
+    @staticmethod
+    def _contradiction_batch() -> dict:
+        return {
+            "entities": [{"name": "Tortoise",
+                          "kind": "product-strategy:product"}],
+            "points": [
+                {"content": "Tortoise ships on Mondays.",
+                 "about_entities": ["Tortoise"]},
+                {"content": "Tortoise never ships on Mondays.",
+                 "about_entities": ["Tortoise"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+
+    def test_the_contradiction_family_counts_each_decision_once(self) -> None:
+        out = dispatch_connections(self._contradiction_batch(),
+                                   decider=_Decider("contradiction"))
+        assert [v.get("verdict") for v in out["nand"]] == ["contradiction"]
+        # ⛔ The measured double count: the writer loop counted the BAND (`choice`)
+        # AND the rung fold counted the same decision again, so one NAND landed as
+        # two entries and its charge twice.
+        assert out["stats"]["bands"]["nand"]["choice"] == 1
+        assert out["stats"]["rungs"]["jev"] == 1
+        # `_Decider` charges 0.0005 a call and the sealed choice asks three times.
+        once = 3 * 0.0005
+        assert out["stats"]["cost_usd"] == pytest.approx(once)
+        assert out["stats"]["jev"]["cost_usd"] == 0.0
+        assert out["stats"]["jev"]["cost_usd_incl_nand"] == pytest.approx(once)
+
+
 class TestTheStoreRead:
     """The read that makes a cross-document parent possible — bounded and declared."""
 

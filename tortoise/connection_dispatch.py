@@ -3465,9 +3465,16 @@ def dispatch_connections(
         if _constraint:
             _row["label"] = f"constraint:{_constraint}"[:200]
         operators.append(_row)
-        stats["bands"][FAMILY_NAND][verdict.get("band") or "scope"] = (
-            stats["bands"][FAMILY_NAND].get(verdict.get("band") or "scope", 0)
-            + 1)
+        # ⛔ ONE COUNT PER DECISION (`#15701`). A pair the model answered carries
+        # ``band == "choice"``, but the RUNG is what the ladder's row counts — and
+        # the rung fold below already sums every decided pair from the triage's own
+        # tally (the written ones AND the ones it decided then held). Counting the
+        # band here as well put one NAND decision on the receipt twice.
+        _band = verdict.get("band") or "scope"
+        if not (_band == "choice"
+                and str(verdict.get("rung") or "") in ("jev", "escalated")):
+            stats["bands"][FAMILY_NAND][_band] = (
+                stats["bands"][FAMILY_NAND].get(_band, 0) + 1)
     for key in ("held",):
         stats["bands"][FAMILY_NAND][key] = nand_stats.get(key, 0)
     # ⛔ `#15701`: the NAND family's rung counts were accumulated by the TRIAGE into
@@ -3491,9 +3498,20 @@ def dispatch_connections(
     # (accepted AND held), plus the escalation ceiling's outcome. Both used to exist
     # only inside individual decision records, so nothing downstream could price the
     # ladder — the session LLM roll-up reads these two keys.
-    stats["jev"] = _jev_totals(
-        [conn.as_record() for conn in decisions] + list(nand_verdicts))
-    stats["cost_usd"] += float(stats["jev"].get("cost_usd") or 0.0)
+    #
+    # ⛔ THE NAND FAMILY'S CHARGE IS COUNTED ONCE. `triage_pairs` already reported it
+    # in `nand_stats["cost_usd"]` (folded into `stats["cost_usd"]` above), so its
+    # verdicts contribute their CALLS and ROUNDS here but NOT their charge — summing
+    # both would price the contradiction family twice on one receipt. The combined
+    # figure is reported beside them, labelled, rather than silently added.
+    jev = _jev_totals([conn.as_record() for conn in decisions])
+    _nand_jev = _jev_totals(nand_verdicts)
+    for _key in ("calls", "rounds", "calls_without_cost"):
+        jev[_key] += _nand_jev[_key]
+    jev["cost_usd_incl_nand"] = round(
+        float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
+    stats["jev"] = jev
+    stats["cost_usd"] += float(jev["cost_usd"] or 0.0)
     stats["escalate"] = {
         "calls": int(escalate_budget.get("calls") or 0),
         "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,

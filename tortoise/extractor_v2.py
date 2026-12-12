@@ -20073,7 +20073,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         model = str(raw.get("model") or "unknown")
         prompt = int(raw.get("input_tokens") or 0)
         completion = int(raw.get("output_tokens") or 0)
-        charge = raw.get("cost_usd")
+        charge = raw.get("cost_usd_incl_nand", raw.get("cost_usd"))
         try:
             charge_usd = None if charge is None else float(charge)
         except (TypeError, ValueError):
