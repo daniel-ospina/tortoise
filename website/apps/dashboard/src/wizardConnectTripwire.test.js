@@ -608,12 +608,13 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   assert.match(connect, /\{activeFamily && surfaces\.length > 0 && \(/, 'the surface row is conditional')
   assert.match(connect, /aria-label=\{`\$\{activeFamily\.name\} surface`\}/,
     'the surface row is labelled per family')
-  // #14907 wave 3 (DECISION 13): the picker is a CHECKLIST. A family click still
-  // only REVEALS its surfaces (a multi-surface family selects nothing), and a
-  // single-surface family's click TOGGLES that leaf; a surface click TOGGLES its
-  // membership — "sets the leaf" became "ticks it".
-  assert.match(connect, /setWizardFamilyOpen\(f\.id\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
-    'a family click REVEALS its surfaces and toggles only a single-surface family (#14907)')
+  // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
+  // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
+  // single-surface family's click TOGGLES that leaf via nextWizardFamilyOpen (never
+  // leaving a deselected single-surface family open or collapsing another family's
+  // surface row).
+  assert.match(connect, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, picked\.length > 0\)\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+    'a family click delegates open-state to nextWizardFamilyOpen and toggles only a single-surface family (#14907/#15970)')
   assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
     'a surface click toggles the leaf')
   // the checkmark: present only from per-harness evidence, in BOTH rows

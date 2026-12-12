@@ -790,6 +790,9 @@ html { scroll-padding-top: 24px; }
   margin: 0;
   max-height: 240px;
   overflow: auto;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.65;
@@ -798,8 +801,23 @@ html { scroll-padding-top: 24px; }
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.wizard-prompt-text::-webkit-scrollbar { width: 8px; height: 8px; }
+.wizard-prompt-text::-webkit-scrollbar-track { background: transparent; }
+.wizard-prompt-text::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+}
+.wizard-prompt-text::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.5);
+}
 .wizard-prompt-actions { display: flex; justify-content: center; }
 .decide-prompt-switcher { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.85rem; }
+/* #15970: Step 5 starter prompts (~4 short paragraphs) render directly after the
+   3-chip switcher — show the full prompt without artificial 240px clipping while
+   keeping Step 3's long (~1000-char) setup workflows scrollable inside their card. */
+.decide-prompt-switcher + .wizard-prompt-card .wizard-prompt-text {
+  max-height: none;
+}
 .decide-prompt-chip {
   padding: 6px 13px;
   border-radius: 999px;
