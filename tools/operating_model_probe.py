@@ -829,6 +829,28 @@ def _relation_count(embed_list: dict) -> int:
     return len(_relation_candidates(raw))
 
 
+def _ref_forms(ref: str) -> list[str]:
+    """The spellings `_resolve` probes for ONE operator ref — the writer's own three.
+
+    ⛔ `extractor_v2`'s `_resolve` asks `_norm(ref)`, `_norm(ref[:cap])` AND
+    `_norm(_write_span(ref, cap))` against `point_ids`/`event_ids`, because those maps
+    hold the CLAMPED text while the model's ref is the point's `content` verbatim (the
+    output contract's operator shape). Probing only the landed spelling made an over-cap
+    point's operator edge credit nothing, and probing only the raw one made an endpoint
+    spelled as the clamped text credit nothing — the same rule answers both
+    (round-16 review).
+    """
+    W = _writer_population()
+    text = str(ref or "").strip()
+    forms = [ref, text, text[:W["MAX_CONTENT"]],
+             W["write_span"](text, W["MAX_CONTENT"])]
+    seen: list[str] = []
+    for form in forms:
+        if isinstance(form, str) and form not in seen:
+            seen.append(form)
+    return seen
+
+
 def _operator_admitted(op: dict, atom_names: set[str] | None = None,
                        entity_names: set[str] | None = None) -> bool:
     """Does `execute_embed` put this operator on the payload AT ALL?
@@ -863,8 +885,9 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
         return False
     if atom_names is not None:
         for side in (src, dst):
-            folded = _fold(side)
-            if folded not in atom_names and folded in (entity_names or set()):
+            if any(_fold(f) in atom_names for f in _ref_forms(side)):
+                continue
+            if any(_fold(f) in (entity_names or set()) for f in _ref_forms(side)):
                 return False
     if op_type == "MITIGATES":
         # ⛔ a MITIGATES with no usable target PAIR is dropped whole
@@ -889,10 +912,36 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
             # `not (t_src and t_dst)`). The leg keys the same refusal on the unresolved
             # side; the count must not disagree with it (round-15 review).
             for side in (t_src, t_dst):
-                folded = _fold(side)
-                if folded not in atom_names and folded in (entity_names or set()):
+                if any(_fold(f) in atom_names for f in _ref_forms(side)):
+                    continue
+                if any(_fold(f) in (entity_names or set())
+                       for f in _ref_forms(side)):
                     return False
     return True
+
+
+def _operator_count(embed_list: dict, atom_names: set[str],
+                    entity_names: set[str]) -> int:
+    """Operators the payload RECEIVES: the admitted run ops + materialised target IMPLs."""
+    admitted = [op for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
+                if _operator_admitted(op, atom_names, entity_names)]
+    # ⛔ only the TARGET-ELIGIBLE mechanisms count as "already emitted": a MITIGATES is
+    # not an IMPL, so its own pair does not satisfy `_target_emitted` and the writer
+    # still appends the target IMPL (round-16 review).
+    declared = {(_fold(str(op.get("src") or "")), _fold(str(op.get("dst") or "")))
+                for op in admitted
+                if str(op.get("op_type") or "").upper() in ("IMPL", "NAND", "COHERENCE")}
+    extra = 0
+    for op in admitted:
+        if str(op.get("op_type") or "").upper() != "MITIGATES":
+            continue
+        target = op.get("target") or op.get("target_edge") or {}
+        if not isinstance(target, dict):
+            continue
+        pair = (_fold(str(target.get("src") or "")), _fold(str(target.get("dst") or "")))
+        if pair not in declared:
+            extra += 1
+    return len(admitted) + extra
 
 
 def _operator_endpoints(embed_list: dict,
@@ -974,6 +1023,14 @@ def _operator_endpoints(embed_list: dict,
     point_names = {_fold(_name_of(a, "point")) for a in points}
     out: dict[str, set[str]] = {"point": set(), "event": set()}
 
+    def _resolve_ref(resolve, ref: str):
+        """`_resolve` with the writer's three spellings of the ref (see `_ref_forms`)."""
+        for form in _ref_forms(ref):
+            hit = resolve(form)
+            if hit:
+                return hit
+        return None
+
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
         return "point" if _fold(resolved) in point_names else "event"
@@ -985,7 +1042,7 @@ def _operator_endpoints(embed_list: dict,
         dst = str(op.get("dst") or "").strip()
         if not src or not dst:
             continue
-        left, right = resolve(src), resolve(dst)
+        left, right = _resolve_ref(resolve, src), _resolve_ref(resolve, dst)
         # the writer resolves FIRST and refuses an entity only through the mint,
         # which a resolved ref never reaches — so the entity test keys on the
         # UNRESOLVED side (#15960 review)
@@ -1014,7 +1071,8 @@ def _operator_endpoints(embed_list: dict,
             # so the operator and its own edge survive
             if not raw_src or not raw_dst:
                 continue
-            t_src, t_dst = resolve(raw_src), resolve(raw_dst)
+            t_src = _resolve_ref(resolve, raw_src)
+            t_dst = _resolve_ref(resolve, raw_dst)
             # the entity refusal keys on the UNRESOLVED side, exactly as for the
             # operator's own endpoints: a resolved name never reaches the mint.
             if ((t_src is None and _fold(raw_src) in entities)
@@ -1520,9 +1578,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # section printed a mechanism the graph never receives — two readers for one
         # quantity on the very line whose other three counts mean "what is written"
         # (round-9 review).
-        "emitted_operators": sum(
-            1 for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
-            if _operator_admitted(op, atom_folds, entity_folds)),
+        # ⛔ + the materialised TARGET IMPL: the writer appends it to the payload for
+        # every MITIGATES whose target pair is not already an emitted operator, and the
+        # output contract declares a MITIGATES as ONE entry carrying `target_edge` — so
+        # on contract-compliant data this offset is SYSTEMATIC, not an edge case
+        # (round-16 review).
+        "emitted_operators": _operator_count(embed_list, atom_folds, entity_folds),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),
