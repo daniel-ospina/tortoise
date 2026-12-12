@@ -3712,7 +3712,7 @@ def dispatch_connections(
         _mine, _nand = jev.get(_meta), _nand_jev.get(_meta)
         if _mine and _nand and _mine != _nand:
             jev[_meta] = None
-        elif not _mine and _nand and not _own_calls:
+        elif not _mine and _nand and not _own_calls and not _own_tokened:
             jev[_meta] = _nand
         elif (_mine and not _nand and _nand_tokened) or (
                 _nand and not _mine and _own_tokened):

@@ -1190,6 +1190,55 @@ class TestPostMergeFixes15953:
         assert jev_nand["provider"] == "typesafe"
         assert jev_nand["model"] == "jev-nand-v2"
 
+        # 4b. ⛔ A side that spent TOKENS without naming a route must NOT donate the
+        # other side's route to the merge (`#15954` review round 3): the
+        # `not _own_calls` short-circuit let a `calls: 0`-but-tokened family side
+        # borrow the NAND side's route and price its unnamed tokens at it (measured:
+        # 3,000 unnamed tokens table-priced at deepseek/deepseek-chat).
+        def _tokens_no_route_decider(items):
+            ans, sub = {}, None
+            for item_id, _t, offered in items:
+                ans[item_id] = offered[0]
+                if "none" in offered:   # part_of store arm: tokens but calls: 0, no route
+                    sub = {"calls": 0, "attempted": 1,
+                           "input_tokens": 500, "output_tokens": 50}
+                else:                    # triage: names a rate-tabled route
+                    sub = {"calls": 1, "cost_usd": 0.0,
+                           "provider": "deepseek", "model_served": "deepseek-chat"}
+            return ans, sub
+
+        embed_donor = {
+            "entities": [
+                {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+                {"name": "Tortoise", "kind": "product-strategy:product"},
+            ],
+            "points": [
+                {"content": "Retry Hardening Epic advances Reliability Theme.",
+                 "pointKind": "statement",
+                 "about_entities": ["Retry Hardening Epic"],
+                 "quote": "advances Reliability Theme"},
+                {"content": "Tortoise requires PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "requires PostgreSQL"},
+                {"content": "Tortoise never uses PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "never uses PostgreSQL"},
+            ],
+            "events": [],
+            "relations": [],
+        }
+        res_donor = dispatch_connections(
+            embed_donor, decider=_tokens_no_route_decider,
+            store_entities={"reliability theme": {
+                "id": "obj-theme-1", "name": "Reliability Theme",
+                "kind": "dev:theme"}})
+        jev_donor = res_donor["stats"]["jev"]
+        assert jev_donor["provider"] is None and jev_donor["model"] is None
+        llm_donor = _empty_llm_stats()
+        rollup_dispatch_spend(llm_donor, res_donor["stats"])
+        assert llm_donor["calls_priced_from_table"] == 0
+        assert llm_donor["cost_complete"] is False
+
         # 5. Usage-less succeeded call counts toward `calls_without_usage` on both bucket & top-level.
         llm_nousage = _empty_llm_stats()
         rollup_dispatch_spend(llm_nousage, None, escalate_stats={
