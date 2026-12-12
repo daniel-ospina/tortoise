@@ -162,9 +162,12 @@ test('#16016: the existing-key paragraph tells the user how to reuse their saved
 // pinned their subtitles — a future edit would ship with no diff and no failing
 // test, which is the #4885 class this PR fixed for the Antigravity prompt.
 test('#16016: the key-mode pills state the trade-off in plain words', () => {
-  assert.match(mainJsx, /<span>Fastest, puts the key in the prompt<\/span>/,
+  // #16038 review (cycle 8): assert the COPY, not the markup — a JSX wrapper or
+  // a class added around the same words used to red this, which is the shape-pin
+  // false-red class wizardPrompts.js's header exists to eliminate.
+  assert.ok(mainJsx.includes('Fastest, puts the key in the prompt'),
     'the included pill says what it costs: the key goes in the prompt')
-  assert.match(mainJsx, /<span>More secure, store in your password manager<\/span>/,
+  assert.ok(mainJsx.includes('More secure, store in your password manager'),
     'the separate pill names the password manager it is for')
 })
 

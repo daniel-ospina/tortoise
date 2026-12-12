@@ -213,13 +213,36 @@ test('#16016: separate-key mode never emits a Key: placeholder or forces shell p
     const prompt = wizardPromptText(harness, 1, KEY, 'separate')
     assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
     assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)
-    assert.ok(!/Save it to my shell profile/i.test(prompt), `${harness}: separate mode must not force a shell profile edit`)
-    // #16038 review (cycle 7): the sentence ban alone would pass a leak phrased
-    // differently ("Append it to ~/.zshrc"), so the PATH is banned too.
+    // #16038 review (cycle 8): ban the INSTRUCTION SHAPE, not just the nouns —
+    // "Append it to your shell profile." used to pass this loop. The only
+    // permitted mention of a shell profile is the prohibition itself.
+    assert.equal((prompt.match(/shell profile/gi) || []).length, 1,
+      `${harness}: the only shell-profile mention may be the prohibition`)
+    assert.match(prompt, /Do not add the key to my shell profile/,
+      `${harness}: separate mode must prohibit the shell profile explicitly`)
+    assert.ok(!/export TORTOISE_API_KEY|>>\s*~\/|echo ['"]export/.test(prompt),
+      `${harness}: separate mode must not hand over a profile-write command`)
     assert.ok(!/~\/\.zshrc/.test(prompt), `${harness}: separate mode must not name ~/.zshrc`)
     assert.ok(!/~\/\.bashrc/.test(prompt), `${harness}: separate mode must not name ~/.bashrc`)
     assert.match(prompt, /password manager/i, `${harness}: separate mode must reference the user's password manager / secret store`)
     assert.match(prompt, /already have access/i, `${harness}: separate mode lets the agent use the secret store directly if it already has access`)
-    assert.ok(!/[—–]/.test(prompt), `${harness}: separate-mode prompt must contain no em/en dashes`)
+    assert.ok(!/[–—]/.test(prompt), `${harness}: separate-mode prompt must contain no em/en dashes`)
   }
+})
+
+// #16038 review (cycle 8): the INCLUDED arm's one-step mechanism had no
+// assertion at all — reverting it to add-then-install left every suite green
+// because the only guard was the snapshot byte-diff, whose documented repair is
+// regenerating that snapshot. Antigravity has no `${VAR}` indirection and the
+// installer writes `api_key` only when it CREATES the entry, so add-then-install
+// silently drops the key; this pins the one command that actually writes it.
+test('#16038: Antigravity included mode creates the entry WITH the key in one step', () => {
+  const prompt = wizardPromptText('antigravity', 1, KEY, 'included')
+  assert.match(prompt,
+    new RegExp(`tortoise install antigravity --api-key ${KEY} --scope global`),
+    'the key must ride inside the installer command that creates the entry')
+  assert.match(prompt, /already there, remove it first/,
+    'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
+  assert.ok(!/^Key:/m.test(prompt),
+    'never a bare Key: line the agent pastes into a file Antigravity does not read it from')
 })
