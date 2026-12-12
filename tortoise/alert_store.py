@@ -1224,6 +1224,22 @@ class AlertStore:
                 filed_here = issue_number is not None
             except Exception as e:
                 logger.warning("incident filing failed for %s: %s — will adopt on next poll", kind, e)
+                # #3412: this is ALSO a deferred filing, and it is the half a
+                # SEARCH-only signal cannot see. `search`, `issues: write` and
+                # `Contents: write` are SEPARATELY granted on a fine-grained
+                # token (#10930), so a credential that can still search while
+                # every write 403s leaves the app unable to file ANYTHING — with
+                # a healthy search and (before this) a `/status.alert_deferred`
+                # byte-identical to a healthy path, so the driver filed nothing.
+                # The runbook row and the filed body's triage paragraph both
+                # promise this auth class IS covered (`last_error` on an
+                # AUTH/401/403 means the PAT lost its scope); recording only the
+                # search arm made that promise false (#15957 review).
+                #
+                # Recorded next to the warning, for the sibling arm's reason:
+                # before the sentinel write, so a storage failure cannot swallow
+                # the health signal too.
+                record_deferred_filing(kind, error=e, now=self._clock())
         state["issue_number"] = issue_number
         state["detail"] = detail
         # Diagnostic only: which writer filed this issue. It is NOT an authority

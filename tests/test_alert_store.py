@@ -229,6 +229,36 @@ def test_github_failure_does_not_block_telegram_push():
     assert len(ch.telegram) == 1
 
 
+def test_a_create_failure_is_also_recorded_as_a_deferred_filing():
+    """BOTH ways `_become_filer` defers are published, not just the search arm.
+
+    A fine-grained token's `search`, `issues: write` and `Contents: write` grants
+    are SEPARATE (#10930), so a credential can search perfectly while every WRITE
+    403s — the app can then file NOTHING. Recording only the search failure left
+    `/status.alert_deferred` byte-identical to a healthy path for that class, so
+    the driver filed no ALERTER_DOWN while the whole alert path was deaf: the
+    exact #3033 condition this signal exists to expose, and the class the runbook
+    row and the filed body's triage paragraph both already promise is covered
+    (#15957 review).
+    """
+    from tortoise.alert_store import alert_path_health, reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    ch = _FakeChannels()
+    ch.fail_file = True          # the SEARCH succeeds; only the WRITE fails
+    store = _store(ch)
+    assert store.open_incident("STALE") is True
+
+    block = alert_path_health()
+    assert block["count"] == 1, "a refused WRITE is a deferral too"
+    assert block["kinds"] == {"STALE": 1}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what tells an operator this is a write/auth fault, "
+        "not the search quota the sibling arm reports")
+    assert block["age_s"] is not None
+    reset_alert_path_health_for_tests()
+
+
 def test_all_alert_kinds_push_telegram_on_open():
     """Every alert kind in the taxonomy sends a Telegram message on open."""
     # Alert kinds from the DR runbook taxonomy (docs/ops/registry-backup-dr.md).
