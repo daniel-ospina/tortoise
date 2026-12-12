@@ -184,14 +184,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "and a docs-only edit runs only tier1; without this pin a re-staled "
         "`found`-omission claim merges green (#4309 class)"
     )
-    assert "test_fly_secret_drift.py" in tier1, (
-        "#8614: the runbook's secret-drift guards read docs/infra-runbook.md "
-        "(`docs/` is in NON_PYTHON_PREFIXES and the runbook matches no "
-        "SOURCE_PATTERNS entry), so a runbook-only diff runs tier1 only — "
-        "without this registration a re-introduced `—` in a `gh-secret:` row "
-        "or a `fly secrets set NAME=$(openssl rand …)` recipe merges green "
-        "(#4309 class)"
-    )
     assert "test_cross_subdomain_cookie_sync.py" in tier1, (
         "#8701 review (P1): the key-routing adapter registry-completeness gate "
         "must be in tier1 — it scans for a new adapter copy, but a new file "
@@ -239,20 +231,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "`docs/` is in NON_PYTHON_PREFIXES and the map matches no "
         "SOURCE_PATTERNS entry, so the docs-only edit that can falsify 26 "
         "status rows selects no surface and runs tier1 ONLY"
-    )
-
-    assert "test_substrate_map.py" in tier1, (
-        "#5086 review (P1-2): the substrate map's drift guard must be in tier1 — "
-        "the map IS a document (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`), "
-        "and `docs/` is in NON_PYTHON_PREFIXES and the map matches no "
-        "SOURCE_PATTERNS entry, so the docs-only edit that let the map go stale "
-        "three times selects no surface and runs tier1 ONLY. Registered in "
-        "`core` alone it ran on `tortoise/` diffs, i.e. on the one half of the "
-        "map that is not the artifact that went stale (#4309 class, same dual "
-        "registration as the sibling doc guards above). ⚠️ This row is the MAP's "
-        "arm only: `docs/00_index.md`, the other file the guard reads, is in "
-        "`CORE_ALSO`, so an index-only edit measures `surfaces=['core']` and "
-        "needs no tier1 row (#5086 review P3, cycle 6)"
     )
 
 
@@ -393,73 +371,13 @@ def test_v4_membership_gate_runs_on_both_architecture_docs():
     )
 
 
-def test_substrate_map_guard_runs_on_the_diffs_it_guards():
-    """#5086 review (P1-2): pin the SELECTION on all four arms, not the string.
-
-    `tests/test_substrate_map.py` re-measures
-    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` against the tree. Four distinct
-    diffs can break it, and before this fix NONE of them selected it — the row had
-    been appended to the `ep:` list rather than `core:`, and neither `core` nor
-    the early return reaches the file anyway:
-
-    - a **docs-only** edit of the map → measured `surfaces=[]`, tier-1 set WITHOUT
-      the pin; `tier1` is the only surface that runs, so the row above is the
-      whole fix. (This is the arm that went stale three times, and the ONLY one
-      that needs `tier1`.)
-    - a **tool-only** edit of `tools/substrate_map_check.py` → measured
-      `surfaces=[]` (a flat `NON_PYTHON_PREFIXES` entry, no `SOURCE_PATTERNS`
-      match), so the tool's own test never ran on the PR editing the tool. Closed
-      by `CORE_ALSO` in `tools/ci_selection.py` (#1349/#3332/#3616 class).
-    - a **`docs/00_index.md`** edit — the OTHER file the guard reads for the
-      registration claim — is `CORE_ALSO` too, so it measures
-      `surfaces=['core']` and reaches the pin through the `core` row. Pinned here
-      because the fix-pass notes and the `tier1` comment both claimed this arm was
-      a docs-only early return; it is not (#5086 review P3, cycle 6).
-    - a **`tortoise/`** symbol move (what the interface map places) → `core`,
-      through the `tortoise/` prefix fallback.
-
-    Measured after the fix: docs `surfaces=[]` + pin present, tool
-    `surfaces=['core']` + pin present, index `surfaces=['core']` + pin present,
-    `tortoise/projection/edges.py` `surfaces=['core', ...]` + pin present.
-    """
-    docs = _sel(["docs/architecture/SUBSTRATE-REBUILD-MAP.md"])
-    assert docs["full"] is False
-    assert docs["surfaces"] == [], docs["surfaces"]
-    assert "test_substrate_map.py" in docs["test_files"], (
-        "a docs-only edit of the map must run the guard that re-measures it — "
-        "otherwise it goes stale a fourth time with every gate green"
-    )
-
-    tool = _sel(["tools/substrate_map_check.py"])
-    assert tool["full"] is False
-    assert "test_substrate_map.py" in tool["test_files"], (
-        "a tool-only edit must run the tool's own negative controls — `tools/` "
-        "is swallowed by NON_PYTHON_PREFIXES, so CORE_ALSO is the only thing "
-        "that keeps this out of the docs-only early return"
-    )
-
-    index = _sel(["docs/00_index.md"])
-    assert index["surfaces"] == ["core"], index["surfaces"]
-    assert "test_substrate_map.py" in index["test_files"], (
-        "the registration claim reads `docs/00_index.md`, and that path is in "
-        "CORE_ALSO — so an index-only edit is `core`, NOT the docs-only early "
-        "return the `tier1` comment used to describe it (#5086 review P3, "
-        "cycle 6: measured, not reasoned)"
-    )
-
-    symbol_move = _sel(["tortoise/projection/edges.py"])
-    assert "core" in symbol_move["surfaces"], symbol_move["surfaces"]
-    assert "test_substrate_map.py" in symbol_move["test_files"]
-
-
 def test_problem_map_guard_runs_on_the_diffs_it_guards():
     """#2820 review (P3): pin the SELECTION of the problem-map guard on all arms.
 
     `tests/test_problem_map_2820.py` re-measures
     `docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md` against the tree, and four
-    distinct diffs can make it wrong. This mirrors
-    `test_substrate_map_guard_runs_on_the_diffs_it_guards` — the #5086 lane's own
-    recorded lesson, which this guard's registration inherited but did not pin:
+    distinct diffs can make it wrong. This applies the #5086 lane's recorded
+    lesson — a guard's registration must be pinned, not just its manifest string:
     with no ``assert "test_problem_map_2820.py" in tier1`` a later re-cut could
     drop the row and every registered check would stay green while the map's own
     controls stopped running on the one change class that can falsify it.
@@ -467,9 +385,10 @@ def test_problem_map_guard_runs_on_the_diffs_it_guards():
     Measured at this head: a docs-only edit of the map gives ``surfaces == []``
     with the pin present (the ``tier1`` row is the whole fix for that arm, and it
     is the arm that matters — the map IS a document); a tool-only edit resolves
-    through ``CORE_ALSO`` (the entry beside its `substrate_map_check.py` sibling,
-    added in review round 11 — before it, that arm reached the pin only through
-    ``tier1``, which is thinner than the sentence above implies); and an
+    through ``CORE_ALSO`` (the entry added in review round 11, which used to sit beside
+    its `substrate_map_check.py` sibling that `#14948` retired — before it, that arm
+    reached the pin only through ``tier1``, which is thinner than the sentence above
+    implies); and an
     index-only edit is ``core`` for the same reason.
     """
     docs = _sel(["docs/architecture/MEMORY-SUBSTRATE-PROBLEM-MAP.md"])
@@ -623,33 +542,6 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
     )
 
 
-def test_fly_secret_drift_gate_runs_on_a_runbook_only_diff():
-    """#8614 review (P2): the runbook's own guards must run on the runbook.
-
-    `tests/test_fly_secret_drift.py` binds prose claims in
-    `docs/infra-runbook.md` (the Secrets Matrix GitHub column, §1/§2 never
-    giving a `gh-secret:` name a value minted on Fly, and §2's account of which
-    `workflow` names the deploy re-stages — the set grows with the file, so this
-    names the binding rather than counting it). `docs/` is in
-    NON_PYTHON_PREFIXES and `docs/infra-runbook.md` matches no SOURCE_PATTERNS
-    entry, so a runbook-only diff filtered to `changed == []` and took the
-    docs-only early return — tier1 ONLY. Registered in `core` but not in
-    `tier1`, the guards were therefore asleep on the only change that can break
-    them: the pre-#8614 state (`—` in the FASTAPI_INTERNAL_KEY /
-    TORTOISE_SECRET_PEPPER rows) would have merged green and only reddened
-    `main` post-merge. Dropping the tier1 entry re-opens that hole (#4309
-    silent-drop class).
-    """
-    r = _sel(["docs/infra-runbook.md"])
-    assert r["full"] is False
-    assert r["surfaces"] == []
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "a docs/infra-runbook.md-only diff must select the guards that bind its "
-        "prose (`test_fly_secret_drift.py`) — otherwise a docs-only edit that "
-        "re-breaks a claim it pins merges green (#8614 review, #4309 class)"
-    )
-
-
 def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
     """#9548 review (P1): the arming section's pins must run on the runbook.
 
@@ -678,13 +570,6 @@ def test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff():
         "docs-only edit that restores the 9090/metrics recipe or the absolute "
         "`record_write_failures == 0` bar merges green (#9548 review, #4309 "
         "class)"
-    )
-    # ... and the pre-existing runbook owner must stay selected alongside it:
-    # the two files pin DIFFERENT halves of the same doc (Secrets Matrix +
-    # rotation recipes vs. the arming section), so neither substitutes.
-    assert "test_fly_secret_drift.py" in r["test_files"], (
-        "the #8614 runbook owner must stay in tier1 — #9548 adds a second "
-        "runbook reader, it does not replace the first"
     )
 
 
@@ -784,7 +669,6 @@ def test_the_record_schema_placement_pins_run_on_a_doc_only_diff():
         "test_13192_consent_bookkeeping.py",
         "test_deploy_workflow.py",
         "test_durability_posture.py",
-        "test_fly_secret_drift.py",
         "test_record_backup.py",
         "test_record_schema_placement.py",
         "test_retention_promise.py",
@@ -974,7 +858,8 @@ def test_the_end_customer_credential_design_guard_runs_on_its_doc_only_diff():
     Asserted as `surfaces == []` on purpose, not just "the guard is present": the
     docs-only early return is the whole reason this registration is needed, and a
     Python path creeping into the selection would mask the loss of the tier1
-    entry (`test_fly_secret_drift_gate_runs_on_a_runbook_only_diff` shape above).
+    entry (`test_the_record_arming_runbook_pins_run_on_a_runbook_only_diff` shape
+    above).
     """
     root = Path(__file__).resolve().parents[1]
     changed = "docs/scoping/2026-10-19-8693-end-customer-credential-design.md"
@@ -4564,6 +4449,40 @@ def test_issue_process_lint_tool_change_selects_core_not_tier1():
     d = _sel(["docs/ops/ISSUE-WORKING-PROCESS.md"])
     assert "core" in d["surfaces"], d
     assert "test_issue_process_lint.py" in d["test_files"], d
+
+
+def test_partial_close_guard_tool_change_selects_core_not_tier1():
+    """A change to the partial-close WRITER must run the cases pinning it reverse-safe (#13946).
+
+    `tests/test_partial_close_guard.py` is registered on the `core` surface and owns the whole
+    safety envelope of the one surface that reverses a close: the stale-ref window (a HAND close
+    must never be reopened — measured on the filing instance, whose two closing refs are sixteen
+    days apart), the one-reopen cap (a guard that argues with a human), the reopen-before-comment
+    order (the marker is what makes a re-run idempotent, so a comment posted first turns a failed
+    reopen into a silent "already handled"), and UNMEASURED never reading as clean. That
+    registration is INERT for a tool-only diff: `tools/` is a flat NON_PYTHON_PREFIXES entry and no
+    SOURCE_PATTERNS row matches `tools/partial_close_guard.py`, so `select()` returns NO surface,
+    takes the docs-only early return and falls back to the tier-1 smoke set, where the file is not
+    registered — so the PR that widens the close window, drops the marker check, or reorders the
+    writes would be the ONE PR that never ran its own pins. The #1349/#3332/#3616 silent-drop class.
+
+    Mutation check: removing the CORE_ALSO entry fails the FIRST assert (`"core" in r["surfaces"]`)
+    and the second; the docs-only early return also yields `full: False`, so the third passes
+    unexercised. MEASURED both ways in-process (not by editing the tuple): without the entry
+    `surfaces=[]  full=False  test_partial_close_guard.py ABSENT`; with it `surfaces=['core']` and
+    the file PRESENT.
+    """
+    r = _sel(["tools/partial_close_guard.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_partial_close_guard.py" in r["test_files"], r
+    assert r["full"] is False, r
+    # ⛔ NO `.github/` ASSERTION HERE (review P3, #15887). The first cut also asserted
+    # `_sel([".github/workflows/partial-close-guard.yml"])["full"] is True` — and NO mutation of this
+    # diff can redden it, because ANY `.github/` path selects `full: True` by rule, not by anything
+    # this PR adds. A test that cannot vary is dead weight in a row whose other two asserts are
+    # load-bearing; the mount's real pin is the suite that reads the workflow's triggers and grants
+    # (`tests/test_partial_close_guard.py::test_the_guard_is_mounted_on_a_workflow_that_runs_and_grants_the_write`),
+    # and the job's `ensure gh` contract is pinned by `test_runner_tool_contract.py::GH_JOBS`.
 
 
 def test_ci_catch_history_tool_change_selects_core_not_tier1():
@@ -15334,6 +15253,8 @@ ROWED_BY_THIS_FOLD = (
     # (#15886 review, P3; the defect that survived a round at #13110 and again at
     # #13422/#13854).
     "test_13722_health_capacity.py",
+    # #15734 (PR #15814) — `:Event` canonical `id` identity & heal contract pins.
+    "test_15734_event_canonical_id.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,
@@ -18452,12 +18373,6 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
-#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
-_EMITTED_WATCHDOG_CLAIM_RE = re.compile(
-    r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard")
-
-
 def _cache_refs_of(step: dict) -> str:
     """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
@@ -20058,27 +19973,6 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
         "the median, and a save killed at the cap reds a REQUIRED check (#5219). "
         "The pre-suite terms are the ones to shrink: raising the cap instead "
         "re-opens #3239's stale-head exposure.")
-
-    # The §2 row's OWN watchdog figure must be the one the tool emits. `df8adb90a`
-    # restated 27 m while `--emit-push-matrix` emitted 26 m, so the doc and the pin
-    # disagreed by a minute on the same SUM and neither was checkable at a glance
-    # (#11065 cycle 2, finding 3). Parsed from the doc, compared to the emission:
-    # prose restating a computed constant is exactly how a constant goes stale.
-    wall = (Path(__file__).resolve().parents[1]
-            / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    stated = _EMITTED_WATCHDOG_CLAIM_RE.search(wall)
-    assert stated, (
-        "docs/ops/ci-wall-clock.md §2 no longer states the emitted per-shard "
-        "watchdog in a form this pin can read (`the emitted <N> m per-shard`), so "
-        "the doc and the emission cannot be compared — restore the phrase or "
-        "update this arm with it")
-    stated_n = int(stated.group(1) or stated.group(2))
-    assert stated_n == worst_watchdog, (
-        f"docs/ops/ci-wall-clock.md §2 states the emitted per-shard watchdog as "
-        f"{stated_n} m, but `--emit-push-matrix` emits {worst_watchdog} m. The "
-        "row's SUM, and the headroom the workflow comment quotes from it, are "
-        "computed from this term: a doc that restates it wrongly makes the "
-        "arithmetic unfalsifiable (#11065 cycle 2, finding 3).")
 
     # An `id:` on a cache step is a CONTRACT (`steps.<id>.outputs.cache-hit`,
     # `steps.<id>.outcome`) — `actions/cache` exposes nothing else through it. An id

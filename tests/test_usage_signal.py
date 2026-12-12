@@ -3895,3 +3895,66 @@ def test_the_ops_door_can_name_the_unpartitioned_namespace(
     assert "mine" in out
     assert "theirs" not in out
 
+
+def test_bound_sdk_records_rest_serves_under_bound_org_tenant(
+    stream: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REST SDKs bind `_record_tenant` without setting MCP's `_current_org_id`.
+
+    Serves emitted by a bound SDK must attribute to `bound_org` so per-tenant
+    `refresh(tenant=org_id)` sees REST reads instead of dropping `"tenant": null`
+    rows; an explicit `TORTOISE_READ_LEDGER_TENANT` env override keeps precedence.
+    """
+    from tortoise import mcp_auth
+    from tortoise import sdk as sdk_mod
+
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+    monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(stream))
+    monkeypatch.delenv("TORTOISE_READ_LEDGER_TENANT", raising=False)
+    tok = mcp_auth._current_org_id.set(None)
+    try:
+        bound_sdk = sdk_mod.TortoiseSDK.__new__(sdk_mod.TortoiseSDK)
+        bound_sdk._record_tenant = ("org-rest-1", "g-1")
+        monkeypatch.setattr(
+            sdk_mod.TortoiseSDK,
+            "_query_points_by_tag",
+            lambda self, tag, _record_reads=True: [
+                {"id": "pt-rest-1", "status": "live"}
+            ],
+        )
+
+        # 1. Through a real SDK read path (`search_knowledge(mode="tag")`)
+        res = bound_sdk.search_knowledge(mode="tag", tag="t1")
+        assert [r["id"] for r in res["results"]] == ["pt-rest-1"]
+
+        # 2. Through `_usage_record_served` with the SDK's tenant id
+        sdk_mod._usage_record_served(
+            "Point",
+            [{"id": "pt-rest-2"}],
+            True,
+            tenant_id=bound_sdk._read_tenant_id(),
+        )
+
+        org_reading = usage_signal.refresh(stream, tenant="org-rest-1")
+        assert org_reading.orderable is True
+        assert ("org-rest-1", "Point", "pt-rest-1") in org_reading.entries
+        assert ("org-rest-1", "Point", "pt-rest-2") in org_reading.entries
+
+        null_reading = usage_signal.refresh(stream, tenant=None)
+        assert null_reading.served_total == 0
+
+        # 3. Explicit env override still wins over `_record_tenant`
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_TENANT", "org-env-override")
+        assert bound_sdk._read_tenant_id() is None
+        sdk_mod._ledger_record(
+            "Point",
+            [{"id": "pt-env"}],
+            kind="lookup",
+            tenant_id=bound_sdk._read_tenant_id(),
+        )
+        env_reading = usage_signal.refresh(stream, tenant="org-env-override")
+        assert ("org-env-override", "Point", "pt-env") in env_reading.entries
+    finally:
+        mcp_auth._current_org_id.reset(tok)
+
+

@@ -450,6 +450,19 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # above gives.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261209000002_record_point_text_includes_quote.sql", None),
+    # #15734 — `Event` keys on `id`, not `event_id`. Same class as #9881's entry
+    # above: a RE-SHAPE of a landed table, so a container migrated before it
+    # keeps `node_key = event_id` and a `key_property` of `eventId` on Event,
+    # while `key_properties()` reads the FILES and binds `id` — the armed write
+    # would then emit an Event row against a CHECK the file says no longer
+    # exists. Re-apply safe by construction, and MEASURED rather than argued:
+    # the PGlite rollback drill (`cd supabase/tests/pglite && npm run validate`)
+    # applies, rolls back and RE-APPLIES the whole tree, and this file's own
+    # steps are conditional (`UPDATE … WHERE` scoped to rows that still
+    # disagree, `DROP CONSTRAINT IF EXISTS` + `ADD` in one statement,
+    # `DROP COLUMN IF EXISTS` on the generated column).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261210000005_record_event_id_key.sql", None),
     # #15708 — the three text GIN indexes REBUILT on the expression that carries
     # `props->>'_aliasText'`, the alias mirror a user-forced merge's preserved
     # wording lives in. Re-apply safe by construction and the same shape as the

@@ -144,6 +144,12 @@ RECORD_MIGRATIONS = [
     # capability the text move must not lose. Listed for the registry reason every entry
     # above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). The
+    # contract key is parsed from these FILES, so omitting it would have this probe
+    # apply a schema that keys `:Event` by `eventId` while the projection writes by
+    # `id`. Listed for the registry reason every entry above is: the list is
+    # `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261210000005_record_event_id_key.sql",
     # #15708 — the alias MIRROR's record-side GIN index over `props->>'_aliasText'`.
     # Since #15597 `record_lexical.LABEL_SERVED` names that expression as the
     # record's answering surface, so a probe one migration short stands up a

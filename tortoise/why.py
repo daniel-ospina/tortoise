@@ -810,18 +810,18 @@ def _assemble_dig_deeper(by_id: dict[str, dict]) -> None:
 #     entity-supersession READ GATE is #11824's open work and not a why-layer
 #     decision. A non-Point block therefore carries no ``supersession`` key —
 #     absent-means-not-computed (§3.1.3), never a fabricated ``live``.
-#  2. THE ANCHOR IS ``id``-KEYED, so an ``:Event`` that carries ``eventId`` ONLY
-#     is NOT explainable: every anchor filters ``WHERE n.id IN $ids`` and returns
-#     ``n.id``, while the TRAVERSAL positions use ``epistemic_identity``. That is
-#     the split ``live.epistemic_identity``'s own docstring prescribes (a
-#     coalesced identity may be displayed, never used to address a node), and it
-#     is a real shape, not only a legacy one: ``projection/entities.py``'s
-#     ``MERGE (e:Event {eventId:$eid})`` writes no ``id``, and
-#     ``session_indexer`` writes ``eventId`` only. Measured (#11928 review 2):
-#     such an Event answers ``{}`` as an ANCHOR while it surfaces fine as a
-#     counter-claim. Widening the anchor to a coalesced key is a different
-#     change — it would have to face the non-uniqueness of that key (#8879) —
-#     so it is stated here rather than absorbed into this one.
+#  2. THE ANCHOR IS ``id``-KEYED, and that is now satisfiable for every
+#     ``:Event``: #15734 made ``id`` the canonical Event identity (`MERGE
+#     (e:Event {id:$eid})`) with ``eventId`` mirrored beside it, so the
+#     ``eventId``-only shape this paragraph used to name — ``projection/
+#     entities.py``'s old MERGE plus ``session_indexer`` — is no longer
+#     mintable, and `projection._heal_event_identity` repairs the nodes an
+#     older build left behind on graph open. A legacy node read BEFORE that
+#     heal still answers ``{}`` as an ANCHOR while it surfaces fine as a
+#     counter-claim (measured, #11928 review 2). Widening the anchor to a
+#     coalesced key would have to face the non-uniqueness of that key (#8879),
+#     and #15734 removed the premise instead — so it is stated here rather than
+#     absorbed into this change.
 # ══════════════════════════════════════════════════════════════════════════
 
 

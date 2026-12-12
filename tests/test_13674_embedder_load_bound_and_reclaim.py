@@ -1157,9 +1157,11 @@ class TestTheBootPrewarm:
         "four readers" count drops the read-path bound and the shell, which is
         what this docstring said until #13941 re-derived it. The line-citing copy
         of that list is `docs/infra-runbook.md` §"The embedder warm-up switch",
-        re-pinned on a merge by
-        `tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers`
-        — do not add a second line-citing copy.
+        whose line numbers are a hand-measured convenience — ⛔ NOTHING checks them
+        since `#14948` retired the arm that did
+        (`test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_…`),
+        so a merge that grows `embeddings.py` will not red — and do not add a
+        second line-citing copy.
         `EmbeddingModel.get()`
         — the request path — is not gated, and `tortoise/mcp_auth.py` says so
         verbatim: "``TORTOISE_EMBEDDER_WARMUP`` does NOT gate this path, and that

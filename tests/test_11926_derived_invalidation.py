@@ -2881,16 +2881,19 @@ def test_a_goal_on_a_label_the_surface_CANNOT_RESOLVE_is_COUNTED_not_reported_GO
     really absent — never merely "the door could not resolve it"
     (``test_a_goal_DELETED_mid_sweep_...``).
     """
-    labels_and_ids = ((":Widget", "w-unresolvable-1"), ("", "nolabel-unresolvable-1"),
-                      (":Event", "e-id-only-unresolvable-1"))
+    # Note (#15734): `:Event` now keys on canonical `id` (not `eventId`), so an
+    # `id`-only `:Event` is resolvable and repaired rather than unaddressable.
+    labels_and_ids = ((":Widget", "w-unresolvable-1"), ("", "nolabel-unresolvable-1"))
     for label, node_id in labels_and_ids:
         sdk._get_proj().g.query(
             f"CREATE (n{label} {{id:'{node_id}', goalState:'met'}})")
-    # The control: a real Event identity resolves through the door, so it must be
-    # REPAIRED — a classifier that swept every `:Event` into `unaddressable` would
-    # trade this bug for a silent coverage hole.
-    sdk._get_proj().g.query(
-        "CREATE (n:Event {id:'e-real-1', eventId:'e-real-1', goalState:'met'})")
+    # Controls: both a canonical `id`-only Event and a full `id+eventId` Event
+    # resolve through the door and must be REPAIRED.
+    for cypher in (
+        "CREATE (n:Event {id:'e-id-only-1', goalState:'met'})",
+        "CREATE (n:Event {id:'e-real-1', eventId:'e-real-1', goalState:'met'})",
+    ):
+        sdk._get_proj().g.query(cypher)
     real_update = sdk.update_knowledge
     writes: list[tuple] = []
 
@@ -2903,11 +2906,11 @@ def test_a_goal_on_a_label_the_surface_CANNOT_RESOLVE_is_COUNTED_not_reported_GO
         report = reconcile_goal_states(sdk)
     finally:
         sdk.update_knowledge = real_update
-    assert report["counts"]["unaddressable"] == 3, (
+    assert report["counts"]["unaddressable"] == 2, (
         f"the sweep neither repaired nor counted an unaddressable shape: {report}")
     assert report["counts"]["gone"] == 0, (
         f"the sweep recorded a DELETION for nodes that still exist: {report}")
-    assert report["counts"]["repaired"] == 1, (
+    assert report["counts"]["repaired"] == 2, (
         f"the fix over-excluded a RESOLVABLE `:Event` (silent coverage hole): {report}")
     # ⛔ THE NO-REPAIR HALF, as a WRITE ATTEMPT (#12457 review, cycle 6, measured).
     # This intercepts the ATTEMPT, not the write's effect: these nodes cannot

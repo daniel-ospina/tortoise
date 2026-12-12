@@ -6257,10 +6257,11 @@ class _EntityHandlers:
         """
         inner = event.get("event", event)  # unwrap nested format
         eid = inner.get("id") or inner.get("eventId")
-        # #7369: `eid` is the MERGE KEY (`MERGE (e:Event {eventId:$eid})`).
+        # #7369/#15734: `eid` is the MERGE KEY (`MERGE (e:Event {id:$eid})`);
+        # `eventId` is written beside it as the mirrored read alias.
         from tortoise.projection import _log_identity_skip, _writable_id
         if not _writable_id(eid):
-            _log_identity_skip("Event", eid, "eventId (MERGE key)")
+            _log_identity_skip("Event", eid, "id (MERGE key)")
             if _wrote is not None:
                 _wrote[0] = False     # no MERGE key ⇒ no statement
             return
@@ -6311,6 +6312,14 @@ class _EntityHandlers:
                     pass
         props = {
             "id": eid,  # ensure Event node has id for edge matching (#122)
+            # ⛔ #15734 — `id` is the Event's CANONICAL identity and `eventId`
+            # is its mirrored read alias; the two are written together on
+            # EVERY arm of this fold so no `:Event` can exist with only one of
+            # them. Before this, the plain path happened to agree (the MERGE
+            # key was `eventId`, so the pattern supplied it and `id` came from
+            # this dict) while the guard's SUFFIX branch did not — see
+            # `_event_guarded_merge`.
+            "eventId": eid,
             "eventKind": inner.get("eventKind", ""),
             "subject": inner.get("subject", ""),
             "object": inner.get("object", ""),
@@ -6850,8 +6859,15 @@ class _EntityHandlers:
         # is being written, leaving the ``ELSE e.embedding`` preserve branch
         # untouched.
         clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
+        # ⛔ #15734 — the MERGE KEY is `id`, the Event's CANONICAL identity; the
+        # `eventId` in `$props` is the mirrored read alias (`_upsert_event`
+        # writes both, and `_heal_event_identity` makes a legacy `eventId`-only
+        # node addressable by it BEFORE this key can be used). `clear_embedding`
+        # above stays on `eventId` on purpose: that alias is present on every
+        # node of either vintage, so the clear reaches the same node the MERGE
+        # will, including across the heal boundary.
         self.g.query(
-            "MERGE (e:Event {eventId: $eid}) "
+            "MERGE (e:Event {id: $eid}) "
             "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "
             "ON MATCH SET e += $props, " + set_embedding_clause("e"),
             params={"eid": eid, "props": props, "embedding": embedding},
@@ -7473,9 +7489,9 @@ class _EntityHandlers:
                 full[k] = v
         # (1) MERGE candidate — creates if absent, no-op if present (ON CREATE
         # SET is the supported directive; the props NEVER land on a colliding
-        # node).
+        # node). #15734: keyed on `id`; `eventId` rides `$props` as the mirror.
         self.g.query(
-            "MERGE (e:Event {eventId: $eid}) ON CREATE SET e += $props",
+            "MERGE (e:Event {id: $eid}) ON CREATE SET e += $props",
             params={"eid": candidate, "props": full},
         )
         # (2) guarded classification — is the candidate OURS?
@@ -7496,6 +7512,23 @@ class _EntityHandlers:
         # no-ops).
         for width in (8, 12, 16):
             suffixed = f"{candidate}-{hashlib.sha256((sf or '').encode('utf-8')).hexdigest()[:width]}"
+            # ⛔ #15734 — THE SPLIT-BRAIN, and this is where it was minted.
+            # `full["id"]` still holds the CANDIDATE here, so the suffix MERGE
+            # wrote `eventId = <suffixed>` while `id` kept `<candidate>`: two
+            # DISTINCT `:Event` nodes then shared one `id`. Everything keyed on
+            # `id` (the belief fold's `_fold_confidence_changed`, Postgres
+            # `public.event`, the identity registries) then addressed whichever
+            # of the pair it happened to hit, and `consistency._graph_view`
+            # documented the collision as a known residual (#8879) that no
+            # in-tree writer was supposed to be able to mint. This branch did.
+            #
+            # Both identity properties therefore FOLLOW THE RESOLVED ID, and
+            # they are stamped BEFORE the write rather than after it, because
+            # `ON CREATE SET e += $props` is the only statement that carries
+            # them on a first write. The MERGE key and the props can never now
+            # disagree, so `e.id == e.eventId == suffixed` is an invariant of
+            # every node this branch can produce.
+            sfull = {**full, "id": suffixed, "eventId": suffixed}
             held = self.g.query(
                 "MATCH (e:Event {eventId: $eid}) RETURN e.source_file",
                 params={"eid": suffixed},
@@ -7511,12 +7544,12 @@ class _EntityHandlers:
             if hit2:
                 self.g.query(
                     "MATCH (e:Event {eventId: $eid}) SET e += $props",
-                    params={"eid": suffixed, "props": full},
+                    params={"eid": suffixed, "props": sfull},
                 )
             else:
                 self.g.query(
-                    "MERGE (e:Event {eventId: $eid}) ON CREATE SET e += $props",
-                    params={"eid": suffixed, "props": full},
+                    "MERGE (e:Event {id: $eid}) ON CREATE SET e += $props",
+                    params={"eid": suffixed, "props": sfull},
                 )
             # extra-props tail re-targets to the RESOLVED id (never the
             # candidate when it exists as the colliding file's Event).

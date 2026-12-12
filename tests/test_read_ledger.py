@@ -684,7 +684,7 @@ def test_key_fields_match_the_record_identity_contract():
 
 def test_row_key_resolves_each_label_and_reports_the_unaddressable():
     assert row_key("Point", {"id": "p1"}) == "p1"
-    assert row_key("Event", {"eventId": "e1"}) == "e1"
+    assert row_key("Event", {"id": "e1", "eventId": "e1"}) == "e1"
     # #9881: a Subject's contract key is its id, not its (mutable) name.
     assert row_key("Subject", {"id": "s1", "name": "acme"}) == "s1"
     assert row_key("Source", {"url": "https://x/y"}) == "https://x/y"

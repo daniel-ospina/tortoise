@@ -25,6 +25,15 @@ from tests.test_extractor_v2 import MockModel  # noqa: E402, RUF100
 from tortoise import extractor_v2 as v2  # noqa: E402, RUF100
 from tortoise.chain_enforcer import validate_and_rewire
 
+#: The raw source for the two ORCHESTRATOR fixtures below (#15710 grounding).
+#: `tortoise.admission` verifies every mention against the conversation, so an
+#: entity the model invented — the exact hallucination that gate exists to refuse —
+#: is demoted BEFORE the enforcer runs, leaving `entities: []` and
+#: `items_checked: 0`. These two tests are about the enforcer's warn/rewire, not
+#: about admission, so their story names the entities the enforcer must judge; the
+#: earlier fixture (`"we decided X"`) named none and went red when the rule landed.
+_GROUNDED_STORY = "we decided X: arch connects to useCase, and feature follows."
+
 
 def _embed_with_pair(about, kinds, extra_entities=None):
     """The migrated TestChains fixture: two entities of the given kinds +
@@ -590,7 +599,7 @@ class TestEnforcerFixtures:
                 )
             raise AssertionError(f"unexpected system prompt: {system[:50]}")
 
-        conv = [{"role": "user", "content": "we decided X"}]
+        conv = [{"role": "user", "content": _GROUNDED_STORY}]
         out = v2.extract_session_v2(MockModel(resp), conv)
         chain_notes = out["chain_notes"]
         # enforcer note (warned) + model note present, backstop NOT duplicated:
@@ -660,7 +669,7 @@ class TestEnforcerFixtures:
                 )
             raise AssertionError(f"unexpected system prompt: {system[:50]}")
 
-        conv = [{"role": "user", "content": "we decided X"}]
+        conv = [{"role": "user", "content": _GROUNDED_STORY}]
         out = v2.extract_session_v2(MockModel(resp), conv)
         assert out["chain_enforcer"]["stats"]["rewired"] == 1
         rewired = [n for n in out["chain_notes"] if n["action"] == "rewired"]

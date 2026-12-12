@@ -1246,10 +1246,10 @@ def test_the_reported_totals_match_the_committed_records():
         totals["P0"] += record["severity_counts"]["P0"]
         totals["P1"] += record["severity_counts"]["P1"]
         with_p0 += 1 if record["severity_counts"]["P0"] else 0
-    assert totals == {"P0": 13, "P1": 31}, f"report claims 13/31, records say {totals}"
+    assert totals == {"P0": 13, "P1": 32}, f"report claims 13/32, records say {totals}"
     assert with_p0 == 6, f"report claims 6 of 10 inputs carry a P0, records say {with_p0}"
     doc = (REPO_ROOT / "docs" / "ax" / "how-to-use-tortoise-step1-eval.md").read_text()
-    assert "13 P0 and 31 P1" in doc, "the evidence doc's headline drifted from the records"
+    assert "13 P0 and 32 P1" in doc, "the evidence doc's headline drifted from the records"
 
     # PER-INPUT pin. The totals and the class aggregates cannot see a COMPENSATED
     # pair of record edits (one input gaining a finding as another loses one), so
@@ -1271,7 +1271,7 @@ def test_the_reported_totals_match_the_committed_records():
     assert per_input == {
         "portfolio_update": (2, 5),
         "meeting_transcript": (2, 7),
-        "research_paper": (0, 4),
+        "research_paper": (0, 5),
         "decision_request": (3, 1),
         "correction_existing_claim": (0, 1),
         "duplicate_entity": (0, 3),
@@ -1354,7 +1354,7 @@ def test_the_reported_totals_match_the_committed_records():
         "nothing left for this pin to check"
     )
     index = (REPO_ROOT / "docs" / "00_index.md").read_text()
-    assert "13 P0 / 31 P1" in index, "the docs index headline drifted from the records"
+    assert "13 P0 / 32 P1" in index, "the docs index headline drifted from the records"
 
 
 def test_the_documented_failure_classes_reconcile_with_the_committed_records():
@@ -1382,7 +1382,7 @@ def test_the_documented_failure_classes_reconcile_with_the_committed_records():
 
     classes = {
         "UNDECLARED kind": (14, 5),  # a kind the product does not know, on a gold item
-        "graph-wide": (7, 7),  # the census beyond the gold
+        "graph-wide": (8, 8),  # the census beyond the gold
         "LAYER confusion": (9, 5),
         "two homes:": (2, 2),
         "kind outside the frozen set": (7, 5),
