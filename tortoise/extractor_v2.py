@@ -15884,8 +15884,8 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     """The batch with every model-emitted provenance key REMOVED.
 
     ⛔ THE MODEL MAY NOT STATE A SOURCE **KEY** — the identity comes from the turn, and its
-    `quote` and `content` are what the model contributes to the anchor, and neither may
-    PIN on its own (`content` only grows a quote-derived match). `extract_session_v2` has
+    `quote` and `content` are what the model contributes — only the **quote** may pin, and
+    `content` may only ADD matches to a quote-derived set. `extract_session_v2` has
     said so in a comment since `#15892`; the code did not enforce it, because
     `complete_list`'s items are the extraction model's own JSON, an unknown key is VALID and
     rides through, and :func:`stamp_batch_source_identity` keeps any identity an item
@@ -15957,11 +15957,13 @@ def stamp_batch_source_identity(
     came from, not asked of the model.
 
     **Precedence, in order:** an item that already states an identity keeps it;
-    otherwise the identity of the turn its own verbatim **quote** — or, when the quote
-    matches nothing or is merely narrower than the **content**, its own verbatim
-    **content** — matches, when those matching turns name exactly ONE source; otherwise the
-    batch's sole source, if it has exactly one; otherwise nothing, and the item stays
-    unstated.
+    otherwise the identity of the turn its own verbatim **quote** matches — with the item's
+    verbatim **content** allowed only to ADD matches to that quote-derived set (a quote that
+    is merely narrower than a shared phrase keeps its narrower answer; a disagreement takes
+    the union and becomes AMBIGUOUS) — when those matching turns name exactly ONE source;
+    otherwise the batch's sole source, if it has exactly one; otherwise nothing, and the
+    item stays unstated. ⛔ ``content`` can never anchor on its own: with NO quote there is
+    nothing to anchor on, which is the rule this seam implements.
 
     ⛔ **THE ANCHOR IS A UNIQUE VERBATIM MATCH — never the model's ``source_turn_id`` and
     never a similarity band.** Three failure modes were measured and are refused here:
@@ -19052,16 +19054,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # point resolved to (`edus`), determined at extraction time. The model is never asked
     # for a source KEY, because a wrong self-report would decide a write — and the one thing
     # it does contribute is the `quote` (and its `content`), which is the item's EVIDENCE
-    # for that turn. ⚠️ THE MIS-QUOTE RESIDUAL IS CLOSED (#16040, measured): a model that
-    # quotes document A's sentence while asserting document B's claim used to be anchored to
-    # A, so the multi-source arm could be defeated by a mis-quote — the item's CONTENT is now
-    # matched as well, and a quote that DISAGREES with the content (and is not merely
-    # narrower than it) matches BOTH sources, which the stamper turns into AMBIGUOUS
-    # (unstated) and the multi-source arm refuses. What REMAINS is not closable by grounding:
-    # a model that makes the quote AND the content agree on document A while asserting a
-    # claim that belongs to B has left no textual evidence in the item pointing at B. This
-    # strip closes the KEY channel, which needed no new measurement to be a write the model
-    # decided.
+    # for that turn. ⚠️ ONE MIS-QUOTE VARIANT IS CLOSED, ONE IS NOT, and the difference is
+    # measurable (#16040 is still OPEN). CLOSED: the item VERBATIM-reproduces document B's
+    # claim as its `content` while quoting A — content and quote then disagree, the match set
+    # grows to BOTH sources, and the multi-source arm refuses. NOT CLOSED: B's claim is
+    # PARAPHRASED, so the content matches no turn at all (`_asserted` is empty), the quote's
+    # single match stands, and the item is pinned to A — the same cross-document CORRECTS
+    # write, which is exactly what #16040's grounding candidate is for. Do not read this strip
+    # as having closed the model channel: it closes the KEY channel, which needed no new
+    # measurement to be a write the model decided.
     _stamp_warnings: list[str] = []
     if complete_list:
         #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
