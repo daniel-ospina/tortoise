@@ -1378,7 +1378,12 @@ def _s3_dispatch_escalate_enabled() -> bool:
     **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") where the
     update cue sits on A — Stage 2 now requires an explicit ``NEWER: A|B|NONE`` line and
     ``_parse_confirm`` vetoes ``NEWER: A`` to ``neutral`` (failing closed on absent/ambiguous
-    directions), removing ``report-021`` from the false-alarm list;
+    directions), removing ``report-021`` from the false-alarm list — ⚠️ **closed where the direction
+    is DECLARED, which is not the whole class**: ``_parse_confirm`` compares the label to the
+    ``NEWER:`` the model stated and never reads the two statements, so a model that declares
+    ``NEWER: B`` on a reversed pair still mints the reversed write. That half stays prompt credit
+    and is what the eval measures (absent in every post-gate run recorded there), so do not read
+    the closure as "the class cannot recur";
     and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
     a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
     to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that

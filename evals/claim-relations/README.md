@@ -137,7 +137,7 @@ Attempts are counted separately from successes and a rung that was asked and nev
 answered raises `MechanismUnavailable` (non-zero, with the transport error) instead of
 printing the no-model baseline under the model's name.
 
-## Measured (this is the shipped code, not a prototype)
+## Measured (the shipped MECHANISM; the `llm-escalate` row below is a PRE-`#15835` ROW)
 
 ```text
 mechanism     caught  replaced  false alarm  held  calls   cost USD  cost src   wall
@@ -145,8 +145,12 @@ none           4/17      0/11       0/55      78      0          -      free  0.
 llm-escalate  15-16/17   11/11      3-5/55      0   116-120  0.0083-0.0087  priced  85-116 s
 ```
 
-⛔ **THE `llm-escalate` ROW ABOVE IS A PRE-`#15835` HEAD** — it is the `before` column of the
-before/after block below, kept because it is the approval's own comparison point. On the
+⛔ **THE `llm-escalate` ROW ABOVE IS A PRE-`#15835` HEAD** — it restates the `before` column of
+the before/after block below for the CONFLICT and `replaced` cells and aggregates the pre-gate
+runs (`4-5` / `3` / `5`) for the rest, which is why its false-alarm range is `3-5/55` where that
+column reads `3-4/55`: the column is a 3-repeat subset of the range. Its CALLS / COST / WALL
+cells are pre-gate too — `CONFIRM_MAX_TOKENS` went `110 → 120`, and the post-gate runs below are
+priced ABOVE the row's range. On the
 combined post-`#15892`+`#15835` head (3 repeats per shape, `deepseek-v4-flash`, `116-119` calls,
 `$0.00915-$0.00946` priced, `85-93 s`), `--shape production` measures **`17/17` conflicts,
 `11/11` replaced, `3/55` false alarms, `0` held** (3/3 runs) and `--shape labelled` measures
@@ -175,19 +179,23 @@ else, which is the fail-closed direction the product wants from a box with no cr
 (`llm_choice.is_available()` false). The armed row is the shipped configuration.
 
 Measured on this box with `deepseek-flash` (the provider accepted `deepseek-v4-flash`
-and served `deepseek-flash`), **runs of the SHIPPED provenance wording, on the `labelled`
-shape**: **15-16/17 caught, 11/11 replaced, 3-5/55 false alarms, 0 held, 116-120 calls,
-`$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL IS EVERY RUN'S RANGE.** `11/11` has
-agreed in every run so far, so THAT cell is a point; ⛔ **`caught` is NOT** — a cycle-2
-re-run measured `15/17` twice out of four (`report-002` → `neutral`), so the conflict cell
-is a RANGE and an earlier cut of this paragraph wrongly called it a point. An earlier cut
-also said "four consecutive runs" and quoted an aggregate `74-76/83 = 89-92 %`
-that no single run produced; the row above is the artefact, and it is what a re-run should
-be compared against. ⛔ **THE CONFLICT, FALSE-ALARM AND COST CELLS ALL MOVE RUN TO RUN**
-(the authoring lane measured 4-5 and `$0.0084-0.0085`; a later re-run 3, this PR's own run at
-`b0145ec` **5** at `$0.00861` over 120 calls and 115.8 s), so a re-run outside them is
-expected sampling, not a regression — what must NOT move is `replaced`, and the case
-to diff is the `false_alarm` list, which names which rows fired.
+and served `deepseek-flash`), **runs of the provenance wording the shipped seam carried BEFORE
+`#15835`'s direction slot, on the `labelled` shape**: **15-16/17 caught, 11/11 replaced,
+3-5/55 false alarms, 0 held, 116-120 calls, `$0.0083-0.0087` priced, 85-116 s**. ⛔ **EACH CELL
+IS EVERY RUN'S RANGE.** `11/11` has agreed in every run of every head, so THAT cell is a point
+and must not move; ⛔ **at a PRE-GATE head `caught` is NOT** — a cycle-2 re-run measured `15/17`
+twice out of four (`report-002` → `neutral`), so the PRE-GATE conflict cell is a RANGE and an
+earlier cut of this paragraph wrongly called it a point. ⛔ **AT A HEAD AFTER `#15835` IT IS A
+POINT INSTEAD**: `17/17` in **4 of 4** `labelled` runs (3 at `ccbf155f1e8`, 1 at this head) and
+`17/17` on the `production` shape at this head, so **the before/after block below is what a
+post-gate re-run is compared against — not the row above**, which is the pre-gate baseline that
+block's `before` column restates. An earlier cut also said "four consecutive runs" and quoted an
+aggregate `74-76/83 = 89-92 %` that no single run produced. ⛔ **THE CONFLICT, FALSE-ALARM AND
+COST CELLS ALL MOVE RUN TO RUN** across pre-gate heads (the authoring lane measured 4-5 and
+`$0.0084-0.0085`; a later re-run 3, this PR's own run at `b0145ec` **5** at `$0.00861` over 120
+calls and 115.8 s), so a PRE-GATE re-run outside them is expected sampling, not a regression —
+what must NOT move is `replaced`, and the case to diff is the `false_alarm` list, which names
+which rows fired.
 
 ⛔ **HOW THE TWO SHAPES COMPARE — BEFORE AND AFTER `#15892` + `#15835`.**
 MEASURED, not argued (`--shape labelled` vs `--shape production`, one command, same box, same
@@ -291,8 +299,10 @@ disagreements under `#14924`, leaving `report-015` as the single persistent fals
 false-alarm residual is NOT one cause, and this paragraph does not pretend otherwise** — a
 provider snapshot, a re-cut prompt, or the approval's with/without protocol would each move
 it — so it is NAMED rather than explained away. `#15835` is no longer among it: the reversed-
-order update is closed by a CODE gate, not by prompt credit, and `report-021` is absent from
-all post-change runs (0/6 pre-`#15892`, 0/6 post-`#15892`). ⛔ **Read that narrowly, because the gate's scope is exactly this:**
+order update is closed FOR A DECLARED REVERSAL — the CODE gate enforces label-vs-declaration
+consistency — and `report-021` is absent from every post-change run recorded here (0/6
+pre-`#15892`, 0/6 on the combined head). ⛔ **Read that
+narrowly, because the gate's scope is exactly this:**
 `_parse_confirm` enforces *label↔declared-direction consistency* — a direction the model
 STATES as reversed is demoted to `neutral` or held. It never reads the statements, so whether
 the model states the RIGHT direction is still prompt credit, and THAT is what the eval
@@ -316,9 +326,10 @@ runs as well as the count, and that is why the before/after table above lists bo
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 | **`report-021` — CLOSED** | **reversed-order update** — was a false alarm, now recorded `neutral` | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, so the positional label ("B updates A") marked the FRESH value superseded. Stage 2 now states the direction (`NEWER: A|B|NONE`) and `_parse_confirm` enforces it in code: `NEWER: A` becomes `neutral`, an absent or ambiguous direction holds the pair |
 
-⛔ `report-014` (production only) and `polarity-001` are the two residuals to watch, and both
-are named rather than tidied — each fires intermittently and neither is the direction gate's
-doing.
+⛔ `report-014` (pre-`#15992` `production` only; `neutral` in 3/3 runs on the combined
+post-`#15892`+`#15835` head) and
+`polarity-001` are the two residuals to watch, and both are named rather than tidied — each
+fires intermittently and neither is the direction gate's doing.
 
 - `report-021` — ⛔ **NOT a residual any more (#15835).** The mechanism could express direction
   only as *"B replaces A"* and nothing downstream could see a REVERSED answer (both points
@@ -373,9 +384,12 @@ explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
 `llm-escalate` row in the CURRENT table (`15-16/17`, `11/11`, `3-5/55`, `116-120` calls,
 `$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
 before you use it for shipped recall. ⛔ **EXCEPT ITS CONFLICT CELL, WHICH IS PRE-`#15835`** —
-take that one from the before/after block above (`17/17` after the `NEWER:` gate). ⛔ **The PRE-`#15892` capture handed over an unlabelled
-batch, which measured `11/17`; `#15999` threads the identity at extraction time, so a
-`production` row re-measured with a credential is what the shipped number is** — NOT the
+take that one from the before/after block above (`17/17` after the `NEWER:` gate), and note its
+CALLS / COST / WALL cells are pre-gate too (`CONFIRM_MAX_TOKENS` grew `110 → 120`), the post-gate
+`labelled` run measuring 118 calls at `$0.00935` in 84.0 s. ⛔ **The PRE-`#15892` capture handed over an unlabelled
+batch, which measured `11/17`; `#15999` threads the identity at extraction time, and the
+`production` shape re-measured at this head WITH a credential now reads `17/17 / 11/11 / 3 / 0`
+— one run, so `#15999` reaching the write path is evidence rather than a band** — NOT the
 24-call figure in this historical paragraph — an earlier cut of
 this sentence pointed at the retired row and so understated the shipped default's cost
 ~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The
@@ -919,8 +933,10 @@ pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the o
 alarms any mechanism records at this head: the `llm-escalate` row records more and the
 count moves between runs, and the report-class alarms at this head are `report-005` /
 `report-014` (record-vs-world, `production` shape only) and the past-belief over-write
-`polarity-001` — the reversed-order update `report-021` is CLOSED by `#15835`'s direction
-gate and is no longer one of them. See the by-class UNION table above, which is the record;
+`polarity-001` — the reversed-order update `report-021` is CLOSED where the direction is
+DECLARED (`#15835`'s gate; an undeclared or mis-declared direction is still prompt credit — see
+the by-class table's own scoping) and is no longer one of them. See the by-class UNION table
+above, which is the record;
 this sentence is a pointer, not a figure.
 
 ⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
