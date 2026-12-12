@@ -308,7 +308,10 @@ def main(argv=None) -> int:
         "that key. That rebuild is consulted only because its SIZE equals the menu size the run "
         "RECORDS — not because it reproduces the run's own key set, which has moved since — so such a "
         "line is a reading of the recording, not a resolution the run made. Where the rebuild holds "
-        "both spellings, or its size does not match, the block reports the ambiguity instead.",
+        "both spellings, the block reports the ambiguity; where the rebuild is not consulted at all (a "
+        "run whose recorded menu size does not match it), the block falls back to today's vocabulary "
+        "alone and reports whatever that says — an ambiguity, an out-of-vocabulary note, or a kind "
+        "that word uniquely names.",
         "",
         "**How to rule:** for each block, say *gold right* / *model right* / *both defensible* / *neither — the concept is",
         "missing*. A run of \"both defensible\" on the same pair is a **merge or disambiguate** signal.",
