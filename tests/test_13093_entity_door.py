@@ -20,10 +20,11 @@ WHAT IS PINNED HERE — one test per door, plus the coverage rule
 1. **an Object round-trips** — written to the record, cache COLD, the read
    returns the node and names the store (`servedFrom: "record"`). On the pre-fix
    tree this returns `{}` with `prefer` armed: the door never consulted the seam.
-2. **an Event does NOT round-trip, and says so** — its parity is open (#9721), so
-   the honest answer is `residency: "not-hot"`, NEVER `{}`. The parity dependency
-   is named in the assertion's own message because that message is what the next
-   lane will read.
+2. **an Event round-trips too** — #9721 declared its fold `ON CREATE` defaults,
+   so the record row now reproduces the cache node and the door serves it
+   (`servedFrom: "record"`), with the fold's own defaults on the answer.
+   A `Source` still abstains (`residency: "not-hot"`, NEVER `{}`) — #9710 is
+   its parity gap and #13351 its missing address.
 3. **a record that cannot be asked is `not-hot`, never `{}`** — the record-down
    arm, on both the SDK and the MCP door.
 4. **the coverage rule is conditional** — with full coverage the SAME miss is an
@@ -284,41 +285,44 @@ def test_SDK_a_cache_hit_still_answers_when_the_record_misses(armed):
     assert rs.fallback_counts().get(rs.FALLBACK_RECORD_LABEL_NOT_SERVED) == 1
 
 
-# ── 2. an Event: no parity, so an HONEST verdict — never `{}` ──────────────
+# ── 2. an Event: parity DECLARED, so it round-trips (#9721) ────────────────
 
 
-def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
-    """#9721 is the named dependency, and it is NOT silently widened here.
+def test_SDK_an_EVENT_round_trips_at_the_parity_9721_declared(armed):
+    """#9721 landed the parity, so the door SERVES an Event — and proves it.
 
-    A record-sourced `:Event` loses the fold-written `ON CREATE` properties its
-    row does not carry, PER COLUMN: #9721's measured set is seven (`id`, `subject`,
-    `object`, `startedAt`, `classificationLevel`, `format`, `participants`) for the
-    shape it probed (a producer that supplied `event_kind`), `eventKind` is an
-    eighth when that column is NULL, and all eight are carried — and none lost —
-    when the row has them. `FOLD_ON_CREATE_DEFAULTS` has no `Event` row —
-    so `parity_difference(label='Event')` reports them UNEXPLAINED. Serving it
-    would ship a silent parity gap (a lost `id`) through the door whose whole
-    purpose is honest reads; answering `{}` would claim it does not exist. The
-    door abstains.
-    
-    ⚠️ TODAY-PIN: this row states the state #13353 shipped in, and it is EXPECTED
-    to be updated when #9721 lands. The only acceptable greening is a GROWN
-    union — never a shrunken jurisdiction, and never a label taken back out.
-"""
+    A record-sourced `:Event` used to lose the fold's `ON CREATE` values its row
+    was silent about, which is why this door abstained. `FOLD_ON_CREATE_DEFAULTS`
+    now declares `_upsert_event`'s whole `props` map, so the SAME map
+    :func:`read_node` answers from carries those properties and the answer at the
+    door is the node the live fold would have built.
+
+    ⛔ THE ASSERTIONS BELOW ARE THE PARITY ITSELF, not a shape check: the row is
+    SILENT about `event_kind`/`subject`/`object`/`started_at`/`participants`/
+    `classification_level`/`format`, so a served answer missing any of them would
+    be the pre-#9721 gap wearing a `servedFrom` label. `endedAt`/`parentEvent`
+    stay ABSENT, because the fold never writes them on create either.
+    """
     armed({"event": [_event_row()]})
     sdk = _sdk_class()(nodes=[])  # cold cache, Event only in the record
 
     out = sdk.get_entity("ev-1")
 
-    assert out != {}, (
-        "an Event read back as a BARE EMPTY DICT — that is the 'cannot see it' "
-        "/ 'does not exist' conflation #7952 forbids, and the exact production "
-        "defect #13093 measured")
-    assert out.get(RESIDENCY_FIELD) == RESIDENCY_NOT_HOT, (
-        f"expected the honest impairment marker, got {out!r}")
-    # The reason names the COVERAGE gap, not a plain record miss: `record-miss`
-    # would make this an ESTABLISHED absence (`RECORD_ANSWERED_REASONS`).
-    assert out.get("fallbackReason") == rs.FALLBACK_RECORD_LABEL_NOT_SERVED, out
+    assert out.get("id") == "ev-1", (
+        "an Event the RECORD holds read back as absent through the canonical "
+        f"entity door — got {out!r}; that is the #7952 conflation #13093 exists "
+        "to forbid")
+    assert out.get("servedFrom") == "record", out
+    # The fold's `props` defaults, reproduced from a row silent about them.
+    assert out.get("eventKind") == ""
+    assert out.get("subject") == ""
+    assert out.get("object") == ""
+    assert out.get("startedAt") == ""
+    assert out.get("participants") == []
+    assert out.get("classificationLevel") == "internal"
+    assert out.get("format") == "jsonl"
+    # The DEFAULT-FREE pair is absent on both doors — the fold leaves it bare.
+    assert "endedAt" not in out and "parentEvent" not in out, out
 
 
 def test_a_RECORD_mode_miss_carries_no_fallback_reason_and_counts_nothing(monkeypatch):
@@ -498,10 +502,12 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
     Kept SEPARATE from the completion claim above on purpose: this row asserts the
     present gap, so it is expected to be updated when the gap closes.
 
-    ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` landing adds
-    `Event`/`Source` to `ENTITY_UNION_LABELS`; the retirement of the `Source`
-    residual is the other fact. Taking a label back OUT of the union, or shrinking
-    the jurisdiction to whatever the union serves, would green this row while
+    ⛔ THE ONLY ACCEPTABLE GREENING IS A GROWN UNION. `#9721` DID that: `Event`
+    is in `ENTITY_UNION_LABELS` now (and is asserted so by
+    `test_the_served_labels_are_the_ones_with_measured_parity`, which reds if a
+    label is taken back out); the retirement of the `Source`
+    residual is the other fact. Shrinking
+    the jurisdiction to whatever the union serves greened this row while
     making the door abstain for a label class for ever — a false PASS on exactly
     the gate #13093 is about (#13353 review, finding 1).
 
@@ -510,9 +516,10 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
     `Event`, which a bare id DOES address.
     """
     assert set(rs.ENTITY_UNION_JURISDICTION) - set(rs.ENTITY_UNION_LABELS) == {
-        "Source", "Event"}, (
-        "today's parity gap (#9721) is Event + Source. If it has CLOSED, update "
-        "this row — the union must have GROWN, not the jurisdiction shrunk")
+        "Source"}, (
+        "the remaining parity/address gap is Source alone (#9710 parity, "
+        "#13351 address) — if it has CLOSED, update this row — the union must "
+        "have GROWN, not the jurisdiction shrunk")
     assert rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
         "#9721 landing alone must NOT complete coverage: the cache resolves a "
         "Source from a bare `id` that the record can only address by url")
@@ -621,7 +628,7 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
 
     with mock.patch.object(rs, "ENTITY_UNION_LABELS", rs.ENTITY_UNION_JURISDICTION):
         assert rs.entity_coverage_complete() is False, (
-            "with Event+Source served and the Source residual standing, coverage "
+            "with every label served and the Source residual standing, coverage "
             "must still be False — otherwise the door claims an absence for a "
             "Source id it never asked about")
 
@@ -1767,27 +1774,34 @@ def test_the_served_labels_are_the_ones_with_measured_parity():
     """The declaration, pinned to the evidence rather than to a count.
 
     `Subject`/`Object` are cleared by #9634 (`FOLD_ON_CREATE_DEFAULTS` covers
-    their fold constants) and `Point` by `point-by-id`'s measured parity; `Event`
-    and `Source` are the open #9721 list. A label added here without that
-    evidence would serve a silent parity gap through an honesty door.
-    
-    ⚠️ TODAY-PIN: this row states the state #13353 shipped in, and it is EXPECTED
-    to be updated when #9721 lands. The only acceptable greening is a GROWN
-    union — never a shrunken jurisdiction, and never a label taken back out.
-"""
+    their fold constants), `Event` by #9721 (the same declaration now carries
+    `_upsert_event`'s `props` map) and `Point` by `point-by-id`'s measured
+    parity; `Source` is the remaining gap (#9710's create clauses, #13351's
+    address). A label added here without that evidence would serve a silent
+    parity gap through an honesty door — which is why the pin below reads the
+    SAME declaration the loader applies rather than a comment about it.
+
+    ⚠️ TODAY-PIN: this row states the state after #9721, and it is EXPECTED to be
+    updated when #9710 lands. The only acceptable greening is a GROWN union —
+    never a shrunken jurisdiction, and never a label taken back out.
+    """
     from tortoise.cache_projection import FOLD_ON_CREATE_DEFAULTS
 
-    assert set(rs.ENTITY_UNION_LABELS) == {"Point", "Subject", "Object"}
-    assert {"Subject", "Object"} <= set(FOLD_ON_CREATE_DEFAULTS), (
-        "#9634's declared fold constants are what clear Subject/Object for a "
-        "record-served read")
-    assert "Event" not in FOLD_ON_CREATE_DEFAULTS, (
-        "if #9721 lands, revisit ENTITY_UNION_LABELS — the abstention is caused "
-        "by THIS gap")
+    assert set(rs.ENTITY_UNION_LABELS) == {"Point", "Subject", "Object", "Event"}
+    assert {"Subject", "Object", "Event"} <= set(FOLD_ON_CREATE_DEFAULTS), (
+        "a served label lost the declared fold defaults that CLEAR it for a "
+        "record-served read (#9634 for Subject/Object, #9721 for Event)")
+    assert "Source" not in FOLD_ON_CREATE_DEFAULTS, (
+        "if #9710 lands, revisit ENTITY_UNION_LABELS — the Source abstention is "
+        "caused by THAT gap plus the #13351 address residual. ⛔ Do not add a "
+        "partial Source row: its `sourceKind` has TWO fold defaults, so a single "
+        "constant would fabricate the wrong kind")
+    assert "Source" not in rs.ENTITY_UNION_LABELS, (
+        "promoting Source needs BOTH #9710's parity and #13351's address")
     # ⛔ EVERY SERVED LABEL MUST BE ADDRESSABLE — MEASURED, NOT ASSERTED AS
     # `KEY_PROPERTY == "id"` (#13353 review cycle 4, finding 1). That spelling is
     # the conflation this PR removed: `Event` IS addressable by a bare id while its
-    # key is `eventId` (that is #13347's finding), so the literal would redden at
+    # resolved key history is `eventId` → `id`, so the literal would redden at
     # exactly the repair state #9721 produces — and its message ("a bare id cannot
     # address it") would tell the next lane the opposite of the fix.
     _assert_labels_are_ADDRESSABLE(rs.ENTITY_UNION_LABELS, "the served union")
@@ -1797,7 +1811,8 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     """The invariant is asserted at the state the repair produces, not against it.
 
     ⛔ #13392 review, P2. The repair state is two steps the module itself names:
-    `#9721` adds `Source` to `ENTITY_UNION_LABELS` (the union must GROW — a
+    `#9710` clears `Source`'s parity and adds it to `ENTITY_UNION_LABELS` (the
+    union must GROW — a
     shrunken jurisdiction is the false PASS `test_TODAYs_two_blockers…`
     forbids), and `#13351` gives THIS READ a Source-by-`id` probe over the column
     the record already has. Neither step touches `_RESOLVE_BRANCHES` (`Source`
@@ -1806,7 +1821,8 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     lane the repair cannot exist.
 
     So the invariant is asserted over the whole JURISDICTION — which is that
-    state with `Event` included — rather than over today's smaller served set:
+    state with `Event` (already served since #9721) included — rather than over
+today's smaller served set:
     every label a bare value can name has its contract key among its cache
     branches. What the record does NOT cover (a second branch, until a probe
     does) stays `ENTITY_UNION_ADDRESS_RESIDUALS`' question, derived and pinned by

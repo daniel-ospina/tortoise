@@ -1366,26 +1366,43 @@ def test_node_by_key_parity_is_declared_measured_for_point_only():
     """The served capability's parity bound is DECLARED, and it is real.
 
     `node-by-key` is served for any record label, but parity was measured for
-    `Point` only: a record-sourced `:Event` loses the fold's `ON CREATE`
-    defaults (including the ONTOLOGY §4.5-required `eventKind`), which
-    `FOLD_ON_CREATE_DEFAULTS` does not cover — the open gap in #9721. The
-    registry must say so, and the rule must actually redden, or "served" would
-    be read as "parity proven for every label".
+    `Point` only. The asymmetry is the fold's `ON CREATE` DEFAULT: the cache fold
+    WRITES a value for a key a producer omitted, while the record stores the
+    ABSENCE — and `cache_projection.FOLD_ON_CREATE_DEFAULTS` is the ONE
+    declaration that turns that difference from an UNEXPLAINED projection gap
+    into an explained one. It covers `Subject`/`Object` (#9634) and, since #9721,
+    `Event`; the `:Source` create clauses are still undeclared (#9710). The
+    registry must say so, and the rule must still redden where nothing is
+    declared, or "served" would be read as "parity proven for every label".
     """
     reason = rs.ANCHORED_READS[rs.READ_NODE_BY_KEY].reason
-    assert "9721" in reason and "Point" in reason
+    assert "Point" in reason and "9710" in reason
+    assert "9721" in reason, (
+        "the disclosure must name the change that closed Event's half — a "
+        "reader who sees only #9710 cannot tell that Event is covered now")
 
     # The claim is about the fold's `ON CREATE` DEFAULT, not about a field the
-    # row cannot carry: the record DOES map `event_kind` (so the second half
-    # below must be clean). What it does not do is invent `''` for a key the
-    # producer omitted, which is the difference pinned here.
+    # row cannot carry: the record DOES map `event_kind`. What it does not do is
+    # invent `''` for a key the producer omitted — and now that IS explained.
     diff = rs.parity_difference(
         {"eventId": "e-1", "eventKind": "", "startedAt": "",
          "participants": []},
         {"eventId": "e-1"}, label="Event")
-    assert diff.clean is False, (
-        "the declared #9721 gap did not redden — the disclosure is stale")
-    assert "eventKind" in diff.unexplained_missing
+    assert diff.clean is True, (
+        "a declared fold default still read as a projection gap — #9721's "
+        f"declaration is not reaching parity_difference: {diff.as_dict()}")
+    assert {"eventKind", "startedAt", "participants"} <= set(
+        diff.explained_missing), diff.as_dict()
+
+    # ⛔ AND THE RULE IS NOT VACUOUS: a name the table does NOT declare still
+    # reddens on the same label. `eventStatus` is a real fold-written value with
+    # no declared default, so it is the control for the arm above.
+    undeclared = rs.parity_difference(
+        {"eventId": "e-1", "eventStatus": "completed"},
+        {"eventId": "e-1"}, label="Event")
+    assert undeclared.clean is False and "eventStatus" in undeclared.unexplained_missing, (
+        "parity_difference forgave a name FOLD_ON_CREATE_DEFAULTS does not "
+        f"declare — the explanation is too wide to be a signal: {undeclared.as_dict()}")
 
     carried = rs.parity_difference(
         {"eventId": "e-1", "eventKind": "AgentSession"},

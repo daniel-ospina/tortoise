@@ -197,6 +197,62 @@ def test_a_record_sourced_node_carries_the_discriminator_the_fold_supplies():
     assert record_object["title"] == fold_object["title"] == ""
 
 
+def test_a_record_sourced_EVENT_carries_the_fold_written_create_values():
+    """LIVE ≠ RECORD closed for `:Event`'s fold-written create values (#9721).
+
+    `_upsert_event` builds a `props` dict of DEFAULTS and writes ALL of it with
+    `e += $props`, so the FOLD side of this measurement carries seven properties
+    a record row can be silent about. Before #9721 a record-sourced rebuild
+    materialized the node WITHOUT every one of them — and that is why an
+    `:Event` could not be served at parity. The comparison is on the fold's
+    `ON CREATE` values only: `updatedAt`/`sourceFile`-style metadata is another
+    writer's, and the projections's other classes have their own pins.
+
+    The row is deliberately SILENT about all seven columns, which is the shape
+    the live write produces for a bare `create_event`: optional event columns
+    NULL, `event_kind`/`event_status`/`name` carried.
+
+    ⛔ `endedAt`/`parentEvent` sit on the FOLD side as ABSENT and must stay
+    absent on the record side — `SET e += $props` removes a null-valued key, so
+    a rebuild that materialised them would be the fabrication, not the fix.
+    """
+    fold_owned = {"id", "eventId", "eventKind", "subject", "object",
+                  "startedAt", "participants", "classificationLevel", "format"}
+    row = {c: None for c in cp.projected_columns("event")}
+    row.update({"id": "e-rec", "event_id": "e-rec", "props": {}})
+
+    # ── the RECORD side ──
+    rec = _projection()
+    rec.rebuild_from_record(cp.RecordView(
+        nodes=(cp.node_from_row("Event", row),)), confirm_destructive=True)
+    record_event = _props(rec, "Event", "id", "e-rec")
+
+    # ── the FOLD side: the same bare write through the live clause ──
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-fold-side")
+    rec._upsert_event({"type": "EventRecorded",
+                       "event": {"eventId": "e-fold", "name": "probe"}})
+    fold_event = _props(rec, "Event", "id", "e-fold")
+
+    assert "eventKind" in record_event, (
+        "a record-sourced :Event was materialized without `eventKind` — the "
+        "live ≠ record divergence #9721 measured, and the ONTOLOGY §4.5-"
+        "REQUIRED discriminator")
+    assert {k: v for k, v in record_event.items() if k in fold_owned} == \
+           {k: v for k, v in fold_event.items() if k in fold_owned}, (
+        "a record-sourced :Event materialized different fold-owned values "
+        "than the live fold writes")
+
+    # The values are the FOLD's, not merely non-empty.
+    assert record_event["eventKind"] == fold_event["eventKind"] == ""
+    assert record_event["participants"] == fold_event["participants"] == []
+    assert record_event["classificationLevel"] == "internal"
+    assert record_event["format"] == "jsonl"
+    # The default-free pair: absent on BOTH sides, because the fold never writes
+    # them on create.
+    assert "endedAt" not in record_event and "endedAt" not in fold_event
+    assert "parentEvent" not in record_event and "parentEvent" not in fold_event
+
+
 def test_no_field_is_written_that_the_record_does_not_claim():
     """S3's contract clause, against the live graph rather than the plan."""
     proj = _projection()
