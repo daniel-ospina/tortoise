@@ -1541,7 +1541,11 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "dst": "the mitigation",
                        "target": {"src": "claim one", "dst": "claim two"}}]},
         0.45, menu=MENU)
-    assert distinct["emitted_operators"] == 1, distinct
+    # TWO: the MITIGATES itself plus the target IMPL the writer MATERIALISES onto the
+    # payload, because the pair is not already an emitted operator (`extractor_v2`
+    # appends it after `_target_emitted`). The output contract declares a MITIGATES as
+    # ONE entry carrying `target_edge`, so this offset is the normal shape.
+    assert distinct["emitted_operators"] == 2, distinct
 
 
 
@@ -1663,6 +1667,37 @@ def test_identity_and_text_are_the_fields_the_writer_lands():
                     in probe._candidates({"points": [{"content": over_cap,
                                                       "pointKind": "statement"}]})]
     assert credit_texts == [landed], credit_texts
+    # …AND the operator leg resolves the EMITTED spelling of the same claim: the writer
+    # probes three forms of a ref (`_norm(ref)`, `ref[:cap]`, `_write_span(ref, cap)`),
+    # so a ref spelled as the point's verbatim `content` — the output contract's operator
+    # shape — is the edge the graph wires. Pinning only the clamped spelling left the leg
+    # back on ONE form with the suite green (round-16 review).
+    # the ROW is connected through that edge — the end-goal number, on the ordinary
+    # operator shape (a ref spelled as the point's verbatim content)
+    # …on a content whose row words DO survive the clamp (they head it), so the row is
+    # creditable and the only question is whether the operator EDGE is seen
+    over_cap_head = ("the release gate requires a second approval. "
+                     + "context detail " * 100).strip()
+    wired_over_cap = probe.score([long_row], {
+        "points": [{"content": over_cap_head, "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": over_cap_head,
+                       "dst": "the schema freeze"}]}, 0.45, menu=MENU)
+    assert wired_over_cap["items"][0]["matched"] is True, wired_over_cap["items"][0]
+    assert wired_over_cap["items"][0]["linked"] is True, wired_over_cap["items"][0]
+    leg = probe._operator_endpoints(
+        {"points": [{"content": over_cap, "pointKind": "statement"},
+                    {"content": "the schema freeze", "pointKind": "statement"}],
+         "operators": [{"op_type": "IMPL", "src": over_cap,
+                        "dst": "the schema freeze"}]}, [])
+    assert probe._fold("the schema freeze") in leg["point"], leg
+    # …and the clamped spelling resolves too (the same rule, the other form)
+    leg_clamped = probe._operator_endpoints(
+        {"points": [{"content": over_cap, "pointKind": "statement"},
+                    {"content": "the schema freeze", "pointKind": "statement"}],
+         "operators": [{"op_type": "IMPL", "src": landed,
+                        "dst": "the schema freeze"}]}, [])
+    assert probe._fold("the schema freeze") in leg_clamped["point"], leg_clamped
 
     # ── a NAMELESS entity is dropped, so a claim naming it fails Layer 1 ───────
     nameless = probe.score([_row(7, "A", "Zzz Corp owns retention", "`core:target`")], {
