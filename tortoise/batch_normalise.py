@@ -588,7 +588,8 @@ def _majority_choice(
         # model" instead of naming an invented one.
         if isinstance(_sub_model, (list, tuple)):
             _named = [str(_v) for _v in _sub_model if _v]
-            _routes["model"].update(_named)
+            for _v in _named:
+                _routes["model"].add(_v)
             if not _named and _spent:
                 _spent_unnamed["model"] += 1
         elif _sub_model:
