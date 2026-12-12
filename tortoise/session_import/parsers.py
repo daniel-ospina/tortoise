@@ -50,14 +50,16 @@ Supported stores:
   - ``antigravity``: Google Antigravity's per-conversation transcript
     (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
     transcript.jsonl``, the path its hook payload hands us as
-    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
-    Antigravity's docs name the file and its location but not its schema, and
-    no live install exists on the machine this was written on. The reader is
-    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
-    two shapes every other harness in this family uses (a record-level
-    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
-    and skips anything else. A schema this cannot read yields 0 turns and a
-    recorded parse failure, never a wrong transcript.
+    ``transcriptPath``). ✅ THE SHAPE IS NOW KNOWN (#16011 / #16022, read live
+    on macOS): records carry ``type: "USER_INPUT"`` / ``"PLANNER_RESPONSE"``.
+    This reader predates that measurement and does NOT read it yet — it is
+    deliberately TOLERANT and accepts the shapes every other harness in this
+    family uses (a record-level ``role`` + ``content``, and a nested
+    ``{"message": {"role", "content"}}``), so a REAL transcript parses to 0
+    turns until ``_antigravity_role_content`` maps ``USER_INPUT`` → ``user``
+    and ``PLANNER_RESPONSE`` → ``assistant`` (#16011's recipe). A schema this
+    cannot read yields 0 turns and a recorded parse failure, never a wrong
+    transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent
@@ -606,11 +608,14 @@ def parse_openclaw(path: str | Path) -> list[dict]:
 def parse_antigravity(path: str | Path) -> list[dict]:
     """Parse an Antigravity conversation transcript into turns.
 
-    ⛔ THE SHAPE IS UNVERIFIED (#15607 unknown 1) and this function says so
-    instead of pretending otherwise. Antigravity's hook reference documents the
-    transcript's LOCATION (``<app_data_dir>/brain/<conversationId>/
+    ✅ THE SHAPE IS NOW KNOWN (#16011 / #16022, read live) and this reader does
+    NOT read it yet. Antigravity's hook reference documents the transcript's
+    LOCATION (``<app_data_dir>/brain/<conversationId>/
     .system_generated/logs/transcript.jsonl``) and hands it to every hook as
-    ``transcriptPath``; it documents no record schema.
+    ``transcriptPath``; a live session shows records typed ``USER_INPUT`` /
+    ``PLANNER_RESPONSE``, which nothing here maps — so a REAL transcript parses
+    to 0 turns (a recorded parse failure, never a wrong transcript) while
+    ``tortoise session verify`` passes on its own synthetic ``role`` probe.
 
     What it accepts, chosen because it is the union of the shapes the sibling
     harnesses in this module already read — so a real Antigravity transcript is

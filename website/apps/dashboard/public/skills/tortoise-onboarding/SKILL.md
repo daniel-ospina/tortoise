@@ -142,7 +142,7 @@ mode → teach-human fallback).
 > **#15607 / #16022 — Antigravity is the sixth config-writing harness.** Google
 > Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
 > and filesystem, and it reads customization from two scopes: workspace
-> `.agents/` (project — highest priority) and `~/.gemini/config/` (global —
+> `.agents/` (project) and `~/.gemini/config/` (global —
 > applies to all workspaces for the current OS user). Your global MCP entry is
 > `mcpServers.tortoise` in `~/.gemini/config/mcp_config.json` (using `"url"`,
 > which Antigravity's built-in docs standardize, or `"serverUrl"` — still
@@ -491,7 +491,7 @@ disconnecting the tools).
 ### Antigravity (self-install)
 
 Google Antigravity reads customization from two scopes — workspace `.agents/`
-(project, highest priority) and `~/.gemini/config/` (global, applies to all
+(project) and `~/.gemini/config/` (global, applies to all
 projects for the current OS user only; note that older Antigravity builds used
 `~/.gemini/antigravity/mcp_config.json`, which migrated to
 `~/.gemini/config/mcp_config.json`).
@@ -538,8 +538,9 @@ tortoise record on --harness antigravity
 goes into. The default is `both`, writing the SAME entry to each, because the
 two sources do not agree on what a disagreement would mean: Antigravity's
 public MCP page (`antigravity.google/docs/mcp`) states **no** precedence
-between the two `mcp_config.json` files for `mcpServers` (for the same-name
-case it says only "the server that is already running keeps it"), while its
+between the two `mcp_config.json` files for `mcpServers`, and its settings
+page (`antigravity.google/docs/settings`) gives only a runtime rule for a
+shared name — "the server that is already running keeps it" — while its
 built-in `agy-customizations` docs give the customization order **workspace
 (`.agents/`) → declared configs → global (`~/.gemini/config/`) → built-in**
 (#16022, read live). Neither settles a DIFFERING `mcpServers` entry, so
@@ -1038,7 +1039,9 @@ setting, even after an earlier decline (see the re-enable pin below).
 2. **Verify behaviourally, not by exit code:**
    `tortoise session verify --harness <harness>` — installed → captured → in
    memory. A red verify is an honest failure: report it and do NOT claim the
-   install succeeded.
+   install succeeded. ⚠️ Antigravity is the exception TODAY: its verify passes
+   on a synthetic probe while real transcripts import zero turns (see the
+   Antigravity appendix) — judge that one by the recorded session file.
 3. **Write the setting through the EXISTING tool.** The answer is wired to the
    tool the dashboard's own toggle writes through — there is exactly ONE state
    path, and a parallel setter is a defect:

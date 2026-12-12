@@ -928,11 +928,12 @@ def _antigravity_layout() -> HarnessLayout:
       content): the only SERVER-VISIBLE signal that the seam is installed on
       this machine, since the browser cannot stat the user's filesystem.
 
-    ⚠️ UNVERIFIED AGAINST A LIVE CLIENT (#15607): no Antigravity install exists
-    on the machine this was written on. The event names, the file locations and
-    the payload field names are read from the docs; the transcript SCHEMA is
-    undocumented, which is why the parser is tolerant rather than
-    shape-claiming.
+    ⚠️ MIXED VERIFICATION (#15607 / #16011 / #16022): a live macOS session
+    verified the event names, the file locations, the payload field names and
+    the transcript's record types (``USER_INPUT`` / ``PLANNER_RESPONSE``), which
+    ``session_import.parsers`` does NOT read yet. What no surface has observed
+    is the ``Stop`` stdin payload, so the seam still reports what it wrote
+    rather than claiming the client connected.
     """
     return HarnessLayout(
         harness="antigravity",

@@ -7232,8 +7232,8 @@ def _cmd_install_antigravity(args) -> int:
       supplies a key AND asks for ``--scope global`` — a token never goes into
       the workspace ``.agents/`` file, which may be committed. No source settles
       which of two DIFFERING entries wins (the built-in docs rank customization
-      SCOPES; the public MCP page says only that an already-running server keeps
-      its name), which is why the default ``both`` writes the SAME entry to
+      SCOPES; the public settings page says only that an already-running server
+      keeps its name), which is why the default ``both`` writes the SAME entry to
       each — the question then cannot change the answer);
     * ``capture_install`` writes the two hooks (``Stop`` = capture,
       ``SessionStart`` = install probe) plus their ``hooks.json``
