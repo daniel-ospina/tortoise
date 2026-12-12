@@ -504,6 +504,15 @@ projects for the current OS user only; note that older Antigravity builds used
 - **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
 - **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
 
+> **Sources for the block above:** the global file, the plugin
+> `plugins/<name>/mcp_config.json` path and the customization order are in
+> Antigravity's built-in `agy-customizations` docs
+> (`docs/mcp_servers.md`, `SKILL.md`); `agy mcp add [flags] <name> <url>` with
+> `--type http` is the form on `antigravity.google/docs/mcp`; the App/IDE UI
+> paths, the workspace `.agents/mcp_config.json` scope and the
+> `~/.gemini/antigravity/mcp_config.json` → `~/.gemini/config/` migration were
+> observed on a live macOS install (2026-12-12, #16022).
+
 **MCP-only setup (zero local CLI/hooks required):**
 Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Antigravity handles OAuth 2.0 + PKCE directly; both `"url"`, which Antigravity's built-in docs standardize, and `"serverUrl"` are accepted):
 

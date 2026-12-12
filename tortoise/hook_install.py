@@ -930,8 +930,8 @@ def _antigravity_layout() -> HarnessLayout:
 
     ⚠️ MIXED VERIFICATION (#15607 / #16011 / #16022): the transcript's record
     types (``USER_INPUT`` / ``PLANNER_RESPONSE``), the OAuth leg and lazy tool
-    loading were verified on a live macOS session; ``session_import.parsers``
-    does NOT map those records yet. The event names, file locations and payload
+    loading were verified on a live macOS session, and ``session_import.parsers``
+    maps those records (#16012). The event names, file locations and payload
     field names below come from ``antigravity.google/docs/hooks``, and the
     ``Stop`` stdin payload itself has not been observed on a live run — so the
     seam still reports what it wrote rather than claiming the client connected.
