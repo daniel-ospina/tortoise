@@ -103,7 +103,7 @@ WHAT IT DOES NOT DO
   `_resolve_slot_refs` ("a stray slot must never sink the whole commit"), so it
   costs connectivity and nothing else; a reference credited through a carrier the
   write path DROPS WHOLE is not credited here either — an empty-content item and an
-  intra-batch duplicate point are both modelled (`_payload_items`), but the
+  intra-batch duplicate (POINT and EVENT, `_payload_items`) are both modelled, but the
   writer's `_write_span` CLAMP is NOT, so two long contents that differ only past
   the cut are one node to the writer and two here; a name the writer routes through
   the BINDER rather than the topic channel — a §5 SUBJECT-kind entity named by
@@ -135,6 +135,23 @@ WHAT IT DOES NOT DO
   conservative bound in either direction: read it as approximate. Relation-derived
   connectivity is exact only up to that same store-less hold blind spot — it is
   not "the exact half".
+
+WHAT IS MODELLED, so a reader (and a reviewer) can bound what is left
+------------------------------------------------------------------------
+The writer's decision is DELEGATED wherever it is a pure function, and re-derived
+only where it is not:
+
+* the emitted-entity key `(name, bare kind)`, the slot cleaning (`_clean_slots`,
+  including the #5060/confidence coercion), the dedupe key (`_norm`), the relation
+  arrival rule (`_relation_candidates`) and the relation keep predicate
+  (`_assemble_relations`) are CALLED, not copied;
+* the binder's gates (`is_subject_kind`, `decide_binding`), the topic/binder split
+  for a Subject kind, Layer 1's raw entity-reference comparison, and the three
+  payload drops (empty content, point duplicate, event duplicate) are modelled
+  explicitly — each with the writer line it mirrors;
+* EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
+  should treat an arm named there as DECLARED, not as a finding; an arm that is
+  neither modelled nor declared is a finding.
 """
 from __future__ import annotations
 
