@@ -3172,7 +3172,7 @@ def clear_github_credentials(cp, org_id: str) -> None:
 _CONNECTOR_PUBLIC_SELECT = [
     "id", "org_id", "source_type", "config", "sync_status",
     "sync_cursor", "last_sync_at", "last_error",
-    # #15910/#15899 (migration 20261212000001): the analytic-feed columns.
+    # #15910/#15899 (migration 20261212000002): the analytic-feed columns.
     # ``graph_id`` pins the target graph, ``admission_scope`` feeds the
     # security binding, and ``config_generation`` is the fencing token a stale
     # sync worker is refused on. ⛔ ``credential_enc`` stays OUT of this list —
@@ -3418,7 +3418,7 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
-# ── Analytic-feed staging (migration 20261212000001, #15910/#15899) ─────────
+# ── Analytic-feed staging (migration 20261212000002, #15910/#15899) ─────────
 #
 # The shared Postgres staging bridge the direct-SaaS analytic feeds write
 # through. ⛔ It is strictly UPSTREAM of ``live_write`` and is NEVER a
@@ -3613,7 +3613,7 @@ def _is_duplicate_key_conflict(exc: BaseException) -> bool:
     fail-open on a GDPR-durability path.** PostgREST maps TWO constraint
     classes onto 409: `23505` (uniqueness) and **`23503` (foreign key)**. This
     table carries two FKs — `org_id → organizations(id)` and
-    `connector_id → connectors(id)` (`supabase/migrations/20261212000001_…`)
+    `connector_id → connectors(id)` (`supabase/migrations/20261212000002_…`)
     — so a connector disconnected between the staging delete and this write
     answers 409 with `pg_code = "23503"`. The coarse arm this predicate used to
     carry swallowed that into "already recorded", `erasure_tombstone_add`

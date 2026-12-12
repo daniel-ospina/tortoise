@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261212000001: Shared analytic-feed Postgres staging & connectors
+-- Migration 20261212000002: Shared analytic-feed Postgres staging & connectors
 -- widening (#15910, #15899; INTEGRATION-ARCHITECTURE.md rev 7 §2.2, §3.1, §4)
 -- ----------------------------------------------------------------------------
 -- Idempotent forward migration sorting strictly after 20261211000001.
@@ -123,9 +123,11 @@ GRANT SELECT ON public.connector_snapshot_runs TO authenticated;
 
 -- ── 3. public.connector_snapshot_rows ───────────────────────────────────────
 -- PII-minimized tabular state. `external_coordinate` is the provider's stable
--- identifier for the row (never a person's email/phone/address — see the
--- analytic base's forbidden-key validation); `normalized_payload_jsonb` holds
--- only the fields the indicator definitions need.
+-- identifier for the row (never a person's email/phone — the analytic base
+-- REFUSES an email- or phone-shaped coordinate at staging, and refuses a
+-- forbidden raw-PII key in the payload at any depth; an address is not
+-- shape-detectable, so the provider must never use one as an identifier);
+-- `normalized_payload_jsonb` holds only the fields the indicator definitions need.
 
 CREATE TABLE IF NOT EXISTS public.connector_snapshot_rows (
     row_id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),

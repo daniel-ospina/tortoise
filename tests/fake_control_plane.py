@@ -62,7 +62,7 @@ UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     # literal exactly as PostgREST does, or it stays green against the
     # production 500 (#2642 re-review P2).
     ("connectors", "id"),
-    # #15910/#15899 (migration 20261212000001): the analytic-feed staging
+    # #15910/#15899 (migration 20261212000002): the analytic-feed staging
     # tables key on uuid columns, and the seams filter them directly. A
     # non-UUID literal would be a 22P02 → HTTP 400 in prod; without these
     # entries the fake would silently no-match and a real 400 would read as
@@ -153,7 +153,7 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connectors", "created_at"),
     ("connectors", "last_sync_at"),
     ("connectors", "updated_at"),
-    # #15910/#15899 (migration 20261212000001): the analytic-feed staging
+    # #15910/#15899 (migration 20261212000002): the analytic-feed staging
     # tables. DERIVED from the migration like every row here — a forgotten
     # column is the #4243 bug recurring (the fake accepting a write the real
     # seam rejects with a 400).
@@ -2260,7 +2260,7 @@ class FakeControlPlane:
             # the unique check so the stored row carries the id the echo does.
             if table == "connectors" and row.get("id") is None:
                 row["id"] = str(uuid.uuid4())
-            # #15910/#15899: migration 20261212000001 gives `connectors` two
+            # #15910/#15899: migration 20261212000002 gives `connectors` two
             # NOT NULL DEFAULTs and the staging tables gen_random_uuid()
             # primary keys. Mirror them, or a row inserted through the seam
             # comes back without the id the caller must address it by, and
@@ -2275,7 +2275,7 @@ class FakeControlPlane:
             if (table == "connector_erasure_tombstones"
                     and row.get("id") is None):
                 row["id"] = str(uuid.uuid4())
-            # #15910/#15899 FOREIGN-KEY parity (migration 20261212000001):
+            # #15910/#15899 FOREIGN-KEY parity (migration 20261212000002):
             # `connector_erasure_tombstones.connector_id` REFERENCES
             # `public.connectors(id)`, and PostgREST maps a FK violation
             # (`23503`) onto the SAME HTTP 409 a unique violation (`23505`)
@@ -2298,7 +2298,7 @@ class FakeControlPlane:
                 fk.status_code = 409  # type: ignore[attr-defined]
                 fk.pg_code = "23503"  # type: ignore[attr-defined]
                 raise fk
-            # #15910/#15899 unique parity (migration 20261212000001,
+            # #15910/#15899 unique parity (migration 20261212000002,
             # `idx_erasure_tombstones_org_conn_coord`): ONE tombstone per
             # (org_id, connector_id, external_coordinate). The real table rejects
             # a duplicate with 23505 → PostgREST 409, and

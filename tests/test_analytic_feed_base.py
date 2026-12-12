@@ -195,6 +195,106 @@ def test_fail_run_never_advances_the_cursor():
     assert cp.tables["connectors"][0]["sync_cursor"]["last_event_id"] == "evt_1"
 
 
+def test_commit_run_refuses_an_absent_fence():
+    """A ``None`` generation is REFUSED, not silently downgraded to no fence.
+
+    ``connector_update`` appends its ``config_generation = $expected`` predicate
+    only when the value is present; with ``None`` the PATCH carries no predicate
+    at all and matches EVERY row of the connector, so the cursor advance and
+    ``sync_status='completed'`` would land unfenced — the exact fail-open
+    ``_refuse_stale`` exists to prevent.
+    """
+    cp = _cp(gen=1)
+    store = AnalyticFeedStore(cp)
+    run_id = store.begin_run(_spec())
+    with pytest.raises(StaleConfigGenerationError, match="absent fence"):
+        store.commit_run(run_id, org_id=ORG_ID, connector_id=CONN_ID,
+                         expected_config_generation=None,
+                         new_cursor={"last_event_id": "evt_2"})
+    assert cp.tables["connectors"][0]["sync_cursor"]["last_event_id"] == "evt_1"
+    assert cp.tables["connector_snapshot_runs"][0]["status"] == "running"
+
+
+def test_complete_snapshot_run_refuses_an_unverifiable_connector(sdk):
+    """The exported commit path fences even when the caller skipped ``begin``.
+
+    ``complete_snapshot_run`` forwarded ``self.expected_generation`` (``None`` on
+    a fresh instance) straight into ``commit_run``, so the public contract let a
+    caller advance the cursor with NO fence at all. ``begin_snapshot_run``
+    happens to latch the generation, which is why this was a hole rather than a
+    live loss — the sibling write paths re-read, so this one does too.
+    """
+    cp = _cp(gen=1)
+    cp.tables["connectors"][0]["config_generation"] = None
+    run_id = "99999999-8888-7777-6666-555555555555"
+    cp.tables["connector_snapshot_runs"].append({
+        "run_id": run_id, "org_id": ORG_ID, "connector_id": CONN_ID,
+        "status": "running", "config_generation": None,
+    })
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                 connector_id=CONN_ID)  # skips begin
+    with pytest.raises(StaleConfigGenerationError, match="no config_generation"):
+        conn.complete_snapshot_run(run_id=run_id,
+                                  sync_cursor={"last_event_id": "evt_2"})
+    assert cp.tables["connectors"][0]["sync_cursor"]["last_event_id"] == "evt_1"
+    assert cp.tables["connector_snapshot_runs"][0]["status"] == "running"
+
+
+# ── the exported fence guard ───────────────────────────────────────────────
+
+def test_complete_snapshot_run_fences_with_the_generation_it_re_reads(sdk):
+    """A caller that skipped ``begin`` commits UNDER the current generation.
+
+    ``complete_snapshot_run`` forwarded ``self.expected_generation`` — ``None`` on
+    a fresh instance — straight into ``commit_run``, so the exported contract let
+    a caller advance the cursor with no fence at all. It now re-reads like every
+    sibling write, which is observable two ways: the commit succeeds, and the
+    instance carries the generation it actually fenced on.
+    """
+    cp = _cp(gen=2)
+    run_id = "99999999-8888-7777-6666-555555555555"
+    cp.tables["connector_snapshot_runs"].append({
+        "run_id": run_id, "org_id": ORG_ID, "connector_id": CONN_ID,
+        "status": "running", "config_generation": 2,
+    })
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                 connector_id=CONN_ID)  # skips begin
+    conn.complete_snapshot_run(run_id=run_id,
+                              sync_cursor={"last_event_id": "evt_2"})
+    assert conn.expected_generation == 2
+    assert cp.tables["connectors"][0]["sync_cursor"]["last_event_id"] == "evt_2"
+    assert cp.tables["connector_snapshot_runs"][0]["status"] == "committed"
+
+
+def test_assert_generation_current_refuses_a_connector_that_no_longer_exists(sdk):
+    """Latching ``None`` must REFUSE, not answer "current".
+
+    The latch path (``expected_generation is None``) returned before
+    ``_refuse_stale`` was ever called, so this pinned contract method — one of
+    the ten a provider is told to call before an HTTP fetch — answered True for
+    a connector that had been deleted or disconnected.
+    """
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                connector_id=CONN_ID)  # unlatched
+    cp.tables["connectors"].clear()  # disconnected between the pass and here
+    with pytest.raises(StaleConfigGenerationError, match="no config_generation"):
+        conn.assert_generation_current()
+    assert conn.expected_generation is None
+
+
+def test_assert_generation_current_latches_then_refuses_drift(sdk):
+    """An unlatched instance adopts the current generation and then fences."""
+    cp = _cp(gen=3)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                connector_id=CONN_ID)
+    conn.assert_generation_current()
+    assert conn.expected_generation == 3
+    cp.tables["connectors"][0]["config_generation"] = 4  # rotated
+    with pytest.raises(StaleConfigGenerationError):
+        conn.assert_generation_current()
+
+
 # ── staging ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("payload", [
@@ -249,6 +349,69 @@ def test_snapshot_row_spellings_are_interchangeable():
     assert list_snapshot_runs(cp, org_id=ORG_ID, connector_id=CONN_ID)[0]["run_id"] == run_id
 
 
+@pytest.mark.parametrize("coordinate", [
+    pytest.param("jane@example.com", id="bare-email"),
+    pytest.param("supabase_app:jane.doe+tag@example.com",
+                 id="email-inside-a-coordinate"),
+    pytest.param("+15550000000", id="e164-phone"),
+    pytest.param("(555) 123-4567", id="written-us-phone"),
+    pytest.param("15551234567", id="bare-10-plus-digit-run"),
+])
+def test_snapshot_coordinates_that_are_a_person_are_refused(coordinate):
+    """The coordinate is graded by VALUE, not just the payload by its keys.
+
+    The deny-list inspects mapping keys and never sees a value, yet the
+    migration states (and PR 2's signup feeds rely on) that
+    ``external_coordinate`` is never a person's email/phone. Nothing enforced
+    it: ``external_coordinate="jane@example.com"`` was staged intact into a
+    table every org member can ``SELECT`` under RLS. This is the arm that makes
+    the migration's comment a control instead of a claim.
+    """
+    cp = _cp()
+    store = AnalyticFeedStore(cp)
+    run_id = store.begin_run(_spec())
+    with pytest.raises(PiiInSnapshotError, match=r"not[a-z ]*a provider id"):
+        store.write_rows(run_id, ORG_ID, CONN_ID, "stripe", [
+            SnapshotRowRecord(
+                entity_kind="supabase_signup",
+                external_coordinate=coordinate,
+                effective_at="2026-12-12T00:00:00Z",
+                normalized_payload={"plan_tier": "solo"},
+            )
+        ])
+    assert cp.tables["connector_snapshot_rows"] == []
+
+
+@pytest.mark.parametrize("coordinate", [
+    pytest.param("stripe:acct_1:cus_NffrFeUfNV2Hib", id="stripe"),
+    pytest.param("supabase_app:user_8f14e45fceea167a", id="supabase-user"),
+    pytest.param("posthog:event:20261212", id="date-shaped-id"),
+    pytest.param("20261212", id="bare-date"),
+    pytest.param("shopify:gid://shopify/Customer/12345678", id="shopify-gid"),
+])
+def test_provider_coordinates_are_not_mistaken_for_a_person(coordinate):
+    """The shape rule is NARROW: a provider id is never refused as a person.
+
+    A false refusal here is its own outage — a date (``20261212``), an epoch or
+    a short numeric id is a legitimate coordinate, which is why a phone needs a
+    written form (``+`` or a separator) or 10+ bare digits.
+    """
+    cp = _cp()
+    store = AnalyticFeedStore(cp)
+    run_id = store.begin_run(_spec())
+    written = store.write_rows(run_id, ORG_ID, CONN_ID, "stripe", [
+        SnapshotRowRecord(
+            entity_kind="stripe_customer",
+            external_coordinate=coordinate,
+            effective_at="2026-12-12T00:00:00Z",
+            normalized_payload={"plan_tier": "solo"},
+        )
+    ])
+    assert written == 1
+    assert [r["external_coordinate"]
+            for r in cp.tables["connector_snapshot_rows"]] == [coordinate]
+
+
 # ── reading projection ──────────────────────────────────────────────────────
 
 def test_idempotent_reading_projection_and_zero_numeric_points(sdk):
@@ -299,9 +462,52 @@ def test_indicator_identity_is_the_slug_not_the_display_name(sdk):
 
 
 def test_unregistered_source_kind_is_refused(sdk):
+    """An unregistered kind is refused BEFORE the journaled write, not after it.
+
+    ``pytest.raises`` alone could not tell the two apart — it passed whether the
+    membership test ran above ``_create_event`` or below it — and below it means
+    a REFUSED projection left a durable ``:Event`` that the corrected retry then
+    short-circuited on (``created=False`` from the originKey lookup), so the
+    reading stayed permanently unprovenanced while the door reported success.
+    The durable state is what is asserted now.
+    """
     with pytest.raises(ValueError, match="not registered"):
         project_indicator_reading(
             sdk, _reading_spec(source_kind="not_a_registered_kind"))
+    events = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) RETURN count(e)").result_set[0][0]
+    sources = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source) RETURN count(s)").result_set[0][0]
+    assert (events, sources) == (0, 0)
+
+
+def test_bound_door_refuses_an_unregistered_source_kind_before_the_write(sdk):
+    """The door PR 2 / PR 3 SUBclass grades the kind too, and before its write.
+
+    ``_create_reading_event`` — reached through ``project_reading_event`` and
+    ``supersede_reading_event`` — wrote an unregistered kind onto a ``:Source``
+    that no reader can resolve a tier for, because only the module-level
+    ``project_indicator_reading`` checked. Grading it inside that one home is
+    what makes both doors inherit the refusal, and grading it ahead of
+    ``_create_event`` is what keeps a refusal from leaving a durable reading.
+    """
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                connector_id=CONN_ID, expected_generation=1)
+    conn.source_type = "stripe"
+    run_id = conn.begin_snapshot_run(
+        provider="stripe", period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-12T00:00:00Z", observed_at="2026-12-12T00:00:00Z",
+        payload_hash="sha256:run1")["run_id"]
+    with pytest.raises(ValueError, match="not registered"):
+        conn.project_reading_event(
+            reading=_reading(source_kind="not_a_registered_kind"),
+            snapshot_run_id=run_id)
+    events = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) RETURN count(e)").result_set[0][0]
+    sources = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source) RETURN count(s)").result_set[0][0]
+    assert (events, sources) == (0, 0)
 
 
 # ── the connector contract (the exact surface PR 2 / PR 3 subclass) ──────────

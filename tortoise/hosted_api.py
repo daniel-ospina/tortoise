@@ -51063,7 +51063,7 @@ def _clear_github_credentials(org_id: str) -> None:
 # a client error reported as a server error (#2642 re-review P2). Validated at
 # the model boundary (422), following the SessionRequest.harness precedent above.
 _CONNECTOR_SOURCE_TYPES = frozenset({
-    # #15910/#15899 (migration 20261212000001): the analytic-feed sources.
+    # #15910/#15899 (migration 20261212000002): the analytic-feed sources.
     # `stripe`/`supabase_app`/`supabase_waitlist` are the commercial feeds;
     # `posthog` is the product-analytics feed. Their reads land in the shared
     # staging bridge, never as raw graph rows.

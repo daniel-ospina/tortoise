@@ -49,11 +49,11 @@ def _rows() -> list[dict]:
     return [
         {"id": CONN_A, "org_id": ORG_A, "source_type": "github",
          "config": {"repo": "alpha"}, "sync_status": "idle",
-         "credential_enc": "enc-blob-a",
+         "credential_enc": "enc-blob-a", "config_generation": 1,
          "created_at": "2026-01-01T00:00:00+00:00"},
         {"id": CONN_B, "org_id": ORG_B, "source_type": "github",
          "config": {"repo": "beta"}, "sync_status": "idle",
-         "credential_enc": "enc-blob-b",
+         "credential_enc": "enc-blob-b", "config_generation": 1,
          "created_at": "2026-01-02T00:00:00+00:00"},
     ]
 
@@ -370,6 +370,57 @@ def test_patch_empty_body_foreign_connector_404(client) -> None:
     assert r.json()["detail"] == "Connector not found"
     other = next(x for x in cp.tables["connectors"] if x["id"] == CONN_B)
     assert other["config"] == {"repo": "beta"}
+
+
+def test_patch_config_rotation_bumps_the_generation(client) -> None:
+    """A CONFIG rotation derives the generation; a non-config update does not.
+
+    The endpoint, not the caller, owns this value — the PR body states that a
+    caller who could set the fence could defuse it. REDs on: deleting
+    ``updates["config_generation"] = int(raw_generation or 1) + 1`` from
+    ``update_connector`` (the stored generation never moves, so a worker holding
+    the pre-rotation value keeps a fence that still matches).
+    """
+    tc, cp = client
+    ok = tc.patch(f"/v1/connectors/{CONN_A}", json={"config": {"repo": "alpha2"}})
+    assert ok.status_code == 200, ok.text
+    mine = next(x for x in cp.tables["connectors"] if x["id"] == CONN_A)
+    assert mine["config"]["repo"] == "alpha2"
+    assert mine["config_generation"] == 2
+
+    # Sync state is not a rotation: the fence value is left alone.
+    syncing = tc.patch(f"/v1/connectors/{CONN_A}", json={"sync_status": "syncing"})
+    assert syncing.status_code == 200, syncing.text
+    assert mine["sync_status"] == "syncing"
+    assert mine["config_generation"] == 2
+
+
+def test_patch_passes_the_generation_fence_so_a_racing_rotation_is_refused(
+        client, monkeypatch) -> None:
+    """The generation the handler READ is passed as the write's WHERE predicate.
+
+    A rotation that lands between the endpoint's read and its write must make
+    the write match no row (404) rather than rotate the config under a fence
+    that no longer describes it. The read is stubbed to bump the STORED
+    generation to 5 while still reporting 1, which is exactly the race. REDs
+    on: dropping ``updates["expected_config_generation"] = raw_generation`` —
+    an unfenced PATCH matches and answers 200.
+    """
+    tc, cp = client
+    stored = next(x for x in cp.tables["connectors"] if x["id"] == CONN_A)
+    real_by_id = sc.connector_by_id
+
+    def _rotating_read(cp_, org_id: str, connector_id: str):
+        row = real_by_id(cp_, org_id, connector_id)
+        if connector_id == CONN_A:
+            stored["config_generation"] = 5  # rotation lands AFTER the read
+        return row
+
+    monkeypatch.setattr(sc, "connector_by_id", _rotating_read)
+    r = tc.patch(f"/v1/connectors/{CONN_A}", json={"config": {"repo": "alpha3"}})
+    assert r.status_code == 404, r.text
+    assert stored["config"] == {"repo": "alpha"}
+    assert stored["config_generation"] == 5  # the racing rotation stands
 
 
 def test_delete_foreign_connector_404_and_row_present(client) -> None:

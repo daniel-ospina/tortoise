@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -84,15 +85,28 @@ ERASED_MARKER = "[ERASED]"
 #: erased later.
 #:
 #: ⛔ ``email``/``customer_email`` are here because the migration's own comment
-#: (``20261212000001_…:126``) tells a reader that ``external_coordinate`` is
-#: "never a person's email/phone/address — see the analytic base's forbidden-key
-#: validation". That claim is only true if the deny-list actually names email:
-#: it used to omit it, so ``{"email": "a@b.c"}`` was staged into a table every
-#: org member can ``SELECT`` under RLS while the guard read as covering it.
+#: (``20261212000002_…:125``) tells a reader that ``external_coordinate`` is
+#: never a person's email/phone. That claim is only true if the deny-list
+#: actually names email: it used to omit it, so ``{"email": "a@b.c"}`` was
+#: staged into a table every org member can ``SELECT`` under RLS while the guard
+#: read as covering it.
+#:
+#: ⛔ AND A DENY-LIST OF KEYS CANNOT COVER THE COORDINATE, WHICH IS A VALUE: it
+#: never sees one. The coordinate's SHAPE is therefore graded separately, at the
+#: same seam, by :func:`_refuse_person_coordinate` — a comment is not a control.
 FORBIDDEN_PII_KEYS: frozenset[str] = frozenset({
     "card", "card_number", "billing_address", "phone", "email",
     "customer_email", "raw_webhook", "invoice_pdf",
 })
+
+#: Shapes that make a staging coordinate a PERSON rather than a provider id.
+#: An email is unambiguous. A phone number is accepted only in a WRITTEN form (a
+#: leading ``+`` or a separator) or as a bare run of 10+ digits, so a date
+#: (``20261212``), an epoch or a short numeric id is not misread as one — a
+#: false refusal here would block a legitimate provider key, so the shape is
+#: deliberately narrow rather than "anything numeric".
+_EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PHONE_SHAPE = re.compile(r"^\+?[(\d][\d\s().\-]{5,}$")
 
 
 class StaleConfigGenerationError(RuntimeError):
@@ -360,8 +374,38 @@ def _as_row_record(row: SnapshotRowRecord | AnalyticSnapshotRow) -> SnapshotRowR
         f"{type(row).__name__}")
 
 
+def _refuse_person_coordinate(coordinate: str) -> None:
+    """Refuse a staging coordinate whose VALUE is a person's email or phone.
+
+    ⛔ The deny-list inspects mapping KEYS and can never see a value, so the
+    coordinate — which IS the row's identity value — is graded by shape here.
+    Without this the migration's "never a person's email/phone" comment was a
+    guarantee nothing enforced: ``external_coordinate="jane@example.com"``
+    staged into a table every org member can ``SELECT`` under RLS, and PR 2's
+    signup feeds are naturally keyed by exactly that.
+    """
+    text = str(coordinate).strip()
+    if _EMAIL_SHAPE.match(text):
+        raise PiiInSnapshotError(
+            f"snapshot row coordinate {coordinate!r} is an EMAIL ADDRESS, not "
+            "a provider id — the staging tables are PII-minimized by design "
+            "(INTEGRATION-ARCHITECTURE §4); key the row on the provider's own "
+            "opaque id (or a hash of the address) instead")
+    if _PHONE_SHAPE.match(text):
+        digits = sum(1 for char in text if char.isdigit())
+        written = text.startswith("+") or any(
+            char in text for char in " -()")
+        if digits >= 7 and (written or digits >= 10):
+            raise PiiInSnapshotError(
+                f"snapshot row coordinate {coordinate!r} is a PHONE NUMBER, "
+                "not a provider id — the staging tables are PII-minimized by "
+                "design (INTEGRATION-ARCHITECTURE §4); key the row on the "
+                "provider's own opaque id (or a hash of the number) instead")
+
+
 def _refuse_forbidden_pii(payload: Any, *, coordinate: str) -> None:
-    """Refuse a payload carrying a forbidden raw-PII key, at any depth."""
+    """Refuse raw PII, at any depth — in the payload's KEYS and the coordinate."""
+    _refuse_person_coordinate(coordinate)
     seen: set[int] = set()
     stack: list[tuple[object, int]] = [(payload, 0)]
     while stack:
@@ -416,7 +460,7 @@ class AnalyticFeedStore:
                 f"connector {connector_id!r} in org {org_id!r} carries no "
                 "config_generation, so a stale worker cannot be distinguished "
                 "from a current one — refusing the write (run migration "
-                "20261212000001)")
+                "20261212000002)")
         if expected is not None and int(expected) != int(actual):
             raise StaleConfigGenerationError(
                 f"connector {connector_id!r} in org {org_id!r} is at "
@@ -500,7 +544,20 @@ class AnalyticFeedStore:
         moved while this pass ran, ``connector_update`` matches no row and this
         raises — so the run is never marked committed over a cursor that was not
         advanced, and a newer pass's cursor is never overwritten.
+
+        ⛔ AN ABSENT GENERATION IS REFUSED, NOT SKIPPED. ``connector_update``
+        omits its ``config_generation = $expected`` predicate when the value is
+        ``None``, and a PostgREST PATCH with no predicate matches every row — so
+        passing ``None`` would advance the cursor and stamp
+        ``sync_status='completed'`` UNFENCED, the exact fail-open
+        :meth:`_refuse_stale` exists to prevent ("an unverifiable fence is not a
+        fence").
         """
+        if expected_config_generation is None:
+            raise StaleConfigGenerationError(
+                f"refusing to advance the cursor of connector {connector_id!r} "
+                f"in org {org_id!r} — no config_generation was supplied, and an "
+                "absent fence is not a fence (it would PATCH every row)")
         kwargs: dict[str, Any] = {"sync_status": "completed"}
         if new_cursor is not None:
             kwargs["sync_cursor"] = dict(new_cursor)
@@ -577,6 +634,26 @@ _ERASURE_COORDINATE_SWEEP = (
 )
 
 
+def _require_registered_source_kind(source_kind: str) -> None:
+    """Refuse an unregistered ``source_kind`` BEFORE the reading's Event is written.
+
+    ⛔ THE ORDERING IS THE GUARANTEE. Registering a kind is what makes it a valid
+    ``sourceKind``; graded after the journaled write instead, a refused
+    projection left a durable ``:Event`` behind, and the caller's corrected retry
+    then short-circuited on the idempotency lookup — returning ``created=False``
+    for a reading that never got its ``:Source`` or ``references`` edge, while the
+    door reported success. Both doors call this before ``_create_event``: the
+    module-level ``project_indicator_reading`` (first thing, ahead of
+    ``_ensure_indicator``) and the subclassed ``_create_reading_event`` (which
+    ``project_reading_event``/``supersede_reading_event`` inherit).
+    """
+    if source_kind not in _SOURCE_KINDS:
+        raise ValueError(
+            f"source_kind {source_kind!r} is not registered in "
+            "source_credibility.SOURCE_KIND_DEFAULTS — register it (neutral "
+            "`None` for a machine feed) before projecting readings")
+
+
 def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     """Resolve the indicator Object by slug, creating it on first use.
 
@@ -635,6 +712,9 @@ def project_indicator_reading(sdk: Any, spec: ReadingSpec) -> dict[str, Any]:
     the value shapes, and minting one Point per measurement is the graph bloat
     this foundation exists to avoid.
     """
+    # ⛔ BEFORE ``_ensure_indicator`` and ``_create_event``: both write durably,
+    # so a kind graded after them leaves a reading nothing can provenance.
+    _require_registered_source_kind(spec.source_kind)
     indicator_id = _ensure_indicator(sdk, spec)
 
     existing = _find_live_event_id(sdk, "originKey", spec.origin_key)
@@ -659,14 +739,6 @@ def project_indicator_reading(sdk: Any, spec: ReadingSpec) -> dict[str, Any]:
         raise RuntimeError(
             f"failed to mint a reading Event for {spec.indicator_slug!r}")
     event_id = str(event_id)
-    if spec.source_kind not in _SOURCE_KINDS:
-        # Registering a kind is what makes it a valid ``sourceKind``; a provider
-        # that forgot to register must fail HERE rather than write a kind no
-        # reader can resolve a tier for.
-        raise ValueError(
-            f"source_kind {spec.source_kind!r} is not registered in "
-            "source_credibility.SOURCE_KIND_DEFAULTS — register it (neutral "
-            "`None` for a machine feed) before projecting readings")
     _wire_provenance(sdk, source_url=spec.source_url,
                      source_kind=spec.source_kind, event_id=event_id)
     return {"created": True, "event_id": event_id,
@@ -685,7 +757,9 @@ class AnalyticFeedConnector:
     ``expected_generation`` is the fence this instance acts under. It is read
     once when the pass starts, RE-READ AND REFUSED before every write this
     class performs (``persist_snapshot_rows``, ``project_reading_event``,
-    ``supersede_reading_event``), and passed to the cursor advance.
+    ``supersede_reading_event``, ``complete_snapshot_run``), and an ABSENT
+    generation is refused rather than waved through — ``connector_update`` drops
+    its predicate when the value is ``None``, which would PATCH every row.
 
     ⛔ THE CURSOR ADVANCE IS THE STRONG FENCE AND THE OTHER WRITES ARE NOT: the
     staging tables and the graph carry no ``config_generation`` column, so no
@@ -728,17 +802,24 @@ class AnalyticFeedConnector:
         return row
 
     def assert_generation_current(self) -> None:
-        """Refresh the fence from the control plane and refuse if it moved."""
+        """Refresh the fence from the control plane and refuse if it moved.
+
+        ⛔ THE LATCH PATH REFUSES TOO. Latching an ABSENT generation silently
+        (``self.expected_generation = actual`` where ``actual is None``) answered
+        "current" for a connector that had been deleted or disconnected, from one
+        of the ten pinned contract methods a provider is told to call before an
+        HTTP fetch. An unverifiable fence is not a fence, whichever path reaches
+        it, so the refusal is shared rather than bypassed on the latch.
+        """
         row = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
         actual = None
         if row is not None and row.get("config_generation") is not None:
             actual = int(row["config_generation"])
-        if self.expected_generation is None:
-            self.expected_generation = actual
-            return
         self._store._refuse_stale(
             org_id=self.org_id, connector_id=self.connector_id,
             expected=self.expected_generation, actual=actual)
+        if self.expected_generation is None:
+            self.expected_generation = actual
 
     def _generation(self) -> int:
         """The generation this pass writes under, RE-READ and refused.
@@ -817,10 +898,18 @@ class AnalyticFeedConnector:
 
     def complete_snapshot_run(self, *, run_id: str,
                               sync_cursor: Mapping[str, Any] | None) -> None:
-        """Advance the cursor (fenced) and mark the run committed."""
+        """Advance the cursor (fenced) and mark the run committed.
+
+        ⛔ THE FENCE IS RE-READ HERE, like every sibling write: forwarding a
+        ``None`` ``expected_generation`` straight through used to reach
+        :meth:`AnalyticFeedStore.commit_run` as an ABSENT fence, so a caller that
+        skipped ``begin_snapshot_run`` could commit unfenced. This method is part
+        of the exported contract, so it refuses rather than degrades.
+        """
+        generation = self._generation()
         self._store.commit_run(
             run_id, org_id=self.org_id, connector_id=self.connector_id,
-            expected_config_generation=self.expected_generation,
+            expected_config_generation=generation,
             new_cursor=sync_cursor)
 
     def fail_snapshot_run(self, *, run_id: str, error: str) -> None:
@@ -876,6 +965,12 @@ class AnalyticFeedConnector:
                               supersedes_event_id: str | None,
                               indicator_id: str) -> str:
         """Mint the ``:Event`` for one reading revision and wire provenance."""
+        # ⛔ ONE HOME for the kind check: this is the door PR 2 / PR 3 actually
+        # subclass (through ``project_reading_event``/``supersede_reading_event``),
+        # and it used to be the only door that graded nothing — an unregistered
+        # kind was written onto a ``:Source`` no reader can resolve a tier for.
+        # Graded BEFORE ``_create_event`` so a refusal leaves nothing durable.
+        _require_registered_source_kind(reading.source_kind)
         props: dict[str, Any] = {
             "startedAt": reading.started_at,
             "periodStart": reading.window_start,

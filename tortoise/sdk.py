@@ -14509,7 +14509,7 @@ def _quantity_views_for_update(g, props: dict, *, node_id: str,
     group = (QUANTITY_MINOR, QUANTITY_EXPONENT, QUANTITY_UNIT)
     views: list[dict] = []
     for probe_label, match_prop in (keys or ((label, "id"),)):
-        rows = g.query(
+        rows = g.ro_query(
             probe.format(label=probe_label, match_prop=match_prop),
             params={"id": node_id},
         ).result_set
