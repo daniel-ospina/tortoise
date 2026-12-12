@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15933.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15735-source-canonical-id"
+    },
+    {
+      "kind": "sha",
+      "value": "a310121f7e3285a44195c5b9c3048bc9dcca37a7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/slice2-15735"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 9071,
+  "ended_at": 1797067727,
+  "exit_code": 0,
+  "heartbeat_at": 1797067727,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-15933-1797058656-p1060040-0106be9f",
+  "lease_until": 1797079127,
+  "pid": 1060040,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797058656,
+  "state": "DONE",
+  "tag": "fix-15933",
+  "worktree": "/home/cmux/tortoise/.worktrees/slice2-15735"
+}
