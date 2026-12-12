@@ -1500,3 +1500,84 @@ def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed()
         assert not r.ok and "scope" in (r.error or "").lower(), r.error
     r = install_capture("codex", scope="workspace")
     assert not r.ok and "only supported for antigravity" in (r.error or "")
+
+
+def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path):
+    """#16017: `hooks status` on the GLOBAL seam recommends a command that repairs it.
+
+    The hint used to echo the RESOLVED root back as `--dir`, and an explicit
+    `--dir` now means the WORKSPACE for this harness — so the recommended command
+    wrote `~/.gemini/config/.agents/…`, printed `✅ … upgraded.`, and left the
+    global seam stale (#16054 review round 2).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+    global_root = capture_install.antigravity_home(home)
+    assert install_capture("antigravity", home=home, scope="global").ok
+    (global_root / "hooks" / "tortoise-session-start.sh").unlink()
+
+    p_status = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status",
+         "--harness", "antigravity"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    # `hooks status` exits 1 on drift (the seam IS stale here) — what this test
+    # grades is the COMMAND it recommends, not the exit code.
+    assert "tortoise hooks upgrade" in p_status.stdout, p_status.stdout
+    assert "--dir" not in p_status.stdout, (
+        "the hint named a --dir for a seam resolved from HOME, which re-roots "
+        f"it one level down: {p_status.stdout}")
+
+    p_up = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_up.returncode == 0, p_up.stderr + p_up.stdout
+    assert (global_root / "hooks" / "tortoise-session-start.sh").is_file(), p_up.stdout
+    assert not (global_root / ".agents").exists(), "the repair wrote outside the seam"
+
+
+def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
+    """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.
+
+    The hook half tolerated that path (`workspace_scope_root` round-trips it)
+    while the MCP half looked at `<repo>/.agents/.agents/mcp_config.json`, so
+    `install antigravity --uninstall --scope workspace --dir <repo>/.agents`
+    removed the hooks, said the tools were removed too, and left
+    `<repo>/.agents/mcp_config.json` still listing them (#16054 review round 2).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    ws_dir = repo / ".agents"
+    ws_dir.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                              env=env, capture_output=True, text=True, check=False)
+
+    p_on = run("install", "antigravity", "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_on.returncode == 0, p_on.stderr + p_on.stdout
+    assert (ws_dir / "hooks.json").is_file()
+    assert (ws_dir / "mcp_config.json").is_file(), (
+        "the MCP half must use the same normalised workspace as the hooks half")
+    assert not (ws_dir / ".agents").exists(), p_on.stdout
+    assert str(ws_dir) + "/.agents/.agents" not in p_on.stdout
+
+    p_off = run("record", "off", "--harness", "antigravity",
+                "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_off.returncode == 0, p_off.stderr + p_off.stdout
+    assert str(ws_dir) + "/.agents/.agents" not in p_off.stdout, p_off.stdout
+
+    p_un = run("install", "antigravity", "--uninstall",
+               "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_un.returncode == 0, p_un.stderr + p_un.stdout
+    assert not list((ws_dir / "hooks").glob("tortoise-session-*.sh"))
+    data = json.loads((ws_dir / "mcp_config.json").read_text())
+    assert "tortoise" not in data.get("mcpServers", {}), (
+        "the report said the tools were removed while the workspace "
+        f"mcp_config.json still lists them: {data}")

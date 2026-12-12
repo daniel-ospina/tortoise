@@ -7258,11 +7258,26 @@ def _cmd_install_antigravity(args) -> int:
     """
     from tortoise import antigravity_config as _ag
     from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
-    from tortoise.capture_install import install_capture, remove_capture
+    from tortoise.capture_install import (
+        antigravity_workspace_root,
+        install_capture,
+        remove_capture,
+    )
 
     harness = "antigravity"
     dry_run = getattr(args, "dry_run", False)
     workspace = getattr(args, "dir", ".") or "."
+    # ⛔ ONE `--dir` NORMALISATION FOR ALL THREE HALVES (#16054 review round 2,
+    # P1). The hook half tolerates a `--dir` that already names the seam
+    # (`<repo>/.agents`) — `workspace_scope_root` round-trips it — but the MCP
+    # half (`antigravity_config`) takes the WORKSPACE, so `<repo>/.agents` made
+    # it look at `<repo>/.agents/.agents/mcp_config.json`: measured, `install
+    # antigravity --uninstall --scope workspace --dir <repo>/.agents` removed
+    # the hooks and printed that the tools were removed too, while
+    # `<repo>/.agents/mcp_config.json` still listed them. Normalising HERE is
+    # what keeps the hooks, the MCP entry and the summary naming one directory.
+    if Path(workspace).expanduser().resolve().name == ".agents":
+        workspace = str(Path(workspace).expanduser().resolve().parent)
     scope = getattr(args, "scope", "both") or "both"
     api_key = getattr(args, "api_key", None)
     rc = 0
@@ -7317,7 +7332,7 @@ def _cmd_install_antigravity(args) -> int:
             # the `--dir` given is touched, so an unscoped "the capture hooks are
             # removed" was false for every other repository a workspace install
             # had written (#16054 review, P2).
-            _ws_hooks = (Path(workspace).resolve() / ".agents" / "hooks.json")
+            _ws_hooks = antigravity_workspace_root(Path(workspace)) / "hooks.json"
             if scope == "workspace":
                 _where = f"{_ws_hooks} (this repository only)"
             elif scope == "global":
@@ -7367,10 +7382,12 @@ def _cmd_install_antigravity(args) -> int:
         "… → MCP Servers in IDE, /mcp and /hooks in CLI).")
     if scope == "workspace":
         scope_note = (
-            f"Hook scope: workspace only ({Path(workspace).resolve() / '.agents' / 'hooks.json'}). "
+            "Hook scope: workspace only "
+            f"({antigravity_workspace_root(Path(workspace)) / 'hooks.json'}). "
             "Global ~/.gemini/config/hooks.json was not modified."
         )
-        stop_cmd = f"tortoise record off --harness antigravity --scope workspace --dir {Path(workspace).resolve()}"
+        stop_cmd = ("tortoise record off --harness antigravity --scope workspace "
+                    f"--dir {Path(workspace).resolve()}")
     else:
         scope_note = (
             "Hook scope: global for your current OS user only (~/.gemini/config/hooks.json; "
@@ -8291,7 +8308,8 @@ def _cmd_record(args) -> int:
             "install hermes --dir <project> --uninstall`)")
     elif harness == "antigravity":
         if scope == "workspace":
-            _ws_root = Path(getattr(args, "dir", ".")).resolve() / ".agents"
+            from tortoise.capture_install import antigravity_workspace_root as _ag_root
+            _ws_root = _ag_root(Path(getattr(args, "dir", ".")))
             scope_phrase = (
                 f" in {_ws_root} (scoped to this repository only; "
                 "global ~/.gemini/config/hooks.json untouched)"
@@ -8648,17 +8666,18 @@ def _install_read_hook_impl(args) -> int:
               "is the per-turn READ seam and its llm_output hook the capture "
               "seam) + plugins.entries.tortoise.enabled in "
               "~/.openclaw/openclaw.json — discovered is not loaded (#2120)")
-        print("  tortoise install antigravity → the global ~/.gemini/config/ "
-              "pair: hooks.json (the hook pair — Stop = session capture, "
-              "SessionStart = install probe; Antigravity keys that file by HOOK "
-              "NAME, so ours is a hook named `tortoise`) and "
-              "mcpServers.tortoise in mcp_config.json — applying to every "
-              "workspace of the CURRENT OS user only. `--scope workspace "
-              "--dir <repo>` writes the SAME pair into <repo>/.agents/ instead "
-              "and leaves ~/.gemini/config alone, so hooks fire only inside "
-              "that repository; `--scope both` writes both. OAuth is the "
+        print("  tortoise install antigravity → the hook pair (Stop = session "
+              "capture, SessionStart = install probe; Antigravity keys "
+              "hooks.json by HOOK NAME, so ours is a hook named `tortoise`) in "
+              "~/.gemini/config/hooks.json — applying to every workspace of the "
+              "CURRENT OS user only — plus mcpServers.tortoise in "
+              "~/.gemini/config/mcp_config.json. The default `--scope both` "
+              "ALSO writes that entry to <dir>/.agents/mcp_config.json; "
+              "`--scope workspace --dir <repo>` puts BOTH halves in "
+              "<repo>/.agents/ instead and leaves ~/.gemini/config alone, so "
+              "hooks fire only inside that repository (#16017). OAuth is the "
               "default on either scope (no API key needed for MCP); the "
-              "workspace file never carries a token, so `--api-key` requires "
+              "workspace files never carry a token, so `--api-key` requires "
               "`--scope global` (#15607/#16017/#16022)")
         print("Other seams (docs/matrix only, this wave): "
               "gemini, opencode — see "
@@ -10286,8 +10305,20 @@ def _cmd_hooks(args) -> int:
                     print("\nUpgrade cannot run until this is fixed: "
                           + obstacle + ".")
                 elif not manual and kinds:
+                    # ⛔ ECHO `--dir` ONLY WHEN THE CALLER GAVE ONE, and echo what
+                    # they TYPED. Echoing the resolved root taught a command that
+                    # re-roots a workspace-capable layout one level down —
+                    # measured: `hooks status --harness antigravity` (no `--dir`)
+                    # printed `--dir ~/.gemini/config`, and the very command it
+                    # recommended then wrote `~/.gemini/config/.agents/…`,
+                    # printed `✅ … upgraded.`, and left the real global seam
+                    # stale — the success-over-a-stale-seam class this PR exists
+                    # to close, reintroduced in the global direction (#16054
+                    # review round 2, P1).
+                    _dir_hint = (f" --dir {explicit_dir}"
+                                 if explicit_dir is not None else "")
                     print("\nRun `tortoise hooks upgrade"
-                          f"{hsel}" f" --dir {root}` to repair.")
+                          f"{hsel}{_dir_hint}` to repair.")
                     # ⛔ AND SAY WHAT THE RUN WILL NOT DO. These kinds are
                     # improved by the upgrade (our handlers are merged beside
                     # the foreign one) but it cannot clear them by design, so
@@ -20820,14 +20851,18 @@ def main(argv: list[str] | None = None) -> int:
     # token cannot go in a project file (see antigravity_config).
     inst.add_argument(
         "--scope", default="both", choices=["global", "workspace", "both"],
-        help="Antigravity only: which files to write — the global "
-             "~/.gemini/config/ pair (hooks.json + mcp_config.json), the "
-             "workspace <dir>/.agents/ pair, or both (default: both, with the "
-             "same entry in each). A workspace install fires only inside that "
-             "repository and leaves the global file alone; the global file "
-             "applies to every workspace of the CURRENT OS user only (never "
-             "admin or other OS users). The workspace file is a PROJECT file and "
-             "never carries an API key, so `--api-key` requires `--scope global`")
+        help="Antigravity only. `workspace` writes BOTH halves into "
+             "<dir>/.agents/ — the hook pair (hooks.json) and the mcpServers "
+             "entry — so hooks fire only inside that repository and "
+             "~/.gemini/config/ is left alone. The default `both` writes the "
+             "entry to ~/.gemini/config/mcp_config.json AND "
+             "<dir>/.agents/mcp_config.json, and installs the hook pair in the "
+             "GLOBAL hooks.json (a global hook already fires in every "
+             "workspace, so nothing is lost; pass `--scope workspace --dir "
+             "<repo>` to keep hooks out of it). `global` writes only the global "
+             "files. The global hooks apply to the CURRENT OS user only, never "
+             "admin or other OS users. The workspace files are PROJECT files and "
+             "never carry an API key, so `--api-key` requires `--scope global`")
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
         help="Hermes / Antigravity: with Hermes, hold this `tt_…` personal key "
