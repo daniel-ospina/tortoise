@@ -371,6 +371,22 @@ class TestTheStoreRead:
         kind_params = [p for c, p in graph.queries if "count(n)" not in c]
         assert kind_params and all("kinds" in p for p in kind_params)
 
+    def test_an_in_batch_container_needs_no_read_at_all(self) -> None:
+        """In-batch precedence is a COST fact too: the store is not queried."""
+        from tortoise.extractor_v2 import _store_container_candidates
+
+        graph = _FakeGraph([])
+        read = _store_container_candidates(
+            _FakeSDK(graph),
+            [{"name": "Tortoise", "kind": "product-strategy:product"},
+             {"name": "hot-region compaction",
+              "kind": "product-strategy:feature"}],
+            containment_declarations())
+        assert read["entities"] == {}
+        assert read["stats"]["ran"] is False
+        assert graph.queries == [], (
+            "the store was read for a part the batch already contains")
+
     def test_a_kind_no_pack_contains_reads_nothing(self) -> None:
         from tortoise.extractor_v2 import _store_container_candidates
 

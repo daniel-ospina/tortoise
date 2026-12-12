@@ -3429,7 +3429,12 @@ def _store_container_candidates(
     if not entities or not declarations:
         return {"entities": {}, "stats": report}
     # The kinds this batch could still need a parent for. A part entity whose kind no
-    # declaration contains is not a part at all — no read is issued for it.
+    # declaration contains is not a part at all — no read is issued for it. And a
+    # part the batch ALREADY gives a container of the declared kind needs no read
+    # at all: `part_of_candidates` prefers the in-batch parent and never offers the
+    # store beside it, so reading here would be work whose result is discarded.
+    present_kinds = [str((e or {}).get("kind") or "").strip()
+                     for e in entities if (e or {}).get("kind")]
     wanted: set[str] = set()
     for entity in entities:
         kind = str((entity or {}).get("kind") or "").strip()
@@ -3439,8 +3444,12 @@ def _store_container_candidates(
             if not _kind_equivalent(kind, decl.part_kind):
                 continue
             container_kind = str(decl.container_kind or "").strip()
-            if container_kind:
-                wanted.add(container_kind)
+            if not container_kind:
+                continue
+            if any(_kind_equivalent(other, container_kind)
+                   for other in present_kinds):
+                continue
+            wanted.add(container_kind)
     if not wanted:
         return {"entities": {}, "stats": report}
     report["kinds"] = sorted(wanted)
