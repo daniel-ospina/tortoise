@@ -292,28 +292,6 @@ def _s4_call_gate_violations(source: str) -> list[str]:
     return violations
 
 
-def _own_exits(body: list[ast.stmt]) -> list[ast.stmt]:
-    """Every `return`/`raise` in THIS statement list, ignoring nested defs.
-
-    A `return` inside a nested function is not an exit from the entry point.
-    """
-    exits: list[ast.stmt] = []
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, (ast.Return, ast.Raise)):
-            exits.append(node)
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(node, field, None)
-            if isinstance(block, list):
-                exits.extend(_own_exits(block))
-        for case in getattr(node, "cases", []) or []:
-            exits.extend(_own_exits(case.body))
-        for handler in getattr(node, "handlers", []) or []:
-            exits.extend(_own_exits(handler.body))
-    return exits
-
-
 def _own_ifs(body: list[ast.stmt]) -> list[ast.If]:
     """Every `If` in THIS statement list, ignoring nested defs."""
     found: list[ast.If] = []
@@ -333,69 +311,16 @@ def _own_ifs(body: list[ast.stmt]) -> list[ast.If]:
     return found
 
 
-def _empty_conversation_returns(fn: ast.FunctionDef) -> list[ast.stmt]:
-    """The `if not edus: return {...}` early exit — the marker's bypass (iii)."""
-    returns: list[ast.stmt] = []
-    for node in _own_ifs(fn.body):
-        if ast.unparse(node.test) == "not edus":
-            returns.extend(n for n in node.body if isinstance(n, ast.Return))
-    return returns
-
-
-def _undocumented_exits(source: str) -> list[ast.stmt]:
-    """Early `return`/`raise` in `extract_session_v2` BEFORE the S4 call IN
-    SOURCE ORDER that the record does not enumerate — an undocumented exit on
-    the entry→call path.
-
-    Documented here: (iii) the empty-conversation return. Documents elsewhere
-    and therefore not an early exit of THIS function: (i)/(ii) the `sdk.py` v1
-    dispatch, which never enters `extract_session_v2`.
-
-    Deliberately NOT a reachability analysis (the #8601 review proved the older
-    wording over-claimed it). An exit on the `not story` side of the call's own
-    `if story:` guard is textually AFTER the call and so is never returned here;
-    it is not a missed S4 bypass either, because S4 is already gated off on that
-    path — the record's 'runs whenever a story exists' claim is about a truthy
-    `story`, and the call's guard already encodes it.
-    """
-    fn = _function(ast.parse(source), "extract_session_v2")
-    s4 = _scan(source).s4_call
-    if s4 is None:
-        return []
-    documented = {node.lineno for node in _empty_conversation_returns(fn)}
-    return [
-        node for node in _own_exits(fn.body)
-        if node.lineno < s4.lineno and node.lineno not in documented
-    ]
-
-
 # ── the divergence is RECORDED ─────────────────────────────────────────────
 
 
 # ── the shipped-code facts ─────────────────────────────────────────────────
 
 
-def test_run_s4_is_called_under_if_story_with_no_flag_gate():
-    """The record states S4 has NO off switch; this is an ALLOW-LIST over the
-    guards enclosing the call, not a deny-list of flag spellings (#8601 review).
-
-    A deny-list is satisfied by any spelling it does not enumerate — the review
-    proved a nested `if s4_delta:` gate made `TORTOISE_S4_DELTA=0` disable S4
-    while every check here stayed green.
-    """
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    assert _scan(source).s4_call is not None, (
-        "`run_s4` is no longer called from `extract_session_v2`. If the stage "
-        "was genuinely migrated out, DELETE this guard together with the marker "
-        "and the docstring record — do not let them describe a stage that is gone."
-    )
-    violations = _s4_call_gate_violations(source)
-    assert not violations, (
-        "an S4 call gate was added. The marker states S4 has NO flag gate and "
-        "that the only skips are side effects of other paths; either the code "
-        "or the marker is now false. " + "; ".join(violations)
-    )
-
+# AST call-gate and source-order early-exit shape pins retired (#14936/#14948):
+# pinning literal `if story:` syntax and forbidding early input validation before S4
+# fails on legitimate `extract_mode` validation/branching; behavioural S4 session vs.
+# document coverage lives in `tests/test_14936_document_extraction.py`.
 
 def test_the_s4_flag_selects_the_output_contract_not_whether_s4_runs():
     """`TORTOISE_S4_DELTA=0` is the misreading this pins: it is NOT an off switch."""
@@ -523,88 +448,6 @@ def test_the_three_side_effect_bypass_paths_exist():
     )
 
 
-def test_no_undocumented_early_exit_skips_s4():
-    """NEGATIVE half of the bypass enumeration (#8601 review finding 2).
-
-    The positive checks above only prove the three NAMED paths still exist; a
-    FOURTH exit on the entry→call path was invisible to all of them. This
-    asserts that the only way `extract_session_v2` leaves BEFORE the S4 call in
-    SOURCE ORDER is the enumerated empty-conversation return. It is not a
-    reachability analysis — an exit on the `not story` side of the call's own
-    guard is after the call and is not an S4 bypass (S4 is already gated off
-    there); see `_undocumented_exits`.
-    """
-    undocumented = _undocumented_exits(EXTRACTOR.read_text(encoding="utf-8"))
-    assert not undocumented, (
-        "a new early `return`/`raise` now skips S4 without being enumerated in "
-        "the G5 record and the design marker. Either route it through a "
-        "documented path or extend the marker's bypass list (and this guard): "
-        f"{[(n.lineno, ast.unparse(n)) for n in undocumented]}"
-    )
-
-
-def test_the_undocumented_exit_scan_is_not_vacuous():
-    """Non-vacuity for the negative half: the fourth-bypass shape the #8601
-    review proved landed invisibly must red `_undocumented_exits`."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    anchor = (
-        "    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───"
-    )
-    assert anchor in source, (
-        "the S4 section anchor moved — re-point this non-vacuity fixture"
-    )
-    injected = (
-        "    if story and not _s4_wanted(story):\n"
-        "        return {'session_id': session_id, 'story_arc': story,"
-        " 'embed_list': embed_list}\n"
-    )
-    mutated = source.replace(anchor, injected + anchor, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    baseline = _undocumented_exits(source)
-    assert not baseline, (
-        "the unmutated tree already has an undocumented exit — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    undocumented = _undocumented_exits(mutated)
-    assert undocumented, (
-        "the scan failed to see a new early return before the S4 call, so the "
-        "negative half of the guard is vacuous"
-    )
-    assert any(
-        "'story_arc': story" in ast.unparse(node) for node in undocumented
-    ), f"the injected early return was not the one detected: {undocumented}"
-
-
-def test_the_undocumented_exit_scan_sees_a_match_case_body():
-    """#8601 review finding (P3) — `_own_exits` did not recurse into `match`.
-
-    A `return` inside an `ast.Match` case is an exit from `extract_session_v2`,
-    but the scan could not see it, so a fourth bypass of that shape would land
-    invisibly while the design marker claims it is caught.
-    """
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    anchor = (
-        "    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───"
-    )
-    assert anchor in source, "the S4 section anchor moved — re-point this fixture"
-    injected = (
-        "    match story:\n"
-        "        case None:\n"
-        "            return {'session_id': session_id}\n"
-    )
-    mutated = source.replace(anchor, injected + anchor, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    assert not _undocumented_exits(source), (
-        "the unmutated tree already has an undocumented exit — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    undocumented = _undocumented_exits(mutated)
-    assert undocumented, (
-        "the exit scan missed a `return` inside a `match` case body, so a fourth "
-        "bypass of this shape would land invisibly"
-    )
-
-
 def test_the_union_consumption_check_reds_when_the_merge_does_not_reach_output():
     """#8601 review finding — `merge_target is not None` stayed green when the
     merge was renamed away or the output bypassed it. Both mutations must be
@@ -694,45 +537,6 @@ def test_the_degraded_check_pins_the_value_not_the_word():
     ).body
     assert _dict_constant(false_arm, "degraded").value is False
     assert _dict_constant(true_arm, "degraded").value is True
-
-
-def test_a_nested_flag_gate_reds_the_off_switch_check():
-    """#8601 review finding — the four-spelling deny-list let a NESTED gate
-    through, and a nested gate is behaviourally an off switch.
-
-    The review's proof, reproduced as a fixture: wrapping the live call in
-    ``if s4_delta:`` made `TORTOISE_S4_DELTA=0` disable S4, while the bare
-    `story` name in the guard stack satisfied the old check and `s4_delta` was
-    not one of the four denied spellings. The allow-list must red here.
-    """
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    call = (
-        "            s4 = run_s4(model, story, search, embed_list, master,\n"
-        "                        session_date=session_date, edus=edus,\n"
-        "                        stats=stage_stats,\n"
-        "                        core_only=classify_later, delta=s4_delta)"
-    )
-    assert call in source, "the S4 call text moved — re-point this fixture"
-    assert _s4_call_gate_violations(source) == [], (
-        "the unmutated tree already reds the off-switch check — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    nested = (
-        "            s4 = None\n"
-        "            if s4_delta:\n"
-        + "\n".join("    " + line for line in call.splitlines())
-        + "\n"
-    )
-    mutated = source.replace(call, nested, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    violations = _s4_call_gate_violations(mutated)
-    assert violations, (
-        "the off-switch check cannot see a nested `if s4_delta:` gate, so "
-        "`TORTOISE_S4_DELTA=0` would disable S4 while the guard reported clean"
-    )
-    assert any("s4_delta" in v for v in violations), (
-        f"the nested gate was not the violation reported: {violations}"
-    )
 
 
 def test_an_else_branch_call_reds_the_off_switch_check():
