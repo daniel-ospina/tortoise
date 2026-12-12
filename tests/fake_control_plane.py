@@ -2275,6 +2275,29 @@ class FakeControlPlane:
             if (table == "connector_erasure_tombstones"
                     and row.get("id") is None):
                 row["id"] = str(uuid.uuid4())
+            # #15910/#15899 FOREIGN-KEY parity (migration 20261212000001):
+            # `connector_erasure_tombstones.connector_id` REFERENCES
+            # `public.connectors(id)`, and PostgREST maps a FK violation
+            # (`23503`) onto the SAME HTTP 409 a unique violation (`23505`)
+            # produces. `erasure_tombstone_add` must read ONLY `23505` as
+            # "already recorded", so the fake has to be able to produce the
+            # OTHER 409 — otherwise the coarse `status_code == 409` arm that
+            # swallowed it is unreachable from any test, which is exactly the
+            # #15986 review's P2-1 (a fail-open on the GDPR-durability path).
+            # Checked BEFORE the unique arm because the real FK cascades its
+            # tombstones away with the connector, so a duplicate coordinate can
+            # never coexist with a foreign-key violation.
+            if (table == "connector_erasure_tombstones"
+                    and row.get("connector_id") is not None
+                    and not any(
+                        str(r.get("id")) == str(row.get("connector_id"))
+                        for r in self.tables.get("connectors", []))):
+                fk = RuntimeError(
+                    "Supabase control-plane query failed "
+                    f"({table}): HTTP 409")
+                fk.status_code = 409  # type: ignore[attr-defined]
+                fk.pg_code = "23503"  # type: ignore[attr-defined]
+                raise fk
             # #15910/#15899 unique parity (migration 20261212000001,
             # `idx_erasure_tombstones_org_conn_coord`): ONE tombstone per
             # (org_id, connector_id, external_coordinate). The real table rejects

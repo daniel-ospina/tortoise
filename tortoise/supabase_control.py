@@ -3601,15 +3601,22 @@ def _is_duplicate_key_conflict(exc: BaseException) -> bool:
 
     ``ControlPlane.query`` attaches ``pg_code`` and ``status_code`` to the
     ``RuntimeError`` it raises, so the structured half is preferred. The message
-    check exists for the doubles and for a transport that carried only text —
-    on ``connector_erasure_tombstones`` a 409 can ONLY be the
-    ``idx_erasure_tombstones_org_conn_coord`` unique index (the other constraint
-    is the ``gen_random_uuid()`` primary key), so the narrow string match is not
-    a guess.
+    check exists for the doubles and for a transport that carried only text.
+
+    ⛔ **A BARE HTTP 409 IS NOT A DUPLICATE, and reading it as one is a
+    fail-open on a GDPR-durability path.** PostgREST maps TWO constraint
+    classes onto 409: `23505` (uniqueness) and **`23503` (foreign key)**. This
+    table carries two FKs — `org_id → organizations(id)` and
+    `connector_id → connectors(id)` (`supabase/migrations/20261212000001_…`)
+    — so a connector disconnected between the staging delete and this write
+    answers 409 with `pg_code = "23503"`. The coarse arm this predicate used to
+    carry swallowed that into "already recorded", `erasure_tombstone_add`
+    returned ``False``, and the erasure reported success with NO durable marker
+    — the exact resurrection the tombstone exists to prevent. The client already
+    carries the discriminator (`ControlPlane.query`'s 3xx path reads the body's
+    ``code`` into ``pg_code``), so a 409 with no code is UNKNOWN and must raise.
     """
     if getattr(exc, "pg_code", None) == "23505":
-        return True
-    if getattr(exc, "status_code", None) == 409:
         return True
     text = str(exc).lower()
     return "23505" in text or "duplicate key value" in text
@@ -3632,6 +3639,12 @@ def erasure_tombstone_add(cp, *, org_id: str, connector_id: str,
     loser's INSERT violates the index and the ``23505`` surfaced as a
     ``RuntimeError`` out of :func:`erase_customer_pii`: the retry the contract
     promises failed exactly when it raced.
+
+    ⛔ ONLY ``23505`` IS THE DUPLICATE ANSWER. Every other refusal PROPAGATES —
+    in particular a ``23503`` foreign-key violation (the connector or the org
+    disconnected between the staging delete and this write), which PostgREST
+    also maps to HTTP 409. Swallowing it would report ``False`` ("already
+    recorded") for an erasure that left NO durable marker at all.
     """
     try:
         cp.query(

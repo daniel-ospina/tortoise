@@ -460,6 +460,52 @@ def test_reading_projection_is_refused_after_a_mid_pass_rotation(sdk):
     assert events == 0
 
 
+def test_supersede_is_refused_after_a_mid_pass_rotation(sdk):
+    """The THIRD named write path is re-fenced too, and mints no revision 2.
+
+    ``supersede_reading_event``'s contract paragraph names it alongside
+    ``persist_snapshot_rows`` and ``project_reading_event`` as re-read-and-
+    refused before every write, and those two had an assertion while this one
+    did not: deleting ``self._generation()`` from ``supersede_reading_event``
+    left every row in this file green, because the round-trip test runs at a
+    constant generation and the two rotation tests raise before a live reading
+    exists. A stale pass that reaches THIS seam would retire a reading and mint
+    a revision under a configuration that no longer exists.
+    """
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                connector_id=CONN_ID, expected_generation=1)
+    conn.source_type = "stripe"
+    run_id = conn.begin_snapshot_run(
+        provider="stripe", period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-12T00:00:00Z", observed_at="2026-12-12T00:00:00Z",
+        payload_hash="sha256:run1")["run_id"]
+    projected = conn.project_reading_event(
+        reading=_reading(), snapshot_run_id=run_id)
+
+    cp.tables["connectors"][0]["config_generation"] = 2  # rotated mid-pass
+    revised = AnalyticReading(**{
+        **_reading().__dict__,
+        "value_props": money_props(200_000, "USD", minor_unit_exponent=2),
+        "payload_hash": "sha256:reading-2",
+    })
+    with pytest.raises(StaleConfigGenerationError):
+        conn.supersede_reading_event(
+            old_event_id=projected["event_id"], old_revision=1,
+            reading=revised, snapshot_run_id=run_id)
+
+    # Nothing was retired and no revision 2 exists: the refusal happened BEFORE
+    # the create, so the pass left the live reading exactly as it found it.
+    rows = sdk._get_proj().g.query(
+        "MATCH (e:Event) RETURN e.revision, e.status ORDER BY id(e)",
+    ).result_set
+    assert [list(row) for row in rows] == [[1, None]]
+    edges = sdk._get_proj().g.query(
+        "MATCH (:Event)-[:aboutEvent]->(:Event) RETURN count(*)",
+    ).result_set[0][0]
+    assert edges == 0
+
+
 def test_begin_refuses_a_connector_that_names_no_graph(sdk):
     """An empty graph_id is refused, not written into a NOT NULL column.
 
@@ -693,6 +739,74 @@ def test_erasure_tombstone_insert_is_arbitrated_by_the_unique_index():
         cp, org_id=ORG_ID, connector_id=CONN_ID,
         external_coordinate=COORD) is False
     assert len(cp.tables["connector_erasure_tombstones"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("pg_code", "status_code", "expected"),
+    [
+        # The duplicate answer: PostgreSQL 23505 through PostgREST 409.
+        ("23505", 409, True),
+        # PostgREST maps FOREIGN-KEY violations (23503) onto the SAME 409 —
+        # `connector_erasure_tombstones` carries two FKs, so this is the
+        # shape a connector disconnected mid-erasure really produces.
+        ("23503", 409, False),
+        # A 409 carrying NO code is UNKNOWN, not a duplicate. Failing closed
+        # here is the whole point: the alternative reports "already recorded"
+        # for an erasure that wrote nothing.
+        (None, 409, False),
+        # The structured code alone is enough — status is not consulted.
+        ("23505", None, True),
+        ("23503", None, False),
+    ],
+)
+def test_only_a_23505_is_read_as_already_recorded(pg_code, status_code,
+                                                  expected):
+    """A bare HTTP 409 is NOT a duplicate — PostgREST uses it for two classes.
+
+    ``_is_duplicate_key_conflict`` used to return True for ANY 409, justified
+    by a docstring claiming the table's only other constraint was its primary
+    key. The migration in this same PR disproves that: the table has two
+    FOREIGN KEYS (``org_id → organizations``, ``connector_id → connectors``),
+    and PostgREST 12 maps ``23503`` → 409 exactly as it maps ``23505`` → 409.
+    ``erasure_tombstone_add`` returned ``False`` ("already recorded") for a
+    refused INSERT, so the erasure reported success with no durable marker and
+    the next poll re-staged the customer. The client already carries the
+    discriminator in ``pg_code``; this predicate must not override it.
+    """
+    from tortoise.supabase_control import _is_duplicate_key_conflict
+
+    exc = RuntimeError(
+        "Supabase control-plane query failed "
+        "(connector_erasure_tombstones): HTTP 409")
+    exc.pg_code = pg_code  # type: ignore[attr-defined]
+    exc.status_code = status_code  # type: ignore[attr-defined]
+    assert _is_duplicate_key_conflict(exc) is expected
+
+
+def test_erasure_raises_when_a_foreign_key_refuses_the_tombstone():
+    """The whole path fails CLOSED when the tombstone write is FK-refused.
+
+    The scenario the coarse 409 arm hid: the connector or its org is gone
+    between ``snapshot_rows_delete_by_coordinate`` and
+    ``erasure_tombstone_add`` (a disconnect, an org cascade), so the INSERT
+    answers ``23503`` → 409. Returning ``False`` there renders identically to
+    "someone already recorded it" — ``report.tombstone_recorded = False`` — and
+    the caller is told the erasure succeeded while NO durable marker exists,
+    which is the one outcome this module's doctrine says must not happen. The
+    fake now models the FK so this arm is reachable at all.
+    """
+    cp = _cp(gen=1)
+    cp.tables["connector_snapshot_rows"] = [
+        {"row_id": str(uuid.uuid4()), "org_id": ORG_ID,
+         "connector_id": CONN_ID, "external_coordinate": COORD},
+    ]
+    cp.tables["connectors"] = []  # disconnected between the delete and the write
+    with pytest.raises(RuntimeError) as excinfo:
+        erase_customer_pii(cp, sdk=None, org_id=ORG_ID, connector_id=CONN_ID,
+                           external_coordinate=COORD)
+    assert getattr(excinfo.value, "pg_code", None) == "23503"
+    # Nothing was recorded, so nothing may be reported as recorded.
+    assert cp.tables["connector_erasure_tombstones"] == []
 
 
 def test_erasure_sweep_covers_every_canonical_label():
