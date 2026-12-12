@@ -124,6 +124,8 @@ __all__ = [
     "FAMILY_MITIGATION",
     "FAMILY_NAND",
     "FAMILY_PART_OF",
+    "MAX_ESCALATE_CALLS_PER_CAPTURE",
+    "MAX_STORE_PARENTS",
     "NEGATION_CUES",
     "NLI_CONTRADICTION",
     "NLI_ENTAILMENT",
@@ -379,6 +381,23 @@ EVIDENCE_CUES: frozenset[str] = frozenset({
 #: quadratic the load policy exists to prevent (``docs/ops/load-policy.md``).
 MAX_CHOICE_CANDIDATES = 5
 MAX_PAIRS_PER_FAMILY = 24
+
+#: ``#15701``: how many ALREADY-STORED containers one part may be offered when the
+#: document names no parent of its own. A cross-document parent is a graph read, so
+#: the candidate set must stay small (the research puts the useful band at 5–15) or
+#: the closed choice becomes a needle-in-a-haystack question and the capture pays a
+#: model call to answer it badly. Twelve is the read's fetch cap AND this list's cap,
+#: so the number the query bounds and the number the model sees are one number.
+MAX_STORE_PARENTS = 12
+
+#: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
+#: caller's own chat model). ⛔ The default ladder is escalate-only, which is the
+#: MAXIMUM-network shape (``llm_choice.as_escalate`` — one call per ambiguous pair),
+#: so a batch with many ambiguous pairs would otherwise spend an unbounded number of
+#: paid calls on one capture. A refused escalation is ``held`` (writes nothing), never
+#: a guessed answer and never a silent drop: ``stats["escalate_budget_exhausted"]``
+#: says the ceiling was reached.
+MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
 #: Function words excluded from every token comparison here — the same class
 #: ``#14691`` T5 had to exclude before ``the wholesale push`` stopped clearing a
@@ -767,6 +786,62 @@ def batch_entities(embed_list: Mapping) -> list[dict]:
     return rows
 
 
+#: The ``source`` tag a candidate carries when it is NOT an entity of this batch.
+#: Every band arm refuses to bind one of these deterministically — see
+#: :func:`_dispatch_part_of`'s threat note: a sole stored container is exactly the
+#: shape a deterministic auto-bind would turn into a false composition edge on an
+#: unrelated capture.
+SOURCE_STORE = "store"
+
+
+def normalise_store_entities(
+    stored: Mapping[str, Mapping] | Sequence[Mapping] | None,
+) -> list[dict]:
+    """The ALREADY-STORED parent candidates, normalised to the batch-entity shape.
+
+    ``#15701`` — the cross-document gap. ``part_of_candidates`` searches this
+    capture's own batch, so a parent minted by an EARLIER document is invisible to
+    it no matter how well stage 1 resolved it: ``T-cross-document`` measured
+    ``relation_recall 0.000`` with ``reuse_ok 1.000``, i.e. the parent id existed and
+    nothing asked for it.
+
+    Accepts either a mapping keyed by folded name or the sequence a caller already
+    has, and returns rows in :func:`batch_entities`' shape plus ``id`` / ``summary`` /
+    ``source``. A row without a graph ``id`` is DROPPED: a store endpoint the write
+    leg cannot resolve is an edge to nothing, and the dispatch's job is to propose
+    edges that can be written. Never raises — a mistyped row is skipped, because a
+    parent-list read failing must not lose the capture.
+    """
+    if not stored:
+        return []
+    rows: list[dict] = []
+    seen: set[str] = set()
+    values = (stored.values()
+              if isinstance(stored, Mapping) else stored)
+    for raw in values:
+        if not isinstance(raw, Mapping):
+            continue
+        name = str(raw.get("name") or "").strip()
+        store_id = str(raw.get("id") or "").strip()
+        kind = str(raw.get("kind") or "").strip()
+        fold = _fold(name)
+        if not (name and store_id and kind) or fold in seen:
+            continue
+        seen.add(fold)
+        rows.append({
+            "name": name, "fold": fold, "kind": kind,
+            # A stored entity has no item in THIS document; `items` stays empty so
+            # every shared-item read (the band's ranking, the reuse arm) is
+            # structurally unable to treat it as document context.
+            "items": [],
+            "id": store_id,
+            "summary": str(raw.get("summary") or "").strip()[:160],
+            "source": SOURCE_STORE,
+        })
+    rows.sort(key=lambda r: str(r["name"]).casefold())
+    return rows
+
+
 def _operator_rows(embed_list: Mapping) -> list[dict]:
     return [dict(o) for o in (embed_list.get("operators") or ())
             if isinstance(o, Mapping) and o.get("op_type")]
@@ -894,6 +969,9 @@ def part_of_candidates(
     part: Mapping,
     entities: Sequence[Mapping],
     declarations: Sequence[ContainmentDeclaration],
+    *,
+    store_entities: Sequence[Mapping] | None = None,
+    claim_tokens: frozenset[str] | None = None,
 ) -> list[dict]:
     """Every declared CONTAINER this part may belong to — the closed choice set.
 
@@ -907,6 +985,17 @@ def part_of_candidates(
       same document. The batch boundary is the document
       (``batch_normalise.BATCH_BOUNDARY``), so the parent a sentence's context
       identifies is one the document actually names.
+
+    ``#15701`` adds ONE more population, and it is deliberately second-class:
+    ``store_entities`` — containers that already exist in the graph from an EARLIER
+    document. They are offered **only when the batch itself names no container of
+    the declared kind** (in-batch precedence: a document that names its own parent
+    has answered the question, and offering the store's parents beside it is how a
+    homonym cross-links two products). They rank by lexical overlap with the part's
+    own claims, capped at :data:`MAX_STORE_PARENTS`, and they are tagged
+    ``source="store"`` with their ``store_id`` — every band arm refuses to bind one
+    of these deterministically, so a stored parent is only ever accepted by an
+    ANSWERED closed choice (``none`` is always offered).
 
     Each candidate carries ``shared_items`` (how many of the batch's points/events
     mention BOTH ends) — the document-context evidence the band reads. A
@@ -940,11 +1029,89 @@ def part_of_candidates(
                 "declared_by": decl.source,
                 "shared_items": shared,
             })
+    # ── #15701: the CROSS-DOCUMENT population, offered only when this document
+    # names no container of the part's kind. ⛔ `out` non-empty means the batch
+    # answered its own question; the store must not compete with it.
+    if not out:
+        out = _store_container_candidates(part, declarations, store_entities,
+                                          claim_tokens=claim_tokens)
     # Deterministic order: document context FIRST (shared items desc), then the
     # name, so two runs over one batch produce the same candidate list and the
     # closed choice is reproducible (the producer's half of idempotence).
     out.sort(key=lambda c: (-int(c["shared_items"]), str(c["name"]).casefold()))
     return out
+
+
+def _store_container_candidates(
+    part: Mapping,
+    declarations: Sequence[ContainmentDeclaration],
+    stored: Sequence[Mapping] | None,
+    *,
+    claim_tokens: frozenset[str] | None = None,
+) -> list[dict]:
+    """Already-stored containers this part's declarations admit — the cross-document set.
+
+    The ranking is lexical overlap between the part's own claims (``claim_tokens``,
+    read from the batch items that mention it) and the stored container's name +
+    summary, with the name breaking ties. ⛔ That is a RANKING over a set the
+    declarations already constrained — never a threshold that admits a kind the
+    packs do not declare, and never a verdict: the closed choice still decides.
+    """
+    if not stored:
+        return []
+    part_fold = _fold(part.get("name"))
+    probe = frozenset(claim_tokens or ()) or _content_set(part.get("name"))
+    out: list[dict] = []
+    for decl in declarations:
+        if not _pair_matches(decl.container_kind, part.get("kind"), decl):
+            continue
+        for other in stored:
+            if not isinstance(other, Mapping) or not other.get("kind"):
+                continue
+            if not other.get("id"):
+                continue
+            if not _kind_matches(other.get("kind"), decl.container_kind):
+                continue
+            if _fold(other.get("name")) == part_fold:
+                continue
+            out.append({
+                "name": other.get("name"),
+                "kind": other.get("kind"),
+                "container_kind": decl.container_kind,
+                "part_kind": decl.part_kind,
+                "predicate": decl.predicate,
+                "written_as": decl.written_as,
+                "declared_by": decl.source,
+                "shared_items": 0,
+                "source": SOURCE_STORE,
+                "store_id": str(other.get("id") or ""),
+                "summary": str(other.get("summary") or "")[:120],
+            })
+    # One row per stored container: a part kind declared by two packs against the
+    # same container kind must not offer the same parent twice.
+    deduped: dict[str, dict] = {}
+    for row in out:
+        deduped.setdefault(_fold(row["name"]), row)
+    ranked = sorted(deduped.values(), key=lambda c: (
+        -len(probe & (_content_set(c["name"]) | _content_set(c.get("summary")))),
+        str(c["name"]).casefold()))
+    return ranked[:MAX_STORE_PARENTS]
+
+
+def _part_claim_tokens(embed_list: Mapping, part: Mapping) -> frozenset[str]:
+    """The part's OWN claims — the text of the batch items that mention it.
+
+    ``#15701``: this is what a stored container is ranked against. ⛔ It is read from
+    the items, never from the entity name, so a feature whose name says nothing about
+    its parent can still be matched on what the document actually asserts.
+    """
+    items = set(part.get("items") or ())
+    if not items:
+        return frozenset()
+    text = " ".join(str(item.get("content") or "")
+                    for index, item in _batch_items(embed_list)
+                    if index in items)
+    return _content_set(text)
 
 
 def _dispatch_part_of(
@@ -955,6 +1122,7 @@ def _dispatch_part_of(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
     parent from DOCUMENT CONTEXT and bind it — or hold it.
@@ -973,6 +1141,19 @@ def _dispatch_part_of(
     * **>1 candidate, tied** → the closed choice over names + :data:`NONE`. This
       is the ``login``-under-two-products shape: the document names two
       containers and only the text decides which one this mention is under.
+
+    **``#15701`` — the CROSS-DOCUMENT arm, and why it has NO band.** When this
+    document names no declared container but the graph ALREADY holds declared
+    containers of the part's kind (``store_entities``), those are offered as the
+    candidate set and the ladder is asked — ⛔ **never bound deterministically, not
+    even when there is exactly one**. Two reasons, both measured shapes rather than
+    caution: (a) one stored product on a capture about an unrelated feature is how a
+    competitor's feature acquires a false composition edge, and (b) the closed choice
+    can answer :data:`NONE`, which a band cannot. So the store arm is ALWAYS a closed
+    choice over ``[…stored parents…] + NONE``, and with no rung armed it is ``held``
+    (writes nothing). A part the document has ALREADY scoped — an existing containment
+    edge names it — skips the stored population entirely: the document answered the
+    question, and a second parent would be an over-merge.
     """
     by_name = {_fold(e.get("name")): e for e in entities}
     # Reuse evidence: a document that says "both X and Y use the same Z" declares
@@ -996,58 +1177,57 @@ def _dispatch_part_of(
     for part in entities:
         if not part.get("kind"):
             continue
-        candidates = part_of_candidates(part, entities, declarations)
+        part_fold = _fold(part.get("name"))
+        # ⛔ THE PARENT-SCOPE GUARD (#15701). A part the document already placed
+        # under a declared container has no open question; offering the stored
+        # population beside an answered one is how one feature acquires two parents.
+        already_scoped = any(
+            part_fold in (edge[0], edge[1]) and edge[2] in CONTAINMENT_DIRECTION
+            for edge in emitted)
+        claim_tokens = _part_claim_tokens(embed_list, part)
+        candidates = part_of_candidates(
+            part, entities, declarations,
+            store_entities=() if already_scoped else store_entities,
+            claim_tokens=claim_tokens)
         if not candidates:
             stats["no_candidate"] += 1
             continue
+        # `part_of_candidates` offers the stored population ONLY when the batch
+        # answered nothing, so a candidate list is entirely one population or the
+        # other. The store arm must never be reachable through a band rule.
+        store_backed = all(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
         reuse = bool(shared_items & reuse_items)
-        top = candidates[0]
-        chosen: list[dict]
-        # ⛔ The REUSE statement outranks the tie: a document that says the part
-        # is SHARED ("both Alpha and Beta use the same audit-log module") has
-        # already answered the question the closed choice would ask, so binding
-        # one parent there would be the over-merge guard's inverse failure — one
-        # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
-        # measured 0/1 before this arm existed).
-        # ⛔ The reuse arm requires the reuse statement to NAME a second
-        # candidate container. A cue word alone is not a statement of sharing —
-        # measured: *"Alpha rotated the audit-log key once in March"* carries the
-        # cue `once`, and binding every declared container there wrote a
-        # composition (`Beta ⊃ audit-log`) the document never states.
-        reused_names = {
-            _fold(c["name"]) for c in candidates
-            if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
-                embed_list, reuse_items))
-        }
-        if reuse and len(reused_names) > 1:
-            chosen, band, rung = (
-                [c for c in candidates
-                 if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
-                "band_reuse", "band")
-        # ONE candidate, or one that STRICTLY leads on document context: the
-        # band binds it. "Strictly" is required — a tie means the document does
-        # not distinguish them, which is the closed choice's question.
-        elif len(candidates) == 1 or (
-                int(top["shared_items"]) > int(candidates[1]["shared_items"])):
-            chosen, band, rung = [top], "band", "band"
-        else:
-            offered = [str(c["name"]) for c in candidates[:MAX_CHOICE_CANDIDATES]]
+        choice: dict = {}
+        if store_backed:
+            offered = [str(c["name"])
+                       for c in candidates[:MAX_CHOICE_CANDIDATES]]
             offered.append(NONE)
+            claim = " ".join(sorted(claim_tokens))[:220]
             answer, rung, choice = _ask(
                 f"part_of:{part['name']}",
-                f"{part['name']} ({part['kind']}); candidate parents: "
-                + ", ".join(f"{c['name']} ({c['kind']})" for c in
-                            candidates[:MAX_CHOICE_CANDIDATES]),
+                f"{part['name']} ({part['kind']}) was stated by this document, "
+                "which names no containing parent."
+                + (f" The document says: {claim}." if claim else "")
+                + " Candidate EXISTING parents already in the graph: "
+                + ", ".join(
+                    f"{c['name']} ({c['kind']})"
+                    + (f" — {c['summary']}" if c.get("summary") else "")
+                    for c in candidates[:MAX_CHOICE_CANDIDATES])
+                + ". Which parent does it belong to, or none?",
                 offered, decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
+                stats["store_parents_held"] = (
+                    int(stats.get("store_parents_held") or 0) + 1)
                 out.append(Connection(
                     family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                     predicate="", band="held", rung=rung,
-                    evidence="ambiguous parent: the document names more than "
-                             "one declared container and none leads on context"
-                             if answer is None else "the decision returned none",
+                    evidence=(
+                        "cross-document parent: the document names no container "
+                        "and the stored-parent choice returned "
+                        f"{'none' if answer == NONE else 'no answer'} — nothing "
+                        "is bound (a stored parent is never auto-bound)"),
                     candidates=candidates[:MAX_CHOICE_CANDIDATES],
                     choice=choice))
                 continue
@@ -1057,10 +1237,66 @@ def _dispatch_part_of(
                 stats["held"] += 1
                 continue
             chosen, band = [picked], "choice"
+        else:
+            top = candidates[0]
+            # ⛔ The REUSE statement outranks the tie: a document that says the part
+            # is SHARED ("both Alpha and Beta use the same audit-log module") has
+            # already answered the question the closed choice would ask, so binding
+            # one parent there would be the over-merge guard's inverse failure — one
+            # module split into two fictions (``#14911``'s ``T-portfolio-reuse``,
+            # measured 0/1 before this arm existed).
+            # ⛔ The reuse arm requires the reuse statement to NAME a second
+            # candidate container. A cue word alone is not a statement of sharing —
+            # measured: *"Alpha rotated the audit-log key once in March"* carries the
+            # cue `once`, and binding every declared container there wrote a
+            # composition (`Beta ⊃ audit-log`) the document never states.
+            reused_names = {
+                _fold(c["name"]) for c in candidates
+                if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
+                    embed_list, reuse_items))}
+            if reuse and len(reused_names) > 1:
+                chosen, band, rung = (
+                    [c for c in candidates
+                     if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
+                    "band_reuse", "band")
+            # ONE candidate, or one that STRICTLY leads on document context: the
+            # band binds it. "Strictly" is required — a tie means the document does
+            # not distinguish them, which is the closed choice's question.
+            elif len(candidates) == 1 or (
+                    int(top["shared_items"]) > int(candidates[1]["shared_items"])):
+                chosen, band, rung = [top], "band", "band"
+            else:
+                offered = [str(c["name"])
+                           for c in candidates[:MAX_CHOICE_CANDIDATES]]
+                offered.append(NONE)
+                answer, rung, choice = _ask(
+                    f"part_of:{part['name']}",
+                    f"{part['name']} ({part['kind']}); candidate parents: "
+                    + ", ".join(f"{c['name']} ({c['kind']})" for c in
+                                candidates[:MAX_CHOICE_CANDIDATES]),
+                    offered, decider=decider, escalate=escalate)
+                if answer is None or answer == NONE:
+                    stats["held"] += 1
+                    out.append(Connection(
+                        family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                        predicate="", band="held", rung=rung,
+                        evidence="ambiguous parent: the document names more than "
+                                 "one declared container and none leads on context"
+                                 if answer is None else "the decision returned none",
+                        candidates=candidates[:MAX_CHOICE_CANDIDATES],
+                        choice=choice))
+                    continue
+                picked = next((c for c in candidates
+                               if str(c["name"]) == answer), None)
+                if picked is None:
+                    stats["held"] += 1
+                    continue
+                chosen, band = [picked], "choice"
         for cand in chosen:
             container = str(cand["name"])
             part_name = str(part["name"])
-            if by_name.get(_fold(container)) is None:
+            store_id = str(cand.get("store_id") or "")
+            if by_name.get(_fold(container)) is None and not store_id:
                 continue
             if cand["written_as"] == PART_FIRST:
                 src, dst = part_name, container
@@ -1070,16 +1306,29 @@ def _dispatch_part_of(
             if identity in emitted:
                 continue
             emitted.add(identity)
+            extra = {"container": container, "written_as": cand["written_as"]}
+            if store_id:
+                # The read-only endpoint resolution the write leg consumes: this
+                # name denotes an EXISTING node, so nothing may mint it here.
+                extra |= {"source": SOURCE_STORE, "store_id": store_id}
+                stats.setdefault("store_parents_used", []).append(
+                    {"name": container, "id": store_id})
+                scope_note = ("cross-document: the parent already exists in the "
+                              f"graph ({store_id}) and this document names no "
+                              "container; ")
+            else:
+                scope_note = (f"document context: {cand['shared_items']} shared "
+                              "item(s); ")
             out.append(Connection(
                 family=FAMILY_PART_OF, src=src, dst=dst,
                 predicate=str(cand["predicate"]), band=band, rung=rung,
                 evidence=(
                     f"declared containment {cand['declared_by']}: "
                     f"{cand['container_kind']} ⊃ {cand['part_kind']}; "
-                    f"document context: {cand['shared_items']} shared item(s)"
-                    + ("; stated as shared between containers" if reuse else "")),
+                    + scope_note
+                    + ("stated as shared between containers" if reuse else "")),
                 candidates=candidates[:MAX_CHOICE_CANDIDATES],
-                extra={"container": container, "written_as": cand["written_as"]}))
+                choice=choice, extra=extra))
     return out
 
 
@@ -1103,6 +1352,7 @@ def _dispatch_declared(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The generic declared-relation search (``memberOf``, ``performs``,
     ``owns``, ``dependsOn``, ``addresses`` …).
@@ -1123,17 +1373,47 @@ def _dispatch_declared(
       choice, so asking is theatre and the answer cannot differ;
     * several → closed choice; none answered → ``held`` (reported, no edge).
 
+    **``#15701`` — the cross-document partner.** A pair may also be
+    ``(batch entity, ALREADY-STORED entity)``, and only when BOTH the declarations
+    admit those two kinds AND **this document names the stored entity** (its name
+    occurs in the batch's own text). ⛔ That mention test is what keeps this from
+    being a store search: a relation is only proposed where the document itself
+    refers to the counterpart, so ``T-cross-document``'s feature (whose document never
+    names the product) cannot acquire a declared edge it never stated. A
+    store-backed pair is **NEVER** band-bound, not even with one admissible
+    predicate — the choice is always asked, ``none`` is always offered, and an
+    unanswered one is ``held``. The band arm exists for pairs the DOCUMENT stated
+    together; a stored partner's edge is a model's call, or nothing.
+
     The emitted predicate is always the DECLARED spelling
     (:func:`relation_guards.canonical_predicate`).
     """
     if declared is None:
         declared = declared_relation_pairs() or {}
     emitted = _existing_edges(embed_list)
+    batch_folds = {_fold(e.get("name")) for e in entities}
+    # The document's own words, tokenised once — the mention test a stored partner
+    # must pass. Multi-word names survive because the tokens are re-joined.
+    batch_text = _fold(" ".join(
+        " ".join(_tokenise(item.get("content") or ""))
+        for _index, item in _batch_items(embed_list)))
 
-    pairs: list[tuple[Mapping, Mapping]] = []
+    pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
+    partners: list[tuple[Mapping, bool]] = [
+        (b, False) for b in entities]
+    for stored in store_entities or ():
+        if not isinstance(stored, Mapping):
+            continue
+        fold = _fold(stored.get("name"))
+        # ⛔ The document must NAME it, and it must not be one of this batch's own
+        # entities (in-batch precedence). Either condition alone would let a stored
+        # homonym stand in for the entity the document actually wrote.
+        if not fold or fold in batch_folds or fold not in batch_text:
+            continue
+        partners.append((stored, True))
     for a in entities:
-        for b in entities:
+        for b, from_store in partners:
             if a is b:
                 continue
             ka = _fold(a.get("name"))
@@ -1144,21 +1424,22 @@ def _dispatch_declared(
             pair_fold = frozenset((ka, kb))
             if not ka or not kb or pair_fold in seen:
                 continue
-            if not (set(a.get("items") or ()) & set(b.get("items") or ())):
+            if not from_store and not (
+                    set(a.get("items") or ()) & set(b.get("items") or ())):
                 continue
             admitted = admissible_predicates(a.get("kind"), b.get("kind"),
                                              declared)
             if not admitted:
                 continue
             seen.add(pair_fold)
-            pairs.append((a, b))
+            pairs.append((a, b, from_store))
     pairs.sort(key=lambda p: (str(p[0].get("name")).casefold(),
                               str(p[1].get("name")).casefold()))
     if len(pairs) > MAX_PAIRS_PER_FAMILY:
         pairs = pairs[:MAX_PAIRS_PER_FAMILY]
         stats["truncated"] += 1
     out: list[Connection] = []
-    for a, b in pairs:
+    for a, b, from_store in pairs:
         admitted = admissible_predicates(a.get("kind"), b.get("kind"), declared)
         if not admitted:
             continue
@@ -1183,9 +1464,13 @@ def _dispatch_declared(
             src, dst = dst, src
         offered = sorted({str(r["predicate"]) for r in rows})
         pair_key = (_fold(src), _fold(dst))
-        if len(offered) == 1:
+        if len(offered) == 1 and not from_store:
             predicate, band, rung, choice = offered[0], "band", "band", {}
         else:
+            # ⛔ `#15701`: a stored partner's edge is a MODEL's call or nothing. The
+            # band arm exists for pairs the document stated TOGETHER (both endpoints
+            # in this batch); it must not reach a pair whose other end is a graph
+            # node the document merely mentioned.
             answer, rung, choice = _ask(
                 f"declared:{a['name']}->{b['name']}",
                 f"{a['name']} ({a.get('kind')}) and {b['name']} "
@@ -1194,6 +1479,9 @@ def _dispatch_declared(
                 [*offered, NONE], decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
+                if from_store:
+                    stats["store_partners_held"] = (
+                        int(stats.get("store_partners_held") or 0) + 1)
                 out.append(Connection(
                     family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
                     band="held", rung=rung,
@@ -1208,12 +1496,20 @@ def _dispatch_declared(
         if identity in emitted:
             continue
         emitted.add(identity)
+        extra: dict = {"declared": offered}
+        if from_store:
+            extra |= {"source": SOURCE_STORE, "store_id": str(b.get("id") or "")}
+            stats.setdefault("store_partners_used", []).append(
+                {"name": str(b.get("name")), "id": str(b.get("id") or "")})
         out.append(Connection(
             family=FAMILY_DECLARED, src=src, dst=dst, predicate=predicate,
             band=band, rung=rung,
             evidence=(f"declared for {a.get('kind')} -> {b.get('kind')}: "
-                      f"{', '.join(offered)}; both named in one batch item"),
-            choice=choice, extra={"declared": offered}))
+                      f"{', '.join(offered)}; "
+                      + (f"the document names the existing {b.get('name')} "
+                         f"({b.get('id')})" if from_store
+                         else "both named in one batch item")),
+            choice=choice, extra=extra))
     return out
 
 
@@ -2832,12 +3128,73 @@ def veto_held_operators(
     return kept, refused
 
 
+def _bounded_escalate(
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    budget: dict,
+) -> Callable[[str, str, Sequence[str]], str | None] | None:
+    """The caller's ``escalate`` rung behind the per-capture ceiling (``#15701``).
+
+    ⛔ Wrapping the SLOT — rather than threading a budget through four dispatch
+    functions and the triage — is what makes the ceiling hold ACROSS families: the
+    ladder is escalate-only by default, so without one shared counter a batch with
+    many ambiguous pairs pays one chat-model call per pair with no bound. A refused
+    escalation answers ``None``, which every caller already reads as "this rung did
+    not answer" → the decision is ``held`` (writes nothing), and
+    ``budget["exhausted"]`` says the ceiling — not the model — is why.
+    """
+    if escalate is None:
+        return None
+
+    def bounded(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        used = int(budget.get("calls") or 0)
+        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+            budget["exhausted"] = True
+            return None
+        budget["calls"] = used + 1
+        return escalate(item_id, text, offered)
+
+    return bounded
+
+
+def _jev_totals(records: Iterable[Mapping]) -> dict:
+    """The ``jev`` (closed-choice) rung's calls / rounds / charge, over all families.
+
+    ``#15701`` — the receipt could say a decision was taken by the ``jev`` rung but
+    never what that rung COST, because each decision carries its own ``choice`` stats
+    and nobody summed them. One pass over the decision records (which include the
+    NAND verdicts, each carrying its own ``choice``) is enough: a decision is asked
+    once, so summing per-record stats cannot double-count a batched call.
+    """
+    totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
+                    "calls_without_cost": 0}
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        choice = record.get("choice")
+        if not isinstance(choice, Mapping):
+            continue
+        calls = int(choice.get("calls") or 0)
+        if not calls:
+            continue
+        totals["calls"] += calls
+        totals["rounds"] += int(choice.get("rounds") or 0)
+        charge = float(choice.get("cost_usd") or 0.0)
+        totals["cost_usd"] += charge
+        # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
+        # call. `llm_choice` carries `cost_reported`; `s2_decision_seam` reports the
+        # endpoint's own charge and nothing when it has none.
+        if charge == 0.0 and not choice.get("cost_reported"):
+            totals["calls_without_cost"] += calls
+    return totals
+
+
 def dispatch_connections(
     embed_list: Mapping,
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -2860,6 +3217,12 @@ def dispatch_connections(
           "warnings":   [ … ],
         }
 
+    ``store_entities`` (``#15701``) are ALREADY-STORED containers the caller resolved
+    from the graph, in ``{name, id, kind, summary?}`` shape. They are offered to the
+    ``part_of`` and ``declared`` searches only when the batch itself cannot answer,
+    they are never bound by a band arm, and their names resolve READ-ONLY at the
+    write leg — nothing here mints them (see :func:`normalise_store_entities`).
+
     ⛔ Neither list can contain a predicate the packs do not declare: the relation
     rows come from :func:`admissible_predicates` (declared-only) and the operator
     rows are the fixed operator vocabulary (``IMPL``/``NAND``/``MITIGATES``), which
@@ -2870,6 +3233,12 @@ def dispatch_connections(
     (the pre-stage-3 behaviour — a quality regression, not a correctness one).
     """
     warnings: list[str] = []
+    stored = normalise_store_entities(store_entities)
+    #: `#15701`/`#15635`: ONE escalation ceiling for the whole capture. The wrapped
+    #: rung is what every family and the NAND triage receive, so the bound holds
+    #: across them (`_bounded_escalate`).
+    escalate_budget: dict = {"calls": 0, "exhausted": False}
+    bounded_escalate = _bounded_escalate(escalate, escalate_budget)
     stats: dict = {
         "entities": 0,
         "no_candidate": 0,
@@ -2880,6 +3249,7 @@ def dispatch_connections(
         "bands": {family: {"band": 0, "band_reuse": 0, "choice": 0, "held": 0,
                            "escalated": 0} for family in DECISION_TYPES},
         "nand": {},
+        "store_entities": len(stored),
     }
     if declared is None:
         declared = declared_relation_pairs()
@@ -2909,15 +3279,17 @@ def dispatch_connections(
     for family, fn in (
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
-            decider=decider, escalate=escalate, stats=stats)),
+            decider=decider, escalate=bounded_escalate, stats=stats,
+            store_entities=stored)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
-            escalate=escalate, stats=stats)),
+            escalate=bounded_escalate, stats=stats,
+            store_entities=stored)),
         (FAMILY_IMPL, lambda: _dispatch_impl(
-            embed_list, entities, decider=decider, escalate=escalate,
+            embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
         (FAMILY_MITIGATION, lambda: _dispatch_mitigation(
-            embed_list, entities, decider=decider, escalate=escalate,
+            embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
     ):
         before_held = stats["held"]
@@ -2981,7 +3353,7 @@ def dispatch_connections(
     try:
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
-            scopes, decider=decider, escalate=escalate,
+            scopes, decider=decider, escalate=bounded_escalate,
             constraints=constraints)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
@@ -2993,14 +3365,33 @@ def dispatch_connections(
 
     relations: list[dict] = []
     operators: list[dict] = []
+    #: `#15701`: per-RUNG outcomes, one tally for the whole dispatch. ``bands`` is
+    #: per FAMILY (which type needs the model); this is per RUNG (which rung answered
+    #: anything) — the receipt line a reader needs to tell a band-only capture from an
+    #: escalate-armed one without reconstructing it from five family rows.
+    rungs: dict[str, int] = {}
     for conn in decisions:
         if conn.family == FAMILY_NAND:
             continue
+        rungs[conn.rung] = rungs.get(conn.rung, 0) + 1
         if conn.band == "held" or not conn.predicate:
             stats["bands"][conn.family]["held"] += 0
             continue
-        stats["bands"][conn.family][conn.band] = (
-            stats["bands"][conn.family].get(conn.band, 0) + 1)
+        # ⛔ WHICH RUNG ANSWERED IS THE FACT, NOT ``conn.band`` (#15701). Every
+        # answered `part_of`/`declared` decision carries ``band == "choice"`` no
+        # matter who answered it, so counting `conn.band` put EVERY model-answered
+        # connection in ``choice`` and left ``escalated`` at 0 — the receipt said
+        # "the closed choice decided it" for a capture where no decider was armed
+        # and the chat model answered. Measured shape: `choice: 0, escalated: 0`
+        # with a non-zero `held` across a real capture's receipts (#15701's own
+        # finding). The rung is now the discriminator, and `band` stays the band.
+        if conn.rung == "escalated":
+            stats["bands"][conn.family]["escalated"] += 1
+        elif conn.rung == "jev":
+            stats["bands"][conn.family]["choice"] += 1
+        else:
+            stats["bands"][conn.family][conn.band] = (
+                stats["bands"][conn.family].get(conn.band, 0) + 1)
         if conn.family == FAMILY_IMPL:
             operators.append({"src": conn.src, "dst": conn.dst,
                               "op_type": "IMPL"})
@@ -3075,6 +3466,36 @@ def dispatch_connections(
             + 1)
     for key in ("held",):
         stats["bands"][FAMILY_NAND][key] = nand_stats.get(key, 0)
+    # ⛔ `#15701`: the NAND family's rung counts were accumulated by the TRIAGE into
+    # `nand_stats` (`jev` / `escalated`) and never folded into the per-family row, so
+    # a capture whose only model-answered decision was a contradiction still reported
+    # `nand: {choice: 0, escalated: 0}`. Folded here, and added to the global rung
+    # tally, so both readers agree.
+    for _from, _to in (("jev", "choice"), ("escalated", "escalated")):
+        _n = int(nand_stats.get(_from) or 0)
+        if _n:
+            stats["bands"][FAMILY_NAND][_to] = (
+                stats["bands"][FAMILY_NAND].get(_to, 0) + _n)
+            rungs[_from] = rungs.get(_from, 0) + _n
+    if nand_stats.get("constraint"):
+        rungs["constraint"] = rungs.get("constraint", 0) + int(
+            nand_stats["constraint"])
+    if nand_stats.get("held"):
+        rungs["held"] = rungs.get("held", 0) + int(nand_stats["held"])
+    stats["rungs"] = rungs
+    # ⛔ `#15635`: the `jev` rung's calls / rounds / charge, summed over every family
+    # (accepted AND held), plus the escalation ceiling's outcome. Both used to exist
+    # only inside individual decision records, so nothing downstream could price the
+    # ladder — the session LLM roll-up reads these two keys.
+    stats["jev"] = _jev_totals(list(decisions) + list(nand_verdicts))
+    stats["cost_usd"] += float(stats["jev"].get("cost_usd") or 0.0)
+    stats["escalate"] = {
+        "calls": int(escalate_budget.get("calls") or 0),
+        "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
+        "exhausted": bool(escalate_budget.get("exhausted")),
+    }
+    stats["escalate_budget_exhausted"] = bool(
+        escalate_budget.get("exhausted"))
     stats["families"] = per_family
     return {
         "relations": relations,
