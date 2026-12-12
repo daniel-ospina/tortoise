@@ -5321,8 +5321,18 @@ export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800)"
 run_driver
 assert_eq "$RC" 0 "143b. a null age (no deferral since boot) stays healthy"
-assert_not_match "$(cat "$LOG")" "GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN" \
+# ⛔ Assert the CLOSE, never a `GH … ALERTER_DOWN` pattern. A resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — no deferred filing …"}` and then
+# `GH PATCH …/issues/N`, and NEITHER line names the kind — so the original
+# `GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN` regex could not fail on the
+# one arm it claimed to guard (measured: it does not match a real resolve log),
+# leaving "a null age must not resolve" unguarded. The seeded search body plus
+# `healthy_streak` = DR_RECOVERY_STREAK-1 mean a resolve reached from here WOULD
+# close 321 on this very poll, so the PATCH is the discriminating evidence.
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "143b. a null age must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
+  "143b. a null age is logged as NOT MEASURED, never as fresh"
 
 # ── 145. #3412: an UNUSABLE window must not read as "never degraded" ────────
 # The app owns the window (published beside the counters so the two cannot
@@ -5349,11 +5359,17 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# Same seeding as 143b: an open incident one healthy reading short of the close,
+# so "no file, no resolve" is decided by a PATCH that WOULD otherwise happen.
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800)"
 run_driver
 assert_eq "$RC" 0 "145b. a non-numeric age_s stays green"
-assert_not_match "$(cat "$LOG")" "GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN" \
-  "145b. a non-numeric age_s is unmeasurable: no file, no resolve"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "145b. a non-numeric age_s must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
+  "145b. a non-numeric age_s is logged as UNMEASURABLE, never as fresh"
 
 # ── 144. #3412 x #3820 D5a: the alert path fires with the sweep OFF ──────────
 # A deliberately paused sweep must not be able to hide a dead alert channel: a

@@ -2221,15 +2221,22 @@ fi
 # precedent): a deliberate backups pause must not be able to hide a dead alert
 # channel — a paused deployment still wants to page when something else breaks.
 #
-# ⛔ An ABSENT block, an UNMEASURED age (`age_s: null` — no deferral since boot,
-# which includes every freshly deployed process) or an unusable window leaves the
-# incident UNCHANGED. None of the three is evidence that the path recovered: the
-# app publishes a last-DEFERRAL stamp, so "no deferrals" cannot be distinguished
-# from "no filing was attempted", and resolving on it would erase a real
-# incident on every deploy that has not yet tried to file.
+# ⛔ An ABSENT block or an UNMEASURED age (`age_s: null` — no deferral since boot,
+# which includes every freshly deployed process) leaves the incident UNCHANGED.
+# Neither is evidence that the path recovered: the app publishes a last-DEFERRAL
+# stamp, so "no deferrals" cannot be distinguished from "no filing was
+# attempted", and resolving on it would erase a real incident on every deploy
+# that has not yet tried to file.
+#
+# ⚠️ An UNUSABLE window is deliberately NOT in that set, and reading the three
+# shapes as one invariant is how the fallback below gets deleted as dead code:
+# `window_s` null/0/non-numeric falls back to the driver's own
+# ALERT_DEFERRED_WINDOW_MIN and the arm then FILES OR RESOLVES on the measured
+# age (a window of 0 must not read as "never degraded"), disclosing the
+# substitution in the body. Only an absent block or an unmeasurable AGE is inert.
 #
 # The RESOLVE arm below is the ONE place a deferral's ABSENCE is read as recovery,
-# and it is deliberately not extended to those three shapes. `age_s` is
+# and it is deliberately not extended to those two shapes. `age_s` is
 # `now - last DEFERRAL`, so `age_s > window` says "nothing has been deferred for
 # three watcher polls" — which is this signal's only recovery measurement, not a
 # claim that a search succeeded. A LIVE condition cannot age out of the window:
