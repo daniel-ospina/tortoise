@@ -393,7 +393,7 @@ _GUARD_KEY_IN_FLOW = re.compile(
 #: One double- or single-quoted span — the unit a flow scan has to tell a KEY from a VALUE by.
 _QUOTED_SPAN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
 #: A YAML/JSON escape inside a quoted key — `"\u0063onfidential"` IS `confidential`.
-_ESCAPED_CHAR = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+_ESCAPED_CHAR = re.compile(r"\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
 #: A leading tag or anchor on a node (`!!map {…}`, `&anchor {…}`) names its type, not its
 #: content — the collection still starts after it.
 _NODE_PREFIX = re.compile(r"^(?:[!&]\S+\s+)+")
@@ -441,8 +441,10 @@ def _scalar(value: str) -> str:
     was ALLOWED while the same line without the comment was refused — a fail-open on the
     only check that catches a private document at a public path."""
     value = value.strip()
-    # `!!str private` / `!!bool true` / a bare `!!str` naming the type of the block below.
-    tagged = re.match(r"!!\S+\s*", value)
+    # `!!str private` / `!<tag> true` / `&x true` — a node PROPERTY names how the value is
+    # written, not what it is, and leaving it in made `confidential: &x true` publish while
+    # the bare spelling was refused (#15929 review).
+    tagged = re.match(r"(?:[!&]\S*\s*)+", value)
     if tagged:
         value = value[tagged.end() :].strip()
     if not value or value.startswith("#"):
@@ -502,7 +504,10 @@ def _unescape(body: str) -> str:
     """The character a YAML/JSON escape names, so a quoted KEY compares as itself."""
 
     def char(match: re.Match[str]) -> str:
-        return chr(int(match.group(1) or match.group(2), 16))
+        code = int(next(g for g in match.groups() if g), 16)
+        # An escape may name a code point no platform can represent; the character is then
+        # unknowable, so keep the escape literal rather than raising.
+        return chr(code) if code <= sys.maxunicode else match.group(0)
 
     return _ESCAPED_CHAR.sub(char, body)
 
@@ -641,10 +646,17 @@ def frontmatter(text: str) -> Frontmatter:
                     fields.unreadable_flow = True
                 flow, flow_depth = [], 0
             continue
+        if line[:1] == "?":
+            # An EXPLICIT KEY (`? confidential` then `: true`) is a mapping this parser does
+            # not read; recording it as absent published the declaration (#15929 review).
+            fields.unreadable_flow = True
+            continue
         key, sep, value = line.partition(":")
         if not sep:
             continue
-        name = _key_name(key)
+        # A node property on the KEY (`&a confidential: true`, `!!str confidential: true`)
+        # names how the key is written; the key is what follows it.
+        name = _key_name(_NODE_PREFIX.sub("", key))
         scalar = _scalar(value)
         if not scalar or scalar in BLOCK_SCALAR_INDICATORS:
             # The value, if any, is on the following INDENTED line(s) — `audience:` then

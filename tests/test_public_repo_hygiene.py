@@ -430,6 +430,16 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # A NODE PREFIX between the delimiter and the key names how the node is written.
         _write(repo, "docs/notes/flow-key-prefix-q.md", "---\n{? confidential: true}\n---\n"),
         _write(repo, "docs/notes/flow-key-prefix-tag.md", "---\n{!!str confidential: true}\n---\n"),
+        # …and the YAML 8-digit escape, which is the same key as the 4-digit one.
+        _write(
+            repo,
+            "docs/notes/flow-escaped-wide.md",
+            '---\n{"\\U00000063onfidential": true}\n---\n',
+        ),
+        # The BLOCK spellings of the same node properties: an anchor or tag on the KEY, an
+        # anchor on the VALUE, and an explicit `?` key — all `{'confidential': True}` to yaml,
+        # and all published before #15929 review.
+        _write(repo, "docs/notes/block-explicit-key.md", "---\n? confidential\n: true\n---\n"),
         # The VALID spelling of the same precedence question: an unreadable declaration
         # and a readable public claim in one document (the flow fixture above cannot be
         # spelled this way in valid YAML, so both shapes are pinned).
@@ -474,6 +484,11 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             "docs/notes/inline-private-marked.md",
             "---\nconfidential: true\n---\n# public-repo-ok: stale template marker\n",
         ),
+        # A node PROPERTY on the key or the value is still `{'confidential': True}` to yaml,
+        # so these are real declarations — refused outright, not as an unknown form.
+        _write(repo, "docs/notes/block-key-anchor.md", "---\n&a confidential: true\n---\n"),
+        _write(repo, "docs/notes/block-key-tag.md", "---\n!!str confidential: true\n---\n"),
+        _write(repo, "docs/notes/block-value-anchor.md", "---\nconfidential: &x true\n---\n"),
     ]
     code, out, _ = _run(capsys, "--root", str(repo), *unreadable)
     assert code == 1, out
