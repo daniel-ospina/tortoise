@@ -3357,7 +3357,7 @@ def connector_update(cp, org_id: str, connector_id: str, *,
     if expected_config_generation is not None:
         filters.append(("config_generation", "eq", expected_config_generation))
     if not body:
-        return bool(_cp_rows(cp, 
+        return bool(cp.query(
             "connectors",
             select=["id"],
             filters=filters,
