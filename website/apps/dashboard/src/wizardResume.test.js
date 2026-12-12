@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {
   resumeStep,
   RESUME_STEP_ORG_CREATE, RESUME_STEP_FORK,
-  RESUME_STEP_CONNECT, RESUME_STEP_DONE,
+  RESUME_STEP_CONNECT, RESUME_STEP_DATA_SOURCES, RESUME_STEP_DONE,
 } from './wizardResume.js'
 import { setupGuide } from './setupGuide.js'
 import { WIZARD_STEPS } from './wizardFlow.js'
@@ -87,25 +87,55 @@ test('#2005 ind.2 (door 4): fork answered, not connected → the connect step', 
   }
 })
 
-test('#2005 ind.3: a connected Organization resumes at the done step, never at connect', () => {
-  const s = active({
+test('#16013 (Option 2): an active connected Organization resumes at DATA_SOURCES until reviewed or a source is configured', () => {
+  // #16013 overrides #3513: a freshly connected org with no data source
+  // configured and no explicit Continue past Step 4 lands on DATA_SOURCES,
+  // never skipping Step 4 straight to DONE and never walking back to CONNECT.
+  const freshConnected = active({
     fork: 'self',
     completed_steps: ['team-named', 'harness-connected'],
   })
-  assert.equal(resumeStep(s, { hasOrg: true }), RESUME_STEP_DONE)
+  assert.equal(resumeStep(freshConnected, { hasOrg: true }), RESUME_STEP_DATA_SOURCES)
+
+  // Once the user clicks Continue on Step 4 (data_sources_reviewed: true) OR
+  // configures any data source, resume advances to DONE.
+  assert.equal(
+    resumeStep(active({
+      fork: 'self',
+      completed_steps: ['team-named', 'harness-connected'],
+      data_sources_reviewed: true,
+    }), { hasOrg: true }),
+    RESUME_STEP_DONE,
+  )
+  for (const flag of ['github_connected', 'github_indexed', 'github_docs_indexed']) {
+    assert.equal(
+      resumeStep(active({
+        fork: 'self',
+        completed_steps: ['team-named', 'harness-connected'],
+        [flag]: true,
+      }), { hasOrg: true }),
+      RESUME_STEP_DONE,
+      `${flag}=true advances resume past DATA_SOURCES to DONE`,
+    )
+  }
 })
 
 test('a pending agent-side step must NOT walk the user back to connect', () => {
-  // connected + first memory filed + decide still open → the wizard has no
-  // human step left; the Setup-guide card carries the open row (DE2E-6's
-  // "resumes at first decision") and the door lands on done. Restarting the
-  // connect command for an already-connected Organization IS the #2327 defect.
-  const s = active({
+  // connected + first memory filed + decide still open → never back to connect;
+  // lands on DATA_SOURCES until reviewed/configured, then DONE.
+  const unreviewed = active({
     fork: 'self',
     completed_steps: ['team-named', 'harness-connected', 'first-points-filed'],
   })
-  assert.equal(setupGuide(s).currentStep, 'decide-completed')
-  assert.equal(resumeStep(s, { hasOrg: true }), RESUME_STEP_DONE)
+  assert.equal(setupGuide(unreviewed).currentStep, 'decide-completed')
+  assert.equal(resumeStep(unreviewed, { hasOrg: true }), RESUME_STEP_DATA_SOURCES)
+
+  const reviewed = active({
+    fork: 'self',
+    completed_steps: ['team-named', 'harness-connected', 'first-points-filed'],
+    data_sources_reviewed: true,
+  })
+  assert.equal(resumeStep(reviewed, { hasOrg: true }), RESUME_STEP_DONE)
 })
 
 test('#2005 ind.4: a COMPACT org-B never resumes at the fork card (fork inherited)', () => {
@@ -121,12 +151,18 @@ test('#2005 ind.4: a COMPACT org-B never resumes at the fork card (fork inherite
     'the compact card renders no fork row — the door must not invent one')
 })
 
-test('#2005 ind.4: a compact org-B that is connected resumes at done', () => {
-  const s = active({
+test('#2005 ind.4 / #16013: a compact org-B that is connected resumes at DATA_SOURCES until reviewed, then DONE', () => {
+  const unreviewed = active({
     compact: true, fork: 'self',
     completed_steps: ['team-named', 'harness-connected', 'first-points-filed'],
   })
-  assert.equal(resumeStep(s, { hasOrg: true }), RESUME_STEP_DONE)
+  assert.equal(resumeStep(unreviewed, { hasOrg: true }), RESUME_STEP_DATA_SOURCES)
+  const reviewed = active({
+    compact: true, fork: 'self',
+    completed_steps: ['team-named', 'harness-connected', 'first-points-filed'],
+    data_sources_reviewed: true,
+  })
+  assert.equal(resumeStep(reviewed, { hasOrg: true }), RESUME_STEP_DONE)
 })
 
 test('#2005: a completed Organization collapses to the done step', () => {
@@ -178,9 +214,12 @@ test('#2005: the door and the Setup-guide card read ONE state (axis agreement)',
     const row = g.rows.find((r) => r.id === 'harness-connected')
     const connected = !!(row && row.done)
     const step = resumeStep(s, { hasOrg: true })
-    if (connected || g.collapsed) {
+    if (g.collapsed) {
       assert.equal(step, RESUME_STEP_DONE,
-        `connected/complete must resume at done: ${JSON.stringify(s)}`)
+        `complete/collapsed must resume at done: ${JSON.stringify(s)}`)
+    } else if (connected) {
+      assert.ok(step === RESUME_STEP_DATA_SOURCES || step === RESUME_STEP_DONE,
+        `connected active org must move past connect (data-sources or done): ${JSON.stringify(s)}`)
     } else if (g.status === 'active') {
       assert.notEqual(step, RESUME_STEP_DONE,
         `not connected and not complete must NOT resume at done: ${JSON.stringify(s)}`)
@@ -237,19 +276,21 @@ test('#2005: NO door hardcodes the entry step — every door opens via openResum
 // connect. With `graphMissing` the door lands on the CONNECT step instead: the
 // step whose write creates the graph, whose key gate offers paste and the key-less
 // connectors, and which the API Keys tab's own copy names as "the setup step".
-test('#4628: a graph-missing Organization never resumes at DONE', () => {
-  // every route to DONE in the projection axis: server 'complete', the
-  // grandfathered jsonb flag, and a server-observed connection
-  const doneStates = [
-    active({ status: 'complete', fork: 'self' }),
-    active({ fork: 'self', onboarding_complete: true }),
-    active({ compact: true, status: 'complete', fork: 'self' }),
-    active({ fork: 'self', completed_steps: ['team-named', 'harness-connected'] }),
-    active({ fork: 'self', completed_steps: ['team-named', 'harness-connected', 'first-points-filed'] }),
+test('#4628: a graph-missing Organization never resumes at DONE or DATA_SOURCES', () => {
+  // every route past CONNECT in the projection axis: server 'complete', the
+  // grandfathered jsonb flag, and a server-observed connection (both unreviewed
+  // → DATA_SOURCES and reviewed → DONE)
+  const postConnectStates = [
+    [active({ status: 'complete', fork: 'self' }), RESUME_STEP_DONE],
+    [active({ fork: 'self', onboarding_complete: true }), RESUME_STEP_DONE],
+    [active({ compact: true, status: 'complete', fork: 'self' }), RESUME_STEP_DONE],
+    [active({ fork: 'self', completed_steps: ['team-named', 'harness-connected'] }), RESUME_STEP_DATA_SOURCES],
+    [active({ fork: 'self', completed_steps: ['team-named', 'harness-connected'], data_sources_reviewed: true }), RESUME_STEP_DONE],
+    [active({ fork: 'self', completed_steps: ['team-named', 'harness-connected', 'first-points-filed'], github_connected: true }), RESUME_STEP_DONE],
   ]
-  for (const s of doneStates) {
-    // the axis is real: without the graph fact these DO resume at done
-    assert.equal(resumeStep(s, { hasOrg: true }), RESUME_STEP_DONE, JSON.stringify(s))
+  for (const [s, expectedWithoutMissing] of postConnectStates) {
+    // the axis is real: without the graph fact these land past CONNECT
+    assert.equal(resumeStep(s, { hasOrg: true }), expectedWithoutMissing, JSON.stringify(s))
     // …and with it, they resume at the step that creates the graph
     assert.equal(resumeStep(s, { hasOrg: true, graphMissing: true }), RESUME_STEP_CONNECT,
       `a graph-missing Organization must resume at connect: ${JSON.stringify(s)}`)
@@ -312,4 +353,20 @@ test('#4628 wiring: main.jsx derives the graph fact once and hands it to the doo
   // …and the door is told it
   assert.match(src, /resumeStep\(onboarding, \{ hasOrg: welcomeHasOrg, graphMissing: overviewGraphMissing \}\)/,
     'the resume door must receive the graph fact')
+})
+
+test('#16013 wiring: Step 4 Continue persists data_sources_reviewed via PATCH /v1/onboarding/state', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const here = dirname(fileURLToPath(import.meta.url))
+  const src = readFileSync(join(here, 'main.jsx'), 'utf8')
+  const step3Idx = src.indexOf('{wizardStep === 3 && (')
+  const step4Idx = src.indexOf('{wizardStep === 4 && (', step3Idx)
+  assert.ok(step3Idx > -1 && step4Idx > step3Idx)
+  const step3Slice = src.slice(step3Idx, step4Idx)
+  assert.match(step3Slice, /data_sources_reviewed:\s*true/,
+    'Step 4 Continue must persist data_sources_reviewed: true')
+  assert.match(step3Slice, /\/v1\/onboarding\/state/,
+    'Step 4 Continue must PATCH /v1/onboarding/state')
 })

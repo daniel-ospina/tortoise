@@ -1,0 +1,837 @@
+"""SKOS ConceptScheme & Concept in-memory cache, DAG validator, and governance rules (#15781).
+
+Parent epic: #15705 (Unified SKOS ConceptScheme & Concept taxonomy).
+Phase 1 foundation — 100% additive alongside existing ``kind`` / ``:Tag`` code.
+
+Key invariants enforced here:
+- Deterministic IDs for ``core`` / ``pack`` concepts (``cpt_<sha256[:16]>``) and
+  ULID IDs for ``runtime`` concepts (``cpt_<ulid>``).
+- Acyclic ``BROADER`` hierarchy (DAG): self-loops and ancestor cycles are
+  refused with :class:`BroaderCycleError`.
+- Downward-only read expansion (:meth:`ConceptCache.read_filter_concepts`)
+  over narrower concepts + ``EXACT_MATCH`` equivalence closure, never walking
+  ``BROADER`` upward or ``RELATED``, and never returning ``draft`` concepts.
+- Bounded membership expansion (:meth:`ConceptCache.expand_membership`): up +
+  down + ``EXACT_MATCH`` without sibling-branch pollution.
+- Inherited behavior resolution (:meth:`ConceptCache.effective_behavior`)
+  walking upward along ``BROADER`` with multi-parent conflict detection
+  (:class:`BehaviorConflictError`).
+- Three per-scheme governance modes (``open``, ``governed``, ``locked``):
+  brand-new ``behavior`` is pack/admin-only across all modes.
+"""
+from __future__ import annotations
+
+import json
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from tortoise.ids import (
+    concept_id_for_origin,
+    deterministic_concept_id,
+    deterministic_scheme_id,
+    mint_concept_id,
+)
+
+VALID_SCHEME_ROLES = frozenset({"kind", "topic"})
+VALID_GOVERNANCE_MODES = frozenset({"open", "governed", "locked"})
+VALID_CONCEPT_STATUSES = frozenset({"live", "draft", "superseded"})
+VALID_CONCEPT_ORIGINS = frozenset({"core", "pack", "runtime"})
+SKOS_REL_TYPES = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
+PACK_OR_ADMIN_ORIGINS = frozenset({"core", "pack"})
+
+
+class SkosError(ValueError):
+    """Base error for SKOS taxonomy invariants."""
+
+
+class BroaderCycleError(SkosError):
+    """Raised when a ``BROADER`` edge would introduce a cycle or self-loop."""
+
+
+class GovernanceError(SkosError):
+    """Raised when a write violates the scheme's governance mode or origin rules."""
+
+
+class BehaviorConflictError(SkosError):
+    """Raised when multiple ``BROADER`` parents declare conflicting behavior keys."""
+
+
+def _normalize_label(text: str) -> str:
+    return " ".join(str(text).strip().lower().split())
+
+
+def _normalize_alt_labels(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return (stripped,) if stripped else ()
+    if isinstance(raw, Iterable):
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            if isinstance(item, str):
+                s = item.strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+        return tuple(out)
+    return ()
+
+
+def _normalize_behavior(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if isinstance(raw, Mapping):
+        return {str(k): v for k, v in raw.items()}
+    raise GovernanceError(f"concept behavior must be a mapping, got {type(raw).__name__}")
+
+
+@dataclass(frozen=True)
+class ConceptSchemeRecord:
+    """In-memory representation of a SKOS ``ConceptScheme``."""
+
+    id: str
+    slug: str
+    role: str
+    governance_mode: str = "open"
+    title: str = ""
+    description: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.slug:
+            raise SkosError("ConceptScheme requires non-empty id and slug")
+        if self.role not in VALID_SCHEME_ROLES:
+            raise SkosError(f"invalid ConceptScheme role {self.role!r}")
+        if self.governance_mode not in VALID_GOVERNANCE_MODES:
+            raise SkosError(f"invalid governance_mode {self.governance_mode!r}")
+
+
+@dataclass(frozen=True)
+class ConceptRecord:
+    """In-memory representation of a SKOS ``Concept``."""
+
+    id: str
+    scheme_id: str
+    scheme_role: str
+    slug: str
+    pref_label: str
+    alt_labels: tuple[str, ...] = ()
+    definition: str | None = None
+    status: str = "live"
+    origin: str = "runtime"
+    pack_id: str | None = None
+    behavior: dict[str, Any] = field(default_factory=dict)
+    superseded_by: str | None = None
+    scheme_slug: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.scheme_id or not self.slug or not self.pref_label:
+            raise SkosError("Concept requires non-empty id, scheme_id, slug, pref_label")
+        if self.scheme_role not in VALID_SCHEME_ROLES:
+            raise SkosError(f"invalid scheme_role {self.scheme_role!r}")
+        if self.status not in VALID_CONCEPT_STATUSES:
+            raise SkosError(f"invalid Concept status {self.status!r}")
+        if self.origin not in VALID_CONCEPT_ORIGINS:
+            raise SkosError(f"invalid Concept origin {self.origin!r}")
+
+
+class ConceptCache:
+    """In-memory SKOS ConceptScheme & Concept cache with DAG and governance checks."""
+
+    def __init__(self) -> None:
+        self._schemes: dict[str, ConceptSchemeRecord] = {}
+        self._schemes_by_slug: dict[str, str] = {}
+        self._concepts: dict[str, ConceptRecord] = {}
+        self._concepts_by_scheme_slug: dict[tuple[str, str], str] = {}
+        # Adjacency maps keyed by concept_id:
+        # _broader[child] -> {parent, ...}; _narrower[parent] -> {child, ...}
+        self._broader: dict[str, set[str]] = {}
+        self._narrower: dict[str, set[str]] = {}
+        self._related: dict[str, set[str]] = {}
+        self._exact_match: dict[str, set[str]] = {}
+        self._version: int = 0
+        self._invalidation_hooks: list[Callable[[int], Any]] = []
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def register_invalidation_hook(self, callback: Callable[[int], Any]) -> None:
+        """Register a listener invoked whenever the cache mutates or invalidates."""
+        self._invalidation_hooks.append(callback)
+
+    def invalidate(self) -> int:
+        """Bump cache generation version and notify registered invalidation hooks."""
+        self._version += 1
+        for cb in list(self._invalidation_hooks):
+            cb(self._version)
+        return self._version
+
+    def clear(self) -> None:
+        """Drop all cached schemes, concepts, and edges and invalidate."""
+        self._schemes.clear()
+        self._schemes_by_slug.clear()
+        self._concepts.clear()
+        self._concepts_by_scheme_slug.clear()
+        self._broader.clear()
+        self._narrower.clear()
+        self._related.clear()
+        self._exact_match.clear()
+        self.invalidate()
+
+    def get_scheme(self, scheme_id: str) -> ConceptSchemeRecord | None:
+        return self._schemes.get(scheme_id)
+
+    def get_scheme_by_slug(self, slug: str) -> ConceptSchemeRecord | None:
+        sid = self._schemes_by_slug.get(slug)
+        return self._schemes.get(sid) if sid else None
+
+    def get_concept(self, concept_id: str) -> ConceptRecord | None:
+        return self._concepts.get(concept_id)
+
+    def broader_parents(self, concept_id: str) -> tuple[str, ...]:
+        return tuple(sorted(self._broader.get(concept_id, ())))
+
+    def narrower_children(self, concept_id: str) -> tuple[str, ...]:
+        return tuple(sorted(self._narrower.get(concept_id, ())))
+
+    # ── Mutations (cache state) ──────────────────────────────────────────────
+
+    def upsert_scheme(
+        self,
+        *,
+        slug: str,
+        role: str,
+        governance_mode: str = "open",
+        title: str = "",
+        description: str | None = None,
+        scheme_id: str | None = None,
+    ) -> ConceptSchemeRecord:
+        sid = scheme_id or deterministic_scheme_id(slug)
+        scheme = ConceptSchemeRecord(
+            id=sid,
+            slug=slug,
+            role=role,
+            governance_mode=governance_mode,
+            title=title or slug,
+            description=description,
+        )
+        self._schemes[sid] = scheme
+        self._schemes_by_slug[slug] = sid
+        self.invalidate()
+        return scheme
+
+    def upsert_concept(
+        self,
+        *,
+        scheme_id: str,
+        slug: str,
+        pref_label: str,
+        concept_id: str | None = None,
+        scheme_role: str | None = None,
+        scheme_slug: str | None = None,
+        alt_labels: Iterable[str] = (),
+        definition: str | None = None,
+        status: str = "live",
+        origin: str = "runtime",
+        pack_id: str | None = None,
+        behavior: Mapping[str, Any] | None = None,
+        superseded_by: str | None = None,
+    ) -> ConceptRecord:
+        scheme = self._schemes.get(scheme_id)
+        resolved_role = scheme_role or (scheme.role if scheme else None)
+        if resolved_role is None:
+            raise SkosError(f"cannot determine scheme_role for unknown scheme {scheme_id!r}")
+        resolved_scheme_slug = scheme_slug or (scheme.slug if scheme else "")
+        cid = concept_id
+        if not cid:
+            if not resolved_scheme_slug:
+                raise SkosError("scheme_slug is required when minting deterministic concept id")
+            cid = concept_id_for_origin(origin, resolved_scheme_slug, slug)
+        rec = ConceptRecord(
+            id=cid,
+            scheme_id=scheme_id,
+            scheme_role=resolved_role,
+            slug=slug,
+            pref_label=pref_label,
+            alt_labels=_normalize_alt_labels(alt_labels),
+            definition=definition,
+            status=status,
+            origin=origin,
+            pack_id=pack_id,
+            behavior=_normalize_behavior(behavior),
+            superseded_by=superseded_by,
+            scheme_slug=resolved_scheme_slug,
+        )
+        self._concepts[cid] = rec
+        self._concepts_by_scheme_slug[(scheme_id, slug)] = cid
+        self.invalidate()
+        return rec
+
+    def update_concept(
+        self,
+        concept_id: str,
+        *,
+        pref_label: str | None = None,
+        alt_labels: Iterable[str] | None = None,
+        definition: str | None = None,
+        status: str | None = None,
+        behavior: Mapping[str, Any] | None = None,
+    ) -> ConceptRecord:
+        cur = self._concepts.get(concept_id)
+        if cur is None:
+            raise SkosError(f"unknown Concept {concept_id!r}")
+        updated = ConceptRecord(
+            id=cur.id,
+            scheme_id=cur.scheme_id,
+            scheme_role=cur.scheme_role,
+            slug=cur.slug,
+            pref_label=pref_label if pref_label is not None else cur.pref_label,
+            alt_labels=_normalize_alt_labels(alt_labels) if alt_labels is not None else cur.alt_labels,
+            definition=definition if definition is not None else cur.definition,
+            status=status if status is not None else cur.status,
+            origin=cur.origin,
+            pack_id=cur.pack_id,
+            behavior=_normalize_behavior(behavior) if behavior is not None else dict(cur.behavior),
+            superseded_by=cur.superseded_by,
+            scheme_slug=cur.scheme_slug,
+        )
+        self._concepts[concept_id] = updated
+        self.invalidate()
+        return updated
+
+    def supersede_concept(
+        self,
+        concept_id: str,
+        *,
+        superseded_by: str | None = None,
+    ) -> ConceptRecord | None:
+        cur = self._concepts.get(concept_id)
+        if cur is None:
+            return None
+        updated = ConceptRecord(
+            id=cur.id,
+            scheme_id=cur.scheme_id,
+            scheme_role=cur.scheme_role,
+            slug=cur.slug,
+            pref_label=cur.pref_label,
+            alt_labels=cur.alt_labels,
+            definition=cur.definition,
+            status="superseded",
+            origin=cur.origin,
+            pack_id=cur.pack_id,
+            behavior=dict(cur.behavior),
+            superseded_by=superseded_by if superseded_by is not None else cur.superseded_by,
+            scheme_slug=cur.scheme_slug,
+        )
+        self._concepts[concept_id] = updated
+        self.invalidate()
+        return updated
+
+    # ── DAG Cycle Detection & Edges ──────────────────────────────────────────
+
+    def would_create_broader_cycle(self, child_id: str, parent_id: str) -> bool:
+        """Return True iff adding ``(child_id)-[:BROADER]->(parent_id)`` creates a cycle."""
+        if not child_id or not parent_id:
+            return False
+        if child_id == parent_id:
+            return True
+        # Walk upward from parent_id along existing BROADER links; if we can
+        # reach child_id, adding child_id -> parent_id closes a cycle.
+        visited: set[str] = {parent_id}
+        queue: deque[str] = deque([parent_id])
+        while queue:
+            cur = queue.popleft()
+            for anc in self._broader.get(cur, ()):
+                if anc == child_id:
+                    return True
+                if anc not in visited:
+                    visited.add(anc)
+                    queue.append(anc)
+        return False
+
+    def link_concepts(
+        self,
+        src_id: str,
+        rel_type: str,
+        tgt_id: str,
+        *,
+        strict_endpoints: bool = True,
+    ) -> None:
+        """Record a SKOS edge ``(src_id)-[rel_type]->(tgt_id)`` after cycle checks."""
+        if rel_type not in SKOS_REL_TYPES:
+            raise SkosError(f"unsupported SKOS relation type {rel_type!r}")
+        if not src_id or not tgt_id:
+            raise SkosError("SKOS link endpoints must be non-empty ids")
+        if strict_endpoints and (src_id not in self._concepts or tgt_id not in self._concepts):
+            raise SkosError(f"SKOS link requires existing endpoints ({src_id!r}, {tgt_id!r})")
+
+        if rel_type == "BROADER":
+            if self.would_create_broader_cycle(src_id, tgt_id):
+                raise BroaderCycleError(
+                    f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
+                )
+            self._broader.setdefault(src_id, set()).add(tgt_id)
+            self._narrower.setdefault(tgt_id, set()).add(src_id)
+        elif rel_type == "RELATED":
+            self._related.setdefault(src_id, set()).add(tgt_id)
+            self._related.setdefault(tgt_id, set()).add(src_id)
+        elif rel_type == "EXACT_MATCH":
+            self._exact_match.setdefault(src_id, set()).add(tgt_id)
+            self._exact_match.setdefault(tgt_id, set()).add(src_id)
+        self.invalidate()
+
+    # ── 3-Mode Per-Scheme Governance ─────────────────────────────────────────
+
+    def create_governed_concept(
+        self,
+        *,
+        scheme_id: str,
+        slug: str,
+        pref_label: str,
+        alt_labels: Iterable[str] = (),
+        definition: str | None = None,
+        origin: str = "runtime",
+        pack_id: str | None = None,
+        behavior: Mapping[str, Any] | None = None,
+        broader_ids: Iterable[str] = (),
+        requested_status: str | None = None,
+        concept_id: str | None = None,
+    ) -> ConceptRecord:
+        """Create and link a Concept while enforcing per-scheme governance rules.
+
+        Governance matrix:
+        - Brand-new ``behavior`` on ``origin='runtime'`` is **refused in all
+          modes** (``behavior`` is pack/admin-only).
+        - ``origin in ('core', 'pack')`` (pack/admin authored): allowed in every
+          mode, assigned deterministic ID ``cpt_<sha256[:16]>`` (unless overridden),
+          defaults to ``status='live'``, allows explicit ``behavior``.
+        - ``origin == 'runtime'``:
+          * ``locked``: refused (:class:`GovernanceError`).
+          * ``governed``: creates proposal with ``status='draft'`` (refuses
+            explicit ``requested_status='live'``).
+          * ``open``: creates ``status='live'``. For ``role='kind'``, requires at
+            least one existing ``BROADER`` parent in the same scheme, verifies no
+            parent-behavior conflict, and inherits parent ``behavior``.
+        """
+        if origin not in VALID_CONCEPT_ORIGINS:
+            raise SkosError(f"invalid Concept origin {origin!r}")
+        scheme = self._schemes.get(scheme_id)
+        if scheme is None:
+            raise GovernanceError(f"unknown ConceptScheme {scheme_id!r}")
+
+        parsed_behavior = _normalize_behavior(behavior)
+        parents = tuple(dict.fromkeys(p for p in broader_ids if p))
+
+        if origin == "runtime":
+            if parsed_behavior:
+                raise GovernanceError(
+                    "brand-new behavior is pack/admin-only and refused for runtime concepts"
+                )
+            if scheme.governance_mode == "locked":
+                raise GovernanceError(
+                    f"scheme {scheme.slug!r} is locked; runtime writes are read-only"
+                )
+            if scheme.governance_mode == "governed":
+                if requested_status == "live":
+                    raise GovernanceError(
+                        f"scheme {scheme.slug!r} is governed; runtime concepts must start as draft"
+                    )
+                resolved_status = "draft"
+            else:
+                # open mode
+                resolved_status = requested_status or "live"
+                if scheme.role == "kind" and not parents:
+                    raise GovernanceError(
+                        f"open kind scheme {scheme.slug!r} requires an existing BROADER "
+                        f"parent for runtime sub-kind {slug!r}"
+                    )
+            # Validate parents exist and sit in the same scheme for runtime sub-kinds
+            for pid in parents:
+                parent = self._concepts.get(pid)
+                if parent is None:
+                    raise GovernanceError(f"BROADER parent {pid!r} does not exist")
+                if scheme.role == "kind" and parent.scheme_id != scheme.id:
+                    raise GovernanceError(
+                        f"narrower sub-kind parent {pid!r} belongs to a different scheme"
+                    )
+        else:
+            # core / pack
+            for pid in parents:
+                if pid not in self._concepts:
+                    raise GovernanceError(f"BROADER parent {pid!r} does not exist")
+            resolved_status = requested_status or "live"
+
+        # Compute/verify inherited behavior before mutating state so conflicts abort cleanly.
+        if origin == "runtime" and parents:
+            parent_behaviors = [self.effective_behavior(pid) for pid in parents]
+            _check_parent_behavior_conflicts(slug, parents, parent_behaviors, {})
+            resolved_behavior = {}
+        else:
+            resolved_behavior = parsed_behavior
+
+        cid = concept_id or (
+            deterministic_concept_id(scheme.slug, slug)
+            if origin in PACK_OR_ADMIN_ORIGINS
+            else mint_concept_id()
+        )
+        for pid in parents:
+            if self.would_create_broader_cycle(cid, pid):
+                raise BroaderCycleError(
+                    f"SKOS BROADER cycle refused for {cid!r} -> {pid!r}"
+                )
+
+        rec = self.upsert_concept(
+            concept_id=cid,
+            scheme_id=scheme.id,
+            scheme_role=scheme.role,
+            scheme_slug=scheme.slug,
+            slug=slug,
+            pref_label=pref_label,
+            alt_labels=alt_labels,
+            definition=definition,
+            status=resolved_status,
+            origin=origin,
+            pack_id=pack_id,
+            behavior=resolved_behavior,
+        )
+        for pid in parents:
+            self.link_concepts(cid, "BROADER", pid)
+        return rec
+
+    def validate_runtime_update(
+        self,
+        concept_id: str,
+        *,
+        origin: str = "runtime",
+        behavior: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Enforce governance mode and pack/admin-only behavior on concept mutations."""
+        cur = self._concepts.get(concept_id)
+        if cur is None:
+            raise SkosError(f"unknown Concept {concept_id!r}")
+        scheme = self._schemes.get(cur.scheme_id)
+        if scheme is None:
+            raise GovernanceError(f"unknown ConceptScheme {cur.scheme_id!r}")
+        if origin == "runtime":
+            if scheme.governance_mode == "locked":
+                raise GovernanceError(
+                    f"scheme {scheme.slug!r} is locked; runtime mutations are refused"
+                )
+            if behavior is not None and _normalize_behavior(behavior) != cur.behavior:
+                raise GovernanceError(
+                    "modifying or setting behavior is pack/admin-only and refused at runtime"
+                )
+
+    # ── Traversals & Behavior Resolution ─────────────────────────────────────
+
+    def _exact_match_closure(self, seeds: Iterable[str]) -> set[str]:
+        visited: set[str] = set(seeds)
+        queue: deque[str] = deque(visited)
+        while queue:
+            cur = queue.popleft()
+            for peer in self._exact_match.get(cur, ()):
+                if peer not in visited:
+                    visited.add(peer)
+                    queue.append(peer)
+        return visited
+
+    def _is_readable(self, cid: str, *, include_superseded: bool) -> bool:
+        rec = self._concepts.get(cid)
+        if rec is None:
+            return False
+        if rec.status == "draft":
+            return False
+        return not (not include_superseded and rec.status == "superseded")
+
+    def read_filter_concepts(
+        self,
+        concept_id: str,
+        *,
+        include_superseded: bool = True,
+    ) -> frozenset[str]:
+        """Return concept IDs for downward read filtering + ``EXACT_MATCH`` closure.
+
+        - Walks downward only (``narrower`` = reverse of ``BROADER``) plus
+          symmetric ``EXACT_MATCH`` equivalence edges.
+        - Never traverses ``BROADER`` upward and never traverses ``RELATED``.
+        - Excludes ``draft`` concepts (and ``superseded`` if *include_superseded* is False).
+        """
+        if not self._is_readable(concept_id, include_superseded=include_superseded):
+            return frozenset()
+        visited: set[str] = {concept_id}
+        queue: deque[str] = deque([concept_id])
+        while queue:
+            cur = queue.popleft()
+            neighbors = set(self._narrower.get(cur, ())) | set(self._exact_match.get(cur, ()))
+            for nxt in neighbors:
+                if nxt not in visited and self._is_readable(
+                    nxt, include_superseded=include_superseded
+                ):
+                    visited.add(nxt)
+                    queue.append(nxt)
+        return frozenset(visited)
+
+    def expand_membership(
+        self,
+        concept_id: str,
+        *,
+        include_superseded: bool = False,
+    ) -> frozenset[str]:
+        """Expand *concept_id* upward (``BROADER``), downward (narrower), and via ``EXACT_MATCH``.
+
+        Does not bounce from an ancestor down into unrelated sibling subtrees.
+        Excludes ``draft`` concepts.
+        """
+        if not self._is_readable(concept_id, include_superseded=include_superseded):
+            return frozenset()
+
+        eq_seed = {
+            c for c in self._exact_match_closure([concept_id])
+            if self._is_readable(c, include_superseded=include_superseded)
+        }
+
+        upward: set[str] = set(eq_seed)
+        q_up: deque[str] = deque(eq_seed)
+        while q_up:
+            cur = q_up.popleft()
+            for parent in self._broader.get(cur, ()):
+                if parent not in upward and self._is_readable(
+                    parent, include_superseded=include_superseded
+                ):
+                    upward.add(parent)
+                    q_up.append(parent)
+
+        downward: set[str] = set(eq_seed)
+        q_down: deque[str] = deque(eq_seed)
+        while q_down:
+            cur = q_down.popleft()
+            for child in self._narrower.get(cur, ()):
+                if child not in downward and self._is_readable(
+                    child, include_superseded=include_superseded
+                ):
+                    downward.add(child)
+                    q_down.append(child)
+
+        combined = {
+            c for c in self._exact_match_closure(upward | downward)
+            if self._is_readable(c, include_superseded=include_superseded)
+        }
+        return frozenset(combined)
+
+    def effective_behavior(self, concept_id: str) -> dict[str, Any]:
+        """Resolve effective ``behavior`` by walking upward along ``BROADER``.
+
+        - Child properties override/extend parent properties.
+        - If multiple ``BROADER`` parents specify conflicting values for a key not
+          explicitly overridden on the child, raises :class:`BehaviorConflictError`.
+        """
+        memo: dict[str, dict[str, Any]] = {}
+        visiting: set[str] = set()
+
+        def _resolve(cid: str) -> dict[str, Any]:
+            if cid in memo:
+                return dict(memo[cid])
+            if cid in visiting:
+                raise BroaderCycleError(f"cycle encountered resolving behavior at {cid!r}")
+            rec = self._concepts.get(cid)
+            if rec is None:
+                raise SkosError(f"unknown Concept {cid!r}")
+            visiting.add(cid)
+            try:
+                parents = sorted(self._broader.get(cid, ()))
+                parent_maps = [_resolve(pid) for pid in parents]
+                own = dict(rec.behavior)
+                _check_parent_behavior_conflicts(cid, parents, parent_maps, own)
+                merged: dict[str, Any] = {}
+                for pm in parent_maps:
+                    for k, v in pm.items():
+                        merged[k] = v
+                for k, v in own.items():
+                    merged[k] = v
+                memo[cid] = merged
+                return dict(merged)
+            finally:
+                visiting.remove(cid)
+
+        return _resolve(concept_id)
+
+    def resolve_by_label(
+        self,
+        text: str,
+        *,
+        scheme_id: str | None = None,
+        include_draft: bool = False,
+        include_superseded: bool = False,
+    ) -> tuple[ConceptRecord, ...]:
+        """Resolve concepts matching *text* on ``slug``, ``pref_label``, or ``alt_labels``."""
+        needle = _normalize_label(text)
+        if not needle:
+            return ()
+        scored: list[tuple[int, str, ConceptRecord]] = []
+        for rec in self._concepts.values():
+            if scheme_id is not None and rec.scheme_id != scheme_id:
+                continue
+            if rec.status == "draft" and not include_draft:
+                continue
+            if rec.status == "superseded" and not include_superseded:
+                continue
+            tier: int | None = None
+            if _normalize_label(rec.slug) == needle:
+                tier = 0
+            elif _normalize_label(rec.pref_label) == needle:
+                tier = 1
+            elif any(_normalize_label(a) == needle for a in rec.alt_labels):
+                tier = 2
+            if tier is not None:
+                scored.append((tier, rec.id, rec))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return tuple(item[2] for item in scored)
+
+    # ── Event Folding & Store Hydration ──────────────────────────────────────
+
+    def apply_event(self, event: Mapping[str, Any]) -> None:
+        """Apply one SKOS journal record to this in-memory cache."""
+        t = event.get("type")
+        if t == "ConceptSchemeUpserted":
+            slug = str(event.get("slug") or "")
+            sid = str(event.get("id") or deterministic_scheme_id(slug))
+            self.upsert_scheme(
+                scheme_id=sid,
+                slug=slug,
+                role=str(event.get("role") or "topic"),
+                governance_mode=str(event.get("governance_mode") or "open"),
+                title=str(event.get("title") or slug),
+                description=event.get("description"),
+            )
+        elif t == "ConceptCreated":
+            scheme_id = str(event.get("scheme_id") or event.get("schemeId") or "")
+            scheme = self._schemes.get(scheme_id)
+            origin = str(event.get("origin") or "runtime")
+            slug = str(event.get("slug") or "")
+            scheme_slug = str(
+                event.get("scheme_slug") or (scheme.slug if scheme else "")
+            )
+            cid = str(
+                event.get("id")
+                or concept_id_for_origin(origin, scheme_slug, slug)
+            )
+            self.upsert_concept(
+                concept_id=cid,
+                scheme_id=scheme_id,
+                scheme_role=str(
+                    event.get("scheme_role")
+                    or event.get("schemeRole")
+                    or (scheme.role if scheme else "topic")
+                ),
+                scheme_slug=scheme_slug,
+                slug=slug,
+                pref_label=str(event.get("pref_label") or event.get("prefLabel") or slug),
+                alt_labels=event.get("alt_labels", event.get("altLabels", ())),
+                definition=event.get("definition"),
+                status=str(event.get("status") or "live"),
+                origin=origin,
+                pack_id=event.get("pack_id") or event.get("packId"),
+                behavior=event.get("behavior"),
+            )
+        elif t == "ConceptUpdated":
+            cid = str(event.get("id") or "")
+            self.update_concept(
+                cid,
+                pref_label=event.get("pref_label", event.get("prefLabel")),
+                alt_labels=event.get("alt_labels", event.get("altLabels")),
+                definition=event.get("definition"),
+                status=event.get("status"),
+                behavior=event.get("behavior"),
+            )
+        elif t == "ConceptSuperseded":
+            cid = str(event.get("id") or "")
+            self.supersede_concept(
+                cid,
+                superseded_by=event.get("superseded_by", event.get("supersededBy")),
+            )
+        elif t == "ConceptLinked":
+            src_id = str(event.get("src_id") or event.get("srcId") or event.get("src") or "")
+            tgt_id = str(event.get("tgt_id") or event.get("tgtId") or event.get("tgt") or "")
+            rel_type = str(
+                event.get("rel_type") or event.get("edge_type") or event.get("relType") or ""
+            )
+            self.link_concepts(src_id, rel_type, tgt_id, strict_endpoints=False)
+
+    @classmethod
+    def from_events(cls, events: Iterable[Mapping[str, Any]]) -> ConceptCache:
+        """Build a :class:`ConceptCache` from a sequence of journal events."""
+        cache = cls()
+        for ev in events:
+            cache.apply_event(ev)
+        return cache
+
+    @classmethod
+    def load_from_graph(cls, graph: Any) -> ConceptCache:
+        """Hydrate a :class:`ConceptCache` from FalkorDB ``:ConceptScheme`` and ``:Concept`` nodes."""
+        cache = cls()
+        schemes = graph.ro_query(
+            "MATCH (s:ConceptScheme) "
+            "RETURN s.id, s.slug, s.role, s.governanceMode, s.title, s.description"
+        ).result_set
+        for sid, slug, role, gov, title, desc in schemes:
+            cache.upsert_scheme(
+                scheme_id=sid,
+                slug=slug,
+                role=role,
+                governance_mode=gov or "open",
+                title=title or slug,
+                description=desc,
+            )
+        concepts = graph.ro_query(
+            "MATCH (c:Concept) "
+            "RETURN c.id, c.schemeId, c.schemeRole, c.slug, c.prefLabel, "
+            "       c.altLabels, c.status, c.origin, c.packId, c.behaviorJson, c.supersededBy"
+        ).result_set
+        for cid, sid, srole, slug, pref, alts, status, origin, pack_id, beh_json, sup_by in concepts:
+            beh = json.loads(beh_json) if isinstance(beh_json, str) and beh_json else None
+            cache.upsert_concept(
+                concept_id=cid,
+                scheme_id=sid,
+                scheme_role=srole,
+                slug=slug,
+                pref_label=pref,
+                alt_labels=alts or (),
+                status=status or "live",
+                origin=origin or "runtime",
+                pack_id=pack_id,
+                behavior=beh if isinstance(beh, Mapping) else None,
+                superseded_by=sup_by,
+            )
+        edges = graph.ro_query(
+            "MATCH (a:Concept)-[r:BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
+            "RETURN a.id, type(r), b.id"
+        ).result_set
+        for src_id, rel, tgt_id in edges:
+            cache.link_concepts(src_id, rel, tgt_id, strict_endpoints=False)
+        return cache
+
+
+def _check_parent_behavior_conflicts(
+    child_label: str,
+    parent_ids: Iterable[str],
+    parent_behaviors: list[dict[str, Any]],
+    own_override: Mapping[str, Any],
+) -> None:
+    seen: dict[str, tuple[str, Any]] = {}
+    for pid, beh in zip(parent_ids, parent_behaviors, strict=True):
+        for k, v in beh.items():
+            if k in own_override:
+                continue
+            if k in seen:
+                prev_pid, prev_val = seen[k]
+                if prev_val != v:
+                    raise BehaviorConflictError(
+                        f"Concept {child_label!r} inherits conflicting behavior for key {k!r}: "
+                        f"parent {prev_pid!r}={prev_val!r} vs parent {pid!r}={v!r}"
+                    )
+            else:
+                seen[k] = (pid, v)

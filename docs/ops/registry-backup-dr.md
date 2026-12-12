@@ -905,7 +905,53 @@ silent-outage defect #3127 exists to fix — prefer the failure that pages. A st
 read is used rather than a search result because GH *search* is rate limited
 (~30/min) and matches titles heuristically, so "absent from the results" is not
 proof of closure. Subject-scoped incidents have exactly one key and are never
-crossed with another subject (#2375). Resolution is delete-to-resolve — the
+crossed with another subject (#2375). **A subject literally named `global` or
+`_` is a real subject, not the platform incident (#3402):** its key would be a
+platform spelling, so `AlertStore` WRITES it to `ops/alerts/{kind}/{name}#subject.json`
+and still READS the platform spelling — that is where a pre-#3402 sentinel for
+the same real subject lives. The two incidents are told apart by the sentinel
+BODY (`team_id`/`org_id`; the platform object carries it empty, and a pre-#2844
+object has no body subject at all), and each side skips the other on read AND
+delete — so clearing the real subject never closes or deletes the platform
+incident. A manual close of such an incident targets the `#subject` key. The
+driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
+for a reserved name (case 67 pins the cross-language agreement), it stamps
+`team_id` with the subject each object is written FOR (empty for the platform,
+which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body belongs to another incident —
+an alias is never adopted, overwritten, deleted or counted for an incident it
+does not belong to. A DELETE is skipped for exactly two reasons, and both are about
+ATTRIBUTION rather than about the key: the body NAMES another incident (deleting
+it strands that incident's open issue, which then re-files as a duplicate), or
+the body could not be READ at all (ownership unknown — never take what you could
+not attribute). `r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart: an
+absent key is nothing to delete and is skipped silently, because a false
+"could-not-read" on every resolve would make the real warning worthless, while
+an EMPTY or unparseable object names nobody — it is not another incident's dedup
+point (a sentinel that dedups anything carries `kind` + `issue_number`) — so
+delete-to-resolve removes it and the next occurrence files cleanly instead of
+adopting a corrupt object. The
+body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
+because they disagreed on one input — an empty `team_id` beside a set `org_id`,
+where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
+body claims nothing on either side, so a failed read can never be read as
+ownership (the callers separate absence from a failed read with
+`r2_get_state`, the shell twin of `_read_json` raising). The ISSUE-adoption
+leg is subject-checked too: a subject-less incident does not adopt a title whose
+` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
+subject's title and adopting it would close that subject's issue
+(`incident_title_matches`, mirrored in the driver's `gh_find_open`). When every
+spelling of an incident is occupied by someone else's object, neither writer
+adopts one: the store RAISES and the driver files nothing and reds the run
+(`LOUD=1`) — a missing incident is worth more than a silent false "tracked".
+Their reach differs and that is worth knowing: the driver's red is visible on the
+run, while the app reports the refusal through the sweep response's
+`alerts_failed` and a log line, and nothing consumes that field yet (#15981 —
+this is the pre-existing shape for every filing failure, not new here). Nothing
+in the driver files a subject-scoped
+incident today (every `file_alert` call site passes `""`), so those keys exist
+for the contract, not for a live write path.
+Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue
 state: an open issue is a no-op, a closed **or deleted (404)** issue re-files,
@@ -1339,7 +1385,7 @@ is that the driver is entitled to act on it.
   | `kinds` | deferral count per incident kind, bounded (`+other` folds the overflow) |
   | `last_error` | the EXCEPTION TYPE name only (`GithubApiError`) — never its text, which can carry the request URL or a credential fragment. ⛔ It is NOT a discriminator: every GitHub HTTP and transport failure raises that same type, so read `last_error_status` |
   | `last_error_status` | the HTTP status as an **INT** (`401`/`403`/`429`, `0` for a transport failure, `null` when the fault was not HTTP) — **this** is what the triage keys on, and it is an int precisely so the "never publish the text" rule still holds |
-  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = a present age it cannot measure). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
+  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = an age it cannot measure — a present value it cannot parse, OR a missing `age_s` key). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
   | `window_s` | the app's own "still degraded" window — `3 × BACKUP_WATCHER_POLL_SECONDS`, derived at the one place the cadence lives (default 600 s → 30 min), with `alert_store.ALERT_DEFERRED_WINDOW_S` as the fallback when the config cannot be read — published so the driver cannot drift from it |
   | `uptime_s` | how long THIS process has been up — what tells the driver "no deferral YET" (a fresh deploy, change nothing) from "nothing has needed filing for a whole observation cycle" (healthy, clear the incident). Needed because the counters are per-process and a deploy lands on every push touching `tortoise/**` |
 
@@ -1385,8 +1431,10 @@ is that the driver is entitled to act on it.
   whose failure this signal must not depend on, and a per-poll write would put a
   write path inside the channel being measured. Multi-process would miss a deaf
   peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
-  over a single-attach volume), and a rolling deploy reports `age_s: null`,
-  which is exactly the "unmeasured, change nothing" case above.
+  over a single-attach volume), and a rolling deploy reports `age_s: null`.
+  That is the null-age case above, and it clears nothing until THAT process has
+  been up past the bound (`window_s` plus one observation cycle) having deferred
+  nothing, so a deploy does not resolve a live incident on its own.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
@@ -1709,8 +1757,8 @@ Two residuals are known and tracked, not silently absorbed:
 here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
 reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
 tracking existed, so the driver had nothing to read. It now HAS a real app-side
-signal (`.alert_deferred`, the deferred-filing counter the #3029 fail-closed
-branch writes) and a driver writer, so it left this list on its own evidence
+signal (`.alert_deferred`, the deferred-filing counter BOTH deferral branches
+write — the failed search (#3029) and the refused CREATE) and a driver writer, so it left this list on its own evidence
 rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |

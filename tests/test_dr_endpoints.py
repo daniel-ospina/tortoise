@@ -962,18 +962,49 @@ class TestDrSweep:
 
     def test_sweep_resolves_a_platform_incident_filed_under_the_global_spelling(
             self, client, dr_env, mem_storage, monkeypatch):
-        """Cycle-3 review P2: the platform subject has two spellings in the store
-        (`_` and a literal `global`), so a matcher that accepts `global` MUST also
-        resolve `global` — passing "" would read `_.json` and clear nothing, which
-        is what the first version of this branch did."""
+        """A platform incident recorded under the legacy `global` spelling is
+        cleared by the sweep — through the PLATFORM subject (`""`), not through a
+        subject named `global`.
+
+        Cycle-3 review P2 established that the sweep must not pass `""` and read
+        only `_.json`; #2844 made `_keys("")` the whole alias set, so `""` now
+        clears `global.json` too. #3402 makes the spelling MUST NOT reach
+        `resolve_incident(kind, "global")`: that is a DIFFERENT incident (a real
+        subject named `global`), and a subject-scoped read skips the body-less
+        platform sentinel as not its own — so resolving the spelling would strand
+        it. Pinned end-to-end by
+        `test_resolve_deletes_the_driver_sentinel_alias` (real store).
+        """
         _seed_team("team_x", nodes=2)
         fake = _FakeAlerts(open_subjects={"ENUM_DELTA": {"global"}})
         monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
 
         r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
         assert r.status_code == 200, r.text
-        assert ("resolve", "ENUM_DELTA", "global") in fake.calls
-        assert r.json()["incidents_resolved"] == ["ENUM_DELTA/global"]
+        assert ("resolve", "ENUM_DELTA", "") in fake.calls
+        assert ("resolve", "ENUM_DELTA", "global") not in fake.calls
+        assert r.json()["incidents_resolved"] == ["ENUM_DELTA"]
+
+    def test_sweep_resolves_a_real_subject_named_global_through_its_escaped_key(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#3402 review P2: a team named `global` is resolvable through the listing.
+
+        Its incident is filed under `global#subject.json`, so the sweep's
+        candidate→open test — which compared the SUBJECT against the listing's
+        raw key segments — found nothing open and resolved nothing. That is alert
+        rot on the one surface that clears `P0_GUARD_FAIL`: the incident stays
+        open forever, and because it stays open every recurrence DEDUPs instead
+        of paging. The question is now asked of the store, which owns the
+        spelling table.
+        """
+        _seed_team("global", nodes=2)
+        fake = _FakeAlerts(open_subjects={"P0_GUARD_FAIL": {"global#subject"}})
+        monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
+
+        r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
+        assert r.status_code == 200, r.text
+        assert ("resolve", "P0_GUARD_FAIL", "global") in fake.calls
+        assert r.json()["incidents_resolved"] == ["P0_GUARD_FAIL/global"]
 
     def test_sweep_reports_a_listing_outage_instead_of_reading_clean(
             self, client, dr_env, mem_storage, monkeypatch):
@@ -2888,6 +2919,21 @@ class _FakeAlerts:
         if strict and kind in getattr(self, "fail_listing_kinds", set()):
             raise RuntimeError("R2 listing outage")
         return set(self._open.get(kind, set()))
+
+    def is_open_in_listing(self, kind, org_id="", segments=frozenset()):
+        """Model of ``AlertStore.is_open_in_listing`` (#3402).
+
+        The declared ``open_subjects`` sets are the SPELLINGS the store writes,
+        so a reserved subject name occupies ``{name}#subject`` — the whole point
+        of asking the store instead of comparing the subject against segments.
+        """
+        if not org_id:
+            spellings = {"_", "global"}
+        elif org_id in ("global", "_"):
+            spellings = {f"{org_id}#subject", org_id}
+        else:
+            spellings = {org_id}
+        return bool(spellings & set(segments))
 
     def resolve_incident(self, kind, org_id=""):
         self.calls.append(("resolve", kind, org_id))

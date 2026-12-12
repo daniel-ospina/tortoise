@@ -3513,3 +3513,59 @@ class _EdgeHandlers:
 
     def create_authored_by(self, entity_id: str, subject_id: str) -> bool:
         return self.create_edge(entity_id, subject_id, 'authoredBy')
+
+    def _fold_concept_linked(self, ev: dict) -> tuple[int, str]:
+        """Fold a SKOS ``ConceptLinked`` event onto ``(:Concept)-[:BROADER|RELATED|EXACT_MATCH]->(:Concept)``.
+
+        Enforces DAG acyclicity on ``BROADER`` by refusing self-loops and any
+        edge that closes an ancestor path with :class:`BroaderCycleError`.
+        """
+        from tortoise.concept_cache import SKOS_REL_TYPES, BroaderCycleError
+        from tortoise.projection import _writable_id
+        from tortoise.security import validate_rel_type
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        src_id = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+        tgt_id = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+        rel_type = ev.get("rel_type") or ev.get("edge_type") or ev.get("relType")
+        if (
+            not isinstance(rel_type, str)
+            or rel_type not in SKOS_REL_TYPES
+            or not _writable_id(src_id)
+            or not _writable_id(tgt_id)
+        ):
+            return 0, "malformed"
+        validate_rel_type(rel_type)
+
+        if rel_type == "BROADER":
+            if src_id == tgt_id:
+                raise BroaderCycleError(
+                    f"SKOS BROADER self-loop refused: {src_id!r} -> {tgt_id!r}"
+                )
+            cycle = self.g.ro_query(
+                "MATCH (p:Concept {id:$tgt})-[:BROADER*1..]->(c:Concept {id:$src}) "
+                "RETURN count(c)",
+                params={"src": src_id, "tgt": tgt_id},
+            ).result_set
+            if cycle and int(cycle[0][0]) > 0:
+                raise BroaderCycleError(
+                    f"SKOS BROADER cycle refused: adding {src_id!r} -> {tgt_id!r} creates a cycle"
+                )
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:BROADER]->(t) RETURN count(s)"
+            )
+        elif rel_type == "RELATED":
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:RELATED]->(t) RETURN count(s)"
+            )
+        else:
+            cypher = (
+                "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
+                "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
+            )
+        r = self._exec_skos_cypher(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+        matched = int(r.result_set[0][0]) if r.result_set else 0
+        return (1, "ok") if matched > 0 else (0, "absent")

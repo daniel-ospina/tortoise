@@ -69,9 +69,16 @@ test('#2577: all four dialogs wrap Tab/Shift+Tab via containTabFocus', () => {
   // #14907 wave 3 added the wizard's ADVANCE WARNING (the one dialog in the
   // wizard): it is a real modal, so it owes the same containment, and the count
   // moves 7 → 8 rather than the new surface slipping in unwired.
-  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 8,
+  // #16013 added the GitHub issues/docs source-configuration modal: 8 → 9.
+  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 9,
     'create-team + reveal-key + configured-packs + the four #8670 surfaces + the #14907 advance warning '
-    + 'must each call containTabFocus on Tab')
+    + '+ the #16013 source modal must each call containTabFocus on Tab')
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-source-modal-title"', 900),
+    /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
+    '#16013 source modal: Tab containment')
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-source-modal-title"', 260),
+    /tabIndex=\{-1\}/,
+    '#16013 source modal: the dialog container can hold focus when controls are busy')
   assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),
     /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
     '#14907 advance warning: Tab containment')
@@ -124,7 +131,8 @@ test('#2577: all four dialogs make the background inert while open, cleanup-guar
   // dialogContainmentRemainderTripwire.test.js.
   // #14907 wave 3: 9 → 10 for the wizard's advance warning (keyed on the DERIVED
   // `wizardAdvanceWarnArmed`, so the release runs on close).
-  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 10)
+  // #16013: 10 → 11 for the GitHub issues/docs source modal (`sourceModalArmed`).
+  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 11)
   assert.equal(count(profileJsx, 'applyBackgroundInert(el, document)'), 1)
   // each effect is guarded on a real document (node/SSR) and returns a
   // cleanup — a missing cleanup leaves the page inert forever

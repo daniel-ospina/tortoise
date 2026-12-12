@@ -7643,6 +7643,8 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # is an index seek, not a label scan.
     ("Source", ("id", "url", "canonicalUrl")),
     ("Tag", ("id", "name")),
+    ("Concept", ("id", "slug", "prefLabel", "schemeId")),
+    ("ConceptScheme", ("id", "slug")),
 )
 
 _FULLTEXT_INDEX_LABEL_FIELDS: tuple[tuple[str, list[str]], ...] = (
@@ -9085,6 +9087,15 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     # reason ``DirectEdgeCreated``/``DirectEdgeRepoint`` are listed above. It
     # is NOT in ``_NO_PROJECTION_FOLD``: the graph engines DO fold it.
     "EdgeMessageChanged",
+    # #15781: SKOS taxonomy records are folded by both graph engines
+    # (``_upsert_concept_scheme`` / ``_upsert_concept`` / ``_update_concept`` /
+    # ``_fold_concept_superseded`` / ``_fold_concept_linked``), with no entry in
+    # the Point-only ``{id: point}`` index.
+    "ConceptSchemeUpserted",
+    "ConceptCreated",
+    "ConceptUpdated",
+    "ConceptSuperseded",
+    "ConceptLinked",
 })
 
 
@@ -14615,6 +14626,22 @@ class FalkorProjection(
                     "re-created by any journaled event (#5380)",
                     ev.get("event_id"), ev.get("src"), ev.get("tgt"),
                     ev.get("rel"))
+        elif t == "ConceptSchemeUpserted":
+            if self._upsert_concept_scheme(ev) == 0:
+                _skip()
+        elif t == "ConceptCreated":
+            if self._upsert_concept(ev) == 0:
+                _skip()
+        elif t == "ConceptUpdated":
+            if self._update_concept(ev) == 0:
+                _skip()
+        elif t == "ConceptSuperseded":
+            if self._fold_concept_superseded(ev) == 0:
+                _skip()
+        elif t == "ConceptLinked":
+            matched, _reason = self._fold_concept_linked(ev)
+            if matched == 0:
+                _skip()
         elif t in _NO_PROJECTION_FOLD:
             # Recognized, intentionally folded elsewhere or not at all: the
             # audit-only markers and the JSONL-only batch snapshot replayed
@@ -17089,6 +17116,7 @@ class FalkorProjection(
         # their journal (enumerate) seq so the sweep can apply the hard-delete
         # staleness rule (#3722 review P2) in the SAME seq space pass 1a uses.
         entity_link_events: list[tuple[int, dict]] = []
+        concept_link_events: list[tuple[int, dict]] = []
         # #2488: ONE cross-family deferred list for point re-stamp folds —
         # PointSuperseded (#2423) + PointInvalidated (#2488) — carrying the
         # journal (enumerate) seq: the trailing sweep's survivor rule and
@@ -17867,6 +17895,16 @@ class FalkorProjection(
                 # replayed in pass 1b exactly as it was applied live, or the
                 # rebuilt `:Source` keeps the pre-transition hash/version.
                 self._fold_source_versioned(ev)
+            elif t == "ConceptSchemeUpserted":
+                self._upsert_concept_scheme(ev)
+            elif t == "ConceptCreated":
+                self._upsert_concept(ev)
+            elif t == "ConceptUpdated":
+                self._update_concept(ev)
+            elif t == "ConceptSuperseded":
+                self._fold_concept_superseded(ev)
+            elif t == "ConceptLinked":
+                concept_link_events.append((seq, ev))
             elif t in _NO_PROJECTION_FOLD:
                 # Recognized, intentionally not folded here — the audit-only
                 # markers and the JSONL-only batch snapshot (replayed in pass
@@ -19411,6 +19449,8 @@ class FalkorProjection(
         # `fold_deferred_entity_links`).
         self.fold_deferred_entity_links(
             entity_link_events, hard_delete_seqs)
+        for _seq, _cev in concept_link_events:
+            self._fold_concept_linked(_cev)
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
@@ -22212,6 +22252,12 @@ class FalkorProjection(
         ("Session", "id", "RANGE"),
         ("Tag", "id", "RANGE"),
         ("Tag", "name", "RANGE"),
+        ("Concept", "id", "RANGE"),
+        ("Concept", "slug", "RANGE"),
+        ("Concept", "prefLabel", "RANGE"),
+        ("Concept", "schemeId", "RANGE"),
+        ("ConceptScheme", "id", "RANGE"),
+        ("ConceptScheme", "slug", "RANGE"),
     )
 
     #: #4465 — the FULLTEXT index set, required only on engines that support
@@ -23337,10 +23383,10 @@ class FalkorProjection(
 
           * RANGE indexes on canonical entity keys — ``Point``
             (``_POINT_RANGE_INDEX_PROPS``, plus the plain ``Point.lastDreamedAt``
-            staleness index, epic 903-C2, #1240); the five label groups
+            staleness index, epic 903-C2, #1240); the entity, Tag, and SKOS labels
             ``_RANGE_INDEX_LABEL_PROPS`` names — ``Subject``, ``Object``,
-            ``Event``, ``Source``, ``Tag`` (#327, #15736); and two ``Session`` keys
-            (``actor_user_id``, #2600; ``id``, #3947);
+            ``Event``, ``Source``, ``Tag``, ``Concept``, ``ConceptScheme`` (#327, #15736, #15781);
+            and two ``Session`` keys (``actor_user_id``, #2600; ``id``, #3947);
           * FULL-TEXT indexes on the FIVE labels ``_FULLTEXT_INDEX_LABEL_FIELDS``
             names — ``Point``, ``Event``, ``Subject``, ``Object``, ``Source``;
           * the VECTOR index on ``Point.embedding`` ONLY, resolved or created by

@@ -6196,18 +6196,6 @@ surfaces:
   # `docs/` and a docs-only diff runs `tier1` only (the `test_doc_affiliation_
   # frontmatter.py` precedent).
   - test_9664_premise_census.py
-  # #9664: the capstone VERDICT LEDGER's mechanism — the second "Done means" box
-  # ("an empty uncovered list is the only clean exit") becomes a COMPUTED answer
-  # instead of a fresh prose re-read, because three passes over this issue got
-  # three denominators for the same rows (14 / 18 / 22). The pin is the ROLLUP,
-  # not any one row: every-verified exits 0, one uncovered row exits 2 and is
-  # named, and forged evidence paths / invented verdict words / unexplained
-  # uncovered rows / duplicated or empty criteria are INVALID rather than
-  # quietly counted. Registered in `core` as the `--integrity` CLASSIFICATION
-  # only; `tier1` below is LOAD-BEARING, because the guarded artifacts (the
-  # ledger and the tool) are under `docs/` and `tools/`, and a docs-only diff
-  # runs `tier1` only (the `test_9664_premise_census.py` precedent).
-  - test_9664_capstone_verdict_ledger.py
   # #7818: the §4.7 coverage-boundary record vs `_covers` (closed `[vF, vT]`, the
   # one shared instant of a well-formed contiguous chain, and the OPEN
   # closed-vs-half-open decision). The hermetic doc half of the #7818 guard — the
@@ -6872,6 +6860,8 @@ surfaces:
   # residuals, 7-node-type rename invariance, and zero non-`id` MERGE scan.
   # Registered against `core` for the same reason as `#15734` and `#15735` above.
   - test_15736_tag_id_residuals.py
+  # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation.
+  - test_15781_skos_concept_foundation.py
   # #9187 (epic #7879, #9078's foundation child): the RECORD-WRITE SEAM — the one
   # production boundary that drives `record_projection.replay` on the caller's
   # transaction, with its arming surface (`TORTOISE_RECORD_DSN`, default OFF),
@@ -8348,22 +8338,6 @@ surfaces:
   # Registered beside its sibling capture tests; `tortoise/sdk.py` is a
   # SHARED_MODULE, so an sdk.py-only change already runs the full matrix.
   - test_capture_validfrom_3945.py
-  # #5064: the declared-mechanism gate. `core` is its classification home and
-  # the lane for a code diff; `tier1` is REQUIRED because half the gate's subject
-  # is now DOCUMENT — `membership_errors()` reads the
-  # `<!-- v4-mechanism: <id> state: <state> -->` markers in the two declaration
-  # surfaces (`docs/architecture/**/*.md` and `docs/epics/**/*.md`) — and this
-  # file is in NEITHER named surface a docs-only diff can select. `docs/` is in
-  # NON_PYTHON_PREFIXES, so the mechanism differs by document: an
-  # EXTRACTOR-V4-ARCHITECTURE.md-only diff takes `select()`'s early return
-  # (`surfaces=[]`, 84 files — re-measured 2026-11-10 against this manifest; an
-  # epic-plan-only diff takes the same arm at the same 84) while a
-  # STORAGE-ARCHITECTURE.md-only diff is
-  # claimed by the `onboarding` SOURCE_PATTERNS entry (`surfaces=['onboarding']`,
-  # 165 files) — neither selects `core`. Measured for both: the gate is selected
-  # only once this `tier1` row exists, which is the same placement every sibling
-  # v4 doc-subject guard uses (#5092).
-  - test_v4_declared_mechanisms.py
   # #4495: `pricing.allowance_reachability` — cap vs allowance quantised at the
   # node boundary — lives in tortoise/pricing.py, which matches no SOURCE_PATTERNS
   # row and therefore falls through to `core`. DUAL-REGISTERED with `api` (the
@@ -9159,8 +9133,8 @@ surfaces:
   # change selects it). Hermetic: committed JSON only, no DB/network/model.
   - eval/write_path/test_value_span_census_2684.py
   # #5092: the guard for the extractor-v4 design's two step lists. Registered `core`
-  # (where the extractor's other guards live — `test_v4_declared_mechanisms.py`,
-  # `test_vet_gate_5005.py`, `test_salience_labels_4917.py`) AND in `tier1`, because
+  # (where the extractor's other guards live — `test_vet_gate_5005.py`,
+  # `test_salience_labels_4917.py`) AND in `tier1`, because
   # this guard's ONLY subject is a DOC (`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`)
   # and `docs/` is in NON_PYTHON_PREFIXES: a docs-only diff takes `select()`'s early
   # return and runs the tier-1 smoke set only. `core` is the classification home
@@ -10892,8 +10866,8 @@ surfaces:
   # fallback — which is exactly why BOTH arms below are needed and neither is redundant. Also
   # pins the v4 design document and `docs/evidence/11086/gate-rate.json`. ⛔ Those two artifacts
   # are reached by `tier1`, NOT by any SOURCE_PATTERNS row: a docs-only diff to the design record
-  # measures `surfaces: []` (`docs/` is dropped by `_keep_changed`), which is the contract
-  # `test_ci_selection.py::test_v4_membership_gate_runs_on_both_architecture_docs` pins. The
+  # measures `surfaces: []` (`docs/` is dropped by `_keep_changed`), a contract MEASURED by
+  # `tests/test_embed_decision_step_11086.py::test_a_docs_only_edit_to_the_design_record_selects_the_step_pins`. The
   # `tier1` row at the bottom of this file is therefore load-bearing and must not be deleted as
   # redundant with these two.
   # The load-bearing pin is
@@ -13898,7 +13872,6 @@ tier1:
 - test_doc_affiliation_frontmatter.py  # #8738 review P2: the changelog companions' required doc-affiliation frontmatter — a docs-only diff runs `tier1` only; dual-registered with `core`
 - test_batch_integration_doctrine.py  # #10399 review: the batch-integration doctrine's commands must RUN (marker filter, lane-before-suite, `git revert -m 1`, the landing-time `origin/main == $PINNED` assertion) — a docs-only diff runs `tier1` only; dual-registered with `core`
 - test_9664_premise_census.py  # #9664 review P2: the capstone census measures the clause it prints (two-clause premises, all three completion gates, the corrected tool names) — a docs-only diff runs `tier1` only; dual-registered with `core`
-- test_9664_capstone_verdict_ledger.py  # #9664: the verdict-ledger mechanism (the computed uncovered list, the fail-closed validity rules, and the off-switch that can never be mistaken for a pass) — the guarded artifacts live under `docs/evidence/9664-capstone/` and `tools/`, which a docs-only diff reaches only through `tier1`; dual-registered with `core`
 - test_s2_decision_record_5087.py  # #10072 review round 17 P2: S2-DECISION-SEAM.md §8's tables must be tables (GFM ends a table at a blank line and markdownlint cannot see it) and must cite siblings by name, not ordinal — a docs-only diff runs `tier1` only; dual-registered with `core`
 - test_s3_prior_ablation.py  # #10463: the S3 prior-injection ablation's pre-registered bars and measured log live under `docs/evidence/5087-hypothesis/`, so a docs-only diff (which runs `tier1` only) is exactly the change that can move a threshold after the numbers landed — dual-registered with `core`
 - test_7818_ontology_record.py  # #7818: docs/ONTOLOGY.md §4.7 coverage-boundary record vs `_covers` (hermetic doc pin; a docs-only ONTOLOGY edit runs only tier1) — dual-registered with `core`
@@ -14165,21 +14138,6 @@ tier1:
 # `ast`-only shape, and the same docs-only PR is exactly the change that can
 # falsify a claim it pins (or tidy the marker away).
 - test_extractor_v4_s4_stage_claims.py
-# #5064: the declared-mechanism gate (`core` above) — its membership half scans
-# the two declaration surfaces (`docs/architecture/**/*.md`, `docs/epics/**/*.md`)
-# for the `v4-mechanism:` markers, so a docs-only PR is
-# exactly the change that can delete, rename or forge one with the gate absent
-# from the tier-1 arm. Same no-DB, doc/`ast` shape as the guards above.
-# ⚠️ #9778 review (P1): the docs-only diff really does reach this entry, and the
-# mechanism differs by DOCUMENT — measured with `tools/ci_selection.py`:
-# EXTRACTOR-V4-ARCHITECTURE.md takes `select()`'s early return (`surfaces=[]`,
-# 84 files; an epic-plan-only diff takes the same arm) while
-# STORAGE-ARCHITECTURE.md matches the `onboarding` entry
-# (`surfaces=['onboarding']`, 165 files), and `core` is added only when NOTHING
-# matched. Registered in `core` alone the gate was asleep on the exact diff class
-# that can red it (#1349/#3332/#3616 silent-drop class); pinned by
-# `tests/test_ci_selection.py::test_docs_scanning_gates_stay_in_tier1`.
-- test_v4_declared_mechanisms.py
 # #8495: the same document's per-step FAILURE-POLICY guard (`core` above) — same
 # no-DB shape, and the same docs-only PR is exactly the change that can drop or
 # contradict the declared policy.
@@ -15197,6 +15155,7 @@ durations:
   test_15735_source_canonical_id.py: 2.0  # new in #15735 (parent #15702 slice 2). Flat `DEFAULT_FAST_WEIGHT` until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading; listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Covers the four behaviours the slice's contract reduces to: a `:Source` `url` rename moves neither its canonical `id` nor its edges, `#5142` D10's two-node document/corpus topology stays two nodes with two ids linked by `references`, an id-less journal replays to the DETERMINISTIC derivation (and re-mints one node, not two), and the record keys `Source` on `id` with its migration registered and re-apply-safe. Plus the `ZERO MERGE (s:Source {url:` source scan — the indicator the issue states — because a per-writer assertion cannot see the writer nobody thought of.
   test_15736_tag_id_residuals.py: 2.0  # new in #15736 (parent #15702 slice 3). Flat `DEFAULT_FAST_WEIGHT` until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading; listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Covers `:Tag` canonical `id`, 7-node-type rename + `rebuild_all` invariance, `#8919` / `_mint_subject_stub` parity, and the AST scan for zero non-`id` `MERGE` clauses across `tortoise/`.
   test_15734_event_canonical_id.py: 2.0  # new in #15734 (PR #15814). Flat `DEFAULT_FAST_WEIGHT` until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading; listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Covers `:Event` canonical `id` identity, split-brain suffix guard, legacy `eventId`-only heal and watermark export exclusion, and record-projection contract parity (including legacy `fallback=` snapshot replay).
+  test_15781_skos_concept_foundation.py: 2.0  # new in #15781 (#15705 Phase 1). Flat `DEFAULT_FAST_WEIGHT` until `tools/ci_timing.py --refresh-durations` records a push-to-main junit reading; listed in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`. Covers Postgres SKOS migration schema/node_identity/RLS/trigger pins, deterministic & ULID concept IDs, FalkorDB live-vs-replay parity with zero embeddings and range indexes, Postgres record/cache projection parity, ConceptCache traversal/behavior inheritance/conflict detection, DAG BROADER cycle refusal, 3-mode governance, and EP-inertness over SKOS edges.
   test_13629_entity_vector_retire.py: 58.7  # new in #13629; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file; the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because the entry-rule pin iterates an EXPLICIT tuple and cannot see a file nobody listed. What the weight covers, hermetic (a fake graph answers `ro_query`/`query` in-process and the record leg is a monkeypatched reader — no DSN, no graph, no Postgres, no network, no model call): the census's three numbers per label PRINTED INCLUDING a zero `graph_only`, a graph-only vector refusing the label by name, an unkeyed vector-bearing node counted as graph-only (a strip that skipped it would delete the only copy), the truncated-page refusal that makes FalkorDB's silent `RESULTSET_SIZE` shortfall loud, and the record-side rule that `embedding IS NOT NULL` is NOT the parity test (`embedding_vec` is); plus the stripper's OWN refusals, each its own published token — no plan, no digest, a plan edited after it was printed, a stale plan named by its delta, a graph-only node leaving BOTH stores untouched, a live writer (`REFUSE_WRITE_STILL_EMITS`, fail-closed when the gate symbol is absent or raises), target drift, and an empty plan refused rather than reported as a finished retirement — and the batched `REMOVE` reporting the count it actually removed. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from (the #3400/#4348 rule); `tools/ci_selection.py --integrity` is the authority — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 48.7
   test_13826_write_gate.py: 1.6  # new in #13826; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file; the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because the entry-rule pin iterates an EXPLICIT tuple and cannot see a file nobody listed (`#13110`'s round-5 review recorded that exact variant surviving a round). ⛔ The row EXISTS because the #13854 review found the registration missing entirely while this row's siblings already carried theirs — a file that is in no surface is never SELECTED, so its 11 falsifiers were dead weight rather than merely mis-packed. What the weight covers — NOT uniformly hermetic, and this row says which half is which: most cases drive a writer's own entry point with `mirror_required` monkeypatched on BOTH arms (no DSN, no model call, no network), while the folds (`_upsert_document`/`_upsert_event`/`_upsert_source`) and the `restore_graph` arms build a REAL embedded graph (`FalkorProjection` on a throwaway target), which on a URI-set lane is REDIRECTED to the server the run was given by the epic-#1647 class-level redirect. What they assert: that every writer of a coverage-gated label (`object`/`subject`/`event`/`document`/`source`) asks the ONE predicate and, on the stop arm, keeps the ROW while never writing the VECTOR; that `_update_entity` asks PER LABEL on a per-label copy (an `object`-KEEP + `subject`-STOP write must not lose the vector, the "vector in neither store" state the gate's conservatism forbids); that `:Source` retires only when BOTH `document` and `source` answer stop; that `:Point` IS gated (`#13971`, extended by `#14552`) — the SDK door and the DR restore on the label verdict, and the two sole-carrier lanes on per-row asks that keep the copy exactly where the record cannot answer it — the capture on the LABEL predicate, asked per row on the lane where the record is expected to hold the turns and re-attaching the vector per rescued turn, and the pass-1b restore on a per-ID RECORD ask (does the record SERVE a vector for this id) — while the journal fold deliberately does not ask (`point` stays out of `MIRROR_RETIRED_LABELS`), so the `:Point` writer census is now empty; that a retrieval repair and the session indexer CLI both ask the gate; and that the DR restore pops per label so both write passes see ONE decision and REPORTS what it retired under `retired_vectors`/`retired_vector_labels`. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.5
   test_14001_strip_gate_fail_closed.py: 2.3  # new in #14001; The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above puts the file in `fast_pool()`, and `--integrity` stays green either way, so only this row records the weight; it is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD`, because the entry-rule pin iterates an EXPLICIT tuple and cannot see a file nobody listed. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DSN, no graph, no Postgres, no network, no model call): the POLARITY itself — an INVENTED key shape (an f-string key stored through `props.__ior__(dict([(k, vec)]))`) must REFUSE, with the test asserting that the store RECOGNISER abstains on it (so the row cannot go vacuous); three further unmodelled key families refused on the same default; every shape the consolidated issues measured (`#13864`'s folding key expression, `#13910`'s const-indexed clause literal, `#13915`'s `reversed(...)` wrapper, `#13920`'s unbound `.keys()` and `.values()`-as-key source, `#13936`'s index-1 pair-with-extras) asserted through the gate AND through the RUNTIME ORACLE with the two verdicts with the ORACLE as the authority on whether the gate had to refuse (one direction: a row that lands may never be certified, and over-refusal is permitted), plus a vacuity guard that every such row really stores the vector; the closure's refusing DEFAULT (`None`) on five unmodelled expression families; that the refusal NAMES the unmatched condition; that the honest write-stops (`#13617`'s encode guard, the dict writer's `pop`, `dict(ev)` + `pop`, a non-property comprehension key, a constant value) still CERTIFY; that a recognised literal store is still refused by the recogniser (the inversion may add refusals, never acceptances); and that the tool's own documentation states which of `#14001`'s four defences it implements and names `#13826`/`#13806` as the population this gate does NOT close. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from (the #3400/#4348 rule); `tools/ci_selection.py --integrity` is the authority — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.6
@@ -16387,7 +16346,6 @@ durations:
   test_entity_attachment_brief_claims.py: 0.1  # #8639 review P1: doc-text scan + three regex block reads; same no-DB shape as the extractor-v4 guards above
   test_test_design_1992_traceability.py: 0.2  # #1992: review: doc-text table/row scans + two file reads; no DB — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_doc_affiliation_frontmatter.py: 0.6  # #8738 review P2: six frontmatter-block reads + one directory glob; same no-DB shape as the doc guards above — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.3
-  test_9664_capstone_verdict_ledger.py: 39.8  # the #2818/#3419 convention: this row ENTERED the map at the flat `DEFAULT_FAST_WEIGHT` (2.0 s) behind a LEADING `# unmeasured` marker, and the 2026-11-09 census is the sweep that measured it. `tools/ci_timing.py::render_refreshed_manifest` replaced the VALUE and deliberately KEPT this rationale (the #9134 P2 rule: an ADOPTED row keeps its own reasoning, so a sweep does NOT clear such a note), which is why the marker is gone and the note stays. What the weight covers: one `importlib` load of `tools/capstone_ledger.py` plus the file's test functions, most of which are SUBPROCESS runs of that tool (a fresh interpreter each, ~0.2-0.5s apiece) and two of which run it against the real committed ledger — per-test counts are deliberately NOT restated here, because they re-stale with every added test and the packer reads only the weight (the `test_9664_premise_census.py` row states the same rule); `yaml` is the only third-party import and it pulls nothing else. No DB, no network, no graph fixture; #2818/#3419/#4348: a LOCAL ~6s wall for the file (re-read after a test was added and the count left out) is a sanity bound only, NEVER a shard-layout input — which is why the weight is the census reading in the tail below and not that figure. The flat 2.0 UNDERSTATED it; the 2026-11-16 sweep replaced that with the reading beside this note (39.0 was that sweep's predecessor). Required on BOTH halves: the `core` surface row alone is manifest CLASSIFICATION, not a durations weight (#4348) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 50.2
   test_9664_premise_census.py: 10.0  # the #2818/#3419 convention, and the LEADING marker is what lets `tools/ci_timing.py::render_refreshed_manifest` clear this note once a sweep measures it. What the weight covers: one `importlib` load of the census probe PER TEST (the `probe` fixture is function-scoped) plus one in-process section call per test, with `monkeypatch` over `_GATE_SELF` / `_GATE_BUILD` / `_GATE_COMPACT` / `_NON_AGENT_STEPS` / `onboarding_node_init_fragment` / `restart_pending`. The imports the probe pulls in (`tortoise.tool_registry`, `tortoise.onboarding.state`, and — for the onboarding section — `tortoise.hosted_api` and `tortoise.oauth`) dominate the cost and are shared with the interpreter; `hosted_api` is the largest of them. No DB, no network, no graph fixture, no file read of its own. **Plus, for the three-arm recipe pin at the end of the file, THREE `sys.executable` child runs of `docs/evidence/9664-capstone/probes/step_premise_census.py`** (key exported / key absent / a deliberate refusal), each ≈2.2s of child import graph — the file's largest single cost, added after the 0.9s reading above; #2818/#3419/#4348: 12.08s wall for the file, 7.18s call + 1.01s teardown on that pin. The flat 2.0 UNDERSTATED this file; the census reading below is the sweep that replaced it. Per-test counts are deliberately NOT restated: they re-stale with every added test, and the packer only reads the weight. Required on BOTH halves: the `core` surface row alone is manifest CLASSIFICATION, not a durations weight (#4348) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 9.1
   test_9399_search_path_claim_scope.py: 0.1  # #9399: the #2818/#3419 convention (`tests/test_ci_selection.py::test_2818_new_file_row_carries_the_flat_default_until_a_sweep_collects_it`), and the LEADING marker is what lets `tools/ci_timing.py::render_refreshed_manifest` clear this note once a sweep measures it (#8254 review P3); and the max-single is the FIRST test absorbing the once-per-leg conftest setup the #3400 method attributes to no file (`--durations=5`: setup 2.60s vs call 0.02–0.04s), which is exactly why the local figure is not substituted. Text-only (doc-line read + three file scans + two source reads); no DB, no network. Required on BOTH halves: the `core` surface row alone is manifest CLASSIFICATION, not a durations weight (#4348); do NOT drop the row without re-deriving the coverage floor at that head — ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 2.0
   test_file_indexer.py: 0.8  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
@@ -17611,7 +17569,6 @@ durations:
   test_test_lane_tool.py: 5.7  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 4.2
   test_timeout_not_disarmable.py: 2.5  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 1.9
   test_update_point_derived_embedding_4520.py: 2.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.5
-  test_v4_declared_mechanisms.py: 38.1  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 25.6
   test_vecf32_overwrite_seams_4524.py: 1.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.6
   test_vector_write_seam_4520.py: 1.7  # ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 1.5 — ci-timing junit-census+top-15 2026-12-07 (run 47714672133): the reading saw 5 of 8 testcases pytest collects = 1.4s in the largest single job (not summed across legs), a LOWER bound; kept 1.7
   test_verbatim_embedding_read_8316.py: 2.4  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.1

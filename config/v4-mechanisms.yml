@@ -1,5 +1,26 @@
 # Declared v4 write-path mechanisms — the declared set for issue #5064.
 #
+# ⛔ THE GATE OVER THIS FILE WAS RETIRED (#14948, 2026-12-12). The suite that read
+# it — `tests/test_v4_declared_mechanisms.py` — was DELETED under the owner ruling
+# on #14948/#15350 ("measuring the artifact is not measuring the product"). NOTHING
+# VALIDATES this registry's declarations any more: the `pins:` node ids, the
+# `tests:` paths and the `symbols:` rows below are a HISTORICAL RECORD of what the
+# deleted gate asserted, not a live enforcement claim, and a new mechanism no
+# longer has to be declared here to be shipped. The ROW TEXT is still read as
+# documentation by two surviving suites — `tests/test_state_value_verbatim_10360.py`
+# (many of its tests read this file and assert row text, not just one: e.g.
+# `test_the_registry_row_declares_the_off_switch`,
+# `test_the_registry_row_names_the_residual_that_still_stands`,
+# `test_the_residual_region_is_scanned_WHERE_a_lane_appends`, and the
+# falsifier / over-block-ledger / apostrophe tests beside them — ⛔ NO FIGURE IS
+# PUBLISHED HERE, because a count of readers is a measurement with its own reasons
+# to drift; re-derive it from the file's own reads) and
+# `tests/test_embed_decision_step_11086.py` (`test_the_surfaces_that_described_the_flag_as_off_state_the_arming`)
+# — so editing a row they quote can still red a gate; editing a `tests:` path or a
+# `pins:` id cannot. The file is KEPT (not deleted) because
+# `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` and the #5064 epic cite it as the
+# declared set — read it as the design record, never as a checked one.
+#
 # WHY THIS FILE EXISTS
 # --------------------
 # #5064's root, in one sentence: **"The design documents a substrate the code
@@ -9,8 +30,15 @@
 # **nothing compared the declared set against the code set — so a declared
 # mechanism read exactly like a shipped one.**
 #
-# This file is the ONE PLACE the declared set lives (#5064 indicator 1). The
-# gate is `tests/test_v4_declared_mechanisms.py`:
+# This file was the ONE PLACE the declared set lived (#5064 indicator 1). The
+# (now deleted, #14948) gate `tests/test_v4_declared_mechanisms.py` enforced —
+# ⛔ EVERYTHING BELOW DESCRIBES THAT RETIRED GATE, in past tense where it is
+# marked, and in the present where the sentence was written before it died: read
+# every enforcement claim in this header block (`state:` rules, the marker /
+# membership rules, `preconditions:`, `symbols:`, `declaration_state_errors`,
+# `membership_errors`) as WHAT IT USED TO DO, not as a live check. A cycle, a
+# self-reference, an unimplemented precondition, a missing marker or an
+# unreadable source is checked by NOTHING today.
 #
 #   state: implemented      -> `code:`, `tests:` and `symbols:` are non-empty,
 #                              EVERY declared path exists on disk, every declared
@@ -44,10 +72,11 @@
 # implementation time"*. The field is OPTIONAL (omit it when a mechanism is not
 # ordered) and it is declarable on a `not-implemented` row on purpose: that is
 # where the ordering matters most, because the absent mechanism records what it
-# waits for instead of the next lane meeting a surprise. The gate fails closed
+# waits for instead of the next lane meeting a surprise. The gate failed closed
 # on an unknown id, a self-reference, a cycle, and an `implemented` row on top
-# of a precondition that is not implemented — so an ordering can neither be
-# skipped nor satisfied by construction.
+# of a precondition that is not implemented — so an ordering could neither be
+# skipped nor satisfied by construction (that gate is RETIRED, #14948: all four
+# are UNPINNED now).
 #
 # ⭐ `symbols:` is the CODE ANCHOR (#5064 indicator (1), the "a code path with a
 # test" half). `code:` alone proved a FILE existed, so a mechanism whose symbol
@@ -195,8 +224,9 @@
 # ⛔ NOT IN SCOPE — the substrate refactor, any change to the extraction/write
 # path, and indicator (2)'s "generate the design document from the registry"
 # (#5064's open question (a), registry-as-source vs registry-as-check). The full
-# non-scope note is stated once, in the gate's own docstring —
-# `tests/test_v4_declared_mechanisms.py` — so the two cannot drift.
+# non-scope note was stated once, in the deleted gate's own docstring
+# (`tests/test_v4_declared_mechanisms.py`, retired in #14948); with the gate gone
+# this paragraph is the surviving statement of the limit.
 #
 # Mapping to #5064's own symptom table: #5005 vet · #5012 source dedup ·
 # #5006 near-dup MERGE · #5007 span link · #5008 embed gate · #5009 sufficiency
@@ -208,14 +238,19 @@
 
 version: 1
 
-# The declared set is CLOSED, and the tuple below is pinned in THIS order, so a
-# mechanism can neither be silently dropped from nor reordered within the
-# registry without the gate saying so. ⚠️ It is NOT "pipeline order": `vet`
+# The declared set WAS CLOSED, and the tuple below WAS pinned in THIS order, so a
+# mechanism could neither be silently dropped from nor reordered within the
+# registry without the gate saying so. ⛔ Both are UNPINNED now (#14948): the
+# `DECLARED_IDS` tuple and the order pin were `tests/test_v4_declared_mechanisms.py`'s
+# and are deleted, so a row CAN be dropped or reordered here with nothing reding
+# — the list below is a record of the declared set, not a checked one. ⚠️ It is
+# NOT "pipeline order": `vet`
 # (S2.2b) sits before `source_dedup` (S0b), and `state_value_carve_out` (a
 # prompt-side guarantee) sits after the read-path router. The order is
-# provenance + insertion, and the gate pins it as such — do not read an ordering
-# invariant into it, and do not use it to decide what to build first (that is
-# what `preconditions:` is for, and it is enforced).
+# provenance + insertion, and the retired gate pinned it as such — do not read an
+# ordering invariant into it, and do not use it to decide what to build first
+# (that is what `preconditions:` is for; it was enforced by the same retired gate
+# and is UNPINNED too).
 #
 # ⭐ IT GREW FROM EIGHT TO THIRTEEN BY READING THE DESIGN'S OWN ENUMERATIONS, and
 # that is the enumeration deliverable (#5064 Scope: *"enumerate every mechanism
@@ -234,9 +269,10 @@ version: 1
 #   - §4.2's FOUR-DEDUP AUDIT table (`D-a`..`D-d`) is a four-row enumeration of
 #     mechanisms; only `D-a` (source) had a row. `D-b`/`D-c` are one mechanism at
 #     two keys (`exact_dedup`), `D-d` is another (`against_priors_consolidation`),
-#     and the gate now compares that table to the registry structurally
-#     (`test_the_four_audited_dedups_each_have_a_row`) so a FIFTH audited dedup
-#     cannot arrive without a row;
+#     and the gate compared that table to the registry structurally
+#     (`test_the_four_audited_dedups_each_have_a_row`, RETIRED in #14948) so a FIFTH
+#     audited dedup could not arrive without a row; that comparison is now UNPINNED —
+#     a fifth audited dedup arrives silently, which is a residual of the retirement;
 #   - §4.2's "the against-store exact dedup has FOUR preconditions" paragraph
 #     declares the fourth — an ATOMIC write — and says it does not exist. It had
 #     no row and no tracking issue anywhere; it is now `atomic_point_write`
@@ -365,8 +401,9 @@ mechanisms:
       it cannot be a `symbols:` anchor;
       (3) `D-c` against-store — `sdk._find_point_by_content` via
       `_resolve_dedup_hit`, a METHOD, likewise unanchorable.
-      ⚠️ So a change that deleted (2) or (3) would leave this row `implemented`
-      and the gate green. That is a stated residual of the symbol anchor, NOT a
+      ⚠️ So a change that deleted (2) or (3) would have left this row `implemented`
+      with the gate green (that gate is RETIRED in #14948, so nothing watches
+      this now). That was a stated residual of the symbol anchor, NOT a
       claim that either leg is absent.
       ⚠️ `implemented` also does NOT mean the mechanism is CLOSED: §4.2 states
       the against-store exact dedup has FOUR preconditions and that the FOURTH —
@@ -529,8 +566,9 @@ mechanisms:
       verdict generator: if `exact_dedup` were ever honestly re-marked
       `not-implemented`, this row would be forced to `not-implemented` although
       it does not depend on it, and the real prerequisite would stay unrecorded.
-      The ordering is therefore recorded as prose here, and the gate keeps
-      checking the edges that ARE real (`near_dup_merge` → `fanout_cap`).
+      The ordering is therefore recorded as prose here, and the gate checked the
+      edges that ARE real (`near_dup_merge` → `fanout_cap`) until it was RETIRED
+      in #14948 — with it gone, no edge here is checked.
       ⚠️ It is a DIFFERENT mechanism from `near_dup_merge`, not a second home for
       the same one: this classifier DECIDES a candidate's disposition against its
       priors (no LLM, no graph I/O, unit-testable in isolation); the fusion
@@ -575,9 +613,9 @@ mechanisms:
       address at all. MEASURED, and WHICH result was measured matters: of 3
       points through `execute_embed` exactly 1 is spanned, and both unspanned
       points stop at the FIRST of those four gates — the shape *a point whose
-      content and quote carry no value* — which is the only absence
-      `test_the_span_link_row_records_the_widening_as_unbuilt`
-      (`tests/test_v4_declared_mechanisms.py`) actually pins. The other THREE
+      content and quote carry no value* — which is the only absence that pin
+      (`test_the_span_link_row_records_the_widening_as_unbuilt`, RETIRED in
+      `#14948`) actually asserted. The other THREE
       gates are pinned ELSEWHERE, not by it, and all in
       `tests/test_extractor_v2.py::TestValueVerbSpan2684`: no resolvable turn by
       `test_no_resolution_reuses_the_existing_anchor_warning`, the band-resolved
@@ -1465,9 +1503,11 @@ mechanisms:
       never a master render. Pinned, in four places because each catches a
       different insertion: never-S1, and the `VALUE_FIDELITY_RULE` text absent
       from all three renders, by
-      `tests/test_v4_declared_mechanisms.py::test_the_value_fidelity_rule_rides_the_s2s4_slot_and_no_master_render`
-      (its `_granularity_text` arm IS the never-S1 half — one of the three renders
-      it asserts the rule is absent from, so this is ONE place and not two; that
+      `tests/test_extractor_v2.py::TestMasterList::test_the_declared_guarantee_rides_every_prompt_render_path`
+      (the collapse, in `#14948`, of the three pins that lived in the deleted
+      `tests/test_v4_declared_mechanisms.py`; its `_granularity_text` arm IS the
+      never-S1 half — one of the three renders it asserts the rule is absent
+      from, so this is ONE place and not two; that
       half used to be carried by `tests/test_extractor_v4_citation_rot.py`, a
       document-shape pin deleted by `#14924`; the test also asserts the rule still
       rides `_s2s4_rules()`, so the absence
@@ -1478,12 +1518,11 @@ mechanisms:
       PRESENT, whole, on every render path, the vocabulary it
       names on all three master renders (S1 renders granularity, never the
       master list), and through both dispatch entry points, by
-      `tests/test_v4_declared_mechanisms.py::test_every_render_path_carries_the_carve_out_the_guarantee_requires`
-      together with
-      `tests/test_v4_declared_mechanisms.py::test_the_dispatcher_prompts_carry_the_carve_out_once_and_compactly`
-      — the render-path pin over three story shapes (matched, `None`, unmatched)
+      `tests/test_extractor_v2.py::TestMasterList::test_the_declared_guarantee_rides_every_prompt_render_path`
+      — the render-path halves of that one test: the pin over three story shapes
+      (matched, `None`, unmatched)
       precisely because a carve-out appended INSIDE the story gate passes the
-      matched case, and the dispatcher pin because that one never reaches a
+      matched case, and the dispatcher arm because that arm never reaches a
       dispatcher: it is the half that passes `core_only=False` EXPLICITLY (with
       `TORTOISE_CLASSIFY_LATER` on, that half contributed NOTHING — measured),
       that proves the COMPACT branch is the one rendered (`PACK KINDS` plus the
@@ -1559,11 +1598,14 @@ mechanisms:
       ⚠️ It had NO row and NO tracking issue before this one — the registry's own
       `near_dup_merge` note recorded it as untracked, which is the
       declared-and-absent-with-nobody-tracking shape #5064 exists to make
-      visible. `test_the_atomic_write_absence_is_pinned_to_the_schema` reds the
+      visible. Its pin (`test_the_atomic_write_absence_is_pinned_to_the_schema`,
+      RETIRED in #14948) USED TO red the
       day a `Point` uniqueness constraint appears in the spellings this repo's
       DDL uses (`CONSTRAINT CREATE` or `CREATE CONSTRAINT`, scanning
-      `tortoise/**/*.py`) — so the row cannot quietly outlive its own absence.
-      ⚠️ That pin's scope is STATED, not universal: a constraint created outside
+      `tortoise/**/*.py`) — so the row could not quietly outlive its own absence.
+      ⛔ With the pin retired nothing reds on that, so the absence below is a
+      READING of the code, not a watched one.
+      ⚠️ That pin's scope WAS STATED, not universal: a constraint created outside
       `tortoise/**/*.py` (a script, a migration, a console session) would not be
       seen, a statement ASSEMBLED at runtime is REFUSED as unverifiable rather
       than read as absent — an f-string / `+` / `%` / `.format` / `.format_map` /
@@ -1660,7 +1702,9 @@ mechanisms:
       the empty-conversation early return precedes it, so it emits none — and the
       three are different facts).
       ⛔ **WHAT IS STILL ABSENT — and this is why the row stays
-      `not-implemented`:** the gate covers the MINTED candidate only. `#10997`
+      `not-implemented`:** the retired gate covered the MINTED candidate only
+      (past tense: it is gone since #14948, so this row is a reading of the code,
+      not a watched one). `#10997`
       landed that half: `extractor_v2._mint_endpoint` no longer fabricates a
       `statement` Point from a ref on an `unresolved`/`partial` lookup — it HOLDS
       the edge WITH its endpoint (`#2552`) in `tortoise/identity_hold.py`, a
@@ -1680,9 +1724,11 @@ mechanisms:
       `tests/test_5095_s3_identity_policy.py::TestTheRemainingAbsence` still
       asserts the REMAINING absence with a CALL (`execute_embed` commits a Point
       and an entity the MODEL emitted for an unresolved lookup — the day the
-      model-emitted half is gated it reds and this row must flip), together with
-      `test_the_failure_policy_absence_is_pinned_to_the_mint_not_the_render`,
-      which pins the record half's presence and this row's state. #5087 (E1)
+      model-emitted half is gated this row must flip), together with
+      `test_the_failure_policy_absence_is_pinned_to_the_mint_not_the_render`
+      (RETIRED in #14948), which pinned the record half's presence and this row's
+      state. ⛔ With that pin gone nothing reds if this row's state drifts — the
+      row is a reading of the code, not a gate. #5087 (E1)
       remains the code-owner of the rest.
       ⚠️ NOT registered as one mechanism: §4.4 also gives each of the eight
       steps its own direction and transaction boundary. Those are per-step

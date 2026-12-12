@@ -327,3 +327,45 @@ def now_iso() -> str:
     """Current UTC time as ISO 8601 string."""
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
+
+
+# ── SKOS Concept / ConceptScheme IDs (#15781, #15705 Phase 1) ────────────────
+
+CONCEPT_ID_PREFIX = "cpt_"
+CONCEPT_SCHEME_ID_PREFIX = "cs_"
+
+
+def deterministic_concept_id(scheme_slug: str, slug: str) -> str:
+    """Deterministic Concept ID for core/pack concepts: ``cpt_<sha256[:16]>``.
+
+    Keyed on ``f"{scheme_slug}:{slug}"`` so re-seeding across environments or
+    replaying a core/pack taxonomy produces the exact same canonical ID.
+    """
+    s_scheme = str(scheme_slug).strip()
+    s_slug = str(slug).strip()
+    if not s_scheme or not s_slug:
+        raise ValueError("scheme_slug and slug must both be non-empty strings")
+    digest = hashlib.sha256(f"{s_scheme}:{s_slug}".encode()).hexdigest()[:16]
+    return f"{CONCEPT_ID_PREFIX}{digest}"
+
+
+def mint_concept_id() -> str:
+    """Mint a runtime Concept ID: ``cpt_<ulid>``."""
+    return f"{CONCEPT_ID_PREFIX}{ulid()}"
+
+
+def deterministic_scheme_id(slug: str) -> str:
+    """Canonical ConceptScheme ID derived from a non-empty scheme slug."""
+    s_slug = str(slug).strip()
+    if not s_slug:
+        raise ValueError("scheme slug must be a non-empty string")
+    return f"{CONCEPT_SCHEME_ID_PREFIX}{s_slug}"
+
+
+def concept_id_for_origin(origin: str, scheme_slug: str, slug: str) -> str:
+    """Return a Concept ID matching *origin* (``core``/``pack`` vs ``runtime``)."""
+    if origin in ("core", "pack"):
+        return deterministic_concept_id(scheme_slug, slug)
+    if origin == "runtime":
+        return mint_concept_id()
+    raise ValueError(f"unsupported Concept origin {origin!r}")
