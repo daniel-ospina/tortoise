@@ -15880,6 +15880,48 @@ def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
     return edus
 
 
+#: The three keys that state provenance on an EXTRACTION ITEM — the model may not
+#: supply them (see :func:`_without_model_provenance`).
+_ITEM_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
+    """The batch with every model-emitted provenance key REMOVED.
+
+    ⛔ IDENTITY IS ESTABLISHED AT EXTRACTION TIME, NEVER ASKED OF THE MODEL.
+    `extract_session_v2` has said so in a comment since `#15892`; the code did not enforce
+    it, because `complete_list`'s items are the extraction model's own JSON, an unknown key
+    is VALID and rides through, and :func:`stamp_batch_source_identity` keeps any identity
+    an item already states. So a model that emitted `doc_id` decided its item's source, and
+    the cross-document replacement `#14924` forbids landed through the guard that exists to
+    refuse it — measured, two documents: without the key `stamps=['doc-a','doc-b']`,
+    verdict `contradiction`, zero supersessions; with `"doc_id": "doc-a"` on each point the
+    model returned, both sides graded the SAME source and `supersede_pairs` held one entry
+    (#16005 review).
+
+    ⛔ ONLY THE CAPTURE PATH CALLS THIS. :func:`stamp_batch_source_identity`'s own callers
+    (the eval harness, the tests, a document ingest that really knows the document) state
+    an item identity deliberately, and there the key is the caller's, not the model's — so
+    the stamper keeps trusting it. Stripping here, rather than inside the stamper, is what
+    keeps "the caller may state it" and "the model may not" from collapsing into one rule.
+    """
+    out = dict(embed_list)
+    for section in ("points", "events"):
+        items = embed_list.get(section)
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            continue
+        cleaned: list[Any] = []
+        for item in items:
+            if isinstance(item, Mapping) and any(
+                    key in item for key in _ITEM_PROVENANCE_KEYS):
+                cleaned.append({k: v for k, v in item.items()
+                                if k not in _ITEM_PROVENANCE_KEYS})
+            else:
+                cleaned.append(item)
+        out[section] = cleaned
+    return out
+
+
 def stamp_batch_source_identity(
         embed_list: Mapping[str, Any],
         edus: Sequence[Mapping[str, Any]] | None = None,
@@ -18958,6 +19000,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # model, which would let a wrong self-report decide a write.
     _stamp_warnings: list[str] = []
     if complete_list:
+        #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
+        #: identity is "never asked of the model", and until this line existed the code did
+        #: not enforce it. `complete_list`'s items ARE the extraction model's JSON;
+        #: `_OUTPUT_SCHEMA` lets unknown keys ride through, and the stamper keeps any
+        #: identity an item already states. Measured on the shipped path (two documents,
+        #: escalate answering `replacement`): no key → `stamps=['doc-a','doc-b']`,
+        #: `contradiction`, zero supersessions; `"doc_id": "doc-a"` added to each point the
+        #: MODEL returned → both sides graded the SAME source and `supersede_pairs` held ONE
+        #: entry, the cross-document write `#14924` forbids, decided by a self-report
+        #: (#16005 review). Only the CAPTURE path strips it; the stamper's own callers keep
+        #: the item channel they legitimately use.
+        complete_list = _without_model_provenance(complete_list)
         complete_list = stamp_batch_source_identity(
             complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
     if _stamp_warnings:

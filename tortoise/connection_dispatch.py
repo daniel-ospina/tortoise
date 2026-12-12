@@ -810,7 +810,14 @@ def _materialised_sections(embed_list: Mapping) -> Mapping:
             continue
         if copied is None:
             copied = dict(embed_list)
-        copied[section] = list(value)
+        try:
+            copied[section] = list(value)
+        except Exception as exc:  # noqa: BLE001, RUF100 — re-raised with the section named
+            #: ⛔ THE SECTION NAME IS THE ONE THING A READER NEEDS (#16005 review). The
+            #: guard at the call site can only report "the batch's sections could not be
+            #: read" — which is indistinguishable between `points`, `events` and
+            #: `relations`, the three sections a malformed capture can differ in.
+            raise RuntimeError(f"section {section!r}: {type(exc).__name__}: {exc}") from exc
     return embed_list if copied is None else copied
 
 
@@ -3746,7 +3753,7 @@ def dispatch_connections(
             f"({type(exc).__name__}: {exc}) — no connection was proposed for "
             "this capture")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -3755,7 +3762,7 @@ def dispatch_connections(
             "read, so no connection was proposed — a dispatch must not invent "
             "the vocabulary it is constrained by")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     try:
         entities = batch_entities(embed_list)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
@@ -3764,11 +3771,11 @@ def dispatch_connections(
             f"({type(exc).__name__}: {exc}) — no connection was proposed for "
             "this capture")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     stats["entities"] = len(entities)
     if not entities:
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 

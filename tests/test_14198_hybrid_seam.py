@@ -1180,7 +1180,8 @@ class TestCaptureProvenanceThreading15892:
 
     @classmethod
     def _capture(cls, monkeypatch, *, document: bool = False,
-                 extra_point: dict | None = None):
+                 extra_point: dict | None = None,
+                 model_point_identity: str | None = None):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
@@ -1202,6 +1203,12 @@ class TestCaptureProvenanceThreading15892:
         _points = [{"content": text, "pointKind": "statement",
                     "about_entities": ["the lease"], "quote": text}
                    for text in cls.LEASE]
+        if model_point_identity is not None:
+            #: ⛔ THE MODEL'S OWN KEY. `_OUTPUT_SCHEMA` accepts unknown keys and the
+            #: stamper keeps an identity an item already states, so this is the shape a
+            #: self-report takes on the shipped path (#16005 review).
+            for _p in _points:
+                _p["doc_id"] = model_point_identity
         if extra_point:
             _points.append(extra_point)
         embed = {
@@ -1237,6 +1244,39 @@ class TestCaptureProvenanceThreading15892:
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
         out = extractor_v2.extract_session_v2(_Model(), turns, session_id="s-15892")
         return out, asked
+
+    def test_a_model_supplied_source_key_cannot_decide_the_write(self, monkeypatch) -> None:
+        """⛔ A MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — asserted on the WRITE.
+
+        `complete_list`'s items are the extraction model's JSON, `_OUTPUT_SCHEMA` lets
+        unknown keys ride through, and the stamper keeps any identity an item already
+        states — so a model that emitted `doc_id` decided its own item's source, and the
+        cross-document replacement the `#14924` ruling forbids landed through the guard
+        that exists to refuse it. Measured before `_without_model_provenance` existed, on
+        exactly this two-document capture: `stamps=[None, None]`, verdict `supersedes`,
+        one `supersede_pairs` entry, and a CORRECTS record in the payload.
+
+        The control right beside it is the same capture with `document=True` and NO model
+        key: two documents still refuse (`contradiction`, no supersession), while a
+        one-source capture still replaces (`test_one_session_…` above). So the fix cannot
+        be read as "no replacement ever".
+        """
+        out, _ = self._capture(monkeypatch, document=True,
+                               model_point_identity="doc-a")
+        assert not out["errors"], out["errors"]
+        assert [p.get("doc_id") for p in out["embed_list"]["points"]] == [None, None], (
+            "the model's `doc_id` reached the batch — the identity is supposed to come "
+            f"from the TURN, never the model; got {out['embed_list']['points']}")
+        verdict = out["connection_dispatch"]["nand"][0]
+        assert verdict["verdict"] == NLI_CONTRADICTION, verdict
+        assert verdict.get("provenance_downgraded") is True, verdict
+        assert list(out["embed_list"].get("supersede_pairs") or ()) == [], (
+            "a model-emitted `doc_id` decided a cross-document replacement — the write "
+            f"#14924 forbids, through the guard that exists to refuse it; got "
+            f"{out['embed_list'].get('supersede_pairs')!r}")
+        assert list((out.get("payload") or {}).get("supersessions") or ()) == [], (
+            "the CORRECTS record landed behind the refused NAND; got "
+            f"{(out.get('payload') or {}).get('supersessions')!r}")
 
     def test_one_session_stamps_its_session_and_its_replacement_lands(
             self, monkeypatch) -> None:
@@ -1668,6 +1708,17 @@ class TestCaptureProvenanceThreading15892:
                 f"{label} produced a receipt over a batch that could not be read: {out}")
             assert any("could not be read" in w for w in out["warnings"]), (
                 f"{label} did not report itself in warnings: {out['warnings']}")
+
+        # ── ⛔ AND A GUARDED MATERIALISATION MUST NAME THE SECTION IT COULD NOT READ, and
+        #: return the shape the docstring documents: the three sections differ in what a
+        #: malformed capture looks like, so "the batch's sections could not be read" over
+        #: three of them is undiagnosable, and a caller following the `Returns:` block with
+        #: `out["supersede_pairs"]` would have raised on exactly the survivable-failure path
+        #: (#16005 review).
+        malformed = dispatch_connections({**list_batch, "points": 42},
+                                         escalate=stub_label("contradiction"))
+        assert any("'points'" in w for w in malformed["warnings"]), malformed["warnings"]
+        assert malformed["supersede_pairs"] == [], malformed
 
         # ── ⛔ AND "ONE-SHOT" IS NOT THE SAME TEST AS "IS AN Iterator". An object whose
         #: `__iter__` returns one already-started iterator has no `__next__`, so an
