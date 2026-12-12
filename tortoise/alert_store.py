@@ -318,12 +318,29 @@ class OpenOutcome(Enum):
 #     (the #3944 analytics-heartbeat precedent).
 _ALERT_PATH_LOCK = threading.Lock()
 
+#: How many watcher polls a deferral stays "recent". The window's DERIVATION, so
+#: the published number and the cadence it exists to cover cannot disagree.
+ALERT_DEFERRED_WINDOW_POLLS = 3
+
 #: The window inside which a deferred filing means the alert path is CURRENTLY
 #: degraded. Published on `/status` beside the counters so the driver compares
 #: against the app's own number rather than a second copy that can drift — the
-#: same reason `_analytics_heartbeat_block` publishes `silent_threshold_s`.
-#: 30 min is three watcher polls (`WatcherThread` waits 600 s), i.e. a deferral
-#: cannot age out of the window while the condition that produced it persists.
+#: same reason `_analytics_heartbeat_block` publishes `silent_threshold_s`
+#: (derived there as `3 * period`, for the same reason).
+#:
+#: The LIVE window is `ALERT_DEFERRED_WINDOW_POLLS * watcher_poll_seconds`, which
+#: `alert_path_health` derives from the running config. This constant is the
+#: FALLBACK for a caller that cannot supply the cadence — a `ConfigError`
+#: deployment, or a direct SDK call — i.e. 3 x the 600 s default = 30 min.
+#:
+#: ⛔ Do NOT pin the published number to this constant and read the coverage as a
+#: guarantee. `BACKUP_WATCHER_POLL_SECONDS` is operator-settable
+#: (`backup_config.py`), so a fixed 1800 s stops covering the inter-recording gap
+#: the moment that knob exceeds 600 s — and a deferral from a STILL-deaf channel
+#: then ages past the window, which the driver reads as RECOVERY: it closes the
+#: incident and deletes its dedup sentinel. Same shape as the watcher's grace
+#: window, which `backup_watcher` states as a CONFIGURATION invariant, not a
+#: guarantee (#15957 review).
 ALERT_DEFERRED_WINDOW_S = 1800.0
 
 #: Bound on the reported `kinds` map. `kind` reaches this module as a plain
@@ -367,7 +384,10 @@ def record_deferred_filing(
             _alert_deferred["last_error"] = type(error).__name__
 
 
-def alert_path_health(now: datetime | None = None) -> dict[str, Any]:
+def alert_path_health(
+    now: datetime | None = None,
+    watcher_poll_seconds: float | None = None,
+) -> dict[str, Any]:
     """The `.alert_deferred` block of `GET /v1/internal/backups/status` (#3412).
 
     ``count``/``last_at``/``kinds`` are since process start (see the module
@@ -378,6 +398,11 @@ def alert_path_health(now: datetime | None = None) -> dict[str, Any]:
     ``age_s`` is ``None`` until a deferral is recorded — there is no fabricated
     boot seed, and a clamp keeps a concurrent record from publishing a negative
     age (which the driver would read as nonsense).
+
+    ``window_s`` is derived from the LIVE watcher cadence when the caller can
+    supply it, because the window exists to exceed the inter-recording gap and
+    that gap is the operator's ``BACKUP_WATCHER_POLL_SECONDS``, not a constant
+    (#15957 review). An unusable cadence falls back to the declared default.
     """
     with _ALERT_PATH_LOCK:
         count = _alert_deferred["count"]
@@ -387,13 +412,25 @@ def alert_path_health(now: datetime | None = None) -> dict[str, Any]:
     age_s = None
     if last is not None:
         age_s = max(0.0, ((now or datetime.now(timezone.utc)) - last).total_seconds())  # noqa: UP017
+    # A non-positive, non-numeric or absurd cadence is UNUSABLE, not a window of
+    # 0: this number decides whether the driver FILES or RESOLVES, so bad input
+    # falls back to the declared default — never to 0, which would read as
+    # "never degraded" (the fail-open direction). A NaN/inf fails both bounds.
+    window_s = ALERT_DEFERRED_WINDOW_S
+    if watcher_poll_seconds is not None:
+        try:
+            poll = float(watcher_poll_seconds)
+        except (TypeError, ValueError):
+            poll = 0.0
+        if 0 < poll <= 86400:
+            window_s = ALERT_DEFERRED_WINDOW_POLLS * poll
     return {
         "count": count,
         "last_at": last.isoformat() if last is not None else None,
         "age_s": age_s,
         "kinds": kinds,
         "last_error": last_error,
-        "window_s": ALERT_DEFERRED_WINDOW_S,
+        "window_s": window_s,
     }
 
 
