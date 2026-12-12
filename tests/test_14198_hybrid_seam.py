@@ -1423,6 +1423,18 @@ class TestCaptureProvenanceThreading15892:
         assert any("NEITHER side states a source" in (v.get("evidence") or "")
                    for v in mixed["nand"]), (
             f"no unstated pair reached the provenance gate: {mixed['nand']}")
+        #: ⛔ …AND THE ONE-SIDED RECEIPT IS PINNED TOO. The previous round's claim that
+        #: "the new assertion pins the wording, so neither claim can silently return" was
+        #: true for the both-unstated arm only: reverting the one-sided branch to the
+        #: generic "DIFFERENT sources" text left the suite green (#16005 review, round 3).
+        #: The `mixed` batch below is the construction that reaches it — one row states a
+        #: `doc_id`, its partner states nothing.
+        assert any("ONE side states no source" in (v.get("evidence") or "")
+                   for v in mixed["nand"]), (
+            f"the one-sided refusal receipt is not pinned by any arm: {mixed['nand']}")
+        assert not any("DIFFERENT sources" in (v.get("evidence") or "")
+                       for v in mixed["nand"] if "ONE side" in (v.get("evidence") or "")), (
+            "a one-sided pair was told it states a difference it does not carry")
         assert mixed["supersede_pairs"] == [], (
             "a batch that spells its two sources as `doc_id`/`source_id` was read as "
             f"single-source, so its unstated pair replaced; got {mixed['supersede_pairs']}")
@@ -1446,6 +1458,31 @@ class TestCaptureProvenanceThreading15892:
         assert v2.merge_embed_lists({}, stamped)["_multi_source"] is True
         assert v2.merge_embed_lists({"_multi_source": True},
                                     {"_multi_source": False})["_multi_source"] is True
+
+        # ── ⛔ THE ANCHOR'S FOLDING IS THE RULE'S LOAD-BEARING HALF, and nothing pinned
+        #: it: the ambiguity rule only recognises "the same sentence in two documents"
+        #: because both sides are folded ONCE, so a one-line regression in
+        #: `_normalise_anchor_text` (`strip()` only) re-anchors the second document's quote
+        #: to the first and lets the cross-document replacement land. Measured on that
+        #: mutation: `stamps=['docA','docA']`, verdict `supersedes`, one `supersede_pairs`
+        #: entry — with the whole suite still green. So the case/whitespace difference is
+        #: asserted through the OUTCOME it protects, not as a unit test of the helper.
+        recased_docs = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docA"},
+            {"role": "user", "content": "the  lease is ANNUAL.", "doc_id": "docB"},
+        ])
+        recased_warnings: list[str] = []
+        recased = v2.stamp_batch_source_identity(
+            batch(["The lease is annual.", "The lease is annual."]), recased_docs,
+            session_id="S1", warnings=recased_warnings)
+        assert [p.get("source_ref") for p in recased["points"]] == [None, None], (
+            "a quote differing from two sources only by case/whitespace was pinned to the "
+            f"first match; got {recased['points']}")
+        assert any("appears in 2 sources" in w for w in recased_warnings), recased_warnings
+        assert dispatch_connections(
+            recased, escalate=stub_label("replacement"))["supersede_pairs"] == [], (
+            "a re-cased shared sentence stopped being ambiguous, so the cross-document "
+            "replacement landed")
 
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
