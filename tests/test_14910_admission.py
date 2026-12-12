@@ -564,6 +564,66 @@ class TestStandaloneTelemetry:
         assert result["stats"]["standalone_minutiae_points"] == 1, result["stats"]
         assert result["stats"]["standalone_minutiae_events"] == 1, result["stats"]
 
+    def test_two_telemetry_decision_events_cannot_mutually_rescue(self) -> None:
+        """⛔ #15751 (owner ruling Option A): hatch (c) requires a SUBSTANTIVE
+        decision/approval Event. Two telemetry decision events sharing a
+        non-minutiae entity must both demote regardless of batch order (and must
+        not rescue a companion telemetry Point), while a real substantive
+        decision Event still rescues companion telemetry in either order."""
+        from tortoise.admission import is_standalone_minutiae_point
+
+        ev1 = {"content": "build #812 passed 214 tests at 14:32:07.",
+               "quote": "build #812 passed 214 tests at 14:32:07.",
+               "eventKind": "decision",
+               "about_entities": ["Tortoise"]}
+        ev2 = {"content": "build #813 passed 215 tests at 14:33:07.",
+               "quote": "build #813 passed 215 tests at 14:33:07.",
+               "eventKind": "humanApproval",
+               "about_entities": ["Tortoise"]}
+        pt_tel = {"content": "build #812 passed 214 tests at 14:32:07.",
+                  "quote": "build #812 passed 214 tests at 14:32:07.",
+                  "about_entities": ["Tortoise"]}
+        substantive = {"content": "Approved shipping v2.4 to production.",
+                       "quote": "Approved shipping v2.4 to production.",
+                       "eventKind": "decision",
+                       "about_entities": ["Tortoise"]}
+        raw = _raw(
+            "build #812 passed 214 tests at 14:32:07. "
+            "build #813 passed 215 tests at 14:33:07. "
+            "Approved shipping v2.4 to production.")
+
+        # Both orders of two telemetry decision events + companion telemetry Point
+        # demote everything (no mutual rescue, order-independent).
+        for pair in ([ev1, ev2], [ev2, ev1]):
+            res = admit_entities(_batch(
+                [("Tortoise", "product-strategy:product")],
+                points=[pt_tel],
+                events=pair,
+            ), edus=raw)
+            assert res["admitted_events"] == [], res["admitted_events"]
+            assert res["admitted_points"] == [], res["admitted_points"]
+            assert res["stats"]["standalone_minutiae_events"] == 2, res["stats"]
+            assert res["stats"]["standalone_minutiae_points"] == 1, res["stats"]
+
+        # A substantive decision Event DOES rescue companion telemetry in either order.
+        for ordered in ([substantive, ev1], [ev1, substantive]):
+            res = admit_entities(_batch(
+                [("Tortoise", "product-strategy:product")],
+                points=[pt_tel],
+                events=ordered,
+            ), edus=raw)
+            assert len(res["admitted_events"]) == 2, res["admitted_events"]
+            assert len(res["admitted_points"]) == 1, res["admitted_points"]
+            assert res["stats"]["standalone_minutiae_events"] == 0, res["stats"]
+            assert res["stats"]["standalone_minutiae_points"] == 0, res["stats"]
+
+        # Direct helper calls cannot launder telemetry via another telemetry
+        # decision event or via an empty-content decision event.
+        empty_ev = {"content": "", "eventKind": "decision",
+                    "about_entities": ["Tortoise"]}
+        assert is_standalone_minutiae_point(ev1, events=[ev1, ev2, empty_ev]) is True
+        assert is_standalone_minutiae_point(ev1, events=[substantive]) is False
+
     def test_a_quote_may_not_truncate_a_number(self) -> None:
         """⛔ Tier 4's number guard was a SUBSTRING test, so a quote that cuts a
         number short grounded: `25 ms` matched a raw `250 ms` and the fuzzy pass
