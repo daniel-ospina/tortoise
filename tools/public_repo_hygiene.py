@@ -377,6 +377,24 @@ def _head_text(path: Path) -> str | None:
     return _decode(head)
 
 
+#: Frontmatter keys this guard reads. A value written as a YAML BLOCK SCALAR
+#: (`type: >` then an indented value) is not read by the subset parser, so it is refused
+#: rather than silently ignored — the fail-closed direction, with `public-repo-ok` as the
+#: escape (see :func:`evaluate`'s step 6).
+GUARD_KEYS = frozenset({"audience", "confidential", "type"})
+BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
+
+
+def _key_name(raw_key: str) -> str:
+    """A frontmatter KEY without YAML quoting — `"audience":` names `audience`.
+
+    A quoted key is ordinary YAML, and left verbatim it stopped `audience` /
+    `confidential` / `type` from being recognised at all: `"audience": private` was
+    ALLOWED while the unquoted twin was refused (#15921 review). Same fail-open class as
+    the trailing-comment bug, one token over."""
+    return raw_key.strip().strip("\"'").strip().lower()
+
+
 def _scalar(value: str) -> str:
     """A YAML scalar as its author meant it, without a trailing `#` comment.
 
@@ -389,6 +407,10 @@ def _scalar(value: str) -> str:
     was ALLOWED while the same line without the comment was refused — a fail-open on the
     only check that catches a private document at a public path."""
     value = value.strip()
+    # `!!str private` / `!!bool true` — a tag names the type, not part of the value.
+    tagged = re.match(r"!!\w+\s+", value)
+    if tagged:
+        value = value[tagged.end() :].strip()
     if value[:1] in {'"', "'"}:
         quote = value[0]
         end = value.find(quote, 1)
@@ -427,7 +449,7 @@ def frontmatter(text: str) -> dict[str, str]:
         key, sep, value = line.partition(":")
         if not sep:
             continue
-        fields[key.strip().lower()] = _scalar(value)
+        fields[_key_name(key)] = _scalar(value)
     return fields
 
 
@@ -525,6 +547,28 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
                 "repository publishes only as an explicit override"
             ),
         )
+
+    # 6. a guard key whose value this parser cannot READ → refuse. `type: >` with the
+    #    value on the next (indented, therefore skipped) line is a declaration the guard
+    #    would otherwise ignore, and ignoring a declaration is the fail-open direction.
+    #    A `public-repo-ok` marker still lifts it, because it is not a known-private
+    #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
+    unreadable = sorted(
+        key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
+    )
+    if unreadable:
+        return Finding(
+            path=path,
+            layer="path/frontmatter",
+            rule="unparsed-frontmatter-block",
+            reason=(
+                "the frontmatter writes "
+                + ", ".join(f"`{key}:`" for key in unreadable)
+                + " as a YAML block scalar (`>`/`|`), which this parser does not read — state "
+                "the value inline, or declare the file publishable with a "
+                "`public-repo-ok` marker"
+            ),
+        )
     return None
 
 
@@ -543,6 +587,33 @@ def _filesystem_reader(root: Path) -> Reader:
         return _head_text(full) if full.is_file() else None
 
     return read
+
+
+def _repo_relative(path: str, root: Path) -> str:
+    """A positional path as the rule set spells it: repo-relative and normalised.
+
+    The positional form is what the docs tell an author to run, and it arrives shaped by
+    whatever produced it: shell tab-completion gives `./docs/…`, an editor's "copy path"
+    gives an absolute path. The path rules are anchored `^…$`, so a verbatim
+    `./product/strategy/x.md` matched NOTHING and the tool printed `OK — explicit paths (1)
+    checked` — a false PASS in the tool whose whole purpose is to refuse (#15921 review).
+
+    An absolute path OUTSIDE `--root` cannot be graded against repo-relative rules at all,
+    so it is a :class:`UsageError` (exit 2) rather than a silent pass: "I did not check
+    this" must never read as "this is clean"."""
+    candidate = Path(path)
+    if candidate.is_absolute():
+        try:
+            candidate = candidate.resolve().relative_to(root)
+        except ValueError:
+            raise UsageError(
+                f"{path} is outside --root {root} — the rules are repo-relative, so a path "
+                "outside the repository cannot be graded"
+            ) from None
+    normalised = os.path.normpath(str(candidate))
+    if normalised in {".", ""} or normalised.startswith(".."):
+        raise UsageError(f"{path} does not name a file inside --root {root}")
+    return normalised
 
 
 def _git_blob_reader(root: Path, spec: str) -> Reader:
@@ -1037,9 +1108,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             "looking like it honoured the request"
         )
 
+    if args.paths and args.diff:
+        parser.error(
+            "--diff and explicit paths are two different target sets, and the positional branch "
+            "wins: a `--diff REF --at SHA <path>` run would grade the WORKING TREE with both "
+            "flags ignored — the same silent drop the --at guard above exists to refuse. Pass "
+            "either --diff/--at, or the paths"
+        )
+
     try:
         if args.paths:
-            targets = list(args.paths)
+            targets = [_repo_relative(path, root) for path in args.paths]
             reader: Reader = _filesystem_reader(root)
         elif args.all:
             targets = paths_all(root)

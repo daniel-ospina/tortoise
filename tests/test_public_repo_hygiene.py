@@ -116,6 +116,13 @@ def test_a_private_location_or_declaration_is_refused_with_advice(
         # trailing `*` of the file rule does not cross a separator (measured: allowed).
         _write(repo, "docs/misc/cost-basis/q3.md", "# Q3 cost basis\n"),
         _write(repo, "docs/misc/unit-economics/q3.md", "# Q3 unit economics\n"),
+        # Ordinary YAML spellings of the SAME declaration, every one of them ALLOWED before
+        # #15921 review: a quoted key, a typed scalar, and a block scalar whose value this
+        # parser does not read (refused rather than ignored — the fail-closed direction).
+        _write(repo, "docs/notes/quoted-key.md", '---\n"audience": private\n---\n'),
+        _write(repo, "docs/notes/quoted-key-sq.md", "---\n'confidential': true\n---\n"),
+        _write(repo, "docs/notes/tagged.md", "---\naudience: !!str private\n---\n"),
+        _write(repo, "docs/notes/block-scalar.md", "---\naudience: >\n  private\n---\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
@@ -507,6 +514,40 @@ def test_the_git_modes_grade_the_bytes_git_will_ship(
     code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
     assert code == 1, out
     assert "audience: private" in out
+
+
+def test_a_positional_path_is_normalised_before_it_is_graded(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The path an author NAMED is the path that gets graded, however it is spelled.
+
+    The positional form is what the docs tell an author to run, and the shell/editor shapes
+    it: tab-completion gives `./docs/…`, "copy path" gives an absolute one. The rules are
+    anchored `^…$`, so a verbatim `./product/strategy/x.md` matched nothing and the tool
+    reported it publishable — a false PASS in the tool whose purpose is to refuse (#15921
+    review). An absolute path OUTSIDE the root cannot be graded at all, so it exits 2: "I
+    did not check this" must never read as "this is clean"."""
+    _write(repo, "product/strategy/x.md", "# Sequencing\n")
+
+    for spelling in (
+        "product/strategy/x.md",
+        "./product/strategy/x.md",
+        str(repo / "product/strategy/x.md"),
+    ):
+        code, out, _ = _run(capsys, "--root", str(repo), spelling)
+        assert code == 1, f"{spelling}: {out}"
+        assert "── product/strategy/x.md" in out, spelling
+
+    # Outside the root: a usage error (2), not a pass.
+    outside = _write(repo.parent, "elsewhere/notes.md", "# Notes\n")
+    code, _, err = _run(capsys, "--root", str(repo), str(repo.parent / outside))
+    assert code == 2, err
+
+    # `--diff` and positional paths are different target sets; silently letting the
+    # positional branch win would grade the working tree with both flags ignored.
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo), "--diff", "HEAD", "product/strategy/x.md"])
+    assert caught.value.code == 2
 
 
 def test_diff_at_grades_the_ref_being_pushed_not_this_checkout(
