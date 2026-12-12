@@ -214,9 +214,12 @@ KIND_P0_GUARD_FAIL = "P0_GUARD_FAIL"
 KIND_NO_ELIGIBLE_TEAMS = "NO_ELIGIBLE_TEAMS"
 KIND_ENUM_DELTA = "ENUM_DELTA"
 KIND_GRAPH_NAME_RESOLUTION_FAIL = "GRAPH_NAME_RESOLUTION_FAIL"
-#: NOT EMITTED — no writer exists. ``gh_ok`` is not on ``/status``, so the
-#: driver has nothing to read; the condition surfaces only as a red workflow
-#: run. The writer is tracked as #3412 (deferred from #3033).
+#: Driver-owned, and EMITTED as of #3412. ``_become_filer`` DEFERS a filing when
+#: its GitHub search fails (#3029), and the app publishes each deferral as
+#: ``/status.alert_deferred``; the DR driver is the reader that files. The app
+#: cannot be the writer — the process that defers is the process whose channel is
+#: deaf, so its silence is not evidence of recovery. Recovery is an AGE against
+#: the app's published window, hence the #3146 hysteresis above.
 KIND_ALERTER_DOWN = "ALERTER_DOWN"
 
 # App-owned: the drill resolves on its own success signal.
