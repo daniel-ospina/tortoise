@@ -3262,7 +3262,9 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     #8482 sweep's shrinkage floor measures alone at this head (the second,
     #     `delete_entity`, retired in #11609 lane P6 and survives as a shim, which
     #     the sweep does not read). Retiring `query` is a re-pointing decision,
-    #     not a door removal, so it is not this wave's.
+    #     not a door removal, so it was not THIS wave's — ⛔ it LEFT in #11609 lane
+    #     P12 by ARCHIVE (`archive/mcp-tools/b12-last-three/`), with its role moved
+    #     to `tortoise_search_knowledge`'s `mode=` arms.
     #   · `create_point`, `diary_write` — RETIRED in #11609 lane P1, which BUILT
     #     the arms that made their recorded reason false (`create_entity` now
     #     dispatches `type="point"` and `type="diary"`, see the residue block
@@ -3290,23 +3292,27 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     every other entity -> `delete_entity`), so the kept entry carries both doors'
     #     whole capability, and both retire FORWARD into it above.
     #   · `delete`, `create_edge`/`create_operator`, `events_poll`, `org_create`,
-    #     `ingest`, `list_graphs` — their destinations (`delete_knowledge`,
-    #     `link_entities`, `poll_events`, the tenancy pair and the builder-only
-    #     `write_knowledge_batch`) are NOT live on `main` yet, so there is no container to
-    #     answer through. `delete` itself is not a door to retire but the KEPT entry the
-    #     #9660 ruling keeps: it is the container the two names above retire INTO, which is
-    #     why it stays on this side of the line.
+    #     `ingest`, `list_graphs` — their destinations were NOT live when this block was
+    #     written, so there was no container to answer through, and that is why they were
+    #     the last held names rather than an omission. ⛔ ALL SIX HAVE SINCE LEFT: `delete`
+    #     (→ `delete_knowledge`), `create_edge`/`create_operator` (→ `link_entities`),
+    #     `events_poll` (→ `poll_events`) and `list_graphs`
+    #     (→ `graph_overview(section="graphs")`) retired FORWARD in #11609 lane P7, the lane
+    #     that REGISTERED those destinations; `org_create` left in lane P12 and `ingest` in
+    #     #14919, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`, `b13-last-door/`).
+    #     `delete` itself was never a door to retire but the KEPT entry the #9660 ruling
+    #     keeps: it is the container `delete_point`/`delete_entity` retire INTO.
     #
-    # The ONE below is the residue: `-> dict`, no `rest_spec`, no envelope
-    # repair, and a destination arm that exists and delegates to the very method
-    # the door calls. ⛔ IT IS A RETIRED ROW, NOT A SUM TO ADD TO THE HELD ONES: the
-    # `·` bullets above enumerate every name that STAYS live (or records that it left), and
-    # a retired name is not one of them. The name that remains HELD at this head is ONE of
-    # the live names off the 27-target — `tortoise_ingest` (no MCP destination exists) — and
-    # `tortoise_query` / `tortoise_org_create` LEFT it in #11609 lane P12, each by ARCHIVE
-    # (`archive/mcp-tools/b12-last-three/`).
+    # ⛔ THE HELD POPULATION IS TYPED NOWHERE IN THIS BLOCK (#15154). It is the two tables in
+    # `tests/test_11609_door_retirement.py`, which are the only place it is GRADED — read the
+    # count and the members there, never from prose. Every restatement of it here has gone
+    # stale: this block said ONE name remained (`tortoise_ingest`), and #14919 ARCHIVED that
+    # last name once its destination (the REST ingest route) was BUILT and its only product
+    # caller MOVED onto it. `tortoise_query` / `tortoise_org_create` left earlier in #11609
+    # lane P12, each by ARCHIVE (`archive/mcp-tools/b12-last-three/`).
     # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population
-    # (`PROTECTED` is now EMPTY; `NO_CONTAINER_YET` holds the one name above). If you
+    # (`PROTECTED` and `NO_CONTAINER_YET` are BOTH EMPTY at this head, as a measured result —
+    # #14919). If you
     # find a live name that is not on the target and not in those tables, the tables are
     # incomplete and that name is NOT safe to retire. (The earlier form of this sentence read
     # "the names above PLUS these seven are 17 of the 17 live names" — it printed 17, but it
@@ -3319,9 +3325,9 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # unit. P7 then took FIVE, and lane P11 took the last NINE (the envelope category):
     # 17 -> 12 -> 3. ⛔ THIS BLOCK ONCE SAID 21 AND LISTED BOTH P6 PAIRS AS HELD after #13626
     # merged, which is why `tests/test_11609_door_retirement.py`'s population check
-    # (17/10/7) and this prose disagreed on `main` — #13626 review ISSUE 2. The same drift
-    # hit the held-door count at lane P11, so the number above is now stated WITH the wave
-    # that moved it.)
+    # (then 17 = 10 + 7) and this prose disagreed on `main` — #13626 review ISSUE 2. The same
+    # drift hit the held-door count at lane P11, which is why the figures in THIS parenthesis
+    # are stated WITH the wave that moved them and none is restated as current (#15154).)
     # ⛔ ONE HOP to a live name in every pointer (GitHub's own
     # `DeprecatedToolAliases` states the limit: aliases are not transitive).
     # Arguments are named where dropping one changes the operation — `type=` and

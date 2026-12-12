@@ -144,25 +144,25 @@
 # destination (`archive/README.md`), and a forwarded name is still served.
 # ⛔ WHY ONLY SEVEN. At that cut the other 25 live names absent from the 27-target were each
 # protected by a RECORDED decision, and the LIST is a checked table in
-# `tests/test_11609_door_retirement.py` so the next lane does not re-derive it. ⛔ IT IS 17
-# NOW — and a CHECKED POPULATION,
-# not prose: `tests/test_11609_door_retirement.py` asserts that the 10 `PROTECTED` names plus
-# the 7 `NO_CONTAINER_YET` names COVER it (10 + 7 = 17), so a live door dropped from either
-# table reds there instead of surviving as a comment. `PROTECTED` holds a retaining property:
-# six READ doors plus `check_structure` and `calibrate_summary` keep their `-> list[dict]`
-# envelope (the #8482 repair), `search` is held by that envelope and no longer by its
-# `rest_spec` (`GET /v1/search` is a hand-written route the row does not create — §1.5
-# measured the coupling false; the CELL is recorded, the ROUTE is not a retention reason),
-# and `query` is the paged destination of two already-retired pointers.
-# `NO_CONTAINER_YET` holds a destination that is not live on `main` yet: `delete`,
-# `create_edge`/`create_operator`, `events_poll`, `org_create`, `ingest`, `list_graphs`.
-# ⛔ `issue_insight`/`session_context`, `create_point`/`diary_write` and
-# `compute_confidence`/`recall` are NOT held names any more: #11609 lanes P6, P1 and P2 retired
-# each pair FORWARD in the batch that made its stated reason UNTRUE — for the P1/P2 pairs that
-# batch BUILT the missing arm; for the P6 `rest_spec` pair lane P4 MEASURED the coupling false
-# and P6 ACTED on the measurement, which the door-retirement file and the lane-E block state
-# in those words. So a lane that restores one reverses a recorded decision and reds the
-# door-retirement file it is editing.
+# `tests/test_11609_door_retirement.py` so the next lane does not re-derive it.
+# ⛔ THE POPULATION IS READ FROM THOSE TWO TABLES AND FROM NOWHERE ELSE (#15154). No count,
+# no member list, and no `it is N now` is typed in this header: the restatement that stood
+# here said 17 (= 10 + 7), was already false when #15154 read it (the tables held ONE), and
+# was further off after #14919 (they hold NONE) — each reading telling a lane that doors were
+# pinned by a checked table when they were not, while the tables themselves stayed graded and
+# correct. `TestProtectedDoorsStayLive`'s
+# `test_the_two_tables_cover_the_enumerated_population_and_do_not_overlap` is the authority:
+# it asserts both tables land EMPTY at this head, that a name in either would have to be
+# LIVE, carry no retirement pointer (`RETIRED_USE_INSTEAD`), and sit in only ONE of them — so
+# a live door dropped from either table reds there instead of surviving as a comment.
+# ⛔ EMPTY IS A MEASURED RESULT, not a table that lost rows: the last name,
+# `tortoise_ingest`, left in #14919 by ARCHIVE (`archive/mcp-tools/b13-last-door/`), after its
+# destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`) and its only product caller
+# MOVED onto it — see `TestTheDroppedDoorsDestinationIsMeasured`. Every earlier name left
+# FORWARD in the batch that made its stated reason untrue (the #11609 waves: P11 the envelope
+# category, P7 the five whose destinations were registered, P6/P2/P1 their pairs), so a lane
+# that restores one reverses a recorded decision and reds the door-retirement file it is
+# editing.
 # Lowering the pin 55 → 48 AT THAT CUT is what keeps it a growth pin: 48 was the live count
 # then, so at 55 the seven slots that wave vacated would have read green if re-filled.
 #
