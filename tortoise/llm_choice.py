@@ -360,6 +360,14 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
         stats["cost_usd"] = float(stats.get("cost_usd") or 0.0) + float(cost)
         stats["cost_reported"] = True
     else:
+        # ⛔ `#15701`: an UNPRICED call is DISCLOSED, not folded into a
+        # session-wide boolean. `cost_reported` is true if ANY call reported a
+        # charge, so a rung whose 4 calls split 2-priced / 2-silent reported
+        # `cost_reported: True` and a session roll-up could only read its
+        # `cost_usd` as a TOTAL — the `#5058` floor-as-total defect, one level
+        # down. The count is what lets that roll-up disclose the floor.
+        stats["calls_without_cost"] = int(
+            stats.get("calls_without_cost") or 0) + 1
         stats["cost_reported"] = stats.get("cost_reported", False)
     stats["input_tokens"] = (int(stats.get("input_tokens") or 0)
                              + int(getattr(model, "last_prompt_tokens", 0) or 0))
