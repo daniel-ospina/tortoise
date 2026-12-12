@@ -415,9 +415,12 @@ def test_the_reconciler_counts_the_declined_pair_as_cache_owned_not_divergence()
     """
     from tortoise import record_reconcile as rr
 
-    key = "Source:session:s-10853"
+    # #15702 slice 2 — the coordinate is the Source's canonical `id`, so the
+    # cache node the reconciler addresses carries one beside its url.
+    key = "Source:src_s10853"
     cache_props = {
-        "url": "session:s-10853", "sourceKind": "agentSession", "sessionId": "s-10853",
+        "id": "src_s10853", "url": "session:s-10853",
+        "sourceKind": "agentSession", "sessionId": "s-10853",
         "summary": UTTERANCE, "_searchText": UTTERANCE,
     }
     scan = rr.scan_cache_view(_FakeGraph([(cache_props,)]), labels=["Source"])
@@ -430,8 +433,8 @@ def test_the_reconciler_counts_the_declined_pair_as_cache_owned_not_divergence()
 
     result = rr.reconcile_record_and_cache(
         # the RECORD side: what `node_from_row` yields — no prose.
-        {key: {"url": "session:s-10853", "sourceKind": "agentSession",
-               "sessionId": "s-10853"}},
+        {key: {"id": "src_s10853", "url": "session:s-10853",
+               "sourceKind": "agentSession", "sessionId": "s-10853"}},
         scan.view, placed=scan.placed)
 
     assert result.report.field_mismatches == 0, (
@@ -454,16 +457,19 @@ def test_a_document_source_with_the_pair_is_still_compared_field_by_field():
     """
     from tortoise import record_reconcile as rr
 
-    key = "Source:https://example.com/q3-pricing"
+    # #15702 slice 2 — a `:Source` is addressed by its canonical `id`.
+    key = "Source:src_q3"
     cache_props = {
-        "url": "https://example.com/q3-pricing", "sourceKind": "document",
+        "id": "src_q3", "url": "https://example.com/q3-pricing",
+        "sourceKind": "document",
         "summary": "a DIFFERENT summary from the record's",
     }
     scan = rr.scan_cache_view(_FakeGraph([(cache_props,)]), labels=["Source"])
     assert {"summary"} <= set(scan.placed[key])
 
     result = rr.reconcile_record_and_cache(
-        {key: {"url": "https://example.com/q3-pricing", "sourceKind": "document",
+        {key: {"id": "src_q3", "url": "https://example.com/q3-pricing",
+               "sourceKind": "document",
                "summary": "A memo about the Q3 pricing change."}},
         scan.view, placed=scan.placed)
 
@@ -628,7 +634,10 @@ def test_the_row_and_node_predicates_agree_when_the_tail_carries_the_identity():
         ("https://example.com/q3", '{"sourceKind": "document"}', False),
         ("session:s-10853", "{}", True),
     ):
-        row = _source_row(url=column_url, source_kind=None, props=props_tail)
+        # #15702 slice 2 — a `:Source` row needs its contract key to project.
+        # A constant is enough: the arm is about the KIND axis, not identity.
+        row = _source_row(url=column_url, id="src_contract_key",
+                          source_kind=None, props=props_tail)
         node = node_from_row("Source", row)
         assert cp.is_episodic_source_node(node.props) is expected, (column_url, props_tail)
         assert cp._is_episodic_source_row(row) is expected, (

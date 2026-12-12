@@ -19,7 +19,11 @@ from tortoise.projection.entities import (
     has_usable_mitigation_strength,
     is_non_operator_payload,
 )
-from tortoise.source_identity import normalize_source_url, resolve_source_key
+from tortoise.source_identity import (
+    normalize_source_url,
+    resolve_source,
+    resolve_source_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -154,8 +158,16 @@ def stub_key(rel: str, target: dict):
     label = STRUCTURAL_REL_LABELS.get(rel)
     if label is None:
         return None
-    key = (target.get('url') if rel in ('aboutDocument', 'extractedFrom')
-           else target.get('name'))
+    if rel in ('aboutDocument', 'extractedFrom'):
+        # #15702 slice 2 — a document/provenance `:Source` is addressed by its
+        # IMMUTABLE `id` (`ID_ADDRESSED_TARGET_ADDRESSING`), not by `url`. The
+        # `url` fallback keeps a target a pre-#15735 writer minted id-less
+        # addressable; it is the same node, named by the property it still
+        # holds. NEVER the reverse: an id is present on every node this tree
+        # writes, so preferring it cannot miss.
+        key = target.get('id') or target.get('url')
+    else:
+        key = target.get('name')
     if not isinstance(key, str) or not key:
         return None
     return (label, key)
@@ -225,10 +237,13 @@ def id_addressed_target(labels, target: dict):
                 return None
             return (label, ident)
     if "Source" in held:
-        url = (target or {}).get('url')
-        if not isinstance(url, str) or not url:
+        # #15702 slice 2 — addressed by the IMMUTABLE `id`
+        # (`ID_ADDRESSED_TARGET_ADDRESSING`). The `url` fallback covers a target
+        # a pre-#15735 writer minted without an id; it names the same node.
+        ident = (target or {}).get('id') or (target or {}).get('url')
+        if not isinstance(ident, str) or not ident:
             return None
-        return ("Source", url)
+        return ("Source", ident)
     return None
 
 
@@ -432,25 +447,44 @@ def _mint_source_stub(
         source_kind = "agentSession" if str(url).startswith("session:") else "document"
     # S0b (#5012): resolve a URL variant to the node its canonical identity
     # already names, so the stub path cannot mint a second :Source either.
-    key = resolve_source_key(g, url)
-    # #7369: `key` is the Source MERGE key (`MERGE (s:Source {url:$url})`).
+    # #15702 slice 2: the resolver now yields BOTH halves — `sid` is the
+    # IMMUTABLE id every `:Source` MERGE keys on, `key` is the mutable `url`
+    # lookup property (what this function returns, and what every by-url reader
+    # and the journal still address). For an identity that names no node yet the
+    # id is the DETERMINISTIC `src_<sha256(canonical_url)[:16]>`, so a mint here
+    # and the same mint on replay derive ONE key (#3590 D9 — a fold must never
+    # mint a random ULID).
+    resolved = resolve_source(g, url)
+    key, sid = resolved.url, resolved.id
+    # #7369: `sid` is the Source MERGE key (`MERGE (s:Source {id:$id})`); `key`
+    # is the `url` property written beside it.
     from tortoise.projection import _log_identity_skip, _writable_id
-    if not _writable_id(key):
-        _log_identity_skip("Source stub", key, "url (MERGE key)")
+    if not _writable_id(key) or not _writable_id(sid):
+        _log_identity_skip("Source stub", key or sid, "id/url (MERGE key)")
         return None
     canonical = normalize_source_url(key)
-    params = {"url": key, "raw_url": url, "cu": canonical,
+    # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
+    # url when the caller named it by its identity (never the id — an identity
+    # is not a spelling; see `source_identity.SourceKey.alias`).
+    params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
               "sk": source_kind, "now": now or _now_iso()}
     ep_clause = ""
     if str(key).startswith("session:"):
         params["ep"] = True
         ep_clause = ", s.is_episodic=$ep"
     g.query(
-        "MERGE (s:Source {url:$url}) "
-        "ON CREATE SET s.sourceKind=$sk, s.title=$url, "
+        "MERGE (s:Source {id:$id}) "
+        "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.title=$url, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
         f"    s.contentHash='', s.ingestedAt=$now{ep_clause} "
-        "ON MATCH SET s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+        # The `url` is the LOOKUP property, so it is healed rather than
+        # overwritten: a node that already answers to a different spelling
+        # keeps it (its canonical identity is `canonicalUrl`/`urlAliases`), and
+        # an id-keyed node a legacy writer created with no `url` at all gets
+        # the one this identity resolves under — otherwise it would become
+        # invisible to every by-url reader.
+        "ON MATCH SET s.url = coalesce(s.url, $url), "
+        "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
         "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
@@ -593,6 +627,19 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
         rows = g.query(
             f"MATCH (x:{label} {{{prop}:$id}}) RETURN ID(x), x.{prop} LIMIT 2",
             params={"id": key}).result_set
+        if not rows and label == "Source":
+            # ⛔ LABELLED LEGACY FALLBACK (#15702 slice 2), the same shape
+            # #15734 gave `eventId` in `record_projection._key_value`: a
+            # descriptor emitted BEFORE this slice carries the Source's `url`,
+            # and for every pre-#15735 row that url IS its id — so the id match
+            # above finds it. This arm covers the population where it does not:
+            # a row whose id was healed to `src_<sha>` while its descriptor
+            # still names the old url. Reading the url as a fallback resolution
+            # is not a second identity — it is the SAME node, addressed by the
+            # property it was filed under at the time the descriptor was written.
+            rows = g.query(
+                "MATCH (x:Source {url:$url}) RETURN ID(x), x.id LIMIT 2",
+                params={"url": key}).result_set
         if len(rows) > 1:
             return _refuse_ambiguous_target(label, key, rows, rel)
         if not rows:
@@ -663,13 +710,21 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
             # `e.documentKind IS NOT NULL`) and `create_edge` (#5206). Closing
             # those two writers is #9679, deliberately not done here — never
             # loosen this guard on the strength of that gap.
+            # ⛔ #15702 slice 2 — a `:Source` is addressed by its canonical
+            # `id`, and the journaled `resolve_key` this arm receives is that id
+            # for every descriptor written since; a descriptor written BEFORE
+            # the slice carries the document's `url`. Matching BOTH is a
+            # labelled legacy fallback, not a second identity: for a pre-#15735
+            # row `id = url`, and for a row written since, the url is the
+            # property the document was filed under — the same node either way.
             rows = g.query(
-                "MATCH (s:Source {url:$url}) WHERE s.documentKind IS NOT NULL "
+                "MATCH (s:Source) WHERE (s.id = $key OR s.url = $key) "
+                "AND s.documentKind IS NOT NULL "
                 "RETURN ID(s), s.id LIMIT 1",
-                params={"url": key}).result_set
+                params={"key": key}).result_set
             if not rows:
                 logger.warning(
-                    "aboutDocument replay: no Source at url=%r — descriptor "
+                    "aboutDocument replay: no Source at id/url=%r — descriptor "
                     "skipped (never minted, never mis-pointed)", key)
                 return None
             return {"internal": rows[0][0], "logical": rows[0][1]}
@@ -1536,7 +1591,13 @@ ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Subject": "id",
     "Object": "id",
     "Event": "id",
-    "Source": "url",
+    # #15702 slice 2 — `:Source` joins the id-addressed family. It was the one
+    # member addressed by its NATURAL key (`url`) because a Source had no
+    # guaranteed `id` to address; that absence is exactly what this slice
+    # removes. The descriptor emitter (`stub_key` / `id_addressed_target`) and
+    # the record's twin map moved with it, so the graph's replay match and the
+    # record's row resolution still name the same property.
+    "Source": "id",
 }
 
 #: Every structural rel whose 2b transfer carries a `DirectEdgeRepoint`
@@ -2302,10 +2363,19 @@ class _EdgeHandlers:
             # sharing ``title="Same Title"``: ``LIMIT 1`` wired and journaled
             # one, the retired behaviour wired all three. So resolve ALL of
             # them, journal EVERY url, and write every one.
+            # ⛔ #15702 slice 2 — the journaled target is the node's IMMUTABLE
+            # canonical `id`, not its `url`. `url` is the LOOKUP property (this
+            # probe still MATCHES on it — that is what a caller names a document
+            # by), but the descriptor has to carry the key the node is addressed
+            # by everywhere else, or the graph's replay match and the record's
+            # row resolution would name two different properties for one node.
+            # A descriptor written before this slice carries the url and still
+            # resolves: `resolve_structural_target`'s `by_id` arm keeps a
+            # labelled `url` fallback for exactly that population.
             rows = self.g.query(
                 "MATCH (e:Source) WHERE (e.url = $name OR e.title = $name) "
                 "AND e.documentKind IS NOT NULL "
-                "RETURN ID(e), e.url",
+                "RETURN ID(e), e.id, e.url",
                 params={"name": target_name},
             ).result_set
             if not rows:
@@ -2319,7 +2389,11 @@ class _EdgeHandlers:
             # edge replay could never address. (Unreachable for a document
             # ``:Source`` — ``url`` is its MERGE key — and kept aligned anyway
             # so the invariant is true by construction, not by luck.)
-            targets = [url for _i, url in rows if url]
+            # A carrier with no id has nothing to journal, and live-wiring it
+            # would be an edge replay could never address — `url` alone is no
+            # longer an identity. Kept aligned so the invariant ("the live edge
+            # set IS the journaled `targets` set") is true by construction.
+            targets = [eid for _i, eid, _u in rows if eid]
             internals = [row[0] for row in rows if row[1]]
             key = targets[0] if targets else None
             # A ``:Source`` is never a mintable stub here (aboutDocument is
@@ -2493,7 +2567,14 @@ class _EdgeHandlers:
         # union cannot let a same-spelling node of a different label win and
         # strand the intended target.
         sources = self._resolve_entity(source_id, by_id=True)
-        targets = self._resolve_entity(target_id, by_id=True, by_eventId=True)
+        # ⛔ #15702 slice 2 — `by_url` joins the target OR-set. A `:Source` used
+        # to be reachable by `by_id` alone because its `id` WAS its `url`; now
+        # the id is opaque, so a caller naming a document by its url (every
+        # `create_event(aboutDocument=…)` call, and the `aboutDocument` contract
+        # itself) would address nothing and wire no edge. `url` exists on
+        # `:Source` only, so no other label's target resolution widens.
+        targets = self._resolve_entity(
+            target_id, by_id=True, by_eventId=True, by_url=True)
         if target_label is not None:
             targets = [t for t in targets if t["label"] == target_label]
         if not sources or not targets:
@@ -3123,46 +3204,68 @@ class _EdgeHandlers:
                 f"deprecated alias for 'Source')."
             )
         # MERGE Source with auto-create (mirrors _link_source) — #205
-        key = resolve_source_key(self.g, source_url)
-        # #7369: `key` is the Source MERGE key, and `source_url` is a
+        # #15702 slice 2: keyed on the IMMUTABLE canonical id; `key` (the mutable
+        # `url` lookup property) is what the edge's MATCHes and the self-loop
+        # guard below still compare.
+        _src = resolve_source(self.g, source_url)
+        key, sid = _src.url, _src.id
+        # #7369: `sid` is the Source MERGE key, and `source_url` is a
         # first-class JOURNALED field of `DocumentCreated` (sdk.py), forwarded
         # verbatim by `_upsert_document` — an unwritable one aborts the replay
         # after the wipe. Same gate as its three siblings (_mint_source_stub,
         # _materialize_connector_source, _upsert_source).
         from tortoise.projection import _log_identity_skip, _writable_id
-        if not _writable_id(key):
-            _log_identity_skip("Source link", key, "url (MERGE key)")
+        if not _writable_id(key) or not _writable_id(sid):
+            _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
         self.g.query(
-            "MERGE (s:Source {url:$url}) "
-            "ON CREATE SET s.sourceKind=$sk, s.title=$url, "
+            "MERGE (s:Source {id:$id}) "
+            "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.title=$url, "
             "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
-            "ON MATCH SET s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
+            "ON MATCH SET s.url = coalesce(s.url, $url), "
+            "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
-            params={"url": key, "raw_url": source_url, "cu": canonical,
-                    "sk": source_kind, "now": _now_iso()},
+            params={"id": sid, "url": key, "raw_url": _src.alias,
+                    "cu": canonical, "sk": source_kind, "now": _now_iso()},
         )
-        # D10: a document is a :Source, and a Source resolves by ``url`` (not
-        # ``id``) — the same identity key the label moved with.
-        key_clause = "{url:$eid}" if entity_label == "Source" else "{id:$eid}"
+        # D10/#15702 slice 2: a document is a :Source, and a Source is now
+        # addressed by its canonical ``id`` — like every other label. ⛔ But
+        # ``entity_id`` here is the caller's/journalled document id, which is
+        # the node's ``url``, so it has to be RESOLVED to the id before the
+        # MATCH: `create_edge(…, target_id=<source url>)` is the documented
+        # public shape and would otherwise silently wire nothing, and a
+        # replayed `DocumentCreated` carries the same url spelling.
+        entity_ident = None
+        if entity_label == "Source":
+            entity_ident = resolve_source(self.g, entity_id).id
+            entity_id = entity_ident
+        key_clause = "{id:$eid}"
         # #5151: the self-loop guard, at the CHOKE POINT (read this method's
-        # docstring paragraph "NO SELF-LOOP" for why not in the caller). Both
-        # endpoints of a ``Source`` entity MATCH are ``{url: …}``-keyed, and ``url``
-        # is single-valued, so ``key == entity_id`` IS node identity here — no
-        # second read, no race. Scoped to ``Source`` because for
-        # ``Event``/``Object`` the target is matched on ``{id: …}`` under a
-        # DIFFERENT label, so an equal string addresses a distinct node and the
-        # edge is legitimate.
+        # docstring paragraph "NO SELF-LOOP" for why not in the caller).
+        # ⛔ #15735 review (P1) — this compared `key == entity_id` back when BOTH
+        # were urls (a Source's identity WAS its url). It now compares the two
+        # nodes' canonical IDS: `key` is the source side's `url` and
+        # `entity_id` was rewritten to the target's `id` two lines above, so the
+        # old test was between two different NAMESPACES — it could essentially
+        # never fire, and a collapsed-provenance write minted
+        # `(:Source)-[:references]->(:Source)` on ONE node. Resolving both
+        # through the SAME resolver is also what the paragraph below claims: a
+        # URL VARIANT of one identity resolves onto the stored node, and only
+        # node identity decides.
+        #
+        # Scoped to ``Source`` because for ``Event``/``Object`` the target is
+        # matched under a DIFFERENT label, so an equal string addresses a
+        # distinct node and the edge is legitimate.
         # Deliberately NOT logged: there is no link to lose (source and entity are
         # one node), so this is the ordinary case, not a degraded one — a warning
         # here would fire on every collapsed-provenance write and train readers to
         # ignore it, the direction `_count_about_out`'s ``wired`` count errs away
         # from for the same reason.
-        if entity_label == "Source" and key == entity_id:
+        if entity_label == "Source" and sid == entity_ident:
             return
         if _is_derivation:
             self.g.query(
@@ -3289,11 +3392,18 @@ class _EdgeHandlers:
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
         # Resolve endpoints via index-backed labeled lookups (issue #327).
-        # Source OR-set: id | eventId | url ; target OR-set: id | eventId —
-        # matching the legacy predicates exactly (a url-only stub Source is
-        # therefore NOT a valid target, preserving prior behavior).
+        # Source OR-set: id | eventId | url ; target OR-set: id | eventId | url.
+        # ⛔ #15702 slice 2 — the TARGET gained `by_url`, and it is a repair
+        # rather than a widening: a `:Source`'s identity used to BE its `url`
+        # (`s.id = url`), so `by_id` alone reached it and a url target resolved
+        # by accident. Now a Source's `id` is opaque (`src_…`) and its `url` is
+        # the lookup property, so a caller passing a Source url — the documented
+        # shape, and what `create_edge(target_id=…)` has always accepted — would
+        # silently wire NOTHING. `url` exists on `:Source` only, so no other
+        # label's target resolution is widened by this.
         sources = self._resolve_entity(source_id, by_id=True, by_eventId=True, by_url=True)
-        targets = self._resolve_entity(target_id, by_id=True, by_eventId=True)
+        targets = self._resolve_entity(
+            target_id, by_id=True, by_eventId=True, by_url=True)
         if not sources or not targets:
             return False
         # D10 B1 (#5206): ``aboutDocument``'s target is a DOCUMENT-bearing

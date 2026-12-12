@@ -1122,7 +1122,7 @@ def _claim_wait_bound_count() -> bool:
 #: lands while the ABANDONED first write is still running is not a repeat — both
 #: can read absent, and both create. The other two members do not share that
 #: mechanism and are not covered by this caveat: ``create_source`` converges in ONE
-#: conditional statement, `_upsert_source`'s `MERGE (s:Source {url: $url})`
+#: conditional statement, `_upsert_source`'s `MERGE (s:Source {id: $id})`
 #: (`projection/entities.py:6534`; that function's own note there is "pin d").
 #: ⛔ ``onboarding_demo_create`` is NOT one of them, though its seed is
 #: sentinel-gated: the handler then writes its RECEIPT unconditionally
@@ -7592,7 +7592,12 @@ def tortoise_set_source_tier(url: str, tier: str) -> dict:
 
 def tortoise_register_source(url: str, sourceKind: str, tier: str | None = None,
                              sourceDate: str | None = None, props: Any = None) -> dict:
-    """Declare a source exists — row 14. **The URL is its identity.**
+    """Declare a source exists — row 14.
+
+    ⛔ **The `url` is NOT its identity since #15702 slice 2** — the source gets
+    an immutable canonical `id` (`src_…`, returned in the result) and `url` is
+    the lookup property. The `url` COLLISION rule below is unchanged: a second
+    call naming the same identity (by any of its spellings) merges the one node.
 
     Absorbs `tortoise_create_source` (retired, still answering). `tier` (T0-T4)
     overrides the tier the source KIND would derive; `sourceDate` is the

@@ -15272,6 +15272,11 @@ ROWED_BY_THIS_FOLD = (
     "test_13722_health_capacity.py",
     # #15734 (PR #15814) — `:Event` canonical `id` identity & heal contract pins.
     "test_15734_event_canonical_id.py",
+    # #15735 (parent #15702 slice 2) — `:Source` on the immutable canonical id.
+    # Explicit for the reason this tuple's header gives: this pin iterates a
+    # LITERAL, so a file nobody lists is a file whose row can be deleted without
+    # a red.
+    "test_15735_source_canonical_id.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,

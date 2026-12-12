@@ -300,7 +300,12 @@ def test_the_recompute_lane_has_exactly_one_writer_in_the_package():
                 writers[str(path.relative_to(root))] = n
     assert writers == {
         "tortoise/projection/__init__.py": 1,      # the definition
-        "tortoise/source_identity.py": 1,          # the resolver's adoption
+        # two, and both are PURE FUNCTIONS of the identity: the adopt-on-touch
+        # (`resolve_source`) and the #15702-slice-2 heal that stamps the
+        # deterministic canonical `id` on a node that carried none
+        # (`_heal_source_id`). Neither remembers anything — `canonicalUrl` and
+        # the derived id are both recomputed from the MERGE key on replay.
+        "tortoise/source_identity.py": 2,
         "tools/source_dedup_report.py": 1,         # the named repair path
     }, (
         "the derived-recompute lane is used somewhere new — check that the "

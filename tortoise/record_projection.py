@@ -392,6 +392,28 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # unlisted file is read by nobody and the reverse direction of
     # `tests/test_9231_record_migrations_trigger.py` reds on it.
     "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) -- `Source` keys on the IMMUTABLE canonical
+    # `id`, not on `url`. This file re-declares the full `node_identity.key_property`
+    # CASE (`Source -> 'id'`), backfills an `id` for the id-less rows with
+    # `coalesce(url, canonical_url)` -- the row's OWN stored url, NOT a derived
+    # `src_<…>` value, because a pre-#15735 row already names its identity (the
+    # source key WAS the url) and the graph's heal (`source_identity._heal_source_id`)
+    # stamps that same url onto an id-less node, so `id = <url>` reproduces exactly
+    # the identity the record row, the relation FKs and the pre-#15735 journal line
+    # already hold. ⛔ Deriving `src_<sha256(canonical_url)[:16]>` here would RE-KEY
+    # every id-less row off the key those three already carry -- the re-key class
+    # this slice exists to remove. The derivation belongs only where nothing
+    # addresses a node at all (`deterministic_source_id`, the fold's stub mint).
+    # The file also re-pins `chk_source_node_key_is_contract_key` as
+    # `id IS NOT NULL AND url IS NOT NULL AND node_key = id` (the `node_key = url`
+    # half goes: it is the pin that made an immutable id and a mutable url unable
+    # to coexist on one row). It contributes no NEW column, and it is listed for
+    # the registry reason this tuple's header states -- an unlisted
+    # `*_record_*.sql` file reaches neither this reader nor the reverse direction
+    # of `tests/test_9231_record_migrations_trigger.py` -- and because the
+    # `key_property` re-declaration IS read (`key_properties()` takes the LAST
+    # declaration, which is what `cache_projection.KEY_PROPERTY` projects).
+    "20261212000001_record_source_id_key.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -542,7 +564,16 @@ THE_RECORD_TABLES: tuple[str, ...] = (
 #: `node_key` to (W1/Interface E: `(label, key)`, never a bare id).
 NODE_TABLES: dict[str, tuple[str, str]] = {
     # table: (node_label, key column)
-    "source": ("Source", "url"),
+    # #15702 slice 2 — `Source` keys on the IMMUTABLE canonical `id`, not on
+    # `url`. `url` is a mutable natural key (a rename moves it) and, since
+    # #5012, not even single-valued per identity (`canonicalUrl`/`urlAliases`
+    # hold the rest), so a row keyed on it cannot express the model. The two
+    # columns hold the SAME value for every row written before this change
+    # (`SourceCreated`/`DocumentCreated` both stamped `id`), so this is a change
+    # of which column is authoritative for NEW rows, not a key move —
+    # `20261212000001_record_source_id_key.sql` backfills only the rows that
+    # carry no `id` at all.
+    "source": ("Source", "id"),
     # #15734 — `Event` keys on the canonical `id`, not on `event_id`. The two
     # columns hold the SAME value (`_heal_event_identity` on the graph,
     # `20261210000005_record_event_id_key.sql` on the record), so this is a
@@ -564,9 +595,9 @@ NODE_TABLES: dict[str, tuple[str, str]] = {
 #: node label → the record table that materializes it (the inverse of
 #: :data:`NODE_TABLES`). An edge endpoint names its label, and the relation's
 #: `(label, key)` FK is into `node_identity`, so the endpoint's key must be the
-#: label's CANONICAL key (`Object`/`Subject`→`id` since #9881, `Source`→`url`,
-#: `Point`/`Session`→`id`, `Event`→`id` since #15734), resolved from the projection's
-#: own node row — never the raw journal id.
+#: label's CANONICAL key (`Object`/`Subject`→`id` since #9881, `Source`→`id` since
+#: #15702 slice 2, `Point`/`Session`→`id`, `Event`→`id` since #15734), resolved
+#: from the projection's own node row — never the raw journal id.
 _LABEL_TABLES: dict[str, str] = {
     label: table for table, (label, _key_column) in NODE_TABLES.items()
 }
@@ -1469,11 +1500,19 @@ class NodeDelete:
     (``url = session:{id}``) in the SAME step, so the record must too or the
     note claiming it would be describing behaviour the code does not
     implement. The template's ``{key}`` is the deleted node's key.
+
+    ⛔ THE THIRD SLOT IS THE MATCH COLUMNS, AND IT IS NOT OPTIONAL for a
+    companion whose key is not its ``node_key``. `SessionDeleted`'s companion is
+    named by a URL template while a `:Source` row is keyed on its `id` since
+    `#15735` — so `("node_key",)` matched NOTHING and the record kept a
+    `:Source` the graph had deleted (measured on the repo's own PGlite drill: a
+    record-sourced rebuild resurrected a hard-deleted session source). A
+    companion states the column its template names.
     """
 
     node: Node
     key_from: str
-    companion_deletes: tuple[tuple[Node, str], ...] = ()
+    companion_deletes: tuple[tuple[Node, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1488,9 +1527,10 @@ class NodesDelete:
 
     ``match`` is the identity the graph fold deletes by, and it is stated per
     declaration for the same reason :data:`_ENTITY_MATCH_COLUMNS` exists: the
-    record's ``node_key`` column IS the journal id for Point/Session/Event, but
-    Object/Subject key on their ``id`` (since #9881) and Source on ``url``, so a
-    ``node_key`` predicate against a journal id silently touches 0 rows.
+    record's ``node_key`` column IS the journal id for Point/Session/Event, and
+    Object/Subject/Source key on their ``id`` (since #9881 and #15735 — Source's
+    key moved off the mutable ``url``), so a ``node_key`` predicate against a
+    journal id silently touches 0 rows.
     """
 
     node: Node
@@ -1875,10 +1915,15 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "`event_id` — that is a per-record ULID, record-only",
     ),
     "SourceCreated": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url"),
+        # #15702 slice 2 — keyed on the canonical `id`, with the legacy `url`
+        # spelling as `_key_value`'s fallback. Not a second identity: every
+        # record either carries `id` (both doors stamp it) or names the identity
+        # by `url` alone, and the fallback derives the SAME id the graph fold
+        # heals an id-less node with.
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id"),
     ),
     "DocumentCreated": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url",
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id",
                      drop=frozenset({"content", "doc_status", "docStatus",
                                      "objectKind", "object_kind",
                                      # `projection/entities.py`: these "ride the
@@ -1891,7 +1936,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "would leave the record holding state the node removed",
     ),
     "SourceVersioned": Mutation(
-        NodeSnapshot(Node("source", "Source", "url"), path=None, key_from="url",
+        NodeSnapshot(Node("source", "Source", "id"), path=None, key_from="id",
                      drop=frozenset({"previousContentHash", "previousValidTo"})),
         note="#5024/T6 — the prior version's hash and window are RECORD-ONLY "
              "keys (`_SOURCE_HANDLED` keeps them off the node; the single "
@@ -1964,7 +2009,9 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
         NodeDelete(
             Node("session", "Session", "id"), key_from="id",
             companion_deletes=(
-                (Node("source", "Source", "url"), "session:{key}"),
+                # named by a URL, so matched on the `url` COLUMN — the row's
+                # `id` is opaque and its `node_key` IS that id.
+                (Node("source", "Source", "url"), "session:{key}", ("url",)),
             ),
         ),
         note="#7951 — the hard-delete carrier; the session's agentSession "
@@ -4354,7 +4401,8 @@ def _node_table(node: Node, columns: Mapping[str, frozenset[str]]) -> str:
 
 
 def _key_value(node: Node, payload: Mapping[str, Any], key_from: str,
-               *, fallback: Mapping[str, Any] | None = None) -> str:
+               *, fallback: Mapping[str, Any] | None = None,
+               record_type: str | None = None) -> str:
     """The node key, and the schema's own pin that it is the label's key.
 
     A record whose key column is absent cannot be projected: the schema's
@@ -4387,25 +4435,62 @@ def _key_value(node: Node, payload: Mapping[str, Any], key_from: str,
         # identity. Labelled, so the dispatch above (which resolves a bare
         # `id` for Point/Object/Subject/Session) cannot be widened by it.
         value = payload.get("eventId")
-    # A `:Source`'s MERGE key is `url`, and `_upsert_source` resolves it as
-    # `raw_key = url or sid` — so a document record that names its identity `id`
-    # (the `EventAPI.add_document` shape: `id=doc_id`, no `url`) keys the node by
-    # that id LIVE. The record must key the row the SAME way, or every ingested
-    # document is refused and the record loses it (#9078).
+    # ⛔ #15702 slice 2 — a `:Source`'s canonical key is its IMMUTABLE `id`
+    # (`NODE_TABLES["source"]`). Two record vintages reach this arm:
     #
-    # ⚠️ The gate is ABSENCE (`key_from not in payload`), never unusability. A
-    # `url` that is PRESENT but unusable (`""`, `None`) means the producer named
-    # an identity it cannot express, and there are two ways to be wrong about it:
-    # resolving `id` while the *props* still carry the unusable `url` emits a row
-    # whose `node_key` and `url` column disagree — refused by the schema's own
-    # `chk_source_node_key_is_contract_key`, AFTER the `node_identity` insert has
-    # already run inside the caller's transaction — and silently repairing the
-    # column instead would store a `url` the producer never emitted, hiding its
-    # bug. Refuse here, where the record is known (this docstring's rule).
-    # Absence is the one shape that is a real producer: `add_document` emits `id`
-    # and no `url` at all.
-    if key_from == "url" and key_from not in payload:
-        value = payload.get("id")
+    #   * `id` present — every line either door ever wrote (`SourceCreated`
+    #     stamps the source key, `DocumentCreated` the document id). Used
+    #     VERBATIM: for a pre-#15735 line that value is the node's `url`, which
+    #     is precisely the id the graph holds for that node, so carrying it is
+    #     what keeps this a shape swap instead of a key move.
+    #   * `id` absent — a hand-written or foreign line that names its identity
+    #     by `url` alone. The deterministic derivation is the SAME value the
+    #     graph fold heals an id-less node with (`_upsert_source` falls back to
+    #     `source_identity.deterministic_source_id`), so the two sides agree on
+    #     the identity instead of one of them inventing a key.
+    if key_from == "id" and node.label == "Source":
+        # ⛔ `url` is a PRESENT-but-unusable value, which is a different failure
+        # from an absent one and must NOT be repaired here: `public.source`
+        # pins `url IS NOT NULL` (it is the lookup property every by-url reader
+        # resolves), so emitting a row with `url = ''`/`NULL` is refused by the
+        # schema AFTER `node_identity` has already been inserted inside the
+        # caller's transaction. Refuse where the record is known (#9200 P2).
+        # ⛔ AN EXPLICIT `None` IS ABSENT, and this distinction is measured
+        # (#15735 review, P0). `EventAPI.add_document` — and every `tortoise
+        # ingest` door behind it — always EMITS `source_url`, with value `None`
+        # when the caller named no provenance. Treating a present key as "the
+        # producer named an identity it cannot express" refused EVERY such
+        # document record, permanently: `plan_refused` is a counter plus a
+        # warning, never a raise, and a replay of the same line re-refuses. The
+        # unusable arm is for a value the producer MEANT — `""` or a non-string.
+        _url = payload.get("url") or payload.get("source_url")
+        _named = any(
+            payload.get(k) is not None for k in ("url", "source_url"))
+        if _named and not (isinstance(_url, str) and _url):
+            raise RecordProjectionError(
+                f"record has no usable 'url' key for {node.label} "
+                f"(got {_url!r}) — `public.source.url` is NOT NULL and is the "
+                "lookup property every by-url reader resolves, so a row with an "
+                "unusable one cannot be written")
+        # ⛔ A line that carries NO id at all names its identity only by `url`
+        # (a hand-written or foreign journal). Its key is the DETERMINISTIC
+        # derivation, which is the SAME value the graph mints when the same
+        # identity reaches a fold-time stub with no node to adopt — so the two
+        # sides agree instead of one of them inventing a key.
+        #
+        # ⛔ A line that DOES carry an id keeps it VERBATIM, for EVERY record
+        # type. A pre-#15735 `SourceCreated` carries the source key (which was
+        # the url) and the graph's heal stamps exactly that value onto an id-less
+        # node, so carrying it is what makes the record and the graph agree; a
+        # `DocumentCreated` carries a `doc_<rel-path>` / ULID id the graph never
+        # re-derives. Deriving for either would MOVE a row off the key the graph
+        # holds — the class this slice exists to remove, re-introduced on the
+        # record side (`#15735` review).
+        from tortoise.source_identity import deterministic_source_id
+        _ids = payload.get("id")
+        if not (isinstance(_ids, str) and _ids) and (
+                isinstance(_url, str) and _url):
+            value = deterministic_source_id(_url)
     if fallback is not None and (not isinstance(value, str) or not value):
         value = fallback.get(key_from)
         if value is None and key_from in ("event_id", "eventId"):
@@ -4655,8 +4740,9 @@ def _identity_delete_statement(
 
     An Object/Subject delete matches on the `id` column — which since #9881 IS
     that label's canonical key — but the match column and the key column are not
-    the same column for every label (`source` matches on `id` or `node_key`
-    while its key is `url`; `session` keys `id` but matches `node_key`), so the
+    the same column for every label (`session` keys `id` but matches `node_key`;
+    a `:Source` is reachable by its `url` LOOKUP property while its key is the
+    `id`, since #15735), so the
     identity row's key is resolved from the node row — which still exists at
     this point, because this statement MUST run before `_delete_statement`. The
     subquery reads the node table, so the cascade then removes that row and
@@ -4832,7 +4918,7 @@ def _endpoint_resolution(
     *values* binds one value per *match* column (defaults to *journal_id* for
     every column). `extractedFrom` needs it because its two columns are matched
     against TWO DIFFERENT values — the raw ref and its canonical form — to
-    mirror `source_identity.resolve_source_key`, which the fold calls before it
+    mirror `source_identity.resolve_source`, which the fold calls before it
     MERGEs (see `_point_property_relation_statements`).
 
     *order_by* appends `ORDER BY <column> COLLATE "C" LIMIT 1`. A multi-column
@@ -4842,7 +4928,7 @@ def _endpoint_resolution(
     different Source than the graph did, on the same journal line.
 
     ⚠️ THE `COLLATE "C"` IS LOAD-BEARING, NOT DECORATION (#9967 review P1).
-    `resolve_source_key`'s `ORDER BY s.url LIMIT 1` is the GRAPH's ordering, and
+    `resolve_source`'s `ORDER BY s.url LIMIT 1` is the GRAPH's ordering, and
     FalkorDB compares strings by BYTE order. A bare `ORDER BY node_key` is
     ordered by the DATABASE's collation instead, and that is neither byte order
     nor even stable across builds — measured on the exact pair this file's
@@ -4944,8 +5030,11 @@ def _source_key_resolution(org_id: str, graph_id: str,
     * **step 1/3** — an already-registered row whose `canonical_url` is this
       identity's canonical form, returning ITS key (`resolve_source_key` queries
       `MATCH (s:Source {canonicalUrl:$cu}) RETURN s.url`);
-    * on ties, the LOWEST key — `resolve_source_key`'s `ORDER BY s.url LIMIT 1`,
-      and `chk_source_node_key_is_contract_key` makes `node_key` the `url`;
+    * on ties, the LOWEST key — `resolve_source`'s `ORDER BY s.url LIMIT 1`.
+      ⚠️ Since #15735 the record orders by `node_key` (which is now the `id`)
+      while the graph orders by `url`, so the two agree on WHICH identity but not
+      on the tie-break; the tie population is the pre-#5012 duplicate set the
+      dedup backfill exists for, and it is named here rather than papered over;
     * **step 2** (adopt-on-touch) — a row stored under the inbound RAW spelling
       **or under the canonical spelling itself**.
       Both candidates, because the graph has both: `resolve_source_key`
@@ -5234,7 +5323,14 @@ _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Subject": "id",
     "Object": "id",
     "Event": "id",
-    "Source": "url",
+    # #15702 slice 2 — a `:Source` is addressed by its IMMUTABLE `id`, the same
+    # property `NODE_TABLES["source"]` now keys the row on. Before this the
+    # scheme was `url` because a Source had no guaranteed id to address; that
+    # was the absence this slice removes, not a different addressing rule.
+    # `node_key` (which the resolver below matches) IS the `id`, so a descriptor
+    # written by the OLD emitter — carrying a url, which for every pre-#15735
+    # row IS its id — still resolves unchanged.
+    "Source": "id",
 }
 
 #: The five EDGE attributes a structural `DirectEdgeRepoint` carries, restated
@@ -5591,7 +5687,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
                 f"{label!r}, which is not an addressable target label "
                 f"({sorted(_ID_ADDRESSED_TARGET_ADDRESSING)})"
             )
-        if scheme == "url":
+        if scheme == "url" or label == "Source":
+            # ⛔ `node_key` ALONE, for a `:Source` (#15702 slice 2). `node_key`
+            # IS the `id` (`chk_source_node_key_is_contract_key`), so this is an
+            # exact identity match — and the label's DEFAULT predicate is the
+            # `id` OR `node_key` union (`_ENTITY_MATCH_COLUMNS`), which for a
+            # descriptor carrying a PRE-#15735 url would also be satisfiable by
+            # some row's `id`. One property, no union: a descriptor must not be
+            # able to land two different rows.
             return _endpoint_resolution(org_id, graph_id, label, key, alias,
                                         match=("node_key",))
         return _endpoint_resolution(org_id, graph_id, label, key, alias)
@@ -5603,8 +5706,14 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         )
     if label == "Source":
         # aboutDocument: RESOLVE-ONLY, and only a DOCUMENT. `node_key` IS the
-        # Source's `url` (`chk_source_node_key_is_contract_key`), which is the
-        # property the fold's `MATCH (s:Source {url:$url})` addresses.
+        # Source's `id` since #15702 slice 2 — the same property the fold's
+        # `resolve_structural_target` matches — so this arm stays as narrow as
+        # the fold's kind test. ⛔ It deliberately does NOT also match the `url`
+        # COLUMN: measured on the PGlite drill (#9972), a `url` disjunct let the
+        # descriptor resolve a PROVENANCE `:Source` the fold's
+        # `documentKind IS NOT NULL` test skips, and the row's `tgt_key` was
+        # rewritten onto it — the record LOOSER than the fold, which is the one
+        # direction Interface A forbids.
         return (
             f"(SELECT min(t.node_key) AS node_key FROM public.{table} t "
             "WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = %s "
@@ -7296,7 +7405,7 @@ def _declared_mutations(
         # snapshot (#9078, measured; see `_key_value`).
         try:
             key = _key_value(
-                node, record, effect.key_from,
+                node, record, effect.key_from, record_type=record_type,
                 fallback=snapshot if isinstance(snapshot, Mapping) else None)
         except RecordProjectionError:
             # A producer may NEST its node under its own envelope key instead of
@@ -7544,7 +7653,31 @@ def _declared_mutations(
         # Pinned by `test_a_document_source_row_derives_its_canonical_identity_too`.
         if (node.table == "source"
                 and "canonical_url" in columns.get("source", frozenset())):
-            col_values.setdefault("canonical_url", _normalize_source_url(key))
+            # #15702 slice 2: the key is the node's IMMUTABLE `id`, so the
+            # canonical identity is now derived from the `url` COLUMN (the
+            # lookup property) and only falls back to the key when the record
+            # carries no url at all (a `DocumentCreated`, whose identity IS its
+            # `did`). Deriving from the key unconditionally would canonicalise
+            # the id — a `src_…` value normalises to itself, i.e. the column
+            # would hold the id and the very subquery that resolves a URL
+            # variant (`_source_key_resolution`) could no longer find the row.
+            _raw_url = col_values.get("url")
+            if not (isinstance(_raw_url, str) and _raw_url):
+                _raw_url = key
+            _canon = _normalize_source_url(_raw_url)
+            col_values.setdefault("canonical_url", _canon)
+            # `url` is NOT NULL on the table and is the property every by-url
+            # reader resolves, so a record that names its identity by `id`
+            # alone (`DocumentCreated`) still lands one.
+            col_values.setdefault("url", _canon)
+            # `chk_source_node_key_is_contract_key` pins `node_key = id`, and
+            # `resolved_key` is the resolved row key, so the `id` COLUMN has to
+            # follow it — exactly as the Event arm above repairs `event_id` to
+            # the canonical key. A payload `id` that survived here would leave a
+            # row whose key and identity column disagree, which the CHECK
+            # refuses mid-transaction.
+            if "id" in columns.get("source", frozenset()):
+                col_values["id"] = resolved_key
         return [
             _identity_statement(org_id, graph_id, node, resolved_key),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
@@ -7604,9 +7737,10 @@ def _declared_mutations(
         node = effect.node
         key = _key_value(node, record, effect.key_from)
         statements = _delete_statements(org_id, graph_id, node, key)
-        for companion, template in effect.companion_deletes:
+        for companion, template, companion_match in effect.companion_deletes:
             statements += _delete_statements(
-                org_id, graph_id, companion, template.format(key=key)
+                org_id, graph_id, companion, template.format(key=key),
+                match=companion_match,
             )
         return statements
     if isinstance(effect, NodesDelete):

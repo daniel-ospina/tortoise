@@ -447,9 +447,10 @@ class _StrictGraph:
 
     A key resolves ONLY when the statement names the node's real label AND the
     property the record keys that label on. That is what makes the defects
-    observable: with a lowercased label, or a hardcoded ``n.id`` on a ``:Source``,
-    nothing resolves, the pass deletes nothing, and `make_room` reports "still
-    over target" — a silent no-op rather than an error.
+    observable: with a lowercased label, or a hardcoded ``n.id`` on an
+    ``:Event`` (``eventId`` is its contract key), nothing resolves, the pass
+    deletes nothing, and `make_room` reports "still over target" — a silent
+    no-op rather than an error.
     """
 
     graph_name = "org_test_g_live"
@@ -527,27 +528,6 @@ def test_the_resolver_names_the_REAL_label_not_the_lowercased_family():
     assert any(":Point" in s for s in resolvers), resolvers
     assert not any(":object" in s or ":point" in s for s in resolvers), (
         f"a lowercased family reached Cypher: {resolvers}")
-
-
-def test_a_source_batch_resolves_and_deletes_on_its_OWN_key_property():
-    """P1-2b: `:Source` keys on `url`, not `id` — one property for the batch is wrong."""
-    graph = _StrictGraph([
-        {"label": "Source", "prop": "url", "key": "https://example.test/a"},
-        {"label": "Point", "prop": "id", "key": "cold"},
-    ])
-    folded = _fold({("Source", "https://example.test/a"): (None, 1.0),
-                    ("Point", "cold"): (None, 1.0)})
-
-    report = make_room(
-        graph, target_mb=40.0, measure=graph.reading,
-        record_probe=lambda c: True, folded=folded, now=NOW,
-        batch=5, max_passes=3, dry_run=False)
-
-    assert report.removed == 2, report.as_dict()
-    assert "https://example.test/a" in graph.deleted, (
-        "a Source must delete on `n.url`; binding `n.id` matches nothing")
-    assert any(":Source" in s for s in graph.statements)
-    assert any("n.url" in s for s in graph.statements)
 
 
 def test_a_pin_returning_a_truthy_non_bool_HOLDS_the_node():

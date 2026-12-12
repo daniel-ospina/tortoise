@@ -57,7 +57,10 @@ from tortoise.projection.nonfolded import (
     classify_terminalizer_miss,
     record_non_folded,
 )
-from tortoise.source_identity import normalize_source_url, resolve_source_key
+from tortoise.source_identity import (
+    normalize_source_url,
+    resolve_source,
+)
 
 # #8933: the identifier ALIAS derivation shares ONE implementation with the
 # query path (`tortoise/sparse.py` is stdlib-only + env_truthy, so this cannot
@@ -6047,7 +6050,8 @@ class _EntityHandlers:
         the same clause, per §4.6.
         """
         did = ev.get("id")
-        # #7369: `did` is the Source MERGE key (`MERGE (s:Source {url:$id})`),
+        # #7369/#15702: `doc_id` is the Source MERGE key
+        # (`MERGE (s:Source {id:$id})`); `did_url` is the `url` lookup property,
         # so an unwritable one aborts the replay AFTER the wipe.
         from tortoise.projection import _log_identity_skip, _writable_id
         if not _writable_id(did):
@@ -6097,9 +6101,38 @@ class _EntityHandlers:
         # `sourceKind` to `'document'` is #9536's contract, not this fold's;
         # pinned by `test_document_id_that_canonicalises_onto_a_web_source`.
         raw_did = did
-        did = resolve_source_key(self.g, did)
-        if not _writable_id(did):
-            _log_identity_skip("Document", did, "url (resolved MERGE key)")
+        # #15702 slice 2: resolve BOTH halves -- the immutable id the MERGE keys
+        # on and the mutable ``url`` lookup property. A document's own id (`did`)
+        # is already an opaque, caller-minted identity (`doc_<rel-path>` from
+        # ``file_indexer.derive_document_id``, or the ULID ``_create_document``
+        # mints), so it IS the id this record creates the node under; a stub that
+        # got there first (an `extractedFrom` from a Point, whose mint has no
+        # record to carry an id) is adopted by ITS id instead, so a replay can
+        # never mint a second node beside the one the graph already has.
+        _resolved = resolve_source(self.g, did)
+        did_url = _resolved.url
+        # ⛔ #15735 — a node that already owns this identity IS the identity, so
+        # its id is the key.
+        # ⛔ AND THE RESIDUAL IS STATED RATHER THAN PAPERED OVER (review, P0): a
+        # FOLD-MINTED STUB (`_mint_source_stub`, which carries no record of its
+        # own) can get here first, and it keys the node on its own derivation
+        # while the record keys this `DocumentCreated`'s row on `did`. For that
+        # ONE ordering — a Point's `extractedFrom=<doc url>` BEFORE the document
+        # write — the live graph and a `rebuild_all` disagree about the node's
+        # id, and `rebuild_all` (which folds this record in pass 1b, before pass
+        # 2 mints the stub) is the authoritative shape.
+        # ⛔ THE OBVIOUS REPAIR IS UNSOUND, and it was tried: an earlier cut of
+        # this branch re-keyed the existing node to `did` whenever its id had the
+        # derivation's SHAPE. An id's shape cannot prove "no record exists" —
+        # `_upsert_source` mints the SAME derivation for an id-less
+        # `SourceCreated`, whose record row IS keyed on it — so that re-key moved
+        # the graph off the key the record and its `relation` rows already held:
+        # the class this slice exists to remove, traded for a worse one. Reverted;
+        # the divergence is DISCLOSED here and in the PR instead.
+        doc_id = _resolved.id if _resolved.exists else did
+        if not _writable_id(did_url) or not _writable_id(doc_id):
+            _log_identity_skip("Document", did_url or doc_id,
+                               "id/url (resolved MERGE key)")
             return
         # #8419 (D10 residual): the embedding derives from the SAME surface the
         # node actually HOLDS — `_searchText` — and never from `content`.
@@ -6308,8 +6341,11 @@ class _EntityHandlers:
         # #5026/D10: the node is the document ``:Source`` (retired ``:Document``),
         # so the REMOVE and the SET list both bind ``s``.
         self.g.query(
-            "MERGE (s:Source {url:$id}) " + clear_then_set_prefix("s") +
-            "SET s.id=coalesce(s.id, $id), "
+            "MERGE (s:Source {id:$id}) " + clear_then_set_prefix("s") +
+            # #15702 slice 2: `url` is a LOOKUP property, written on CREATE and
+            # never moved by a re-write (a rename is the one write that DOES move
+            # it, and it must not be undone by the next metadata re-emit).
+            "SET s.url=coalesce(s.url, $url), "
             # S0a/S0b (#5012/#5053) identity, parity with `_upsert_source`'s
             # clauses (#5140 finding 12): without them this node is INVISIBLE
             # to the shared resolver, so the SAME identity in the other ORDER
@@ -6469,12 +6505,15 @@ class _EntityHandlers:
             # not have been scrubbed here.
             "REMOVE " + ", ".join(
                 f"s.{k}" for k in sorted(self._DOC_RETIRED_KEYS)),
-            params={"id": did, "title": ev.get("title", did),
+            params={"id": doc_id, "url": did_url,
+                    "title": ev.get("title", did),
                     # S0a/S0b: the identity form and the RAW spelling this
                     # record named (the alias set `_upsert_source` keeps), from
                     # the event's own id — deterministic on replay.
                     "cu": normalize_source_url(raw_did),
-                    "raw_url": raw_did,
+                    # `_resolved.alias`, not the raw id: an identity is not a
+                    # spelling (see `source_identity.SourceKey.alias`).
+                    "raw_url": _resolved.alias,
                     # NO "" default here: a present null and an omitted key
                     # both stay Cypher null and fall to the third coalesce
                     # term ("") only on CREATE, so a partial re-write cannot
@@ -6511,7 +6550,7 @@ class _EntityHandlers:
         # every read path filters through `_SOURCE_NODE_PROP_NAMES` — including
         # the ROOT bag, which used to bypass it (#5196, P1).
         self._persist_extra_props(
-            "MATCH (n:Source {url: $id})", {"id": did},
+            "MATCH (n:Source {id: $id})", {"id": doc_id},
             ev,
             self._SOURCE_HANDLED
             | self._DOC_PASSTHROUGH_HANDLED
@@ -6532,13 +6571,13 @@ class _EntityHandlers:
         # `extractedFrom` target itself (ONTOLOGY §3.4 layering truncated at
         # its first hop), so the chain still resolves.
         ref = ev.get("source_url")
-        if ref and ref != did:
+        if ref and ref != did_url:
             # "Document" is the RELATION's spelling, not a node label: D10 retired
             # `:Document` and the writer remaps it onto `:Source` for identity, but it is
             # what marks this link a DERIVATION — and only a derivation link takes the
             # `sourceVersion` anchor (#5199, STORAGE-ARCHITECTURE.md 9.6). Switching this
             # to "Source" keeps the edge and silently drops the anchor.
-            self.link_source_to_entity(ref, did, "Document")
+            self.link_source_to_entity(ref, did_url, "Document")
         # #125 — aboutSubject edges when about_entities present (Task 1
         # self-contained: label-agnostic generalization lives in edges.py)
         about = ev.get("about_entities") or []
@@ -7385,21 +7424,37 @@ class _EntityHandlers:
             # the D10 sweep red (#5140) this clause exists to close. The gate
             # is the only place that loss becomes a stated instant instead of a
             # driver-dependent null.
+            # #15702 slice 2: a legacy document `:Source` may pre-exist under
+            # its `url` with NO id (this writer's own pre-slice-2 shape). The
+            # MERGE keys on the canonical id, so that node has to be resolved
+            # AND healed first — otherwise the write mints a SECOND node beside
+            # it and the repair this clause exists for lands on the new one
+            # while the old keeps `sourceKind = NULL`.
+            _evt_doc = resolve_source(self.g, obj)
+            # A document's own id IS an opaque, caller-minted identity
+            # (`doc_<rel-path>`, or the ULID `_create_document` mints) — the
+            # same rule `_upsert_document` applies (`doc_id = resolved.id if
+            # resolved.exists else did`). So a FRESH node is created under the
+            # document id, and a node that is already there keeps its own.
+            # A node that already owns this identity IS the identity — and see
+            # `_upsert_document` for the disclosed residual (a fold-minted stub
+            # arriving first) and for why re-keying it is unsound.
+            _evt_doc_id = _evt_doc.id if _evt_doc.exists else obj
             self.g.query(
-                "MERGE (s:Source {url:$id}) "
-                "ON CREATE SET s.id=$id, s.title=$id, "
+                "MERGE (s:Source {id:$id}) "
+                "ON CREATE SET s.url=$id, s.title=$id, "
                 "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
                 "              s.documentKind='transcript', "
                 "              s.ingestedAt=$iat "
                 "ON MATCH SET s.sourceKind=coalesce(s.sourceKind, 'document'), "
                 "             s.ingestedAt=coalesce(s.ingestedAt, $iat)",
-                params={"id": obj,
+                params={"id": _evt_doc_id,
                         "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
             )
             self.g.query(
-                "MATCH (s:Source {url:$id}), (e:Event {eventId:$eid}) "
+                "MATCH (s:Source {id:$id}), (e:Event {eventId:$eid}) "
                 "MERGE (e)-[:produces]->(s)",
-                params={"id": obj, "eid": eid},
+                params={"id": _evt_doc_id, "eid": eid},
             )
         else:
             # #3590: RESOLVE the mention's Object — the fold never mints it.
@@ -7697,12 +7752,15 @@ class _EntityHandlers:
         # S0b (#5012): connector events are 100% of this choke point — resolve
         # the inbound spelling to the ONE node its canonical identity names, so
         # the connector registration path cannot mint a second :Source either.
-        key = resolve_source_key(self.g, url)
+        _src = resolve_source(self.g, url)
+        key, sid = _src.url, _src.id
         canonical = normalize_source_url(key)
-        # #7369: `key` is the Source MERGE key (`MERGE (s:Source {url: $url})`).
+        # #7369/#15702: `sid` is the Source MERGE key (`MERGE (s:Source {id:
+        # $id})`); `key` is the `url` LOOKUP property written beside it.
         from tortoise.projection import _log_identity_skip, _writable_id
-        if not _writable_id(key):
-            _log_identity_skip("Connector source", key, "url (MERGE key)")
+        if not _writable_id(key) or not _writable_id(sid):
+            _log_identity_skip("Connector source", key or sid,
+                               "id/url (MERGE key)")
             return
         # #388 conf-60 direction guard: NEVER let a fallback key displace a
         # real URL. chat_getPermalink returns None on ANY exception (rate
@@ -7724,20 +7782,22 @@ class _EntityHandlers:
             if any(_is_real_source_url(row[0]) for row in existing):
                 return
         self.g.query(
-            "MERGE (s:Source {url: $url}) "
-            "ON CREATE SET s.sourceKind = $sk, s.title = $url, "
+            "MERGE (s:Source {id: $id}) "
+            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
             # #5214: the placeholder stays — the real content version, when one
             # exists, is written by the gated statement below (ONE home for the
             # hash+ordinal pair, so the create and the transition cannot
             # disagree).
             "    s.contentHash = '', s.ingestedAt = $now "
-            "ON MATCH SET s.sourceKind = coalesce(s.sourceKind, $sk), "
+            "ON MATCH SET s.url = coalesce(s.url, $url), "
+            "    s.sourceKind = coalesce(s.sourceKind, $sk), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
-            params={"url": key, "raw_url": url, "cu": canonical,
+            params={"id": sid, "url": key, "raw_url": _src.alias,
+                    "cu": canonical,
                     "sk": sk or "document", "now": _now_iso()},
         )
         # #5214: the connector content version — see the docstring. `ch` is
@@ -7782,7 +7842,7 @@ class _EntityHandlers:
             # engine-independently, by
             # `tests/test_source_version_set_order_7362.py`.
             self.g.query(
-                "MATCH (s:Source {url: $url}) "
+                "MATCH (s:Source {id: $id}) "
                 "WHERE s.sourceKind IN $ck "
                 "  AND (s.contentHash IS NULL OR s.contentHash = '' "
                 "       OR s.contentHash <> $ch) "
@@ -7795,7 +7855,7 @@ class _EntityHandlers:
                 "        WHEN s.contentHash IS NULL OR s.contentHash = '' "
                 "             OR s.contentHash <> $ch THEN $ch "
                 "        ELSE s.contentHash END",
-                params={"url": key, "ch": ch,
+                params={"id": sid, "ch": ch,
                         "ck": list(_CONNECTOR_SOURCE_KINDS)},
             )
         # (Source)-[:references]->(Event) — always, when the event exists, and
@@ -7829,10 +7889,22 @@ class _EntityHandlers:
         # losing it. The copy is scoped to the deletion branch: a superseded
         # node that survives (deg > 1, still shared) must not graft its
         # metadata onto an unrelated live node.
+        #
+        # ⛔ `IS NULL OR` IS LOAD-BEARING, NOT DEFENSIVE (#15735 review, P2).
+        # In Cypher a comparison against NULL is NULL — not TRUE — so a bare
+        # `old.id <> $id` silently EXCLUDES every id-less `:Source`. That is
+        # exactly the population this slice heals, and it is the population
+        # that reaches this sweep: a pre-slice `link_source_to_event` MERGE
+        # wrote no `id` on the node it minted, and only the INBOUND node is
+        # healed by `resolve_source` — `old` never is. Filtering it out left
+        # the duplicate's pointer in place, its `references` edge undeleted,
+        # and its `contentHash`/`sourcePath` un-grafted onto the survivor — a
+        # behavioural regression on the very duplicates #388/#5214 exist to
+        # clean, with nothing failing to say so.
         self.g.query(
             "MATCH (old:Source)-[r:references]->(e:Event {eventId: $eid}) "
-            "WHERE old.url <> $url "
-            "MATCH (s:Source {url: $url}) "
+            "WHERE (old.id IS NULL OR old.id <> $id) "
+            "MATCH (s:Source {id: $id}) "
             "WITH old, r, s, size([(old)-[x]-(y) | x]) AS deg "
             "DELETE r "
             "WITH old, s, deg "
@@ -7844,7 +7916,7 @@ class _EntityHandlers:
             "    s.contentHash = CASE WHEN coalesce(s.contentHash, '') = '' "
             "        THEN coalesce(old.contentHash, '') ELSE s.contentHash END "
             "DELETE old",
-            params={"url": key, "eid": eid},
+            params={"id": sid, "eid": eid},
         )
         # (Source)-[:references]->(Object {id}) — only on explicit
         # sourceObjectId (github entity path; event.object is never an Object
@@ -7852,9 +7924,9 @@ class _EntityHandlers:
         obj_id = inner.get("sourceObjectId")
         if obj_id:
             self.g.query(
-                "MATCH (s:Source {url: $url}), (o:Object {id: $oid}) "
+                "MATCH (s:Source {id: $id}), (o:Object {id: $oid}) "
                 "MERGE (s)-[:references]->(o)",
-                params={"url": key, "oid": obj_id},
+                params={"id": sid, "oid": obj_id},
             )
 
     def _event_guarded_merge(self, inner: dict, candidate: str, props: dict,
@@ -8032,17 +8104,38 @@ class _EntityHandlers:
         # Identity is a canonicalised URL — NEVER an embedding (STORAGE §9.4).
         # The resolver is shared with the stub/link writers (edges.py) so a
         # URL variant cannot mint a second ``:Source`` on ANY write path.
-        key = resolve_source_key(self.g, raw_key)
+        #
+        # #15702 slice 2: the resolver yields BOTH halves. `key` is the mutable
+        # ``url`` LOOKUP property (what every by-url reader and every journal
+        # field still names); `sid` is the IMMUTABLE canonical id every
+        # ``:Source`` MERGE now keys on. `resolved.exists` says whether a row for
+        # this identity is ALREADY there — if it is, its id wins over whatever
+        # this record carries, so a replay cannot mint a second node beside a
+        # node the graph already has (the duplicate-`:Source` class #5012
+        # closed for url variants, reopened here from the id side).
+        resolved = resolve_source(self.g, raw_key)
+        key = resolved.url
+        sid = ev.get("id")
+        # ⛔ #15735 — a record's id is used AS RECORDED when nothing resolves
+        # yet. For a PRE-#15735 line that value is the source key, which WAS the
+        # url, and `_heal_source_id` stamps exactly that url onto an id-less
+        # node it touches — so live and replay agree by construction (that is
+        # the fix for the divergence an earlier cut of this branch shipped, where
+        # the heal derived `src_<sha>` while the record carried the url). For a
+        # line that carries NO id at all the derivation is the answer, and the
+        # record's own `_key_value` derives the same value.
+        if resolved.exists or not _writable_id(sid):
+            sid = resolved.id
         # #7369 review r8: `resolve_source_key` returns the STORED ``s.url``
         # read back from the graph, and ``url`` is this statement's MERGE key
-        # (``MERGE (s:Source {url: $url})``), so ``_journal_safe_params``
+        # (``MERGE (s:Source {id: $id})``), so ``_journal_safe_params``
         # deliberately forwards it — an unwritable resolved key would abort the
         # replay AFTER the wipe. The three sibling source writers guard the
         # resolved key exactly here (``edges.py:129`` ``_mint_source_stub``,
         # ``edges.py:777`` ``link_source_to_entity``, ``entities.py``
         # ``_materialize_connector_source``); this site is the fourth.
-        if not _writable_id(key):
-            _log_identity_skip("Source", key, "url (resolved MERGE key)")
+        if not _writable_id(key) or not _writable_id(sid):
+            _log_identity_skip("Source", key or sid, "id/url (resolved MERGE key)")
             return None
         canonical = normalize_source_url(raw_key)
         search_text = ev.get("_searchText") or ev.get("title")
@@ -8061,25 +8154,31 @@ class _EntityHandlers:
         # written node is untouched by this prefix — the ON CREATE/ON MATCH
         # clauses are byte-identical to before.
         r = self.g.query(
-            "OPTIONAL MATCH (_prev:Source {url: $url}) "
+            "OPTIONAL MATCH (_prev:Source {id: $id}) "
             "WITH _prev, properties(_prev) AS _prev_props "
-            "MERGE (s:Source {url: $url}) "
-            # Lane L5 (#5097): the three CREATOR-ONLY defaults below (`id`,
-            # `version`, `externalId`) are suppressed for a record that
-            # COMPLETES a stub instead of creating a Source (`$stub_completion`,
-            # set only by `sdk._materialize_session_source`). Its live node was
-            # created by a stub MINT, and no mint writes any of the three —
-            # `_link_source` on every non-capture path, or, since #8501, that
-            # same `_mint_source_stub` called by `_materialize_session_source`
-            # itself (the capture path mints the stub it completes). So an ON
-            # CREATE arm that wrote them would make a replay
-            # GAIN `id`/`version=1`/`externalId=''` the live node never had, and
-            # (worse) restart a version ordinal for a writer that does not
-            # advance one. `NULL` is the removal/no-op value, so the property
-            # simply stays absent, exactly as live has it. Every other record
-            # is byte-identical to before (`$stub_completion` is false).
-            "ON CREATE SET s.id = CASE WHEN $stub_completion THEN NULL "
-            "                        ELSE coalesce($id, $url) END, "
+            "MERGE (s:Source {id: $id}) "
+            # Lane L5 (#5097): the two CREATOR-ONLY defaults below (`version`,
+            # `externalId`) are suppressed for a record that COMPLETES a stub
+            # instead of creating a Source (`$stub_completion`, set only by
+            # `sdk._materialize_session_source`). Its live node was created by a
+            # stub MINT, and no mint writes either — `_link_source` on every
+            # non-capture path, or, since #8501, that same `_mint_source_stub`
+            # called by `_materialize_session_source` itself (the capture path
+            # mints the stub it completes). So an ON CREATE arm that wrote them
+            # would make a replay GAIN `version=1`/`externalId=''` the live node
+            # never had, and (worse) restart a version ordinal for a writer that
+            # does not advance one. `NULL` is the removal/no-op value, so the
+            # property simply stays absent, exactly as live has it. Every other
+            # record is byte-identical to before (`$stub_completion` is false).
+            #
+            # ⛔ #15702 slice 2 REMOVED the third member of that list, `id`. It
+            # was suppressed here because a stub mint wrote NO id — so `id` was
+            # the identity NOBODY had, which is the defect this slice removes.
+            # `id` is now the MERGE KEY (it cannot be NULL: the pattern above
+            # supplies it), and the stub mint stamps it deterministically
+            # (``_mint_source_stub``), so live and replay hold the same value on
+            # both arms and there is nothing left to suppress.
+            "ON CREATE SET s.url = $url, "
             "              s.canonicalUrl = $cu, "
             "              s.urlAliases = [$raw_url], "
             "              s.sourceKind = $sk, "
@@ -8323,9 +8422,9 @@ class _EntityHandlers:
             # fail and be mistaken for "no node".
             "RETURN _prev_props AS previousProps",
             params={
-                "url": key, "id": sid if _writable_id(sid) else key,
+                "url": key, "id": sid,
                 "cu": canonical,
-                "raw_url": raw_key,
+                "raw_url": resolved.alias,
                 "sk": ev.get("sourceKind", "document"),
                 "hash": ev.get("contentHash"),
                 "title": ev.get("title", key),
@@ -8395,7 +8494,7 @@ class _EntityHandlers:
             _extra = dict(ev)
             _extra.pop("embedding", None)
         _persisted = self._persist_extra_props(
-            "MATCH (n:Source {url: $url})", {"url": key},
+            "MATCH (n:Source {id: $id})", {"id": sid},
             _extra, self._SOURCE_HANDLED, allow_keys=_allow,
         )
         _denied = {

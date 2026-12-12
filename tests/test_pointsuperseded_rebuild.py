@@ -46,34 +46,42 @@ def _rebuild(sdk, events_dir) -> None:
     sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
 
 
+def _gq(proj, cypher: str, params: dict | None = None):
+    return proj.g.query(cypher, params=params).result_set
+
+
 def _sem_edges(proj, pid: str) -> set:
     """Operator-mediated typed edges INTO pid (IMPL/NAND/hasPart) — the
     transferred set live supersede moves to the successor."""
-    return {tuple(r) for r in proj.g.query(
+    return {tuple(r) for r in _gq(
+        proj,
         "MATCH (op:Point {is_operator:true})-[r]->(p:Point {id:$id}) "
         "RETURN type(r), p.id, r.idx",
-        params={"id": pid}).result_set}
+        params={"id": pid})}
 
 
 def _direct_edges(proj, pid: str) -> set:
     """Operator-less direct IMPL/NAND edges incident to pid (both
     directions), excluding operator endpoints (E2E-11.6 shape)."""
-    out = {tuple(r) for r in proj.g.query(
+    out = {tuple(r) for r in _gq(
+        proj,
         "MATCH (p:Point {id:$id})-[r:IMPL|NAND]->(x) "
         "WHERE NOT coalesce(x.is_operator, false) RETURN type(r), x.id",
-        params={"id": pid}).result_set}
-    inn = {tuple(r) for r in proj.g.query(
+        params={"id": pid})}
+    inn = {tuple(r) for r in _gq(
+        proj,
         "MATCH (x)-[r:IMPL|NAND]->(p:Point {id:$id}) "
         "WHERE NOT coalesce(x.is_operator, false) RETURN type(r), x.id",
-        params={"id": pid}).result_set}
+        params={"id": pid})}
     return out | inn
 
 
 def _corr(proj, old_id: str, new_id: str) -> int:
-    return proj.g.query(
+    return _gq(
+        proj,
         "MATCH (a:Point {id:$new})-[r:CORRECTS]->(b:Point {id:$old}) "
         "RETURN count(r)",
-        params={"new": new_id, "old": old_id}).result_set[0][0]
+        params={"new": new_id, "old": old_id})[0][0]
 
 
 def _point_state(sdk, pid: str) -> dict:
@@ -435,9 +443,18 @@ def test_extracted_from_transfer_parity_chain(sup):
         "live chain transfer should end the edge on C"
     assert not _struct_edges(proj, a) and not _struct_edges(proj, b)
     descs = _descriptors(events)
+    # #15702 slice 2 — the descriptor addresses a `:Source` by its canonical
+    # `id`, the property every writer keys the node on. The url is the LOOKUP a
+    # caller names it with (`create_point(extractedFrom=…)` above), not the
+    # identity, so the journal carries the id.
+    src_ids = {
+        row[0] for row in _gq(proj, "MATCH (s:Source) RETURN s.id")
+    }
+    assert len(src_ids) == 1, src_ids
+    sid = src_ids.pop()
     assert {(d["src"], d["edge_type"], d["tgt"])
-            for d in descs} == {(a, "extractedFrom", "https://ex.test/s1"),
-                                (b, "extractedFrom", "https://ex.test/s1")}, \
+            for d in descs} == {(a, "extractedFrom", sid),
+                                (b, "extractedFrom", sid)}, \
         "one descriptor per (old, rel, target) transfer"
     _rebuild(sdk, events)
     assert not _struct_edges(proj, a), \
@@ -714,7 +731,7 @@ def test_name_less_about_point_target_skipped_at_emission(sup):
     assert not {e for e in _struct_edges(proj, x) if e[0] == "aboutPoint"}
 
 
-def test_url_less_source_target_skipped_at_emission(sup):
+def test_a_url_less_source_target_is_addressed_by_its_id_not_skipped(sup):
     """A Source node without `url` (raw producer) is not keyed by anything
     replayable: emission skips the descriptor — no crash, live transfer still
     runs (zero regression: those edges die at rebuild today anyway)."""
@@ -723,19 +740,26 @@ def test_url_less_source_target_skipped_at_emission(sup):
     succ = sdk._create_point("statement", "X'", status="live")["id"]
     proj = sdk._get_proj()
     # raw Source keyed only by id + raw extractedFrom edge (never journaled)
-    proj.g.query("CREATE (s:Source {id:'raw-src-1'})")
-    src_id = proj.g.query(
-        "MATCH (s:Source {id:'raw-src-1'}) RETURN ID(s)").result_set[0][0]
-    proj.g.query(
+    _gq(proj, "CREATE (s:Source {id:'raw-src-1'})")
+    src_id = _gq(
+        proj, "MATCH (s:Source {id:'raw-src-1'}) RETURN ID(s)")[0][0]
+    _gq(
+        proj,
         "MATCH (x:Point {id:$x}), (s) WHERE ID(s) = $sid "
         "MERGE (x)-[:extractedFrom]->(s)",
         params={"x": x, "sid": src_id})
     r = sdk._supersede_point(x, succ)
     assert r["edges_transferred"] >= 1
-    descs = _descriptors(events)
-    assert not [d for d in descs
-                if d.get("edge_type") == "extractedFrom"], \
-        "url-less target must not emit a (null-key) descriptor"
+    descs = [d for d in _descriptors(events)
+             if d.get("edge_type") == "extractedFrom"]
+    # ⛔ #15702 slice 2 CHANGED this arm's premise: a `:Source` no longer needs a
+    # `url` to be addressable, because its identity is its `id`. The descriptor
+    # is therefore emitted and carries `raw-src-1` — the node's own key. It was
+    # SKIPPED before only because `stub_key` had nothing to name it by.
+    # The replay still lands nothing here: the node was minted raw (no record),
+    # so a rebuild has no `:Source` to resolve the id against and the
+    # descriptor is correctly dropped rather than mis-pointed.
+    assert [d["tgt"] for d in descs] == ["raw-src-1"], descs
     _rebuild(sdk, events)  # no crash
 
 
@@ -775,7 +799,8 @@ def test_pre_5206_aboutdocument_descriptor_never_repoints_to_a_provenance_source
     # journaled provenance :Source — no documentKind (not a document)
     sdk.register_source("https://x/5265-prov", "github")
     # the pre-#5206 shape, minted raw because today's guarded producers refuse it
-    proj.g.query(
+    _gq(
+        proj,
         "MATCH (x:Point {id:$x}), (s:Source {url:'https://x/5265-prov'}) "
         "MERGE (x)-[:aboutDocument]->(s)", params={"x": x})
 
@@ -786,16 +811,21 @@ def test_pre_5206_aboutdocument_descriptor_never_repoints_to_a_provenance_source
     assert descs, (
         "precondition: supersede must emit a DirectEdgeRepoint descriptor for "
         "the pre-#5206 edge")
-    assert descs[0]["tgt"] == "https://x/5265-prov", descs
+    # #15702 slice 2 — the descriptor addresses the Source by its canonical id.
+    _prov = _gq(
+        proj, "MATCH (s:Source {url:'https://x/5265-prov'}) RETURN s.id"
+    )[0][0]
+    assert descs[0]["tgt"] == _prov, descs
     assert descs[0]["target_label"] == "Source", descs
 
     _rebuild(sdk, events)
-    assert proj.g.query(
-        "MATCH (s:Source {url:'https://x/5265-prov'}) RETURN count(*)"
-    ).result_set[0][0] == 1, "precondition: the provenance Source must replay"
-    n = proj.g.query(
+    assert _gq(
+        proj, "MATCH (s:Source {url:'https://x/5265-prov'}) RETURN count(*)"
+    )[0][0] == 1, "precondition: the provenance Source must replay"
+    n = _gq(
+        proj,
         "MATCH (p:Point {id:$id})-[:aboutDocument]->(s:Source) "
-        "RETURN count(*)", params={"id": succ}).result_set[0][0]
+        "RETURN count(*)", params={"id": succ})[0][0]
     assert n == 0, (
         "a pre-#5206 descriptor re-pointed the successor at a provenance "
         ":Source — the replay guard's documentKind test is gone")

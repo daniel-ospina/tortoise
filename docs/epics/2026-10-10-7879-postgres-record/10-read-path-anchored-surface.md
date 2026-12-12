@@ -26,7 +26,8 @@ reason — a served read without one, or an exclusion without one, is refused at
 
 **Served — the anchored class: the read NAMES one node, so the record can answer it by its own
 interface-E coordinate** (`Point → id`, `Subject`/`Object → id` — they keyed `name` until #9881 —
-`Source → url`, `Event → id` (until #15734 it was `eventId`, which is now the
+`Source → id` (until #15735 it was `url`, which is now the lookup property),
+`Event → id` (until #15734 it was `eventId`, which is now the
 mirrored read alias), `Session → id`; `public.node_identity` is the contract and
 `record_projection.key_properties` is its reader, so no consumer should hard-code this list):
 

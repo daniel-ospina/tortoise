@@ -436,7 +436,9 @@ def test_every_label_keys_the_graph_by_its_CONTRACT_property():
                 f"{prop!r}: {key_statements[:2]}"
             )
         seen[label] = KEY_PROPERTY[label]
-    assert seen["Event"] == "id" and seen["Source"] == "url"
+    # #15702 slice 2 — `:Source` joined the id-keyed family; the url is its
+    # lookup property, so the outside view now reads it by `id` like the rest.
+    assert seen["Event"] == "id" and seen["Source"] == "id"
 
 
 def test_a_key_property_that_is_not_the_labels_contract_key_is_a_usage_error():

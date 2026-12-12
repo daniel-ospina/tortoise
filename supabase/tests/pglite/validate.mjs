@@ -2624,8 +2624,14 @@ try {
   // the ambiguous case, the graph skips the delete-leg with it. The EntityLinked
   // row at p1 is the PRECONDITION, not the move; what must be absent is any row
   // at the successor.
+  // ⛔ #15702 slice 2 — a `:Source` endpoint is filed by its `id`
+  // (`public.source.node_key = id`), so the precondition row names `src-prov`,
+  // the id `SourceCreated` carried. BEFORE the slice that column == the url, so
+  // this assertion read `https://example.test/raw`; the property it guards
+  // (nothing MOVED) is unchanged, which is why it is a `tgt_key` value and not a
+  // row count.
   if (documents.length !== 1 || documents[0].src_key !== 'p1'
-      || documents[0].tgt_key !== 'https://example.test/raw') {
+      || documents[0].tgt_key !== 'src-prov') {
     throw new Error('aboutDocument resolved onto a PROVENANCE Source (no '
       + `document_kind): rows = ${JSON.stringify(documents)} — neither an empty `
       + 'set (the delete-leg ran on a row the graph keeps) nor a row at the '

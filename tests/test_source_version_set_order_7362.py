@@ -325,11 +325,14 @@ def _node(proj, url: str):
 #: otherwise care about makes every unrelated edit to that clause a false
 #: failure; the selector is therefore keyed to what makes this statement
 #: ``_upsert_document``'s and nothing else's: a ``:Source`` MERGE on the
-#: document key (``url:$id``) that also adopts ``$id`` as the node's ``id``.
-#: Neither anchor is the subject of an order rule here, so a future edit to a
-#: genre/title/version clause cannot silently empty it.
-_DOC_WRITER_MERGE = "MERGE (s:Source {url:$id})"
-_DOC_WRITER_ID_PIN = "s.id=coalesce(s.id, $id)"
+#: document identity that ALSO manages `url` as a lookup property. ⛔ #15702
+#: slice 2 moved the MERGE key from `url` to the canonical `id`, so the anchor
+#: follows it — an anchor left spelling `{url:$id}` would match nothing and
+#: turn both order tests green by vacuity, which is the failure this guard
+#: names in its own message. Neither anchor is the subject of an order rule
+#: here, so a future edit to a genre/title/version clause cannot empty it.
+_DOC_WRITER_MERGE = "MERGE (s:Source {id:$id})"
+_DOC_WRITER_ID_PIN = "s.url=coalesce(s.url, $url)"
 
 
 def _document_writer_statements(recorder) -> list[str]:

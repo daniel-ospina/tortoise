@@ -208,12 +208,16 @@ SELECT tests.assert(
      AND tc.constraint_type = 'PRIMARY KEY') = 'graph_id,node_key,org_id',
   '7968: public.point is keyed by (org_id, graph_id, node_key)');
 
+-- #15702 slice 2 (`20261212000001_record_source_id_key.sql`) re-declared this
+-- pin: `:Source` keys on its immutable `id` and `url` is the lookup property.
+-- The assert drops its `url` half deliberately — the `NOT NULL` half is still
+-- asserted below, and `node_key = id` is what the 20261212 file adds.
 SELECT tests.assert(
   (SELECT count(*) FROM pg_constraint con
    JOIN pg_class rel ON rel.oid = con.conrelid
    WHERE con.contype = 'c' AND rel.relname = 'source'
-     AND pg_get_constraintdef(con.oid) LIKE '%node_key = url%') = 1,
-  '7968: source.node_key is pinned to url (W1: :Source -> url)');
+     AND pg_get_constraintdef(con.oid) LIKE '%node_key = id%') = 1,
+  '7968: source.node_key is pinned to the (Source -> id) contract key (#15735)');
 
 SELECT tests.assert(
   (SELECT count(*) FROM pg_constraint con
@@ -368,8 +372,11 @@ END $$;
 DO $$
 BEGIN
   BEGIN
-    INSERT INTO public.source (org_id, graph_id, node_key, url)
-    VALUES ('org_7968','g_7968','https://example.test/7968','https://elsewhere.test/x');
+    -- #15702 slice 2: the pin is `node_key = id` now, so a row whose `id`
+    -- disagrees with its key is what this arm must catch.
+    INSERT INTO public.source (org_id, graph_id, node_key, id, url)
+    VALUES ('org_7968','g_7968','https://example.test/7968','src_elsewhere',
+            'https://elsewhere.test/x');
     RAISE EXCEPTION '7968: chk_source_node_key_is_contract_key did NOT fire';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
@@ -394,8 +401,8 @@ ON CONFLICT DO NOTHING;
 DO $$
 BEGIN
   BEGIN
-    INSERT INTO public.source (org_id, graph_id, node_key, url)
-    VALUES ('org_7968','g_7968','s-null-url', NULL);
+    INSERT INTO public.source (org_id, graph_id, node_key, id, url)
+    VALUES ('org_7968','g_7968','s-null-url','s-null-url', NULL);
     RAISE EXCEPTION '7968: source accepted a NULL url (fail-open key pin)' USING ERRCODE = 'P0002';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
@@ -530,8 +537,9 @@ INSERT INTO public.point (org_id, graph_id, node_key, id, content)
 VALUES ('org_7968','g_7968','01HX0000000000000000000001',
         '01HX0000000000000000000001','a claim')
 ON CONFLICT DO NOTHING;
-INSERT INTO public.source (org_id, graph_id, node_key, url)
-VALUES ('org_7968','g_7968','https://example.test/7968','https://example.test/7968')
+INSERT INTO public.source (org_id, graph_id, node_key, id, url)
+VALUES ('org_7968','g_7968','https://example.test/7968','https://example.test/7968',
+        'https://example.test/7968')
 ON CONFLICT DO NOTHING;
 INSERT INTO public.object (org_id, graph_id, node_key, id, name, object_kind)
 VALUES ('org_7968','g_7968','rec-schema-object','rec-schema-object',

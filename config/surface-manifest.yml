@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: de5de0f83f39d6b55dac7ef8eefe89b372ae8139
+cut_at_commit: 5f052f4bf679914a1ecb95374fb4825d7ac87e08
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2545,7 +2545,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_register_source
-  served_from: tortoise/mcp_server.py:d498db87f99dbfa0
+  served_from: tortoise/mcp_server.py:d6ae79b0fe12d2bd
   served_attributes: aeb2aaa1691a5367
   family: sources
   family_rank: 8

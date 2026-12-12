@@ -234,13 +234,18 @@ def test_the_coordinate_keeps_the_label(stream: Path) -> None:
 
 def test_a_row_without_its_contract_key_is_named_not_absorbed(stream: Path) -> None:
     """An unaddressable row is a hole in the counter, and the hole is reported."""
+    # #15702 slice 2 — a `:Source`'s contract key is its immutable `id`. The
+    # row carrying only the lookup `url` is the unaddressable one now; a row
+    # with an `id` beside it resolves.
     usage_signal.record_serves(
-        "Source", [{"sourcePath": "/a"}, {"url": "https://b"}], at=_at(1), path=stream
+        "Source",
+        [{"sourcePath": "/a"}, {"id": "src_1", "url": "https://b"}],
+        at=_at(1), path=stream,
     )
 
     got = usage_signal.refresh(stream)
 
-    assert [e.key for e in got.entries.values()] == ["https://b"]
+    assert [e.key for e in got.entries.values()] == ["src_1"]
     assert got.unresolved_skips == 1
 
 
@@ -683,7 +688,8 @@ def test_ordering_matches_the_ledgers_own_record(
 
     # Replay the pattern through BOTH artifacts, one search at a time. Each row
     # is shaped by the label's OWN identity contract (`Event` keys on `eventId`,
-    # `Source` on `url`) — a row carrying `id` for an `Event` is unaddressable to
+    # `Source` on `id` since #15702 slice 2) — a row carrying `url` alone for a
+    # `:Source` is unaddressable to
     # both artifacts, which is a different test.
     for at_ts, label, key in pattern:
         assert read_ledger.record_read(label, key, at=at_ts, path=ledger) is True
@@ -3821,7 +3827,8 @@ def test_a_record_line_over_the_bound_is_dropped(stream: Path) -> None:
     """`MAX_LINE_BYTES` keeps one record inside a page (the torn-write bound)."""
     huge = "h" * (usage_signal.MAX_LINE_BYTES + 100)
 
-    assert usage_signal.record_serves("Source", [{"url": huge}], at=_at(1), path=stream) == 0
+    assert usage_signal.record_serves(
+        "Source", [{"id": huge}], at=_at(1), path=stream) == 0
     assert not stream.exists() or stream.stat().st_size == 0
     assert usage_signal.refresh(stream).served_total == 0
 

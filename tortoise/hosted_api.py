@@ -28651,9 +28651,22 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # producer below (2b) is the `SessionNarrated` carrier — unchanged, and the
     # only PRODUCER this path contributes. `summary`/`title` stay: they are §4.6
     # metadata, not the prose.
+    # #15702 slice 2: keyed on the canonical ID; `did` is the `url` LOOKUP
+    # property. ⛔ THE ID IS RESOLVED, NEVER ASSUMED (measured on #15735's
+    # `tests/test_quota.py::TestDocumentsQuota`): keying this MERGE on `$did`
+    # directly minted a SECOND `:Source` beside any node an authoritative writer
+    # had already registered at that url — the duplicate-`:Source` class #5012
+    # closed for url variants, reopened from the id side — and the visible
+    # symptom was the commit's `s.title` landing on the new node while
+    # `MATCH (s:Source {url:$did})` returned the registered one first. The
+    # resolver hands back the EXISTING node's identity when there is one, so
+    # this stays a MINT only for a session whose transcript is genuinely new (it
+    # also heals an id-less pre-#15735 node instead of minting beside it).
+    from tortoise.source_identity import resolve_source
+    _doc_src = resolve_source(proj.g, doc_id)
     proj.g.query(
-        "MERGE (s:Source {url:$did}) "
-        "SET s.id=coalesce(s.id, $did), "
+        "MERGE (s:Source {id:$src_id}) "
+        "SET s.url=coalesce(s.url, $url), "
         "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
         "    s.documentKind=CASE "
         "        WHEN s.documentKind IS NOT NULL "
@@ -28665,7 +28678,8 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
         "    s.sourcePath=$srcpath, s.is_episodic=true, "
         "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
         "    s.updatedAt=$now",
-        params={"did": doc_id, "title": payload.summary or session_id,
+        params={"src_id": _doc_src.id, "url": _doc_src.url or doc_id,
+                "title": payload.summary or session_id,
                 "summary": payload.summary,
                 "sid": session_id, "eid": event_id,
                 "srcpath": document_basename, "now": now},
@@ -28776,9 +28790,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                 "kw": [session_id], "now": now},
     )
     proj.g.query(
-        "MATCH (e:Event {eventId:$eid}), (s:Source {url:$did}) "
+        "MATCH (e:Event {eventId:$eid}), (s:Source {id:$src_id}) "
         "MERGE (e)-[:produces]->(s)",
-        params={"eid": event_id, "did": doc_id},
+        params={"eid": event_id, "src_id": _doc_src.id},
     )
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points
@@ -34696,22 +34710,36 @@ async def _apply_graph_auto_inject_override(
             lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
             op="set_graph_auto_inject")
     else:
-        sdk = _make_sdk(namespace="registry")
-        try:
-            rows = sdk._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
-                "coalesce(g.status, 'active')",
-                params={"tid": org_id},
-            ).result_set
-            if graph_id == "default":
-                found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
-            else:
-                found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
-            if not found:
-                raise HTTPException(status_code=404, detail="Unknown graph")
-            written = sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
-        finally:
-            sdk.close()
+        # ⛔ OFF THE LOOP (#3718/#4660). Opening the registry SDK, its
+        # `_get_registry()` attach and the write are ALL blocking FalkorDB
+        # socket I/O, and this is an `async def` route body: run them inline and
+        # every other request on the loop waits for a cold connect. The whole
+        # sequence is ONE submission because the SDK it opens must be closed on
+        # the thread that opened it (`finally:` inside the callable, never
+        # around the await).
+        def _embedded_set_graph_auto_inject():
+            sdk = _make_sdk(namespace="registry")
+            try:
+                rows = sdk._get_registry().query(
+                    "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+                    "coalesce(g.status, 'active')",
+                    params={"tid": org_id},
+                ).result_set
+                if graph_id == "default":
+                    found = any(r[1] == "default" and r[2] != "deleted"
+                                for r in rows)
+                else:
+                    found = any(r[0] == graph_id and r[2] != "deleted"
+                                for r in rows)
+                if not found:
+                    raise HTTPException(status_code=404,
+                                        detail="Unknown graph")
+                return sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
+            finally:
+                sdk.close()
+
+        written = await _graph_offload(
+            _embedded_set_graph_auto_inject, op="set_graph_auto_inject")
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "auto_inject": auto_inject}

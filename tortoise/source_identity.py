@@ -59,9 +59,15 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 __all__ = [
+    "SOURCE_ID_PREFIX",
     "SourceIdentity",
+    "SourceKey",
     "compute_content_hash",
+    "deterministic_source_id",
+    "mint_source_id",
     "normalize_source_url",
+    "resolve_source",
+    "resolve_source_id",
     "resolve_source_key",
     "source_identity",
 ]
@@ -89,6 +95,17 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 #: Content-hash algorithm.  sha256 is the existing provenance-anchor choice
 #: (#4005); this module is the single canonical primitive for new hashes.
 _CONTENT_HASH_ALGO = "sha256"
+
+#: The prefix every canonical `:Source` id carries. A `:Source` is EVIDENCE, not
+#: an epistemic node, so its id is not a bare ULID: the prefix makes the label
+#: legible from the key alone (the same reason `doc_`/`corpus://`/`session:`
+#: spell their kinds) and keeps a Source id from ever colliding with a Point's.
+SOURCE_ID_PREFIX = "src_"
+
+#: How many hex digits of the canonical-url digest the DETERMINISTIC id keeps.
+#: 16 hex = 64 bits: a collision needs ~4 billion distinct source identities,
+#: and the value is only ever compared, never parsed.
+_DETERMINISTIC_ID_HEX = 16
 
 
 def normalize_source_url(url: str) -> str:
@@ -200,6 +217,45 @@ class SourceIdentity:
         return self.raw_url[:scheme_sep].lower() in _NETWORK_SCHEMES
 
 
+def deterministic_source_id(url: str) -> str:
+    """The DETERMINISTIC canonical id for ``url`` -- ``src_<sha256(canon)[:16]>``.
+
+    This is the id a `:Source` gets when NOTHING recorded one AND no node is
+    there to reproduce it: a fold-time stub (``projection.edges._mint_source_stub``)
+    and a fold of an id-less legacy journal line. It is derived from the
+    CANONICAL url, so two spellings of one identity derive ONE id, and running
+    it twice -- live, then on replay -- yields the same value.
+
+    ⛔ NOT for a node that already EXISTS. A pre-#15735 graph node healed on
+    touch takes its OWN url as its id (`_heal_source_id`, `s.id = coalesce(s.id,
+    $u)`) and the record's migration backfills the same way
+    (`SET id = coalesce(url, canonical_url)`). Both are reproducing an identity
+    a pre-slice journal line and record row ALREADY name (the source key was the
+    url), so deriving here would re-key them off it -- the exact re-key class
+    this slice removes, measured as live `src_c1808e…` vs replay
+    `session:legacy-1`.
+    """
+    canonical = normalize_source_url(url)
+    if not isinstance(canonical, str):
+        canonical = "" if canonical is None else str(canonical)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"{SOURCE_ID_PREFIX}{digest[:_DETERMINISTIC_ID_HEX]}"
+
+
+def mint_source_id() -> str:
+    """A fresh OPAQUE canonical `:Source` id -- ``src_<ulid>``.
+
+    Minted by an EXPLICIT write door (``create_source``, ``create_document``,
+    the connector materialization) which records it in its journal event, so the
+    value is CARRIED rather than re-derived. A door never mints this inside a
+    fold or a replay: there, an absent id is a signal that nothing recorded one,
+    and :func:`deterministic_source_id` is the answer to that.
+    """
+    from tortoise.ids import ulid
+
+    return f"{SOURCE_ID_PREFIX}{ulid()}"
+
+
 def source_identity(url: str, content_hash: str | None = None) -> SourceIdentity:
     """Resolve ``url`` (and optional content hash) to a :class:`SourceIdentity`.
 
@@ -213,61 +269,124 @@ def source_identity(url: str, content_hash: str | None = None) -> SourceIdentity
     )
 
 
-def resolve_source_key(g, url: str) -> str:
-    """S0b graph resolver: return the ``url`` key of the :Source that
-    ``url`` identifies, adopting a pre-canonical node on the way.
+@dataclass(frozen=True)
+class SourceKey:
+    """The pair a `:Source` write needs: the IMMUTABLE ``id`` and the ``url``.
 
-    This is the ONE place that maps an inbound source url to the node the
-    write/read should address, so every source writer/reader resolves a URL
-    variant to the SAME node (registration is not enough — a reader that
-    matches the raw spelling would miss the registered node).
+    ``id`` is the canonical key every MERGE/MATCH addresses (#15702 slice 2);
+    ``url`` is the mutable LOOKUP property (and the value `url`-keyed readers
+    still resolve), never the identity.
+    """
 
-    ``g`` is a projection graph handle.  Behaviour:
+    id: str
+    url: str
+    #: True when a `:Source` row ALREADY exists for this identity — the caller
+    #: must then use `id` (the node's own canonical id) rather than a value it
+    #: was about to mint, or it would create a second node beside it.
+    exists: bool = False
+    #: The raw spelling to record as an ALIAS (``urlAliases``) — which is the
+    #: caller's string, EXCEPT when the caller named the node by its IDENTITY.
+    #:
+    #: ⛔ AN IDENTITY IS NOT A SPELLING, and the bundle pipeline is the path that
+    #: proves it: it resolves a `sources[]` ref to the record's canonical `id`
+    #: and hands that to the url-shaped `_link_source`, so the writers were
+    #: appending `src_…` to `urlAliases` — a value that can never be a URL, that
+    #: `source_dedup_report` would propose as a mirror spelling, and that made a
+    #: bulk and a granular ingest of ONE bundle differ in a property the
+    #: isomorphism contract compares (measured: `tests/test_ingest_mode.py`
+    #: `TestModeIsomorphism`, "node sets diverge"). The alias of an identity the
+    #: graph already answers to is its OWN url, which is already there, so the
+    #: append becomes a no-op instead of junk.
+    alias: str = ""
 
-    1. **Resolve fast path** — an already-canonical node for this identity is
+
+def resolve_source(g, url: str) -> SourceKey:
+    """S0b: the canonical ``(id, url, alias)`` of the :Source ``url`` identifies.
+
+    This is the public door: :func:`_resolve_source` is the resolution, and this
+    adds the ONE rule about SPELLINGS that every caller must share — an identity
+    is not an alias (see :attr:`SourceKey.alias`), so a caller that names a node
+    by its canonical ``id`` does not get that id recorded as a url spelling.
+    """
+    return _with_alias(_resolve_source(g, url), url)
+
+
+def _with_alias(key: SourceKey, raw: str) -> SourceKey:
+    """Stamp the alias half of a resolved :class:`SourceKey`.
+
+    ``raw`` is what the caller named the node by. When it IS the identity, the
+    node's own ``url`` is the alias instead (already present in ``urlAliases``,
+    so the writers' append is a no-op rather than junk). Every other value is
+    kept verbatim — the raw spelling is what S0a/S0b exists to preserve.
+    """
+    alias = key.url if (isinstance(raw, str) and raw and raw == key.id) else raw
+    return SourceKey(id=key.id, url=key.url, exists=key.exists, alias=alias)
+
+
+def _resolve_source(g, url: str) -> SourceKey:
+    """The resolution itself — the canonical ``(id, url)`` of the :Source that
+    ``url`` identifies, adopting/healing the node on the way.
+
+    This is the ONE implementation of the resolution.
+    :func:`resolve_source_key` returns its ``url`` (every by-url reader keeps
+    working), :func:`resolve_source_id` its ``id`` (every by-id writer keys on
+    it), and a writer that needs BOTH -- the MERGE key and the lookup property
+    it must keep readable -- reads this.
+
+    ``g`` is a projection graph handle. Behaviour:
+
+    1. **Resolve fast path** -- an already-canonical node for this identity is
        returned directly (1 query; the common case after first registration).
+       A node whose ``id`` is absent (minted by a pre-#15735 stub writer, or
+       read out of a pre-#15735 journal) is HEALED here with
+       :func:`deterministic_source_id`, so the caller's ``MERGE {id: ...}``
+       lands on it instead of minting a second node beside it.
     2. **Adopt-on-touch** a pre-canonical node (``canonicalUrl IS NULL``) stored
-       under the inbound raw url *or under the canonical spelling itself* — the
-       guard is unconditional, because a node registered canonically before
-       this feature has the canonical string as its ``url`` and would otherwise
-       be invisible to step 3 and duplicated by a later variant.  Adoption is
+       under the inbound raw url *or under the canonical spelling itself* -- the
+       guard is unconditional, because a node registered canonically before this
+       feature has the canonical string as its ``url`` and would otherwise be
+       invisible to step 3 and duplicated by a later variant. Adoption is
        idempotent: the ``canonicalUrl IS NULL`` predicate makes the re-run a
-       no-op.
-    3. **Resolve** an already-registered node whose ``canonicalUrl`` equals
-       this url's canonical form and return ITS url (deterministic: lowest
-       url on ties).
-    4. Otherwise return ``url`` unchanged — the caller MERGEs a new node.
+       no-op. It stamps the canonical ``id`` in the same statement.
+    3. **Resolve** an already-registered node whose ``canonicalUrl`` equals this
+       url's canonical form and return ITS url (deterministic: lowest url on
+       ties -- the ``COLLATE "C"`` parity ``record_projection`` mirrors).
+    4. Otherwise return the ``(deterministic id, raw url)`` pair -- the caller
+       MERGEs one node under a key it and a replay both agree on, and writes the
+       url it was handed (canonicalising it is its own job, and `_upsert_source`
+       stamps `canonicalUrl` from `normalize_source_url`).
 
-    It never writes anything but ``canonicalUrl`` / ``urlAliases``.  A legacy
-    node stored under an entirely unrelated spelling (e.g. a tracking-param
-    variant of a *different* raw) is adopted by the corpus backfill
-    (``tools/source_dedup_report.py --backfill``).
+    It never writes anything but ``canonicalUrl`` / ``urlAliases`` / a missing
+    ``id``. A legacy node stored under an entirely unrelated spelling (e.g. a
+    tracking-param variant of a *different* raw) is adopted by the corpus
+    backfill (``tools/source_dedup_report.py --backfill``).
     """
     canonical = normalize_source_url(url)
+    derived = deterministic_source_id(url)
     if not canonical:
-        return url
+        return SourceKey(id=derived, url=url)
     rows = g.query(
-        "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.url "
+        "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.id, s.url "
         "ORDER BY s.url LIMIT 1",
         params={"cu": canonical},
     ).result_set
-    if rows and rows[0] and rows[0][0]:
-        return rows[0][0]
-    # Adopt-on-touch, by BOTH spellings.  A pre-canonical node may be stored
-    # under the inbound raw url (legacy tracker-suffixed) or under the
-    # canonical form (the common API/connector case — its url was already
-    # canonical, so the inbound variant never matches it by url).
+    if rows and rows[0] and rows[0][1]:
+        found_id, found_url = rows[0][0], rows[0][1]
+        if found_id:
+            return SourceKey(id=found_id, url=found_url, exists=True)
+        healed = _heal_source_id(g, found_url)
+        return SourceKey(id=healed or derived, url=found_url, exists=True)
     for candidate in ([url, canonical] if canonical != url else [url]):
-        # §17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write at
-        # the projection's write handle, and it appends NO record — because the
-        # value is not remembered, it is RE-DERIVED: `canonicalUrl` is
-        # `normalize_source_url(url)`, a pure function of the MERGE key, and
-        # the replay lane re-stamps both fields itself when it mints or folds
-        # the Source (`_mint_source_stub` / `_upsert_source`), which is what
-        # `tests/test_source_rematerialisation_5024.py` pins. The declaration
-        # is deferred (not shadowing) when a lane is already in flight: inside
-        # a fold or a replay this statement is already authorized, and a
-        # recompute label would be the weaker description of it.
+        # Section 17.1 LANE (#9206): DERIVED-RECOMPUTE, DECLARED. This is a write
+        # at the projection's write handle, and it appends NO record -- because
+        # the value is not remembered, it is RE-DERIVED: `canonicalUrl` is
+        # `normalize_source_url(url)`, a pure function of the MERGE key, and the
+        # replay lane re-stamps both fields itself when it mints or folds the
+        # Source (`_mint_source_stub` / `_upsert_source`), which is what
+        # `tests/test_source_rematerialisation_5024.py` pins. #15702 slice 2: the
+        # SAME statement stamps a missing canonical `id` with the node's OWN url
+        # -- the value a pre-#15735 record already carries for it -- so adoption
+        # and healing are ONE write, declared once, and both heal arms agree.
         from tortoise.projection import _derived_recompute_write_scope
         with _derived_recompute_write_scope(
                 f"source_identity.resolve_source_key:{candidate}"):
@@ -276,14 +395,104 @@ def resolve_source_key(g, url: str) -> str:
                 "SET s.canonicalUrl = $cu, "
                 "    s.urlAliases = CASE WHEN $u IN coalesce(s.urlAliases, []) "
                 "        THEN s.urlAliases "
-                "        ELSE coalesce(s.urlAliases, []) + [$u] END",
+                "        ELSE coalesce(s.urlAliases, []) + [$u] END, "
+                # ⛔ #15735 — the heal value is the node's OWN url, the same one
+                # `_heal_source_id` stamps. An earlier cut used the derivation
+                # here, which gave one identity TWO ids depending on whether its
+                # `canonicalUrl` happened to be set — and live ≠ replay for the
+                # pre-canonical population (measured).
+                "    s.id = coalesce(s.id, $u)",
                 params={"u": candidate, "cu": canonical},
             )
     rows = g.query(
-        "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.url "
+        "MATCH (s:Source {canonicalUrl: $cu}) RETURN s.id, s.url "
         "ORDER BY s.url LIMIT 1",
         params={"cu": canonical},
     ).result_set
+    if rows and rows[0] and rows[0][1]:
+        found_id, found_url = rows[0][0], rows[0][1]
+        if found_id:
+            return SourceKey(id=found_id, url=found_url, exists=True)
+        healed = _heal_source_id(g, found_url)
+        return SourceKey(id=healed or derived, url=found_url, exists=True)
+    # ⛔ #15702 slice 2 — the caller may be holding the node's canonical ID
+    # rather than its url, and an id addresses the node just as directly: the
+    # bundle pipeline resolves a `sources[]` ref to the created record's `id`
+    # and hands it to `_link_source`, which is a url-shaped parameter. Without
+    # this arm that call MINTED a second `:Source` named after the id. It runs
+    # on the MISS path only — an already-registered identity returned above —
+    # so the common write pays nothing for it.
+    rows = g.query(
+        "MATCH (s:Source {id: $u}) RETURN s.id, s.url LIMIT 1",
+        params={"u": url},
+    ).result_set
     if rows and rows[0] and rows[0][0]:
-        return rows[0][0]
-    return url
+        return SourceKey(id=rows[0][0], url=rows[0][1] or url, exists=True)
+    return SourceKey(id=derived, url=url)
+
+
+def _heal_source_id(g, url: str) -> str | None:
+    """Stamp the identity on the ONE node stored under ``url``, if it carries
+    none.
+
+    Split out of :func:`resolve_source` so the heal is ONE statement with one
+    reason, and so the caller RE-READS the id it just wrote rather than assuming
+    the write landed.
+
+    ⛔ IT MATCHES ``url``, NEVER ``canonicalUrl``, AND THAT IS A CORRECTNESS
+    FIX (review, #15735). Several id-less nodes may share one canonical form —
+    that is exactly the pre-``#5012`` duplicate population ``resolve_source``'s
+    own tie-break ("lowest url on ties") exists for. A `SET` over the canonical
+    form stamped ONE id on ALL of them, i.e. it MINTED the duplicate-identity
+    shape `_require_unique_id` then refuses every edge to. The heal now touches
+    only the node the resolver SELECTED, so the tie population keeps its
+    distinctness and stays for the dedup backfill to decide.
+
+    ⛔ THE VALUE IS THE NODE'S OWN ``url``, NOT THE DETERMINISTIC DERIVATION, and
+    that is the other half of the same fix. A pre-#15735 journal line already
+    NAMES its source's identity — `SourceCreated` stamped `id = <source key>`,
+    and the source key was the url — so healing such a node to `src_<sha>` made
+    live and replay disagree about which node they were talking about, and a
+    `rebuild_all` silently re-keyed it (measured: live `src_c1808e…`, replay
+    `session:legacy-1`). Healing to the url reproduces exactly the id the record
+    carries, which is what makes this a SHAPE SWAP rather than a key move.
+    The derivation stays where it belongs: on an identity that names no node and
+    no record at all (`_mint_source_stub`), where nothing can disagree with it.
+    """
+    from tortoise.projection import _derived_recompute_write_scope
+    with _derived_recompute_write_scope(
+            f"source_identity._heal_source_id:{url}"):
+        g.query(
+            "MATCH (s:Source {url: $u}) WHERE s.id IS NULL SET s.id = $u",
+            params={"u": url},
+        )
+    rows = g.query(
+        "MATCH (s:Source {url: $u}) RETURN s.id", params={"u": url},
+    ).result_set
+    return rows[0][0] if rows and rows[0] else None
+
+
+def resolve_source_id(g, url: str) -> str:
+    """S0b: the canonical ``id`` of the :Source ``url`` identifies.
+
+    The WRITE side of the resolver -- every `:Source` MERGE keys on this value
+    (#15702 slice 2). For an identity that names no node yet it returns the
+    DETERMINISTIC id, so "create" and "replay the record that created it"
+    derive the same key.
+    """
+    return resolve_source(g, url).id
+
+
+def resolve_source_key(g, url: str) -> str:
+    """S0b lookup resolver: the canonical ``url`` key of the :Source ``url`` names.
+
+    The ``url`` is a LOOKUP key, not an identity (#15702 slice 2). The identity
+    is :func:`resolve_source_id`'s value; this shim exists for the readers that
+    still address a Source by the spelling it is stored under (and for the
+    record's url tie-break parity), and is ``resolve_source(g, url).url``.
+
+    Kept under its own name so the by-url call sites (live readers, journal
+    keys, the ``#5012`` tie-break mirror in ``record_projection``) do not have to
+    change shape in a slice that is about identity.
+    """
+    return resolve_source(g, url).url

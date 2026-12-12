@@ -37,12 +37,13 @@ ledger as `f`; quote it with its window, its sample and its date, which is what
 §17.4.6 requires of every figure in that table.
 
 **The coordinate is the record's own `(label, key)` contract**, never a bare id:
-`Point`/`Subject`/`Object` → `id`, `Event → eventId`, `Source → url`
+`Point`/`Subject`/`Object`/`Source` → `id`, `Event → eventId`
 (`public.node_identity.key_property`, generated from the label; the same set
 `cache_projection.KEY_PROPERTY` derives from the placement doc). ⚠️ The map is
 pinned against the migration chain through `record_projection.key_properties()`,
 which takes the LAST declaration — `Subject`/`Object` moved from `name` to `id`
-in `20261027000001_record_semantic_id_key.sql` (#9881), and a reader stuck on the
+in `20261027000001_record_semantic_id_key.sql` (#9881), `Source` from `url` to
+`id` in `20261212000001_record_source_id_key.sql` (#15735), and a reader stuck on the
 `CREATE TABLE` would record a coordinate the record no longer holds. The label is
 part of the coordinate because two labels may share a key string: a key-only
 ledger would collapse `(Object, "acme")` and `(Subject, "acme")` into one row.
@@ -113,11 +114,12 @@ EVENT_CAPPED = "capped"
 #: A returned row the ledger could not ADDRESS — it carries no value for its
 #: label's contract field. ⚠️ Since #9881 moved `Subject`/`Object` to the `id`,
 #: those legs are NOT an example: an FTS hit always carries `id`, which IS their
-#: key. The live example is `Source`, whose key is `url` while a hit carries
-#: `sourcePath`. Written as its
-#: own event because a read the ledger cannot key is a HOLE in both the
-#: numerator and the denominator — dropping it silently would make the report
-#: claim a completeness it never had.
+#: key. ⛔ Nor is `Source` any more (#15702 slice 2 moved it to `id`, and a hit
+#: carries one); the live example is a `:Source` row carrying only its `url`
+#: lookup property — a raw-producer node, which has no identity to file a read
+#: under. Written as its own event because a read the ledger cannot key is a
+#: HOLE in both the numerator and the denominator — dropping it silently would
+#: make the report claim a completeness it never had.
 EVENT_UNRESOLVED = "unresolved"
 
 #: #13084: a read CALL was issued, with the KIND of question it asked.
@@ -171,7 +173,11 @@ KEY_FIELDS: dict[str, str] = {
     "Event": "id",
     "Subject": "id",
     "Object": "id",
-    "Source": "url",
+    # #15702 slice 2 — a `:Source`'s `node_identity` key is its `id`, so a
+    # ledger keyed by its url would record a coordinate that stops joining the
+    # first time a url is renamed — the same defect this table's comment above
+    # names for `Subject`/`Object` under #9881.
+    "Source": "id",
     "Session": "id",
 }
 
