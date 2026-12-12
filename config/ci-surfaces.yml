@@ -5158,6 +5158,25 @@ surfaces:
   # — an UNREGISTERED test file is a case no shard is told to run. A merge-damage
   # repair, not a new registration: the entry and its placement are main's.
   - test_percent_value_11915.py
+  # #15910/#15899: the THIRD value shape (`quantity`) plus the structural-read
+  # half of `latest_readings`. Registered on `core` for the same reason as the
+  # percent row directly above: it drives `tortoise/quantity.py`, the
+  # `_sanitize_props` intake in `tortoise/sdk.py`, the `EventAPI` payload walk in
+  # `tortoise/api.py`, the Point declaration in `tortoise/projection/entities.py`
+  # and `goal_judgement.latest_readings` — so a diff to any of them must run it.
+  # ⚠️ NOT uniformly DB-free: the SDK-door cases open a per-test EMBEDDED engine
+  # (`TortoiseSDK(str(tmp_path / "quantity.db"), event_log_path=…)`) and do real
+  # graph writes; the remaining cases are pure unit. No docker, no network, no
+  # model call, so it needs no `uri_requiring` declaration.
+  - test_quantity_value.py
+  # #15910/#15899: the shared analytic-feed base — the staging store's
+  # config-generation fence, the idempotent single-value reading projection, the
+  # five-surface erasure, and the provider-router registry `hosted_api` mounts.
+  # `core` because it is the contract BOTH provider PRs subclass; a change to
+  # `tortoise/connectors/analytic_base.py` (or to the snapshot/tombstone seams in
+  # `tortoise/supabase_control.py`) must run it. The SDK arms are embedded-engine
+  # per test; everything else runs against `tests/fake_control_plane.py`.
+  - test_analytic_feed_base.py
   # #11978 (instance 2, 2026-11-12): `tests/test_pricing_storage_dimensions.py`
   # landed in #11981 (`a3d20763ab`) with NO manifest row, so
   # `tools/ci_selection.py --integrity` refused every tree carrying it with
@@ -15130,6 +15149,8 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_quantity_value.py: 2.0  # new in #15910 (PR 1 of the Stripe/Signup split); flat DEFAULT_FAST_WEIGHT, NOT a local reading — a weight is a shard-layout input and this map forbids a local number there (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `core` registration above is what puts the file in `fast_pool()`. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. What the weight covers: the `quantity` shape end to end (`quantity_props` / `read_quantity_value` bounds, the mantissa/scale/unit engagement rule that keeps a legacy bare `unit` readable, the create and merged-update refusals, the three-shape shared-evidence rule), the `EventAPI` payload walk, the neutral `sourceKind` registrations, and `latest_readings` decoding money/percent/quantity while excluding a superseded `:Event`. No case count is quoted on purpose — it moves whenever a review round adds a pin.
+  test_analytic_feed_base.py: 2.0  # new in #15910 (PR 1 of the Stripe/Signup split); flat DEFAULT_FAST_WEIGHT, NOT a local reading — same rule as the row above. The row must EXIST because the `core` registration puts the file in `fast_pool()`. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. What the weight covers: the AnalyticFeedStore fence (a stale generation writes nothing, at begin AND at commit), the forbidden-PII refusal, the idempotent reading projection with zero numeric `:Point`s, the ten-method `AnalyticFeedConnector` contract both provider PRs subclass, the five-surface non-resurrecting erasure, and the provider-router mount's idempotency. Half the file is embedded-engine (`TortoiseSDK` per test), half runs against `FakeControlPlane`; no docker, no network, no model call.
   test_15597_index_placement.py: 0.2  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose.
   test_13103_fault_in.py: 2.0  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row.
   test_11609_p12_query_destination.py: 0.3  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
