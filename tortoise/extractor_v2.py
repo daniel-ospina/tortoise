@@ -1359,9 +1359,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
     ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm list
-    on both ``labelled`` and post-``#15892`` ``production`` runs (measured across 3/3 combined
+    on the ``labelled`` shape (measured across 3/3 combined
     ``production`` runs: ``17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms, ``0``
-    held; ``labelled``: ``16-17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms).
+    held; ``labelled``: ``16-17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms). On
+    ``production`` the drop it is credited with is ``#15892``'s, not the scoping's — the scoped
+    but pre-``#15892`` row still carries ``report-005``.
     ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was

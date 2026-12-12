@@ -73,7 +73,10 @@ measured BEFORE `#15892`, on a `production` shape that stamped NOTHING** (the pr
 really handed over an unlabelled batch), which is why they show `11-12/17` against `15-16/17`.
 Those rows are a PRE-FIX record. ⛔ **The current head IS measured, and its numbers are in this
 file**: the `after #15892 + #15835 (shipped)` rows of the block below and the note under the
-table carry a live chat-model credential's `--shape production` re-measurement. The deterministic
+table carry a live chat-model credential's `--shape production` re-measurement. ⚠️ One class is
+NOT covered by it: the ordering rule (a direction stated after the deciding `LABEL:` is held)
+landed after those runs, so the `held: 0` cell is unmeasured for that class — see the note under
+the block, which says which cells are and are not measured. The deterministic
 measurement that DOES discriminate needs no chat-model credential at all and is quoted where
 it belongs below: `author: different` cases reaching Guard 5's precondition went `0/25` →
 `25/25`, and `author: same` graded *SAME standing source/conversation.* `58/58` — in BOTH
@@ -405,7 +408,7 @@ take that one from the before/after block above (`16-17/17` after the `NEWER:` g
 its CALLS / COST / WALL cells are pre-gate too (`CONFIRM_MAX_TOKENS` grew `110 → 120`) — the
 post-gate runs sit at the row's own CALL range (`116-119`) and are PRICED above it, as the note
 under the table states. ⛔ **The PRE-`#15892` capture handed over an unlabelled
-batch, which measured `11/17`; `#15999` threads the identity at extraction time, and the
+batch, which measured `11-12/17`; `#15999` threads the identity at extraction time, and the
 `production` shape re-measured on the combined head WITH a credential reads `17/17 / 11/11 / 3 / 0`
 — 3/3 runs, so `#15999` reaching the write path is measured rather than assumed** — NOT the
 24-call figure in this historical paragraph — an earlier cut of
