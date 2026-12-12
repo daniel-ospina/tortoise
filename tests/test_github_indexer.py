@@ -2681,7 +2681,10 @@ def test_repo_pagination_truncation_is_logged_only_when_a_next_page_exists(caplo
                         if r.levelno == logging.WARNING]) == 1
             caplog.clear()
             # Cap reached with NO next page -> complete, so no warning at all.
-            assert len(loop.run_until_complete(_walk(False, 2))) == 1
+            # max_pages=1 is load-bearing: with 2 the single page exits on the
+            # absent Link BEFORE the cap check, so the pre-fix ordering would
+            # pass this case vacuously.
+            assert len(loop.run_until_complete(_walk(False, 1))) == 1
             assert not [r for r in caplog.records
                         if r.levelno == logging.WARNING]
     finally:

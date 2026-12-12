@@ -130,6 +130,7 @@ function optimisticPersistedAdvance(fnText) {
 // ── the sandbox ────────────────────────────────────────────────────────────
 function harness({ patchRejects = false, issuesBody } = {}) {
   const patches = []
+  let reject = patchRejects
   const issuesScopeRef = { current: { repos: [] } }
   const docsScopeRef = { current: { repos: [], branches: {} } }
   const issuesPersistedJsonRef = { current: '[]' }
@@ -151,7 +152,7 @@ function harness({ patchRejects = false, issuesBody } = {}) {
 
   const api = (url, opts) => {
     patches.push({ url, body: JSON.parse(opts.body) })
-    return patchRejects ? Promise.reject(new Error('patch failed')) : Promise.resolve({})
+    return reject ? Promise.reject(new Error('patch failed')) : Promise.resolve({})
   }
 
   const sb = fn(
@@ -172,6 +173,7 @@ function harness({ patchRejects = false, issuesBody } = {}) {
     scopePersistQueueRef,
   )
   sb.patches = patches
+  sb.setReject = (v) => { reject = v }
   sb.refs = {
     issuesScopeRef, docsScopeRef, issuesPersistedJsonRef,
     docsPersistedJsonRef, scopeTouchedRef, scopeReadyRef, scopePersistQueueRef,
@@ -213,24 +215,25 @@ test('#16014: clearing writes []; the pre-fix (no guard) control writes a [] PAT
 })
 
 test('#16014: a failed PATCH leaves the persisted ref unchanged, so the same selection retries', async () => {
-  const failing = harness({ patchRejects: true })
-  failing.refs.issuesPersistedJsonRef.current = '[]'
-  failing.handleIssuesScopeChange({ repos: ['a'], mode: 'selected' })
-  await settle(failing)
-  assert.equal(failing.patches.length, 1, 'the first selection is PATCHed')
-  assert.equal(failing.refs.issuesPersistedJsonRef.current, '[]',
+  const sb = harness({ patchRejects: true })
+  sb.refs.issuesPersistedJsonRef.current = '[]'
+  sb.handleIssuesScopeChange({ repos: ['a'], mode: 'selected' })
+  await settle(sb)
+  assert.equal(sb.patches.length, 1, 'the first selection is PATCHed')
+  assert.equal(sb.refs.issuesPersistedJsonRef.current, '[]',
     'a rejected PATCH must NOT be recorded as persisted')
 
-  // Retry the SAME selection against a healthy API: it must re-persist.
-  const retry = harness()
-  retry.refs.issuesPersistedJsonRef.current = '[]'
-  retry.handleIssuesScopeChange({ repos: ['a'], mode: 'selected' })
-  await settle(retry)
-  assert.deepEqual(retry.patches.map((p) => p.body), [{ github_issues_scope: ['a'] }])
+  // The API heals and the SAME selection is made again: it must re-persist.
+  sb.setReject(false)
+  sb.handleIssuesScopeChange({ repos: ['a'], mode: 'selected' })
+  await settle(sb)
+  assert.deepEqual(sb.patches.map((p) => p.body),
+    [{ github_issues_scope: ['a'] }, { github_issues_scope: ['a'] }],
+    'the retry reaches the server instead of being swallowed by a stale ref')
 })
 
-test('#16014: an optimistic ref advance (control) makes the retry a silent no-op', async () => {
-  const broken = harness({ issuesBody: optimisticPersistedAdvance(ISSUES_TEXT) })
+test('#16014: an optimistic ref advance (control) turns a rejected PATCH into a silent no-op', async () => {
+  const broken = harness({ patchRejects: true, issuesBody: optimisticPersistedAdvance(ISSUES_TEXT) })
   broken.refs.issuesPersistedJsonRef.current = '[]'
   broken.handleIssuesScopeChange({ repos: ['a'], mode: 'selected' })
   await settle(broken)
