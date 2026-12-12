@@ -655,7 +655,13 @@ criteria:
     evidence:
       - docs/evidence/9664-capstone/verdict-ledger.yml
       - tools/capstone_ledger.py
-      - tests/test_9664_capstone_verdict_ledger.py
+      # ⛔ Refs #14948: `tests/test_9664_capstone_verdict_ledger.py` was the third
+      # evidence entry and was DELETED under the owner ruling on #14948/#15350
+      # (measuring the artifact is not measuring the product). It is removed here
+      # rather than left dangling because this ledger grades every `evidence:` path
+      # for EXISTENCE — a deleted path would invalidate the row it traces. The
+      # rollup rules this row rests on are stated in full in the ledger's own C2
+      # clause above and enforced by `tools/capstone_ledger.py` below.
     reason: ""
     evidence_kind: trace
 

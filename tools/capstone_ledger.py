@@ -655,10 +655,13 @@ def _wrapper_argument_defect(head: str, args: list[str], cwd: Path, root: Path) 
         return None
     # ⛔ `source` is graded on EXISTENCE only, and the limit is named rather than
     # implied closed. `is_file()` proves the target is there, NOT that sourcing it
-    # SUCCEEDS — `source tests/test_9664_capstone_verdict_ledger.py` is a real file
-    # bash refuses (exit 2), so the `&&` short-circuits and the graded command
-    # provably never ran. That residual is PINNED as OPEN
-    # (`test_source_of_an_existing_but_unsourceable_file_is_a_known_gap`).
+    # SUCCEEDS — a real `.py` carrying a `from __future__` import is a syntax error
+    # to bash (exit 2), so the `&&` short-circuits and the graded command provably
+    # never ran. ⚠️ That residual is now UNPINNED: the case that recorded it
+    # (`test_source_of_an_existing_but_unsourceable_file_is_a_known_gap`) lived in
+    # `tests/test_9664_capstone_verdict_ledger.py`, DELETED in #14948 under the
+    # owner ruling. It stays stated here — and tracked on #11520 — so it is
+    # disclosed rather than silently open.
     #
     # The alternative — requiring the target to be TRACKED and `bash -n` clean —
     # closes it, but it REFUSES `source .venv/bin/activate`, which is a command a

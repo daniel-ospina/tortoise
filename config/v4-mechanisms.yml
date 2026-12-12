@@ -1,5 +1,15 @@
 # Declared v4 write-path mechanisms — the declared set for issue #5064.
 #
+# ⛔ THE GATE OVER THIS FILE WAS RETIRED (#14948, 2026-12-12). The suite that read
+# it — `tests/test_v4_declared_mechanisms.py` — was DELETED under the owner ruling
+# on #14948/#15350 ("measuring the artifact is not measuring the product"). NOTHING
+# resolves this registry any more: the `pins:` node ids, the `tests:` paths and the
+# `symbols:` rows below are a HISTORICAL RECORD of what the deleted gate asserted,
+# not a live enforcement claim, and a new mechanism no longer has to be declared
+# here to be shipped. The file is KEPT (not deleted) because
+# `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` and the #5064 epic cite it as the
+# declared set — read it as the design record, never as a checked one.
+#
 # WHY THIS FILE EXISTS
 # --------------------
 # #5064's root, in one sentence: **"The design documents a substrate the code
@@ -9,8 +19,8 @@
 # **nothing compared the declared set against the code set — so a declared
 # mechanism read exactly like a shipped one.**
 #
-# This file is the ONE PLACE the declared set lives (#5064 indicator 1). The
-# gate is `tests/test_v4_declared_mechanisms.py`:
+# This file was the ONE PLACE the declared set lived (#5064 indicator 1). The
+# (now deleted, #14948) gate `tests/test_v4_declared_mechanisms.py` enforced:
 #
 #   state: implemented      -> `code:`, `tests:` and `symbols:` are non-empty,
 #                              EVERY declared path exists on disk, every declared
@@ -195,8 +205,9 @@
 # ⛔ NOT IN SCOPE — the substrate refactor, any change to the extraction/write
 # path, and indicator (2)'s "generate the design document from the registry"
 # (#5064's open question (a), registry-as-source vs registry-as-check). The full
-# non-scope note is stated once, in the gate's own docstring —
-# `tests/test_v4_declared_mechanisms.py` — so the two cannot drift.
+# non-scope note was stated once, in the deleted gate's own docstring
+# (`tests/test_v4_declared_mechanisms.py`, retired in #14948); with the gate gone
+# this paragraph is the surviving statement of the limit.
 #
 # Mapping to #5064's own symptom table: #5005 vet · #5012 source dedup ·
 # #5006 near-dup MERGE · #5007 span link · #5008 embed gate · #5009 sufficiency

@@ -210,20 +210,6 @@ def test_docs_scanning_gates_stay_in_tier1():
         "`_ALLOWED_TRANSITIONS` merges green (#4309 class, same as #8495's "
         "sibling row)"
     )
-    assert "test_v4_declared_mechanisms.py" in tier1, (
-        "#9778 review (P1): the declared-mechanism MEMBERSHIP gate derives the "
-        "declared set from the `<!-- v4-mechanism: <id> state: <state> -->` markers in "
-        "docs/architecture/**/*.md and docs/epics/**/*.md — `docs/` is in "
-        "NON_PYTHON_PREFIXES, so a "
-        "docs-only diff runs tier1 only (EXTRACTOR-V4-ARCHITECTURE.md takes "
-        "the early return, STORAGE-ARCHITECTURE.md selects `onboarding`, an "
-        "epic plan takes the empty-surface return too, and "
-        "`core` is added only when NOTHING matched); registered in `core` "
-        "alone, deleting or renaming a marker merged green while the gate was "
-        "red on main (#4309/#3616 class, same dual registration as the six "
-        "sibling test_extractor_v4_* doc guards)"
-    )
-
 
     assert "test_problem_map_2820.py" in tier1, (
         "#2820: the problem map's drift guard must be in tier1 — the map IS a "
@@ -234,96 +220,18 @@ def test_docs_scanning_gates_stay_in_tier1():
     )
 
 
-def test_v4_membership_gate_runs_on_both_architecture_docs():
-    """#9778 review (P2): pin the SELECTION, not just the manifest string.
+def test_narrative_carrier_pin_runs_on_the_doc_diffs_it_guards():
+    """#10980 review (P2): the §9.4/§12.1b doc pins must run on a docs-only diff.
 
-    The `tier1` assertion above catches a deleted row, but the load-bearing half
-    of the reasoning had no test: `STORAGE-ARCHITECTURE.md` matches the
-    `onboarding` SOURCE_PATTERNS entry, so its plan is `surfaces=['onboarding']`
-    — a surface that does NOT contain the gate and whose `tier1` union is the
-    only thing that runs it. That is why `core` alone is insufficient, and this
-    file's idiom for such a registration is a behavioural assertion (as at
-    :func:`test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff`).
-
-    Measured at this head: 182 files for the STORAGE diff, 100 for the EXTRACTOR
-    diff (empty surfaces, the early return); the gate is in the selected set in
-    both, and dropping the `tier1` row removes it from both. ⚠️ BOTH are
-    measurements, not constants, and they move for DIFFERENT reasons:
-
-    * the **182** is `onboarding` ∪ `tier1` **minus 14** — the union is 196 at
-      this head (102 + 100 − 6 shared) and `select()` drops 3 `carve_out` and 11
-      `uri_requiring` files, so it is the union minus those, never the union;
-    * the **100** is `tier1`'s own size — the entire set an empty-surface diff
-      selects. It is NOT "the whole `full`-less fast pool" — that is a
-      DIFFERENT measurement, `len(fast_pool(manifest))`, and this bullet
-      deliberately carries no figure for it: these three registrations do not
-      change it (all three files were already classified), and it moves for
-      other reasons again, so re-derive it rather than reading this sentence.
-      ⚠️ And `fast_pool` subtracts `ENV_BROKEN_FILES`
-      itself, so a hand count of the classification sets lands one high — which
-      is how a figure re-derived by counting can look like it disagrees with the
-      code that produced it (#11064 review r15, P3).
-      The `60` this sentence carried was that same `tier1` set **as it stood when
-      the line was written** (measured: `len(tier1)` is 60 at `609eb72d3`, the
-      commit that wrote it), i.e. the very "a past state quoted as a
-      current one"
-      defect the line below warns about — and the constant it used to publish
-      decayed in three consecutive commits, which is why the figure is gone
-      rather than corrected again (#11064 review r15, r16 P2, r17 P2). The
-      `84` this sentence named had decayed the same way before #12184 reached
-      it — the `tier1` set was already larger than the number the sentence
-      stated — which is what makes re-measuring, and not correcting again, the
-      rule here.
-
-    Re-derive both (`ci_selection.py` reports `len(test_files)`) rather than
-    trusting either — the assertions below are the pin, this
-    sentence is a note.
+    Both subjects are DOCUMENTS — `docs/architecture/STORAGE-ARCHITECTURE.md` and
+    its CHANGELOG — and `docs/` is in NON_PYTHON_PREFIXES, so a docs-only diff
+    takes `select()`'s early return and runs `tier1` ONLY. The assertions below
+    pin that SELECTION instead of trusting the rows' own comments (the
+    #9778/#4309 silent-drop class).
     """
     storage = _sel(["docs/architecture/STORAGE-ARCHITECTURE.md"])
     assert storage["surfaces"] == ["onboarding"], storage["surfaces"]
     assert storage["full"] is False
-    assert "test_v4_declared_mechanisms.py" in storage["test_files"]
-
-    extractor = _sel(["docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md"])
-    assert extractor["surfaces"] == [], extractor["surfaces"]
-    assert "test_v4_declared_mechanisms.py" in extractor["test_files"]
-
-    # ⛔ AND THE FAST-POOL CLAUSE STATES NO FIGURE — EXECUTED (#11064 review r15,
-    # P3, r16 P2). That clause carried `1109`, a number no tree returned (#11064
-    # review r15). Its replacement published a different one, which was already
-    # stale on `main` when it was written and moved twice more inside this single
-    # lane — once when an unrelated test file landed on `main`, once when
-    # `origin/main` was integrated — so the figure is now GONE rather than
-    # corrected a third time, exactly as was done for `1109` (#11064 review r16,
-    # P2). (A hand count of the classification sets lands one high anyway, because
-    # `fast_pool` subtracts `ENV_BROKEN_FILES` itself.) A pool size is a
-    # measurement with several independent reasons to move, so restating it is the
-    # decay this docstring warns about; the derivation pointer is the durable form
-    # and this pin holds it there.
-    # ⛔ THE WINDOW IS THE WHOLE BULLET, not 600 characters (#11064 review r17,
-    # P2). The short window ended at "…so re-derive it", several hundred
-    # characters BEFORE the sentence that carried the `1111`, so the digit
-    # assertion below could not see the figure it exists to keep out — a pin that
-    # reads the wrong span is a false GREEN. It now runs to the next paragraph
-    # (`Re-derive both`), which is the bullet's real end.
-    _doc = test_v4_membership_gate_runs_on_both_architecture_docs.__doc__ or ""
-    _clause = re.search(r"full`-less fast pool(.+?)(?=Re-derive both)", _doc, re.S)
-    assert _clause, (
-        "the fast-pool clause lost its `len(fast_pool(manifest))` derivation "
-        "pointer — without it the sentence has no referent and a reader must "
-        "invent the pool size (#11064 review r15, P3)"
-    )
-    # ... and the digit test is scoped to FIGURES: the widened window also
-    # reaches `#<issue>` refs and shas, which are not measurements. A bare
-    # 3+-digit numeral is. (`\b` alone does not separate them — `#11064` starts a
-    # bare match, which is why this strips them rather than trusting the boundary.)
-    _figures = re.sub(r"#[0-9]+|`[0-9a-f]{7,40}`", "", _clause.group(0))
-    assert not re.search(r"\b\d{3,}\b", _figures), (
-        "the fast-pool clause states a figure again, and a pool size is a "
-        "measurement that moves for three reasons — keep the derivation "
-        "pointer instead of a number (#11064 review r15, P3: the figure this "
-        "clause carried matched no tree when it was read)"
-    )
 
     # #10980 review (P2): the §9.4/§12.1b source-vector pin lives in the
     # narrative-home module, and it guards the SAME document — so a STORAGE-only
