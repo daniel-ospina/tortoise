@@ -445,14 +445,34 @@ class AlertStore:
           IT, because its spelling is also the platform's;
         * any other subject owns its own spelling outright — no other incident can
           spell it, so a sentinel there that predates the field is still its own.
+
+        "Names" means a NON-EMPTY STRING (`_named`): a body carrying `team_id: 0`,
+        `false`, `[]`, `{}` or `true` names nobody, so the platform owns it. The
+        bash mirror (`body_subject`, driver case 67b) applies the same test —
+        without it the two writers split on exactly the bodies a foreign or
+        hand-edited writer produces.
         """
-        body_subject = state.get("team_id") or state.get("org_id") or ""
         if not state:
             # An EMPTY body claims nothing. Callers own the "absent" case (a
             # missing object is not a foreign claimant), so the predicate answers
             # "owns nothing" — the direction that cannot take another incident's
             # object by accident. The bash mirror answers the same (case 67b).
             return False
+
+        def _named(value: object) -> str:
+            # ONLY a non-empty STRING names a subject (#3402 review): a body
+            # carrying `team_id: 0` / `false` / `[]` / `{}` names nobody, and so
+            # does a non-string truthy value such as `true`.
+            #
+            # Python's `or` alone is NOT that rule, which is why this is spelled
+            # out: it short-circuits on any TRUTHY value (`{"team_id": true,
+            # "org_id": "x"}` would name `true` here and `x` in the driver) and
+            # falls through on any FALSY one. The bash mirror (`body_subject`,
+            # case 67b) applies the same string-only test, so the two writers
+            # cannot disagree about one body.
+            return value if isinstance(value, str) else ""
+
+        body_subject = _named(state.get("team_id")) or _named(state.get("org_id"))
         if org_id == "":
             return not body_subject
         if org_id in PLATFORM_ALIASES:
@@ -827,7 +847,14 @@ class AlertStore:
         # reserved subject's second is the platform's.
         created = False
         adopted: dict[str, Any] = {}
-        for candidate in self._keys(kind, org_id):
+        # The spellings this incident may occupy, in priority order. The skip log
+        # reports the ORDINAL and never the key or the kind: both flow from
+        # `incident_kinds`/the subject, which CodeQL's clear-text-logging rule
+        # treats as private data, and a log line is not worth an exempting
+        # comment (the raise below still names the subject when every spelling is
+        # foreign).
+        spellings = self._keys(kind, org_id)
+        for position, candidate in enumerate(spellings, start=1):
             if self._storage.create_if_not_exists(
                     candidate, json.dumps(placeholder).encode()):
                 key = candidate
@@ -839,9 +866,10 @@ class AlertStore:
                 adopted = existing
                 break
             logger.error(
-                "dedup: %s spelling %s holds ANOTHER incident's sentinel "
-                "(#3402) — leaving it untouched and trying the next spelling",
-                kind, candidate,
+                "dedup: spelling %d of %d for this incident holds ANOTHER "
+                "incident's sentinel (#3402) — leaving it untouched and trying "
+                "the next spelling",
+                position, len(spellings),
             )
         else:
             # Every spelling is occupied by a DIFFERENT incident's object. There

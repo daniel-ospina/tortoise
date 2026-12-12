@@ -371,12 +371,16 @@ alert_keys_all() { # kind id -> the canonical key + every legacy spelling
 }
 body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unattributable
   # Both spellings of the same value: `team_id` is what this repo's writers
-  # stamp, `org_id` the name main's deployed writers used. An EMPTY `team_id`
-  # must fall through to `org_id`, exactly as it does in
-  # `AlertStore._owns_state` (Python's `or` is falsy-based; jq's `//` only falls
-  # through on null/false, so the naive form reads `""` as an answer) — else the
-  # two writers disagree about a body carrying `team_id:""` beside a set
-  # `org_id`, and one adopts or deletes the other's sentinel.
+  # stamp, `org_id` the name main's deployed writers used. A `team_id` that does
+  # not NAME a subject must fall through to `org_id`, exactly as it does in
+  # `AlertStore._owns_state` — else the two writers disagree about one body, and
+  # one adopts or deletes the other's sentinel.
+  #
+  # `named` states the rule in ONE place: a field names a subject only when it
+  # carries a NON-EMPTY STRING. That is what the store does, and it is NOT what
+  # jq's `//` does on its own (`//` falls through only on null/false, so the
+  # naive form reads `""`, `0`, `[]` or `{}` as an answer, while Python's `or`
+  # falls through on all of those and short-circuits on a truthy `true`).
   #
   # It FAILS on a body that cannot be attributed to anyone — not a JSON object
   # (garbage, a truncated write, a bare `null`/array) or an EMPTY object — rather
@@ -385,7 +389,12 @@ body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unat
   # object the store refuses — exactly the split-brain this predicate prevents.
   local raw="${1:-}"
   if [ -z "$raw" ]; then return 1; fi
-  printf '%s' "$raw" | jq -e -r 'if type != "object" or length == 0 then error("not an attributable sentinel body") else (if (.team_id // "") != "" then .team_id else (.org_id // "") end) end' 2>/dev/null
+  printf '%s' "$raw" | jq -e -r '
+    def named: if type == "string" then . else "" end;
+    if type != "object" or length == 0 then error("not an attributable sentinel body")
+    else (.team_id | named) as $t
+      | if $t != "" then $t else (.org_id | named) end
+    end' 2>/dev/null
 }
 object_owner_state() { # id body -> 0 OWNED, 1 FOREIGN (names another), 2 UNATTRIBUTABLE
   # The ONE body predicate, mirroring `AlertStore._owns_state`. An object's KEY

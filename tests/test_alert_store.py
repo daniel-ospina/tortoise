@@ -768,6 +768,16 @@ def test_the_body_predicate_is_one_table():
     # any other subject owns its own spelling outright
     assert owned("teamA", {"kind": "X"}) is True
     assert owned("teamA:g1", {"kind": "X"}) is True
+    # …and a body names a subject ONLY when it carries a non-empty STRING
+    # (#3402 review). A falsy non-null value and a truthy non-string both name
+    # NOBODY, so the platform owns them — the bash `body_subject` applies the same
+    # string-only test (case 67b), and Python's `or` is deliberately not used
+    # here: it would read `{"team_id": true, "org_id": "x"}` as naming `true`.
+    for _nameless in (0, [], {}, True, ["a"], 1.5):
+        assert owned("", {"team_id": _nameless}) is True
+        assert owned("global", {"team_id": _nameless}) is False
+        assert owned("", {"team_id": _nameless, "org_id": "eldato"}) is False
+        assert owned("", {"team_id": "eldato", "org_id": _nameless}) is False
 
 
 def test_the_create_once_path_never_adopts_another_incidents_sentinel():

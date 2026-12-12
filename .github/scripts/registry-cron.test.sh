@@ -2286,6 +2286,19 @@ assert_eq "$(run_owned _ '{"team_id":"_"}')" "owned" \
   "67b. the same for _"
 assert_eq "$(run_owned teamA '{"kind":"X"}')" "owned" \
   "67b. an ordinary subject owns its own spelling outright"
+# A body names a subject ONLY when it carries a non-empty STRING (#3402 review):
+# a falsy non-null value and a truthy non-string name NOBODY, exactly as
+# `AlertStore._owns_state` answers. jq's `//` alone is not that rule — it falls
+# through only on null/false, so the naive form read `0`/`[]`/`{}` as an answer.
+for _nameless in '0' '[]' '{}' 'true' '["a"]'; do
+  _body="{\"team_id\":${_nameless}}"
+  assert_eq "$(run_owned '' "$_body")" "owned" \
+    "67b. a non-string team_id names nobody, so the platform owns it (${_nameless})"
+  assert_eq "$(run_owned global "$_body")" "foreign" \
+    "67b. …and a reserved subject does not (${_nameless})"
+  assert_eq "$(run_owned '' "{\"team_id\":${_nameless},\"org_id\":\"eldato\"}")" "foreign" \
+    "67b. a nameless team_id FALLS THROUGH to org_id, like the store (${_nameless})"
+done
 assert_eq "$(run_owned '' '')" "unattributable" \
   "67b. an EMPTY body claims nothing — absence is the caller's case, never ownership"
 assert_eq "$(run_owned global '')" "unattributable" \
