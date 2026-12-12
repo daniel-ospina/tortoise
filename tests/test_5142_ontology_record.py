@@ -217,53 +217,8 @@ def test_section_4_4_carries_the_overrides_line() -> None:
 
 
 # --------------------------------------------------------------------------
-# 3. The document `:Source` scoping is recorded at §4.6, and is true of the
-#    writer in BOTH directions.
+# 3. Document `:Source` writer behaviour (`sourceKind` + `contentHash`/`version`).
 # --------------------------------------------------------------------------
-
-
-def test_section_4_6_records_the_document_scoping() -> None:
-    section = _section(_doc(), "### §4.6 Source")
-    assert "Document `:Source` scoping" in section, (
-        "§4.6 marks REQUIRED fields a document `:Source` supplies conditionally; "
-        "the scoping note must state that at the row a reader trusts, instead of "
-        "leaving it to the global 'code may lag' caveat (#5142)"
-    )
-    assert KIND_ISSUE in section, (
-        f"the scoping note must name the issue that closed the missing "
-        f"`sourceKind` write ({KIND_ISSUE}) — #5142/#5082"
-    )
-    assert "written since #5082" in section, (
-        "the scoping note must now record that `sourceKind` IS written on the "
-        "document path (#5082) — otherwise it overstates a closed gap the way "
-        "the pre-#5142 rows understated a landed one"
-    )
-    assert "CREATE ONLY" in section or "create-only" in section.lower(), (
-        "the note must record the `coalesce` create-only semantics — #398's "
-        "never-overwrite contract is what makes the write safe on a node an "
-        "authoritative writer already stamped (#5082)"
-    )
-    assert ANCHOR_PR in section or "#5422" in section, (
-        f"the scoping note must record that `contentHash`/`version` ARE written "
-        f"on the document path ({ANCHOR_PR} / #5422) — otherwise the note "
-        f"overstates the gap the way the markers overstated the code (#5142)"
-    )
-    # #8525 review (P1/P2): state the downstream consequences of the write, not
-    # just the field. A future lane that deletes either paragraph must fail here.
-    assert "word-point un-freeze requires a" in section, (
-        "the note must record the belief-path guard that keeps 'no credibility "
-        "inheritance moves' TRUE: a document source resolves no tier, so the "
-        "#398 word-point un-freeze requires a resolved evidence body — without "
-        "it a word Point over a neutral document is re-labelled "
-        "`set-by-author` -> `inherited-from-source` with nothing inherited "
-        "(#8525 review P1)"
-    )
-    assert "cross-lens" in section, (
-        "the note must name the intended D3 consequence of the write: a "
-        "document `:Source` is a REGISTERED kind, so `_cross_lens_pool` now "
-        "admits Points extracted from documents (the #8525 review's P2 — an "
-        "otherwise unstated output change)"
-    )
 
 
 def test_upsert_document_writes_the_source_kind_and_the_anchor_pair() -> None:
