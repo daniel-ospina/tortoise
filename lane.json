@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-14936-doc-mode.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14936-bucket-routing-document-mode"
+    },
+    {
+      "kind": "sha",
+      "value": "491459dc18063a3ab09d3c543457d7b5b736cb25"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-14936-doc-mode"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9901,
+  "ended_at": 1797096164,
+  "exit_code": 1,
+  "heartbeat_at": 1797096164,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-feat-14936-doc-mode-1797086263-p3900105-a68faff6",
+  "lease_until": 1797132764,
+  "pid": 3900105,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797086263,
+  "state": "FAILED",
+  "tag": "feat-14936-doc-mode",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-14936-doc-mode"
+}
