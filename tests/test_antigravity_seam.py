@@ -24,16 +24,19 @@ CAPTURE half:
 4. **Fail-open.** Nothing resolved, no transcript, a non-idle Stop, a refused
    document: the hook still exits 0, files nothing, and leaves evidence in the
    capture-errors breadcrumb rather than silence.
-5. **The parser.** ``parse_antigravity`` is deliberately TOLERANT (the real
-   transcript schema is #15607 unknown 1), so what is pinned is that tolerance:
-   it reads the union of the shapes the sibling parsers read, skips noise, and
-   returns an empty list — never a wrong transcript — for a shape it cannot.
+5. **The parser.** ``parse_antigravity`` reads the LIVE record shape first
+   (``type: "USER_INPUT"`` / ``"PLANNER_RESPONSE"``, observed on a live macOS
+   session — #16011, mapped since #16012) and keeps the union of the shapes the
+   sibling parsers read as fallback. What is pinned is that tolerance: it reads
+   both, skips noise, and returns an empty list — never a wrong transcript — for
+   a shape it cannot.
 
-⛔ WHAT IS NOT PROVEN HERE, AND MUST NOT BE READ AS PROVEN: no Antigravity
-binary or account exists on the machine this was written on, so nothing below
-shows that a live client loads ``hooks.json`` from that path, delivers that
-payload, or accepts our OAuth against the hosted endpoint. Those stay the four
-unverified unknowns on #15607.
+⛔ WHAT IS NOT PROVEN HERE, AND MUST NOT BE READ AS PROVEN: nothing below shows
+that a live client loads ``hooks.json`` from that path or delivers the ``Stop``
+payload the capture half parses — that stdin payload is the one leg still
+unobserved on a live run (#15607 unknown 3). The transcript's record types and
+the OAuth leg ARE live-verified (#16011 / #16022); the seam's install wiring and
+that payload are not.
 """
 from __future__ import annotations
 
@@ -319,8 +322,9 @@ def test_a_non_idle_stop_files_nothing(tmp_path):
 
 def test_a_payload_without_a_transcript_leaves_evidence_and_files_nothing(
         tmp_path):
-    """#15607 unknown 1 in code: the transcript path is the one thing the hook
-    cannot guess. Absent/unreadable, it files nothing AND leaves a breadcrumb —
+    """The payload leg (#15607 unknown 3) in code: the transcript path is the one
+    thing the hook cannot guess. Absent/unreadable, it files nothing AND leaves a
+    breadcrumb —
     a hook that captures nothing must leave evidence, never silence (#4314).
 
     Mutation: drop the breadcrumb call — the install becomes silently inert,
@@ -1136,9 +1140,9 @@ def test_removal_leaves_the_document_as_it_found_it(tmp_path):
 
 
 def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
-    """`parse_antigravity` is TOLERANT on purpose (#15607 unknown 1): the real
-    transcript schema is undocumented, so it accepts the shapes the sibling
-    parsers already read and skips everything else.
+    """`parse_antigravity` is TOLERANT on purpose: the live record shape is
+    known and read first (#16011 / #16012), and it still accepts the shapes the
+    sibling parsers already read, skipping everything else.
 
     Mutation: tighten it to one shape — a real Antigravity transcript of the
     other shape then parses to 0 turns and every capture silently files nothing.
