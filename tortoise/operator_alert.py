@@ -433,8 +433,8 @@ def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | No
             return
         subject, text = _billing_email_body(leg, detail)
         try:
-            result = send_resend_email(api_key, recipients, subject, text,
-                                        _text_to_html(text),
+            result = send_resend_email(api_key, recipients, subject,
+                                        _text_to_html(text), text,
                                         from_addr=from_addr,
                                         idempotency_key=idempotency_key)
         except Exception:

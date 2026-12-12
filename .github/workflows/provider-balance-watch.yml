@@ -1,0 +1,149 @@
+# provider-balance-watch (#16025) — OUT-OF-BAND monitor for the hosted provider's
+# credit balance, paging the operator over BOTH Telegram and email as the balance
+# crosses its tiers.
+#
+# WHY THIS EXISTS
+# ---------------
+# On 2026-12-12 a hosted customer learned we had run out of DeepSeek credit before
+# we did. Nothing in the product could see the balance: the only bound on
+# aggregate spend was the cliff itself. The post-hoc `PROVIDER_BILLING_EXHAUSTED`
+# incident (#3873) fires only AFTER a request has already been refused, and it
+# never carried a threshold.
+#
+# WHY GITHUB ACTIONS AND NOT THE APP
+# ----------------------------------
+# A monitor inside the process it monitors is blind to the failures that matter —
+# a crash-loop, an OOM, a machine that is not serving at all. That is the same
+# reasoning that produced `availability-watchdog.yml`; this workflow is the
+# balance-shaped member of that family. It also costs Fly nothing: no memory on
+# the single machine, no event-loop work, no deploy churn on the ~20 deploys/day.
+#
+# WHY `ubuntu-latest` AND NOT THE VERSION-PINNED HOSTED LABEL
+# ----------------------------------------------------------
+# `availability-watchdog.yml`/`ci-queue-health.yml` pin `ubuntu-24.04` because the
+# mitigation (#6897) can make that label pool-servable, and this repo's inventory
+# of such legs is a pinned count in `tests/test_ci_runner_x64_install.py`. This job
+# is NOT a governor of the runner pool — it observes the PROVIDER's balance — so
+# it takes the ordinary label and stays out of that inventory rather than growing
+# it for no reason. `ubuntu-latest` is answered by hosted runners either way
+# (`tests/test_ci_runner_label_coverage.py` asserts every requested label set has
+# a provider).
+#
+# TRIGGER CADENCE (`7,37 * * * *`): GitHub's scheduled runs are queued, not
+# clocked — a `:00`/`*/5` intent measurably overshoots. Off-peak minutes reduce
+# the jitter, and the monitor is level-triggered with a DURABLE ratchet in R2, so
+# a delayed or skipped tick changes WHEN the page arrives, never WHETHER: the
+# next tick that runs sees the same balance and the same un-latched tier.
+#
+# STATE (private, and deliberately NOT a GitHub issue)
+# ---------------------------------------------------
+# `ops/provider-balance/deepseek.json` in the same R2 bucket the backups use,
+# OUTSIDE the `backups/` prefix the backup lock/retention machinery owns (#2319).
+# A GitHub issue would be the alternative, and on this PUBLIC repository it would
+# publish our balance history and give anyone an issue to hijack.
+#
+# SECRETS: the 11 that already exist on Fly/GitHub (`deploy-hosted.yml` syncs
+# DEEPSEEK_API_KEY from the same secret). No new secret is introduced. They are
+# bound at STEP level, never job level: a job-level env is exported to
+# `actions/checkout` and to every third-party action in the job, and these are
+# durable credentials (the same containment rationale as
+# `availability-watchdog.yml`'s Telegram block).
+#
+# R2_* is required for dedup/re-arm. Absent or broken, the monitor does NOT go
+# quiet — `tortoise/provider_balance.py` polls anyway, pages a CRITICAL balance on
+# both channels with a day-scoped key, and exits non-zero (a broken state store is
+# never a green run).
+#
+# Manual drill: dispatch with `dry_run: true` — it polls, reads state, evaluates
+# the tiers and prints a metadata-only summary, but sends nothing and writes
+# nothing. Never a production page, never a state mutation.
+name: provider-balance-watch
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: >-
+          Poll and evaluate only — send no alert and write no state. Use this for
+          a drill (e.g. after rotating a channel credential).
+        required: false
+        default: false
+        type: boolean
+
+# Never overlap: two concurrent runs could both decide to page the same tier,
+# and the loser of the R2 write would re-alert from its stale copy.
+concurrency:
+  group: provider-balance-watch
+  cancel-in-progress: false
+
+# contents: read for actions/checkout only. The monitor writes to R2 (its own
+# credential) and never to the GitHub API — no issue is filed, so no `issues:
+# write`. The repo's default token is restricted (#2140); nothing here needs more.
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    # HOSTED-ONLY, on a fork the job is skipped before a runner is allocated: the
+    # secrets do not exist there, and a red X on a fork PR would be noise. This
+    # workflow has no `pull_request` trigger, so the fork-PR guard (#15267) does
+    # not apply to it; the predicate is a plain repository pin.
+    if: github.repository == 'daniel-ospina/tortoise'
+    runs-on: ubuntu-latest
+    # The monitor is three bounded HTTP calls plus one R2 read/write (15 s each).
+    # 5 minutes is generous headroom and small enough that a hung leg is killed
+    # and reported rather than silently occupying a runner.
+    timeout-minutes: 5
+    steps:
+      # persist-credentials: false — this step only reads files and needs no git
+      # auth; leaving the workflow token in `.git/config` would hand it to every
+      # later step for no benefit.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No dependency install: `tortoise/provider_balance.py` is stdlib-only (the
+      # Python Telegram leg falls back to `urllib` when httpx is absent, which is
+      # exactly the runner case). That is a DESIGN constraint, not an oversight —
+      # the page that says hosted credits are gone must not depend on a package
+      # install succeeding.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Poll the hosted provider balance and page the operator
+        env:
+          # The balance credential — the same secret `deploy-hosted.yml` syncs to
+          # Fly, so the monitor reads the balance of the account that actually
+          # serves hosted traffic.
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # Channel 1: Telegram (the operator bot).
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Channel 2: Resend email (comma-separated BILLING_NOTIFY_TO is split by
+          # the module; the shared 100/day budget lives in the APP's process, so an
+          # out-of-band send here never competes with transactional mail).
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          BILLING_NOTIFY_TO: ${{ secrets.BILLING_NOTIFY_TO }}
+          RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
+          BILLING_FROM_EMAIL: ${{ secrets.BILLING_FROM_EMAIL }}
+          # Durable ratchet state (private; outside the backups/ lock prefix).
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          # NOTE on `vars.*`: an unset repository variable expands to the EMPTY
+          # STRING, not to "unset", so the module treats blank as absent and its
+          # own defaults apply (`(os.environ.get(n) or "").strip() or default`).
+          DEEPSEEK_THRESHOLD_WARN_USD: ${{ vars.DEEPSEEK_THRESHOLD_WARN_USD }}
+          DEEPSEEK_THRESHOLD_URGENT_USD: ${{ vars.DEEPSEEK_THRESHOLD_URGENT_USD }}
+          DEEPSEEK_THRESHOLD_CRITICAL_USD: ${{ vars.DEEPSEEK_THRESHOLD_CRITICAL_USD }}
+          DEEPSEEK_REARM_HYSTERESIS_USD: ${{ vars.DEEPSEEK_REARM_HYSTERESIS_USD }}
+          DEEPSEEK_BALANCE_CURRENCY: ${{ vars.DEEPSEEK_BALANCE_CURRENCY }}
+          PROVIDER_BALANCE_DRY_RUN: ${{ inputs.dry_run }}
+        # A literal command, no `${{ }}` in the run text: the shell must never see
+        # a substituted value (#4361's class). The module prints ONE line of
+        # metadata-only JSON to stdout (status, tier name, per-channel state,
+        # dry_run) and never the balance or a recipient — this repository is
+        # public and its Actions log is a publication.
+        run: python3 -m tortoise.provider_balance

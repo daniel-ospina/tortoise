@@ -982,7 +982,15 @@ def send_resend_email(api_key: str, to: str | Sequence[str], subject: str,
             raise ResendPushError(_scrub_text(
                 f"resend returned a non-JSON body: {exc}", api_key,
                 recipients)) from exc
-        return parsed if isinstance(parsed, dict) else {}
+        # 2xx WITHOUT an id is NOT a delivery: Resend answers an accepted message
+        # with `{"id": "..."}`, so an id-less 2xx means something else answered
+        # (a proxy, a captive portal) and treating it as sent would silence the
+        # page while nothing was queued.
+        if not isinstance(parsed, dict) or not parsed.get("id"):
+            raise ResendPushError(_scrub_text(
+                f"resend accepted the message without an id: {parsed!r}", api_key,
+                recipients))
+        return parsed
 
     try:
         return _post(idempotency_key)
@@ -1383,7 +1391,10 @@ class BalanceMonitor:
         if decision.alert_tier is not None:
             tier = decision.alert_tier
             amount = decision.alert_balance or balance.total_balance
-            status = "low_balance"
+            # `no_channels` is the more actionable verdict and must survive: a
+            # low balance with nowhere to send it is still a deaf monitor.
+            if status != "no_channels":
+                status = "low_balance"
             if self.dry_run:
                 channel_status = {channel: "dry_run" for channel in decision.channels}
             else:
