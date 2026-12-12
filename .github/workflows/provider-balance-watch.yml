@@ -51,8 +51,12 @@
 #
 # R2_* is required for dedup/re-arm. Absent or broken, the monitor does NOT go
 # quiet — `tortoise/provider_balance.py` polls anyway, pages a CRITICAL balance on
-# both channels with a day-scoped key, and exits non-zero (a broken state store is
-# never a green run).
+# both channels, and exits non-zero (a broken state store is never a green run).
+# ⛔ The cadence there is NOT uniform, and this is the file an operator opens to
+# check it: the EMAIL leg is one per UTC day (Resend caches the day-scoped
+# idempotency key), while the TELEGRAM page REPEATS EACH POLL — the memory that
+# would dedupe it is the very store that is down, and each run is a fresh process.
+# A non-critical tier sends the email leg only.
 #
 # Manual drill: dispatch with `dry_run: true` — it polls, reads state, evaluates
 # the tiers and prints a metadata-only summary, but sends nothing and writes

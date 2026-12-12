@@ -50,9 +50,13 @@ Tiers are ``warn_100`` (balance < $100), ``urgent_50`` (< $50) and ``critical_0`
   page for a tier that was already superseded.
 * **Channel independence** — Telegram and email each carry a ``sent`` bit. A tier
   latches when AT LEAST ONE channel delivered, and a partial failure retries ONLY
-  the channel that did not, with the SAME frozen payload and idempotency key
-  (capped at :data:`MAX_CHANNEL_ATTEMPTS`) — so the delivered channel is never
-  duplicated and the failed one is not abandoned.
+  the channel that did not. The retry keeps the FROZEN amount and the same
+  episode-scoped idempotency key, while its wording marks that amount as a past
+  reading (a present-tense figure can be false by then); a body that drifted from
+  an already-accepted send comes back as Resend 409, which is read as delivered.
+  Retries are throttled to :data:`MAX_CHANNEL_ATTEMPTS` consecutive polls and then
+  one probe per :data:`ABANDONED_REPROBE_EVERY`, so a broken leg neither burns a
+  request every poll for ever nor gets buried: a repair is noticed within hours.
 
 EVERY FAILURE MODE IS LOUD
 ---------------------------
@@ -112,7 +116,7 @@ from typing import Protocol
 
 from tortoise.env_truthy import env_flag
 from tortoise.security import redact_env_secrets, redact_for_publication
-from tortoise.telegram_push import send_message
+from tortoise.telegram_push import USER_AGENT, send_message
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +130,11 @@ RESEND_URL = "https://api.resend.com/emails"
 DEFAULT_FROM_ADDRESS = "noreply@premiselabs.co"
 #: Cloudflare sits in front of the API and rejects the default
 #: ``Python-urllib/x.y`` agent with 403 / error 1010 — measured, and the same
-#: identity every other sender in this fleet uses.
-RESEND_USER_AGENT = "tortoise-api/0.1"
+#: identity every other sender in this fleet uses. ⛔ ONE declaration, in the
+#: Telegram module (the first dependency-free sender here) and imported: a second
+#: literal for the same header is how one leg starts sending an agent the edge
+#: rejects while the other keeps working.
+RESEND_USER_AGENT = USER_AGENT
 
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 
@@ -723,10 +730,12 @@ def _sanitise_state(state: dict) -> dict:
         if not isinstance(entry, dict):
             tiers[tier] = _blank_tier()
             continue
+        entry["latched"] = entry.get("latched") is True
+        entry["superseded"] = entry.get("superseded") is True
         if entry.get("latched") and entry.get("initial_balance") is not None:
             usable = True
             try:
-                Decimal(str(entry["initial_balance"]))
+                usable = Decimal(str(entry["initial_balance"])).is_finite()
             except (ArithmeticError, ValueError, TypeError):
                 usable = False
             if not usable:
@@ -744,6 +753,10 @@ def _sanitise_state(state: dict) -> dict:
             if not isinstance(record, dict):
                 channels[channel] = {"sent": False, "attempts": 0}
             else:
+                # `sent` must be a BOOLEAN fact, not truthiness: the string "no"
+                # is the semantic opposite of delivered, and reading it as sent
+                # suppresses the owed page while the run reports ok.
+                record["sent"] = record.get("sent") is True
                 record["attempts"] = _as_count(record.get("attempts"))
     state["episode"] = _as_count(state.get("episode"))
     state["consecutive_failures"] = _as_count(state.get("consecutive_failures"))
@@ -832,21 +845,30 @@ def _satisfy_channels(entry: dict) -> None:
         record["sent"] = True
 
 
-def _abandoned_channels(state: Mapping[str, object]) -> dict[str, str]:
-    """``{channel: tier}`` for latched tiers whose channel ran out of attempts.
+def _abandoned_channels(state: Mapping[str, object],
+                        available: Sequence[str] = CHANNELS) -> dict[str, str]:
+    """``{channel: tier}`` for activated tiers whose channel ran out of attempts.
 
-    A ``superseded`` tier owes nothing (it never paged), so it can never abandon.
+    ``activated`` = latched OR carrying a frozen reading: a tier whose page failed
+    on every channel never latches, and it must be able to report the same
+    abandonment. A ``superseded`` tier owes nothing (it never paged), so it can
+    never abandon. ⛔ Only CONFIGURED channels are scanned: a credential that was
+    REMOVED is not an abandoned channel, it is an un-configured one — reporting it
+    as abandoned (red for ever, with a log line telling the operator to repair
+    something they deliberately turned off) is the tombstone this cannot be.
     """
     out: dict[str, str] = {}
     tiers = state.get("tiers") or {}
     for tier in TIER_ORDER:
         entry = tiers.get(tier)
-        if not isinstance(entry, Mapping) or not entry.get("latched"):
+        if not isinstance(entry, Mapping):
+            continue
+        if not (entry.get("latched") or entry.get("initial_balance") is not None):
             continue
         if entry.get("superseded"):
             continue
         channels = entry.get("channels") or {}
-        for channel in CHANNELS:
+        for channel in available:
             record = channels.get(channel) if isinstance(channels, Mapping) else None
             if not isinstance(record, Mapping) or record.get("sent"):
                 continue
@@ -963,7 +985,13 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
     #     and the re-probe could never fire (a tombstone by arithmetic).
     for tier in TIER_ORDER:
         entry = tiers[tier]
-        if not entry.get("latched") or entry.get("superseded"):
+        # `latched OR activated`: a tier whose breach page failed on EVERY channel
+        # never latches, and skipping it here pinned its clock at 1 — so the cap
+        # and the re-probe schedule never engaged and a dead-everywhere monitor
+        # burned two requests per poll for ever (review round 3).
+        if entry.get("superseded"):
+            continue
+        if not (entry.get("latched") or entry.get("initial_balance") is not None):
             continue
         channels = entry.get("channels")
         if not isinstance(channels, dict):
@@ -996,13 +1024,27 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
                     # satisfied so the operator is not then sent a stale warning
                     # ("remaining when first detected") AFTER the critical page.
                     _satisfy_channels(tiers[tier])
-            entry = _blank_tier()
-            entry["initial_balance"] = str(balance.total_balance)
-            for channel in available_channels:
-                entry["channels"][channel]["attempts"] = 1
+            previous = tiers[deepest]
+            if previous.get("initial_balance") is not None:
+                # The tier was already activated and never latched (every channel
+                # failed, so nothing delivered): keep its clock AND its frozen
+                # amount, so the cap applies and the idempotency key cannot drift
+                # from one poll to the next.
+                entry = previous
+                pending_channels = _pending_channels(entry, available_channels)
+                if pending_channels:
+                    alert_tier = deepest
+                    frozen = entry.get("initial_balance")
+                    alert_amount = (Decimal(str(frozen)) if frozen is not None
+                                    else balance.total_balance)
+            else:
+                entry = _blank_tier()
+                entry["initial_balance"] = str(balance.total_balance)
+                for channel in available_channels:
+                    entry["channels"][channel]["attempts"] = 1
+                alert_tier = deepest
+                pending_channels = tuple(available_channels)
             tiers[deepest] = entry
-            alert_tier = deepest
-            pending_channels = tuple(available_channels)
         else:
             pending_channels = _pending_channels(tiers[deepest], available_channels)
             if pending_channels:
@@ -1492,15 +1534,20 @@ class BalanceMonitor:
             notified_at = self._parse_iso(last)
             if notified_at is not None and not self._cooldown_elapsed(notified_at):
                 should_page = False
-        channels: dict[str, str] = {}
+        channels: dict[str, str] = {
+            channel: ("configured" if channel in self.available_channels
+                      else "not_configured")
+            for channel in CHANNELS}
         if should_page and not self.dry_run:
             results = self._page_monitor_error(exc)
-            channels = {name: ("sent" if ok else "failed")
-                        for name, ok in results.items()}
+            for name, ok in results.items():
+                channels[name] = "sent" if ok else "failed"
             fired = self._now_utc().isoformat()
             monitor_error["latched"] = True
             monitor_error["notified_at"] = fired
             working["monitor_error"] = monitor_error
+            channels = {name: ("sent" if ok else "failed")
+                        for name, ok in results.items()}
         elif should_page:
             # DRY RUN: evaluate, decide — and MUTATE NOTHING. The drill must not
             # advance the persisted failure streak (a drill would then make the
@@ -1510,7 +1557,8 @@ class BalanceMonitor:
             # `workflow_dispatch(dry_run: true)` — the documented drill for a
             # rotated credential, i.e. exactly when the fetch fails — turned into
             # three real R2 writes (review P1).
-            channels = {channel: "dry_run" for channel in self.available_channels}
+            for channel in self.available_channels:
+                channels[channel] = "dry_run"
         logger.error("provider balance: could not read the balance (%s); "
                      "consecutive_failures=%d page=%s", scrub_error(exc),
                      failures, should_page)
@@ -1637,7 +1685,7 @@ class BalanceMonitor:
                         channel_status[channel] = "sent" if results[channel] else "failed"
                 if any(not ok for ok in results.values()):
                     exit_code = 1
-        abandoned = _abandoned_channels(working)
+        abandoned = _abandoned_channels(working, channels)
         if abandoned and status != "no_channels":
             # The published SUMMARY must not read green while a leg is dead —
             # `status` and `channels` contradicting each other is the same

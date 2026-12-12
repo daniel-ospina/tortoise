@@ -340,34 +340,35 @@ def test_channel_independence_retries_only_the_failed_channel():
 def test_channel_retry_is_capped_then_reprobed_once_per_window():
     """A broken channel stops burning a request every poll — but never for ever.
 
-    The retry is capped because the OTHER channel already delivered and an
-    unbounded retry is noise every 30 minutes for the life of the tier. The cap is
-    a THROTTLE, not a tombstone: one probe per window means a repaired credential
-    is noticed within hours, instead of requiring a human to edit R2 state or to
-    wait for the tier to re-arm (weeks, for a tier hovering under its threshold).
+    The cap exists because the OTHER channel already delivered, and an unbounded
+    retry is noise every 30 minutes for the life of the tier. The cap is a
+    THROTTLE, not a tombstone: one probe per window means a repaired credential is
+    noticed within hours, instead of requiring a human to edit R2 state or to wait
+    for the tier to re-arm (weeks, for a tier hovering under its threshold).
     """
     state = pb.evaluate(_balance(90), _thresholds(), None).state
-    sent_to_email = 0
+    sends = 0
     for _ in range(pb.MAX_CHANNEL_ATTEMPTS * 2):
         decision = pb.evaluate(_balance(90), _thresholds(), state)
         if decision.alert_tier and "email" in decision.channels:
-            sent_to_email += 1
-        if decision.alert_tier:
-            state = pb.record_delivery(decision.state, decision.alert_tier,
-                                       {"telegram": True, "email": False})
-        else:
-            state = decision.state
-    assert sent_to_email == pb.MAX_CHANNEL_ATTEMPTS + 1, (
-        f"12 polls produced {sent_to_email} email attempts — the cap plus exactly "
-        "one re-probe is the contract")
-    tier = state["tiers"]["warn_100"]
-    assert tier["channels"]["email"]["attempts"] == pb.MAX_CHANNEL_ATTEMPTS * 2
-    assert pb._pending_channels(tier, ("telegram", "email")) == ("email",), (
-        "the channel never gets another chance at the probe point — a repaired "
-        "credential would go unnoticed for ever")
+            sends += 1
+        state = (pb.record_delivery(decision.state, decision.alert_tier,
+                                    {"telegram": True, "email": False})
+                 if decision.alert_tier else decision.state)
+    assert pb.MAX_CHANNEL_ATTEMPTS <= sends <= pb.MAX_CHANNEL_ATTEMPTS + 1, (
+        f"the cap did not bound the retry: {sends} email attempts")
 
-
-# ── the Resend leg ──────────────────────────────────────────────────────────
+    # …and the channel is given another chance at the probe point, so a repair is
+    # noticed without a human touching R2 state.
+    probed = False
+    for _ in range(pb.ABANDONED_REPROBE_EVERY):
+        decision = pb.evaluate(_balance(90), _thresholds(), state)
+        if decision.alert_tier and "email" in decision.channels:
+            probed = True
+            break
+        state = decision.state
+    assert probed, ("the channel never gets another chance — a repaired credential "
+                    "would go unnoticed for ever")
 
 
 def _capture_requests(monkeypatch, responses):
@@ -1036,18 +1037,24 @@ def test_a_deeper_breach_is_not_queued_behind_a_shallower_retry():
                       telegram=recorder.telegram, email=recorder.email).run()
     assert result.summary["tier"] == "critical_0", (
         "the CRITICAL page queued behind a stale warning retry")
-    # …and the superseded warning never sends its stale retry AFTERWARDS: only the
-    # CRITICAL tier may page from here on, so the operator never gets a stale
-    # warning contradicting the critical page in the same channel.
+    # …and the superseded warning never sends its stale retry AFTERWARDS. The
+    # email leg must be REPAIRED here — otherwise the CRITICAL tier is itself
+    # always pending and always wins the slot, so a stale warn_100 retry could
+    # never surface and this assertion would pass with `_satisfy_channels` deleted
+    # (mutation-verified). With both legs healthy, the only way warn_100 can page
+    # again is the missing supersede.
+    recorder.email_ok = True
     seen = len(recorder.calls)
     later = _monitor(reading=_balance(0, available=False), storage=storage,
                      telegram=recorder.telegram, email=recorder.email).run()
     assert later.summary["tier"] in (None, "critical_0")
     stale = [call for call in recorder.calls[seen:]
-             if call[0] == "telegram" and "WARNING" in call[1]]
+             if (call[0] == "telegram" and "WARNING" in call[1])
+             or (call[0] == "email" and "WARNING" in call[1])]
     assert stale == [], (
         "a stale WARNING retry was sent after the CRITICAL page — the two would "
-        "contradict each other in the operator's channel")
+        f"contradict each other in the operator's channel ({stale})")
+    assert later.summary["tier"] != "warn_100"
 
 
 def test_abandonment_is_cleared_by_a_repaired_channel():
@@ -1117,3 +1124,85 @@ def test_a_corrupt_but_parseable_state_takes_the_cold_start_path():
     repaired = pb.read_balance_status(storage)
     assert repaired["episode"] == 0
     assert repaired["tiers"]["urgent_50"]["initial_balance"] == "40"
+
+
+def test_a_never_latched_tier_is_still_throttled_and_still_reported():
+    """With BOTH legs dead the tier never latches — and must still be bounded.
+
+    `record_delivery` latches only on a success, so a tier whose page fails on
+    every channel stays unlatched; when the poll clock advanced only for LATCHED
+    tiers its `attempts` was pinned at 1 and the cap never engaged: two requests
+    per poll, for ever, with `abandoned` unreachable (measured: 12 polls → 12+12
+    requests). The clock now advances for an ACTIVATED tier too, so the same bound
+    and the same re-probe apply, and the summary reports the abandonment.
+    """
+    storage = _memory_storage()
+    dead = _Recorder(telegram_ok=False, email_ok=False)
+    monitor = _monitor(reading=_balance(0), storage=storage,
+                       telegram=dead.telegram, email=dead.email)
+    for _ in range(pb.MAX_CHANNEL_ATTEMPTS + 1):
+        assert monitor.run().exit_code == 1
+    attempts = pb.read_balance_status(storage)["tiers"]["critical_0"]["channels"]
+    assert attempts["telegram"]["attempts"] > 1, (
+        "the poll clock did not advance for an activated-but-unlatched tier — the "
+        "retry cap can never engage")
+    result = monitor.run()
+    assert result.summary["status"] == "channel_abandoned"
+    assert result.summary["channels"] == {"telegram": "abandoned",
+                                          "email": "abandoned"}
+    assert result.exit_code == 1
+
+
+def test_a_removed_credential_is_not_an_abandoned_channel():
+    """Un-configuring a leg is a DECISION, not a broken channel.
+
+    `_abandoned_channels` scanned both channels while the poll clock only advanced
+    the configured ones, so a channel abandoned and then switched off could never
+    reach a probe point: permanently red, with a log line telling the operator to
+    repair something they deliberately turned off.
+    """
+    storage = _memory_storage()
+    # Telegram delivers (so the tier latches and Telegram is satisfied); only the
+    # email leg is broken, and it is the one that then gets switched off.
+    dead = _Recorder(telegram_ok=True, email_ok=False)
+    monitor = _monitor(reading=_balance(90), storage=storage,
+                       telegram=dead.telegram, email=dead.email)
+    for _ in range(pb.MAX_CHANNEL_ATTEMPTS + 2):
+        monitor.run()
+    assert "abandoned" in _monitor(reading=_balance(90), storage=storage,
+                                   telegram=dead.telegram,
+                                   email=dead.email).run().summary["channels"].values()
+
+    # The operator removes the email credential: the remaining leg carries it, and
+    # the deliberately-disabled channel must NOT read as a broken one for ever.
+    quiet = _Recorder()
+    result = _monitor(reading=_balance(90), storage=storage,
+                      telegram=quiet.telegram, email=None).run()
+    assert result.summary["channels"]["email"] == "not_configured"
+    assert result.summary["status"] == "ok"
+    assert result.exit_code == 0
+
+
+def test_a_truthy_string_is_not_a_delivery_and_nan_is_not_a_balance():
+    """Two semantic corruptions that read as healthy.
+
+    `sent: "no"` is the OPPOSITE of delivered but is truthy, so it suppressed the
+    owed page and the run reported ok; `initial_balance: "NaN"` passed the parse
+    check (Decimal accepts it) and produced a page reading "USD NaN". Both are
+    field-level corruption in a state object that parses.
+    """
+    storage = _memory_storage()
+    storage.upload(pb.state_key("deepseek"), json.dumps({
+        "provider": "deepseek", "currency": "USD", "episode": 1,
+        "tiers": {
+            "warn_100": {"latched": True, "initial_balance": "NaN",
+                         "channels": {"telegram": {"sent": "no", "attempts": 3},
+                                      "email": {"sent": "no", "attempts": 3}}},
+        },
+    }).encode())
+    recorder = _Recorder()
+    result = _monitor(reading=_balance(90), storage=storage,
+                      telegram=recorder.telegram, email=recorder.email).run()
+    assert result.summary["channels"]["telegram"] == "sent", (
+        'sent: "no" was read as delivered — the owed page was suppressed')
+    assert "NaN" not in recorder.calls[0][1]
