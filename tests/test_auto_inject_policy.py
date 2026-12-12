@@ -505,10 +505,12 @@ def test_apply_graph_auto_inject_override_offloads_registry_io(monkeypatch):
         except RuntimeError:
             return False
 
+    rows = [["g-1", "custom", "active"]]
+
     class _FakeReg:
         def query(self, _cypher, params=None):
             seen_on_loop.append(("query", _on_loop()))
-            return MagicMock(result_set=[["g-1", "custom", "active"]])
+            return MagicMock(result_set=rows)
 
     class _FakeSDK:
         def _get_registry(self):
@@ -517,7 +519,9 @@ def test_apply_graph_auto_inject_override_offloads_registry_io(monkeypatch):
         def _set_graph_auto_inject(self, oid, gid, val):
             seen_on_loop.append(("write", _on_loop()))
             written_calls.append((oid, gid, val))
-            return True
+            # Mirror the real contract (sdk.py: `if node is None: return False`),
+            # so the 404 below does not depend on the handler's redundant pre-read.
+            return any(r[0] == gid and r[2] != "deleted" for r in rows)
 
         def close(self):
             closed["n"] += 1
