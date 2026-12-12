@@ -1031,6 +1031,46 @@ class TestPostMergeFixes15953:
         assert st_flip["calls"] == 3
         assert st_flip["provider"] is None and st_flip["model"] is None
 
+        # 1c. A round that SPENDS and names NO route is a disagreement, not an
+        # abstention (`#15954` post-merge): a rung that failed over FROM an unnamed
+        # route must name neither, exactly as `_jev_totals` refuses per record.
+        _unnamed_rounds = {"n": 0}
+
+        def _unnamed_then_named(items):
+            _unnamed_rounds["n"] += 1
+            item_id = items[0][0]
+            if _unnamed_rounds["n"] == 1:
+                return {item_id: "A"}, {"calls": 1, "input_tokens": 100,
+                                        "output_tokens": 10}
+            return {item_id: "A"}, {"calls": 1, "input_tokens": 100,
+                                    "output_tokens": 10,
+                                    "provider": "deepseek",
+                                    "model": "deepseek-chat"}
+
+        _ans_unnamed, st_unnamed = closed_choice("k1c", "text", ["A", "none"],
+                                                 _unnamed_then_named)
+        assert st_unnamed["provider"] is None and st_unnamed["model"] is None
+
+        # 1d. A round that spent NOTHING may still abstain — it cannot have been
+        # served by a route anyone needs to price.
+        _empty_rounds = {"n": 0}
+
+        def _empty_then_named(items):
+            _empty_rounds["n"] += 1
+            item_id = items[0][0]
+            if _empty_rounds["n"] == 1:
+                return {item_id: "A"}, {"calls": 0, "attempted": 1,
+                                        "unavailable": 1}
+            return {item_id: "A"}, {"calls": 1, "input_tokens": 100,
+                                    "output_tokens": 10,
+                                    "provider": "deepseek",
+                                    "model": "deepseek-chat"}
+
+        _ans_empty, st_empty = closed_choice("k1d", "text", ["A", "none"],
+                                             _empty_then_named)
+        assert st_empty["provider"] == "deepseek"
+        assert st_empty["model"] == "deepseek-chat"
+
         # 2. Mixed rounds: 1 priced round + 2 unpriced rounds (one with `calls_without_cost: None`)
         #    plus partial chunk failure (`calls: 1, unavailable: 1`) without explicit `attempted`.
         round_idx = {"n": 0}
@@ -1162,6 +1202,13 @@ class TestPostMergeFixes15953:
         rollup_dispatch_spend(llm_live, {"jev": tot_live})
         assert llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]["calls"] == 1
         assert llm_live["calls_priced_from_table"] == 0
+        # The BUCKET's cache split, not only `stage_stats["cost"]`'s (`#15954`
+        # post-merge): deleting those two lines left every other assertion green while
+        # `by_stage`'s hit+miss stopped summing to its own `prompt_tokens`.
+        _live_bucket = llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]
+        assert _live_bucket["prompt_cache_hit_tokens"] == 0
+        assert _live_bucket["prompt_cache_miss_tokens"] == 100
+        assert _live_bucket["prompt_tokens"] == 100
 
         # 4. NAND-only dispatch ADOPTS `cost_reported`, `provider`, and `model` from the
         # NAND family into `stats["jev"]`. The jev side deliberately spends NOTHING and
