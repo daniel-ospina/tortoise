@@ -305,6 +305,8 @@ def test_repos_count_counts_the_same_set_the_selector_lists(monkeypatch):
                 json=[{}], request=request)
         if "/orgs/marcuser/repos" in url:
             return httpx.Response(404, json={}, request=request)
+        if "/orgs/locked/repos" in url:
+            return httpx.Response(403, json={}, request=request)
         if "/user/repos" in url:
             return httpx.Response(200, headers={
                 "Link": '<https://api.github.com/user/repos?affiliation=owner&per_page=1&page=9>; rel="last"'},
@@ -325,6 +327,10 @@ def test_repos_count_counts_the_same_set_the_selector_lists(monkeypatch):
     seen.clear()
     assert ha._github_repos_count("tok", "MarcUser") == 9
     assert any("/user/repos?affiliation=owner" in u for u in seen)
+    # An org the API REFUSES (403) is UNKNOWN — never the token user's own count
+    seen.clear()
+    assert ha._github_repos_count("tok", "locked") is None
+    assert not any("/user/repos" in u for u in seen)
 
 
 # ── Health endpoints (Task 7 / E2E-8) ───────────────────────────────────────

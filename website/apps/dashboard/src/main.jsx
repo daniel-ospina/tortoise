@@ -2132,9 +2132,11 @@ function claimIntentInFlight() {
     return orgIdRef.current ? `${sep}org_id=${encodeURIComponent(orgIdRef.current)}` : ''
   }
 
-  function persistScope(payload) {
+  function persistScope(payload, onPersisted) {
     // fire-and-forget: a failed persist never blocks the UI; the next
-    // change re-persists the full list.
+    // change re-persists the full list. #16014 review: "persisted" is only
+    // advanced once the PATCH RESOLVES (`onPersisted`), so a swallowed
+    // failure cannot make the next identical selection a silent no-op.
     // #1893 (code-review P1): capture the team at CALL time — the queue
     // drains asynchronously, and a switchTeam before flush must NOT retarget
     // a queued PATCH (built with team A's scope) at team B. Evaluated here,
@@ -2143,6 +2145,7 @@ function claimIntentInFlight() {
     scopePersistQueueRef.current = scopePersistQueueRef.current
       .then(() => api(`/v1/onboarding/state${_teamQ}`, { method: 'PATCH', useSession: true,
         body: JSON.stringify(payload) }))
+      .then((resp) => { if (onPersisted) onPersisted(resp) })
       .catch(() => {})
   }
 
@@ -2167,8 +2170,9 @@ function claimIntentInFlight() {
     if (nextJson === issuesPersistedJsonRef.current) return
     scopeTouchedRef.current.issues = true
     if (shouldPersist(scopeReadyRef.current)) {
-      issuesPersistedJsonRef.current = nextJson
-      persistScope({ github_issues_scope: serializeIssuesScope(next) })
+      const wire = serializeIssuesScope(next)
+      persistScope({ github_issues_scope: wire },
+        () => { issuesPersistedJsonRef.current = JSON.stringify(wire) })
     }
   }
 
@@ -2180,8 +2184,9 @@ function claimIntentInFlight() {
     if (nextJson === docsPersistedJsonRef.current) return
     scopeTouchedRef.current.docs = true
     if (shouldPersist(scopeReadyRef.current)) {
-      docsPersistedJsonRef.current = nextJson
-      persistScope({ github_docs_scope: serializeDocsScope(next) })
+      const wire = serializeDocsScope(next)
+      persistScope({ github_docs_scope: wire },
+        () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
     }
   }
   const [wizardSeedDone, setWizardSeedDone] = React.useState(false)
@@ -3080,8 +3085,8 @@ function claimIntentInFlight() {
     } else if (isScopePersistable(issuesScopeRef.current)) {
       // serialize from the ref mirror — never the effect closure (P2)
       const wire = serializeIssuesScope(issuesScopeRef.current)
-      issuesPersistedJsonRef.current = JSON.stringify(wire)
-      persistScope({ github_issues_scope: wire })
+      persistScope({ github_issues_scope: wire },
+        () => { issuesPersistedJsonRef.current = JSON.stringify(wire) })
     }
     if (!scopeTouchedRef.current.docs) {
       const seeded = reconcileDocsScope(onboarding.github_docs_scope, reposList)
@@ -3097,8 +3102,8 @@ function claimIntentInFlight() {
       seeded.repos.forEach((r) => loadBranches(r))
     } else if (isScopePersistable(docsScopeRef.current)) {
       const wire = serializeDocsScope(docsScopeRef.current)
-      docsPersistedJsonRef.current = JSON.stringify(wire)
-      persistScope({ github_docs_scope: wire })
+      persistScope({ github_docs_scope: wire },
+        () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
     }
     scopeTouchedRef.current = { issues: false, docs: false }
     scopeReadyRef.current = true

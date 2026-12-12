@@ -2637,6 +2637,55 @@ def test_resolve_repos_raises_when_a_later_page_fails(sdk):
         loop.close()
 
 
+def test_repo_pagination_truncation_is_logged_only_when_a_next_page_exists(caplog):
+    """#16014 review: hitting ``max_pages`` warns ONLY when there is another page
+    to fetch. A cap that lands exactly on the account's last page is complete,
+    and a warning there would send an operator chasing a truncation that never
+    happened."""
+    import asyncio
+    import logging
+
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    def _transport(always_next):
+        class _T(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                headers = {}
+                if always_next:
+                    page = int(dict(request.url.params).get("page", "1")) + 1
+                    headers = {"Link": (
+                        '<https://api.github.com/orgs/acme/repos'
+                        f'?per_page=100&page={page}>; rel="next"')}
+                return httpx.Response(200, headers=headers,
+                                      json=[{"full_name": "acme/r"}], request=request)
+        return _T()
+
+    async def _walk(always_next, max_pages):
+        client = httpx.AsyncClient(transport=_transport(always_next))
+        indexer = GitHubIndexer("fake-token", httpx_client=client)
+        try:
+            return await indexer._get_paginated_repos(
+                client, "https://api.github.com/orgs/acme/repos?per_page=100",
+                max_pages=max_pages)
+        finally:
+            await indexer._close()
+
+    loop = asyncio.new_event_loop()
+    try:
+        with caplog.at_level(logging.WARNING, logger="tortoise.indexer.github_indexer"):
+            # Cap reached AND a next page exists -> honest truncation warning.
+            assert len(loop.run_until_complete(_walk(True, 2))) == 2
+            assert any("TRUNCATED" in r.message for r in caplog.records)
+            caplog.clear()
+            # Cap reached with NO next page -> complete, so no warning.
+            assert len(loop.run_until_complete(_walk(False, 2))) == 1
+            assert not any("TRUNCATED" in r.message for r in caplog.records)
+    finally:
+        loop.close()
+
+
 def test_list_branches_returns_names(sdk):
     """#1845: list_branches returns the branch names for a repo (used by
     the docs per-repo branch picker)."""

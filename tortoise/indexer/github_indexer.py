@@ -622,13 +622,13 @@ class GitHubIndexer:
             if isinstance(batch, list):
                 items.extend(row for row in batch if isinstance(row, dict))
             pages += 1
+            next_url = self._link_header_urls(r.headers.get("Link", "")).get("next")
+            if not next_url or next_url in seen_urls:
+                break
             if pages >= max_pages:
                 logger.warning(
                     "GitHub repo pagination capped at %d pages (%d repos) for %s "
                     "— the resolved list is TRUNCATED", max_pages, len(items), first_url)
-                break
-            next_url = self._link_header_urls(r.headers.get("Link", "")).get("next")
-            if not next_url or next_url in seen_urls:
                 break
             seen_urls.add(next_url)
             r = await self._get(client, next_url)

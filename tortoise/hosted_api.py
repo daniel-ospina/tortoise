@@ -50603,12 +50603,15 @@ def _github_repos_count(token: str, org: str | None = None) -> int | None:
     the status count and the selector can never describe different sets:
 
     * ``org`` names a GitHub org → ``/orgs/{org}/repos`` (that org's repos).
-    * personal connection (no org, or the org lookup 404s because the stored
-      ``github_org`` IS the login) → ``/user/repos?affiliation=owner``, which
-      includes private repos. ``/users/{login}/repos`` would only list public
-      ones, and the ``affiliation`` DEFAULT (``owner,collaborator,
+    * personal connection (no org, or a **404** on the org lookup because the
+      stored ``github_org`` IS the login) → ``/user/repos?affiliation=owner``,
+      which includes private repos. ``/users/{login}/repos`` would only list
+      public ones, and the ``affiliation`` DEFAULT (``owner,collaborator,
       organization_member``) counts every org the user belongs to — the
       mismatch #16014 was filed for.
+    * any OTHER org failure (403/429/5xx) is UNKNOWN → ``None``, never the
+      token user's own count: reporting a personal number for an org the API
+      would not answer is the same count≠list defect behind a false claim.
 
     Extracted for tests — the github_status endpoint keeps its behavior.
     (Blocking call inside the async endpoint — pre-existing behavior.)
@@ -50617,21 +50620,27 @@ def _github_repos_count(token: str, org: str | None = None) -> int | None:
     try:
         import httpx
         with httpx.Client(timeout=10) as client:
-            def _count(url: str) -> int | None:
+            def _count(url: str) -> tuple[int, int | None]:
                 r = client.get(url,
                                headers={"Authorization": f"Bearer {token}",
                                         "Accept": "application/vnd.github+json"})
                 if r.status_code != 200:
-                    return None
+                    return r.status_code, None
                 import re
                 link = r.headers.get("Link", "")
                 m = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link)
-                return int(m.group(1)) if m else len(r.json())
+                return 200, (int(m.group(1)) if m else len(r.json()))
 
+            org_status = 200
             if org:
-                repos_count = _count(f"{_GITHUB_API}/orgs/{org}/repos?per_page=1")
+                org_status, repos_count = _count(
+                    f"{_GITHUB_API}/orgs/{org}/repos?per_page=1")
+                if repos_count is None and org_status != 404:
+                    # Not a personal-account 404 — the org exists but could not
+                    # be read. `None` (unknown), not the user's own repo count.
+                    return None
             if repos_count is None:
-                repos_count = _count(
+                _, repos_count = _count(
                     f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1")
     except Exception:
         repos_count = None
