@@ -369,7 +369,7 @@ alert_keys_all() { # kind id -> the canonical key + every legacy spelling
     printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
   fi
 }
-body_subject() { # body -> the SUBJECT the sentinel names, or empty (#3402)
+body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unattributable
   # Both spellings of the same value: `team_id` is what this repo's writers
   # stamp, `org_id` the name main's deployed writers used. An EMPTY `team_id`
   # must fall through to `org_id`, exactly as it does in
@@ -377,7 +377,15 @@ body_subject() { # body -> the SUBJECT the sentinel names, or empty (#3402)
   # through on null/false, so the naive form reads `""` as an answer) — else the
   # two writers disagree about a body carrying `team_id:""` beside a set
   # `org_id`, and one adopts or deletes the other's sentinel.
-  printf '%s' "${1:-}" | jq -r 'if (.team_id // "") != "" then .team_id else (.org_id // "") end' 2>/dev/null || true
+  #
+  # It FAILS on a body that cannot be attributed to anyone — not a JSON object
+  # (garbage, a truncated write, a bare `null`/array) or an EMPTY object — rather
+  # than printing "": `_read_json` yields `{}` for those bytes and `_owns_state`
+  # answers "claims nothing", so swallowing it here would make the driver own an
+  # object the store refuses — exactly the split-brain this predicate prevents.
+  local raw="${1:-}"
+  if [ -z "$raw" ]; then return 1; fi
+  printf '%s' "$raw" | jq -e -r 'if type != "object" or length == 0 then error("not an attributable sentinel body") else (if (.team_id // "") != "" then .team_id else (.org_id // "") end) end' 2>/dev/null
 }
 object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#3402)
   # The ONE body predicate, mirroring `AlertStore._owns_state` in the store. An
@@ -389,7 +397,13 @@ object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#340
   # genuinely empty object.
   local id="${1:-}" raw="${2:-}" bsubj
   if [ -z "$raw" ]; then return 1; fi
-  bsubj="$(body_subject "$raw")"
+  if ! bsubj="$(body_subject "$raw")"; then
+    # Unattributable (garbage / truncated / not an object / an empty object): it
+    # claims nothing — the store's `_read_json` returns `{}` and `_owns_state`
+    # answers False for the same bytes. Never read such a body as this
+    # incident's: that is a DELETE taking an object it could not attribute.
+    return 1
+  fi
   if [ -z "$id" ]; then
     # The PLATFORM incident owns only a sentinel that names no subject.
     [ -z "$bsubj" ]
@@ -895,7 +909,7 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
         continue
       fi
       if [ -n "$_body" ] && ! object_owned_by "${id:-}" "$_body"; then
-        log "resolve: keeping ${_k} — its sentinel names the subject '$(body_subject "$_body")' — not this incident"
+        log "resolve: keeping ${_k} — its sentinel is not this incident's (#3402)"
         continue
       fi
       r2_delete "$_k"
@@ -1108,7 +1122,7 @@ file_alert() { # kind title body dedup_id
     # filing under the platform incident. `object_owned_by` is the shared
     # predicate (`AlertStore._owns_state` in Python).
     if ! object_owned_by "${id:-}" "$_body"; then
-      log "dedup: ${kind} not adopting ${_k} — its sentinel names the subject '$(body_subject "$_body")'"
+      log "dedup: ${kind} not adopting ${_k} — its sentinel is not this incident's (#3402)"
       continue
     fi
     alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"

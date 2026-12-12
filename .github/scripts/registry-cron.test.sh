@@ -2195,6 +2195,15 @@ assert_eq "$(run_owned '' '')" "foreign" \
   "67b. an EMPTY body claims nothing (the store answers the same) — absence is the caller's case"
 assert_eq "$(run_owned global '')" "foreign" \
   "67b. …including for a reserved name, so a failed read can never be read as ownership"
+# A body that does not PARSE into a JSON object is nobody's either — `_read_json`
+# yields `{}` for the same bytes and `_owns_state` answers False, so answering
+# "owned" here would let a DELETE take an object it could not attribute.
+for _junk in '{}' 'null' '[1,2]' 'not json' '{"kind":"X"'; do
+  assert_eq "$(run_owned '' "$_junk")" "foreign" \
+    "67b. an unattributable body is not the platform's (${_junk})"
+  assert_eq "$(run_owned global "$_junk")" "foreign" \
+    "67b. …nor a reserved subject's (${_junk})"
+done
 rm -f "$BODY_EXT"
 
 # ── 68. a dedup no-op RECORDS the recurrence (#3907) ───────────────────────
