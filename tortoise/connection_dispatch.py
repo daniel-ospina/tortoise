@@ -2614,7 +2614,13 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     """
     if scope.get("same_author") is False:
         return False
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
+    #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
+    #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
+    #: that spells its identities `doc_id` graded SINGLE-source here and its one-sided
+    #: pair was allowed to replace — `#14924`'s "missing attribution → conflict" failing
+    #: open, one spelling away from the fix made one function over.
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
     if src_a or src_b:
         # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
         # multi-document caller that labels SOME items would otherwise still cross
@@ -3075,7 +3081,9 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
+    #: and the gate cannot disagree about whether a side states a source (#16005 review).
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
     if src_a and src_b:
         if str(src_a) == str(src_b):
             return "SAME standing source/conversation."
@@ -3350,7 +3358,12 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            if not a.get("source_ref") and not b.get("source_ref"):
+            #: ⛔ THE RECEIPT READS THE SAME THREE KEYS THE GATE AND THE HINT DO
+            #: (:func:`_clean_source_ref`), or a `doc_id`-spelled pair is refused by the
+            #: gate and then described as "neither side states a source" when one side
+            #: plainly does (#16005 review, measured).
+            _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+            if not _a_src and not _b_src:
                 # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
                 # sides are unstated, so "different sources" is not known — and neither
                 # is "one side states no source" (there is no stated side at all). What
@@ -3367,7 +3380,7 @@ def _triage_one(
                         "states a source in a batch that names more than one — provenance "
                         "is undetermined, so the replacement is refused and recorded as a "
                         "contradiction rather than guessed")
-            elif not a.get("source_ref") or not b.get("source_ref"):
+            elif not _a_src or not _b_src:
                 #: ONE side unstated: sameness cannot be SHOWN, which is not the same
                 #: claim as "different sources" (#16005 review).
                 evidence = (
@@ -3379,7 +3392,7 @@ def _triage_one(
                 #: with `same_author is False` reaches here too (that arm refuses before
                 #: it compares sources), and calling those "DIFFERENT sources" would
                 #: misname the difference the scope actually states (#16005 review).
-                _a_src, _b_src = a.get("source_ref"), b.get("source_ref")
+                _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
                 if str(_a_src) == str(_b_src):
                     evidence = (
                         f"triage answered {answer} at the {rung} rung, but the two sides "

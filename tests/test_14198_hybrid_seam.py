@@ -1551,6 +1551,35 @@ class TestCaptureProvenanceThreading15892:
             "both rows state the SAME source, so the receipt must name the AUTHOR "
             f"difference and not a source difference; got {rec['evidence']}")
 
+        # ── ⛔ THE GATE AND THE HINT READ THE SAME THREE KEYS THE BATCH FACT DOES. A
+        #: direct `triage_pairs` caller (it is in `__all__`) whose rows spell the identity
+        #: `doc_id` / `source_id` used to grade SINGLE-source here while
+        #: `_names_more_than_one_source` read all three — so the one-sided pair was allowed
+        #: to replace and the hint told the model the sides were one conversation, the
+        #: `#14924` fail-open one spelling away from the fix made one function over
+        #: (#16005 review). Asserted on the WRITE through a real scope whose rows are
+        #: re-spelled, plus the two readings the gate is built from.
+        assert cd._same_source({"doc_id": "capture"}, {}, {"multi_source": False}) is False, (
+            "a `doc_id`-spelled one-sided pair was graded same-source")
+        assert cd._same_source({"source_id": "d"}, {"doc_id": "d"}, {}) is True, (
+            "two spellings of the SAME identity must grade same-source")
+        assert "no source" in cd._provenance_line({"doc_id": "d"}, {}, {}), (
+            "the hint read one key while the gate read three")
+        respelled = cd.nand_candidates(same_src_batch, same_src_batch["entities"],
+                                       constraints=None)
+        for scope in respelled:
+            rows = scope.get("assertions") or []
+            assert len(rows) >= 2, rows
+            for row in rows[1:]:
+                row.pop("source_ref", None)          # ONE side states nothing
+            rows[0]["doc_id"] = rows[0].pop("source_ref")
+        respelled_verdicts, _ = cd.triage_pairs(
+            respelled, escalate=stub_label("replacement"), multi_source=False)
+        assert respelled_verdicts[0]["verdict"] == NLI_CONTRADICTION, respelled_verdicts[0]
+        assert "ONE side states no source" in respelled_verdicts[0]["evidence"], (
+            f"the `doc_id` spelling slipped past the one-sided gate: "
+            f"{respelled_verdicts[0]['evidence']}")
+
         # ── ⛔ …AND THE ONE-SHOT RULE HOLDS FOR `scopes` TOO, NOT JUST FOR THE BATCH.
         #: `triage_pairs` derives the batch's `multi_source` fact by walking every scope
         #: and THEN triages them, so a one-shot `scopes` was drained by the derivation and
