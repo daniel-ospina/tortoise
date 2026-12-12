@@ -6611,15 +6611,27 @@ class _EntityHandlers:
             # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on: this name is
             # ONTOLOGY §4.5-REQUIRED, and it is now `''` in every case the record
             # can express as silence.
+            # ⛔ EVERY DEFAULT BELOW IS `or`, NOT `inner.get(k, default)` (#9721
+            # review cycle 5, P3-1). `dict.get`'s default fires on an ABSENT key
+            # only, so a producer that sends an explicit `null` put `None` in the
+            # map — and `SET e += $props` REMOVES a null-valued key, so the live
+            # node differed from the one built by a producer that omitted the key
+            # while the journaled record landed identically (`NULL` column) in
+            # BOTH cases. One shape the record calls silence therefore produced
+            # two different nodes, which is the absent-vs-present-null split
+            # #9572/`#7936` removed for `:Subject`. `or` makes every one of them
+            # write the default for `None` exactly as for an absent key.
             "eventKind": inner.get("eventKind") or "",
-            "subject": inner.get("subject", ""),
-            "object": inner.get("object", ""),
-            "startedAt": inner.get("startedAt", ""),
+            "subject": inner.get("subject") or "",
+            "object": inner.get("object") or "",
+            "startedAt": inner.get("startedAt") or "",
+            # These two carry NO default on purpose: a null map value REMOVES the
+            # property, which is the same node an omitted key builds.
             "endedAt": inner.get("endedAt"),
             "parentEvent": inner.get("parentEvent"),
-            "participants": inner.get("participants", []),
-            "classificationLevel": inner.get("classificationLevel", "internal"),
-            "format": inner.get("format", "jsonl"),
+            "participants": inner.get("participants") or [],
+            "classificationLevel": inner.get("classificationLevel") or "internal",
+            "format": inner.get("format") or "jsonl",
         }
         if not guard:
             # ── PLAIN path — legacy/replay calls, byte-identical (SC4) ──

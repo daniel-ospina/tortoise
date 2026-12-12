@@ -269,11 +269,28 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
     # other. Measured here on a real engine: `SET e += $props` removes a null map
     # value, so before `or ""` this node carried NO `eventKind` at all and this
     # assertion is what reds.
+    # ⛔ AND EVERY DEFAULT IN THE MAP, not just `eventKind` (#9721 review cycle
+    # 5, P3-1): the fold's other five defaulted names had the SAME absent-vs-
+    # present-null split, so a `null` producer built a different node from an
+    # omitting one while the record saw one shape. All of them are `or` now.
     rec._wipe_all_nodes(confirm_destructive=True, operation="test-null-kind")
     rec._upsert_event({"type": "EventRecorded",
                        "event": {"eventId": "e-null", "name": "probe",
-                                 "eventKind": None}})
+                                 "eventKind": None, "subject": None,
+                                 "object": None, "startedAt": None,
+                                 "participants": None,
+                                 "classificationLevel": None,
+                                 "format": None}})
     live_null = _props(rec, "Event", "id", "e-null")
+    assert (live_null.get("participants"), live_null.get("classificationLevel"),
+            live_null.get("format")) == ([], "internal", "jsonl"), (
+        "a `null`-carrying producer left the fold's defaults UNWRITTEN "
+        f"(got {live_null.get('participants')!r}, "
+        f"{live_null.get('classificationLevel')!r}, {live_null.get('format')!r}) "
+        "— `dict.get(k, default)` fires on an absent key only, so `None` rode "
+        "into `SET e += $props` and Cypher REMOVED the property (#9721)")
+    assert (live_null.get("subject"), live_null.get("object"),
+            live_null.get("startedAt")) == ("", "", "")
     assert live_null.get("eventKind") == "", (
         "a producer that sent `eventKind: null` left the live node WITHOUT the "
         "ONTOLOGY §4.5-REQUIRED discriminator while the record stores the "

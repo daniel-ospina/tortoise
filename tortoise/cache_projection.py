@@ -95,7 +95,8 @@ THE FOUR PROPERTIES, AND WHERE EACH LIVES
    properties in :data:`FOLD_ON_CREATE_DEFAULTS`, whose DEFAULT belongs to the
    fold, not the record: a record row that is silent about a kind materializes the
    same constant the live fold would have written (#9634), for a column the
-   record HAS (the placement table spells `subjectKind`/`objectKind`/`title` `P`),
+   record HAS (the placement table spells all four `P`:
+   `subjectKind`/`objectKind`/`title`/`eventKind`),
    so only a silent row's VALUE is supplied. Reading it as a widening is the
    field-set/value conflation this paragraph exists to avoid. Its bound is the
    drift pin, not an exactness test: the plan is compared against the VIEW, and a
@@ -726,28 +727,47 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #: DECIDABILITY rule this very block states for `Source`: the value must be
 #: DECIDABLE FROM THE ROW.
 #:
-#: ⛔ `:Event` HAS MORE THAN ONE WRITER, and they do not agree on their
-#: create-time props. `_upsert_event` is ONE of them; the others write a
-#: `:Event` and journal an `EventRecorded` record (so a `public.event` row
-#: exists with the column NULL) while never writing the name at all:
+#: ⛔ `:Event` HAS MORE THAN ONE RECORD-PRODUCING WRITER, and they do not agree
+#: on their create-time props. `_upsert_event` is ONE of them; each of the
+#: others writes a `:Event` through the raw-Event door, which journals
+#: FIRST (`_journal_event_raw_write`), so a `public.event` row exists and the
+#: column for a name it never wrote is NULL:
 #:
-#:   | writer | declares `subject`/`object`/`participants` | `startedAt` |
-#:   |---|---|---|
-#:   | `_upsert_event` (the fold) | yes (`''`/`''`/`[]`) | `''` |
-#:   | `sdk._session_event_write` | no | the write instant |
-#:   | `sdk`'s corpus `DocumentCreated` | no | no |
-#:   | `session_indexer` (+ `hosted_api`'s capture) | no | the write instant |
+#:   | record-producing writer | `subject`/`object`/`participants` | `startedAt` | `format` | `classificationLevel` |
+#:   |---|---|---|---|---|
+#:   | `_upsert_event` (the fold) | yes (`''`/`''`/`[]`) | `''` | `'jsonl'` | `'internal'` |
+#:   | `sdk._session_event_write` | no | the instant | `'markdown'` | `'internal'` |
+#:   | `sdk`'s corpus `DocumentCreated` | no | no | `'markdown'` | `'internal'` |
+#:   | `session_indexer` | no | the instant (create arm) | no | `'internal'` |
 #:
-#:   (`classificationLevel`/`format` divide the same way: the capture writer
-#:   omits both.) So a NULL `subject` column names EITHER "the fold wrote `''`"
-#:   OR "another writer wrote nothing", and the row cannot tell them apart.
-#:   Filling `''` there would put a property on a node the LIVE writer left
-#:   bare — the fabrication this block forbids — and it would make a
-#:   record-sourced read disagree with a cache read of the same id, which is
-#:   the one thing `record_serve` exists to prevent. Those six are therefore a
-#:   DECLARED RESIDUAL, and their repair is on the WRITE side (make every
-#:   writer emit the same create-time props, or teach the fold to stop emitting
-#:   them), not in this table: `#15937` review finding 1 / `#15940`.
+#:   ⇒ Per NAME, the obstacle is different and is stated per name rather than
+#:   as one claim:
+#:
+#:   * `subject`, `object`, `participants`, `startedAt`, `format` — a NULL
+#:     column names EITHER "the fold wrote its default" OR "another writer
+#:     wrote nothing", and the row cannot tell them apart. Filling one would
+#:     put a property on a node the LIVE writer left bare, which is a
+#:     warm/cold disagreement `parity_difference` could not even see (it skips
+#:     a declared default in BOTH directions).
+#:   * `classificationLevel` — every record-producing writer above SUPPLIES
+#:     `'internal'`, so the writer class is not the obstacle here; it is the
+#:     fold's own absent-vs-present-null split, which `#9721` closed in
+#:     `_upsert_event` (`inner.get(k) or …`). With that closed, this name is
+#:     decidable — and it is left undeclared because the REST of the residual
+#:     must close first: a table that declares one of a set whose siblings still
+#:     fabricate is a rule an editor cannot re-derive, and the honest unit here
+#:     is "the fold's `props` map, once every name in it is decidable".
+#:
+#:   ⚠️ The `hosted_api` capture writer is NOT in the table on purpose: it
+#:   writes its two `:Event` nodes by raw Cypher and journals no `EventRecorded`
+#:   at all, so it produces no `public.event` row and cannot make a column NULL.
+#:   It is out of scope for this gap (#9721 review cycle 5, P3-1 — an earlier
+#:   revision cited it, wrongly).
+#:
+#:   Those six are therefore a DECLARED RESIDUAL, and their repair is on the
+#:   WRITE side (make every record-producing writer emit the same create-time
+#:   props, or teach the fold to stop emitting them), not in this table:
+#:   `#15937` review finding 1 / `#15940`.
 #:
 #: ⛔ `eventKind` IS decidable, and it is the one the issue was opened for. It
 #: is ONTOLOGY §4.5-REQUIRED, EVERY writer above supplies it, and the only
