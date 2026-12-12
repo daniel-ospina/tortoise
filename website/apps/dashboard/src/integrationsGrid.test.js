@@ -130,9 +130,29 @@ test('#3513: an unbuilt tile is "coming-soon" and invites interest — never dis
 })
 
 test('#3513: the aria-label names the integration AND its state', () => {
-  assert.equal(tileAriaLabel(tileByKey('github_documents'), { githubConnected: false }), 'GitHub documents — not connected')
+  assert.equal(tileAriaLabel(tileByKey('github_documents'), { githubConnected: false }), 'GitHub Docs — not connected')
   assert.equal(tileAriaLabel(tileByKey('slack'), {}), 'Slack — coming soon')
   assert.equal(tileAriaLabel(tileByKey('agent_sessions'), { sessionsOn: true }), 'Agent session recording — on')
+})
+
+test('#16013: GitHub Issues and GitHub Docs tiles carry tooltips naming what Tortoise ingests', () => {
+  const issues = tileByKey('github_issues')
+  const docs = tileByKey('github_documents')
+  assert.equal(issues.name, 'GitHub Issues')
+  assert.equal(docs.name, 'GitHub Docs')
+  // The tooltip has to NAME what gets ingested — that is the question the owner
+  // decision exists to answer. Assert the payload per tile, not just its presence
+  // and not its typography (the earlier cut pinned the absence of em dashes,
+  // which is a style rule enforced by the humanizer pass, not a product
+  // behaviour: it reddened on an unrelated range like "2020—2024" while a tooltip
+  // explaining the WRONG thing stayed green). Swapping the two tooltips is the
+  // plausible mistake here, so each tile must NOT describe the other's payload.
+  assert.match(issues.tooltip, /pull requests/i, 'GitHub Issues tooltip names pull requests')
+  assert.match(issues.tooltip, /status history/i, 'GitHub Issues tooltip names status history')
+  assert.doesNotMatch(issues.tooltip, /docs\//i, 'GitHub Issues tooltip does not describe docs ingestion')
+  assert.match(docs.tooltip, /docs\//i, 'GitHub Docs tooltip names the docs/ folder')
+  assert.match(docs.tooltip, /markdown/i, 'GitHub Docs tooltip names the file type it syncs')
+  assert.doesNotMatch(docs.tooltip, /pull requests/i, 'GitHub Docs tooltip does not describe issue ingestion')
 })
 
 // #14907: the real brand marks landed (the monogram-only rationale is
