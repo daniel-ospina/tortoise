@@ -48936,8 +48936,11 @@ def _alert_deferred_block(cfg=None) -> dict:
     ``age_s`` is the driver's measurement and ``window_s`` the app's own "how
     recent is still degraded" window — published together so the two sides
     cannot drift (`_analytics_heartbeat_block` publishes `silent_threshold_s`
-    for the same reason). Fields are counts, timestamps, kind NAMES and an
-    exception TYPE name: nothing here is caller-supplied text.
+    for the same reason), and ``uptime_s`` is how long this process has been up —
+    the same device that block uses, because ``age_s: null`` alone cannot tell a
+    fresh boot from a healthy process that has simply never had to defer.
+    Fields are counts, timestamps, kind NAMES and an exception TYPE name: nothing
+    here is caller-supplied text.
     """
     from tortoise.alert_store import alert_path_health
 

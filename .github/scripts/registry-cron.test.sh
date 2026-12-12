@@ -668,9 +668,9 @@ analytics_status_body() { # enabled intended configured age uptime [threshold] [
 # #3412: a /status body carrying the app-side ALERT-PATH block. `age` and
 # `window` accept `null` (the app's own "no deferral since boot" / "no window"
 # shapes), and `count`/`kinds` are the diagnostics a triager reads.
-alert_deferred_status_body() { # enabled age window [count]
-  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GitHubSearchQuotaError","window_s":%s}}' \
-    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "$3"
+alert_deferred_status_body() { # enabled age window [count] [uptime_s]
+  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GitHubSearchQuotaError","window_s":%s,"uptime_s":%s}}' \
+    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "$3" "${5:-120}"
 }
 
 echo "registry-cron.test.sh — #2796 taxonomy"
@@ -5480,6 +5480,45 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "148. … and it does not close the incident the app still calls degraded"
 assert_contains "$OUT" "window 9999s" \
   "148. the app's window is the one the arm read, not a second copy of it"
+
+# ── 150. #3412: a process that BOOTED while the incident was open must CLEAR it ──
+# The counters are per-PROCESS (one uvicorn, no `--workers`) and the app redeploys
+# on every push that touches `tortoise/**`, so a deploy landing while ALERTER_DOWN
+# is open wipes them: `age_s` becomes null and there is no age to age out. Without
+# this arm the incident is stranded OPEN for ever (alert rot — the runbook's own
+# rule), and the NEXT genuine deafness is merely ADOPTED by `file_alert`, whose
+# adopt path sends no Telegram — so the human channel would be silent for that
+# episode. UPTIME is the discriminator the app publishes for exactly this.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200)"
+run_driver
+assert_eq "$RC" 0 "150. a long-lived process with no deferral stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "150. a healthy process (0 deferrals, uptime past the bound) DOES clear a stranded ALERTER_DOWN"
+
+# ── 151. …but a JUST-BOOTED process must clear nothing ──────────────────────
+# The other half: `age_s: null` on a process that has only been up for two
+# minutes is "no deferral YET", not "recovered" — clearing on it is the fresh-
+# deploy erasure this whole arm exists to prevent.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 120)"
+run_driver
+assert_eq "$RC" 0 "151. a freshly booted process stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "151. a young process must NOT clear the incident on a null age"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "151. … and the run says so instead of silently doing nothing"
 
 # ── 149. #3412: the observation cycle tracks the SCHEDULE, not a feeling ─────
 # `ALERT_DEFERRED_OBSERVATION_S` is one run interval, and the run interval is the

@@ -2259,6 +2259,8 @@ fi
 ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.age_s|type)=="number" then (.alert_deferred.age_s|tostring) else "null" end' 2>/dev/null || echo null)"
 ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
 ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+# `uptime_s` disambiguates `age_s: null` — see the resolve arm at the end of §1d.
+ALERT_DEFERRED_UPTIME_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.uptime_s|type)=="number" then (.alert_deferred.uptime_s|tostring) else "null" end' 2>/dev/null || echo null)"
 # `last_at` is interpolated STRAIGHT into the filed body, so it takes the same
 # type-check every other published field takes plus `redact` — the raw blob below
 # does not cover it. Today the app writes an ISO stamp; a rolling-deploy revision,
@@ -2288,6 +2290,15 @@ case "$ALERT_DEFERRED_WINDOW_S" in
        ''|*[!0-9.]*|*.*.*) ;;
        *) ALERT_DEFERRED_WINDOW_INT="${ALERT_DEFERRED_WINDOW_S%%.*}"
           [ "${#ALERT_DEFERRED_WINDOW_INT}" -le 18 ] || ALERT_DEFERRED_WINDOW_INT="" ;;
+     esac ;;
+esac
+ALERT_DEFERRED_UPTIME_INT=""
+case "$ALERT_DEFERRED_UPTIME_S" in
+  null) ;;
+  *) case "$ALERT_DEFERRED_UPTIME_S" in
+       ''|*[!0-9.]*|*.*.*) ;;
+       *) ALERT_DEFERRED_UPTIME_INT="${ALERT_DEFERRED_UPTIME_S%%.*}"
+          [ "${#ALERT_DEFERRED_UPTIME_INT}" -le 18 ] || ALERT_DEFERRED_UPTIME_INT="" ;;
      esac ;;
 esac
 ALERT_DEFERRED_WINDOW_NOTE=""
@@ -2340,7 +2351,32 @@ if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
     log "alert path age/bound NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} bound=${ALERT_DEFERRED_BOUND_INT}) — leaving ALERTER_DOWN unchanged"
   fi
 else
-  log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT}) — leaving ALERTER_DOWN unchanged"
+  # No deferral since this process booted. That is UNMEASURED for the FILE
+  # direction — an older app during a rolling deploy carries no block, and a
+  # freshly started process has not tried to file yet — so it must never
+  # GENERATE an incident.
+  #
+  # ⚠️ But it is also exactly what a HEALTHY process reports for ever, and the
+  # counters are per-PROCESS (`Dockerfile.hosted` runs one uvicorn with no
+  # `--workers`, and `deploy-hosted.yml` redeploys on every push touching
+  # `tortoise/**`). So a deploy that lands WHILE ALERTER_DOWN is open wipes the
+  # counters, and with no age to age out the incident would be stranded OPEN
+  # permanently — alert rot, against this runbook's own rule that every kind
+  # must have a resolution path. The next genuine deafness would then be ADOPTED
+  # by `file_alert` rather than filed, and the adopt path sends no Telegram, so
+  # the human channel would be silent for that episode.
+  #
+  # UPTIME is the discriminator: a process up longer than window + one
+  # observation cycle that has deferred NOTHING has had a full cycle in which it
+  # filed nothing. A crash-looping process never reaches the bound, so it never
+  # clears anything (which is why the app publishes `uptime_s` rather than the
+  # driver guessing from wall-clock age).
+  if [ "$ALERT_DEFERRED_COUNT" = "0" ] && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
+     && [ "$ALERT_DEFERRED_UPTIME_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
+    resolve_global ALERTER_DOWN "Resolved — the app has deferred nothing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so its alert path has been filing normally since it started."
+  else
+    log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT} uptime_s=${ALERT_DEFERRED_UPTIME_S}) — leaving ALERTER_DOWN unchanged"
+  fi
 fi
 
 if [ "$ENABLED" != "true" ]; then

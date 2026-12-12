@@ -318,6 +318,17 @@ class OpenOutcome(Enum):
 #     (the #3944 analytics-heartbeat precedent).
 _ALERT_PATH_LOCK = threading.Lock()
 
+#: When this PROCESS booted. ``age_s`` is a last-DEFERRAL stamp, so a freshly
+#: deployed process reports ``age_s: null`` whether its channel is healthy or
+#: deaf — and the counters are per-process while the app redeploys on every push
+#: that touches ``tortoise/**``, so a process that boots WHILE an `ALERTER_DOWN`
+#: is open would otherwise strand that incident OPEN for ever: it never records a
+#: deferral, so there is no age to age out. ``uptime_s`` is what lets the driver
+#: tell "no deferral YET" (a cold start — change nothing) from "nothing has
+#: needed filing for a whole observation cycle" (healthy — clear it). Same device
+#: and same reason as ``_analytics_heartbeat_block``'s ``uptime_s``.
+_ALERT_PATH_BOOT_AT = datetime.now(timezone.utc)  # noqa: UP017
+
 #: How many watcher polls a deferral stays "recent". The window's DERIVATION, so
 #: the published number and the cadence it exists to cover cannot disagree.
 ALERT_DEFERRED_WINDOW_POLLS = 3
@@ -359,11 +370,14 @@ def record_deferred_filing(
 ) -> None:
     """Record that the alert path DEFERRED filing an incident (#3412).
 
-    Called from the ONE site that defers — `AlertStore._become_filer`'s failing
-    search branch — and never raises: this is a health sample taken while the
-    alert channel is already broken, so it must not become a new failure mode of
-    the caller. It is called BEFORE the branch's sentinel write so a storage
-    failure there cannot also swallow the signal.
+    Called from the TWO branches of `AlertStore._become_filer` that defer — the
+    failing SEARCH branch (#3029 fail-closed: a failed search is not "no
+    incident") and the refused-CREATE branch (a search can succeed while every
+    WRITE 403s, because `search` / `issues: write` / `Contents: write` are
+    separately granted) — and never raises: this is a health sample taken while
+    the alert channel is already broken, so it must not become a new failure mode
+    of the caller. Both call sites record BEFORE their sentinel write, so a
+    storage failure there cannot also swallow the signal.
     """
     stamp = now or datetime.now(timezone.utc)  # noqa: UP017
     with _ALERT_PATH_LOCK:
@@ -410,8 +424,9 @@ def alert_path_health(
         kinds = dict(_alert_deferred["kinds"])
         last_error = _alert_deferred["last_error"]
     age_s = None
+    ref = now or datetime.now(timezone.utc)  # noqa: UP017
     if last is not None:
-        age_s = max(0.0, ((now or datetime.now(timezone.utc)) - last).total_seconds())  # noqa: UP017
+        age_s = max(0.0, (ref - last).total_seconds())
     # A non-positive, non-numeric or absurd cadence is UNUSABLE, not a window of
     # 0: this number decides whether the driver FILES or RESOLVES, so bad input
     # falls back to the declared default — never to 0, which would read as
@@ -431,6 +446,9 @@ def alert_path_health(
         "kinds": kinds,
         "last_error": last_error,
         "window_s": window_s,
+        # How long THIS process has been up. `age_s: null` is ambiguous on its
+        # own — see `_ALERT_PATH_BOOT_AT` — and this is what resolves it.
+        "uptime_s": max(0.0, (ref - _ALERT_PATH_BOOT_AT).total_seconds()),
     }
 
 
