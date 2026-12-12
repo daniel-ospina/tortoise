@@ -792,8 +792,17 @@ def _render(report: Mapping[str, Any]) -> str:
 
 
 def _parse_labels(value: str) -> list[Surface]:
-    """`--label` as the table names the issue uses, accepting a comma list."""
-    wanted = [part.strip() for part in value.split(",") if part.strip()]
+    """`--label` as the table names the issue uses, accepting a comma list.
+
+    ⛔ DE-DUPLICATED, order preserved. A repeat (`--label object,object`) would
+    otherwise produce TWO `TableReport`s for one table, and `_payload` SUMS them — so
+    `totals.null` would read double the population, which is the one number an operator
+    reads before deciding to run. It is also the only number in the report that a
+    malformed flag can inflate: `filled`/`remaining` are counted per walk, and the
+    second pass over an already-drained table reads 0 and stops.
+    """
+    wanted = list(dict.fromkeys(
+        part.strip() for part in value.split(",") if part.strip()))
     unknown = [name for name in wanted if name not in SURFACES_BY_TABLE]
     if unknown:
         raise argparse.ArgumentTypeError(

@@ -19,6 +19,8 @@ marked ⛔:
 | `test_the_statements_carry_the_guard_and_the_tenant_scope` | the `UPDATE` really is NULL-only, and every statement is tenant-scoped | the `AND t.embedding IS NULL` guard or a scope predicate is dropped from the SQL |
 | ⛔ `test_a_document_row_is_not_filled_without_an_explicit_opt_in` | the unobservable arm is a DEFAULT skip | a `DocumentCreated` row is encoded and reported filled with no opt-in |
 | `test_the_door_reapplies_its_statement_bound_on_every_batch` | the per-batch bound survives the `COMMIT` | `_scoped_cursor` stops re-applying `statement_timeout`, or stops using the door's constant |
+| `test_a_failed_write_reports_the_batches_it_did_commit` | `write-failed` / exit 3 | a half-written run reports `residual`/`complete`, or escapes `main` |
+| `test_a_repeated_label_is_counted_once` | a repeat cannot inflate `totals.null` | `--label object,object` doubles the population |
 | `test_a_refusal_after_a_committed_batch_reports_what_is_durable` | a mid-run refusal is not reported as "nothing was written" | a run that filled rows reports an empty table list |
 | `test_a_bad_flag_leaves_through_the_report_not_through_argparse` | exit 1 `usage`, never argparse's 2 | a bad `--label`/missing scope exits 2 and shares the refused code, or an empty `--label` selection reports `empty` |
 | `test_the_scratch_postgres_round_trip_makes_the_row_dense_searchable` | end to end on `pgvector/pgvector:pg16` | a repaired row is still invisible to the dense leg |
@@ -129,13 +131,6 @@ class FakeDoor:
                 written += 1
         self.writes.append((surface.table, [key for key, _ in values]))
         return written
-
-
-def _run(argv) -> tuple[int, dict]:
-    """`main()` with `--json`, returning its exit code and its parsed report."""
-    assert "--json" in argv
-    code = backfill.main(argv)
-    return code, {}
 
 
 def _args(*extra: str) -> list[str]:
@@ -488,6 +483,59 @@ def test_a_bad_flag_leaves_through_the_report_not_through_argparse(capsys):
         assert code == 1, (argv, report)
         assert report["outcome"] == "usage", (argv, report)
         assert report["error"], (argv, report)
+
+
+def test_a_failed_write_reports_the_batches_it_did_commit(door, model_calls, capsys):
+    """⛔ `write-failed` / EXIT 3 — the third documented code, and the one that had no pin.
+
+    `write` commits per batch, so a batch that FAILS leaves the previous ones durable and
+    the run restartable. That is a different next action from `residual` (an unfillable
+    population) and from `complete` (nothing left), which is why it has its own token —
+    and why an arm with no falsifier is the one whose deletion would report a
+    half-written run as clean, or escape `main` (whose only handler is `except Refused`).
+    """
+    fake = door({"object": [{"node_key": f"o-{n}", "name": f"N{n}", "embedding": None}
+                            for n in range(3)],
+                 "subject": [], "event": [], "source": []})
+    real_write = fake.write
+    calls = {"n": 0}
+
+    def second_write_fails(surface, values):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise backfill.WriteFailed("the batch write failed")
+        return real_write(surface, values)
+
+    fake.write = second_write_fails
+
+    code, report = backfill.main(_args("--execute", "--batch-size", "1")), \
+        json.loads(capsys.readouterr().out)
+
+    assert report["outcome"] == "write-failed", report
+    assert report["totals"]["filled"] == 1, (
+        "the batch committed before the failure is durable and must be reported")
+    assert report["error"]
+    assert code == 3, "a half-written run must not exit 0"
+    assert fake.rows["object"][0]["embedding"] is not None
+
+
+def test_a_repeated_label_is_counted_once(door, model_calls, capsys):
+    """`--label object,object` must not double `totals.null`.
+
+    Two `TableReport`s for one table would be SUMMED by `_payload`, so the population an
+    operator reads before deciding to run would read double — the one number in the
+    report a malformed flag can inflate.
+    """
+    door({"object": [{"node_key": "o-1", "name": "Acme", "embedding": None},
+                     {"node_key": "o-2", "name": "Beta", "embedding": None}],
+          "subject": [], "event": [], "source": []})
+
+    code, report = backfill.main(_args("--label", "object,object")), \
+        json.loads(capsys.readouterr().out)
+
+    assert [entry["table"] for entry in report["tables"]] == ["object"], report
+    assert report["totals"]["null"] == 2, report["totals"]
+    assert code == 0
 
 
 def test_a_refusal_after_a_committed_batch_reports_what_is_durable(door, model_calls,
