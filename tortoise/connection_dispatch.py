@@ -2977,10 +2977,11 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     ruling's boundary — the defect this closes is an instruction that told the model to
     write a conflict on the report class the ruling excludes (see the constant's docstring).
 
-    The three shapes are named apart because two of them are measurements and one is an
-    assumption (:func:`_same_source`'s both-unstated arm). A caller whose items carry no
-    source identity is not told "same source" — it is told that nothing distinguishes
-    the sides, which is what the code then relies on.
+    The FOUR shapes are named apart because three are measurements and one is an
+    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only one
+    source). A caller whose items carry no source identity is not told "same source" — it
+    is told that nothing distinguishes the sides, unless the batch itself names more than
+    one, in which case the unstated side is told that absense is not sameness.
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
@@ -3243,21 +3244,23 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            if not a.get("source_ref") and not b.get("source_ref") \
-                    and scope.get("same_author") is not False:
+            if not a.get("source_ref") and not b.get("source_ref"):
                 # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
-                # sides are unstated and the batch named more than one source, so the
-                # provenance is UNDETERMINED — not "different sources" (#16005 review).
-                # The write is still refused: a replacement needs a standing source and
-                # this pair cannot show one, which is the ruling's fail-safe direction.
-                #: `same_author is False` is excluded because there the DIFFERENCE is
-                #: stated on the scope, and `_provenance_line` says so — a receipt that
-                #: called that "undetermined" would contradict its own hint.
-                evidence = (
-                    f"triage answered {answer} at the {rung} rung, but NEITHER side "
-                    "states a source in a batch that names more than one — provenance "
-                    "is undetermined, so the replacement is refused and recorded as a "
-                    "contradiction rather than guessed")
+                # sides are unstated, so "different sources" is not known — and neither
+                # is "one side states no source" (there is no stated side at all). What
+                # supplied the refusal is the SCOPE: `same_author is False` states the
+                # difference there, otherwise the batch is multi-source. (#16005 review)
+                if scope.get("same_author") is False:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "are DIFFERENT authors/sources, so the replacement is refused — "
+                        "recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
             elif not a.get("source_ref") or not b.get("source_ref"):
                 #: ONE side unstated: sameness cannot be SHOWN, which is not the same
                 #: claim as "different sources" (#16005 review).
