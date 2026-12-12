@@ -877,3 +877,375 @@ class TestTheWriteLegResolvesReadOnly:
             {}, session_id="s-15701")
         assert out["relations"] == []
         assert out["resolved_store_entities"] == {}
+
+
+class TestPostMergeFixes15953:
+    """Regression coverage for the three #15953 defects caught in #15931 review."""
+
+    def test_multi_level_hierarchy_links_intermediate_node_upward_regardless_of_order(self) -> None:
+        """`already_scoped` checks ONLY the part end, never the container end."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        stored_theme = {
+            "id": "obj-theme-1",
+            "name": "Reliability Theme",
+            "kind": "dev:theme",
+        }
+
+        def _decider(items):
+            ans = {}
+            for item_id, _text, offered in items:
+                ans[item_id] = (
+                    "Reliability Theme"
+                    if "Reliability Theme" in offered
+                    else offered[0]
+                )
+            return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+
+        # Case 1: child listed BEFORE intermediate parent (`[issue, epic]`)
+        # with no pre-existing relations — iteration 1 emits (epic -> issue),
+        # which must NOT block iteration 2 from linking epic upward to theme.
+        embed_order = {
+            "entities": [
+                {"name": "Fix retry loop", "kind": "dev:issue"},
+                {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+            ],
+            "points": [
+                {"content": "Fix retry loop belongs to Retry Hardening Epic.",
+                 "pointKind": "statement",
+                 "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                 "quote": "belongs to Retry Hardening Epic"},
+                {"content": "Retry Hardening Epic advances Reliability Theme.",
+                 "pointKind": "statement",
+                 "about_entities": ["Retry Hardening Epic"],
+                 "quote": "advances Reliability Theme"},
+            ],
+            "events": [],
+            "relations": [],
+        }
+        res_order = dispatch_connections(
+            embed_order, decider=_decider,
+            store_entities={"reliability theme": dict(stored_theme)})
+        rels_order = {(r["src"], r["dst"], r["predicate"])
+                      for r in res_order["relations"]}
+        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_order
+
+        # Case 2: pre-existing child edge (`epic --decomposesInto--> issue`)
+        # in embed_list["relations"] must NOT mark epic as already having a parent.
+        embed_child = dict(embed_order)
+        embed_child["relations"] = [{
+            "src": "Retry Hardening Epic",
+            "dst": "Fix retry loop",
+            "predicate": "decomposesInto",
+        }]
+        res_child = dispatch_connections(
+            embed_child, decider=_decider,
+            store_entities={"reliability theme": dict(stored_theme)})
+        rels_child = {(r["src"], r["dst"], r["predicate"])
+                      for r in res_child["relations"]}
+        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_child
+
+        # Case 3: PART_FIRST (`partOf`) direction — an intermediate node acting as
+        # the container end (`edge[1]`) of a `partOf` edge must NOT be marked
+        # already_scoped, whereas a node on the part end (`edge[0]`) IS scoped.
+        stored_inv = {
+            "id": "obj-inv-1",
+            "name": "Horizon Fund",
+            "kind": "venture:investment",
+        }
+        embed_part_first = {
+            "entities": [
+                {"name": "Grid Program", "kind": "venture:program"},
+                {"name": "Sub-Program", "kind": "venture:program"},
+            ],
+            "points": [
+                {"content": "Grid Program is funded by Horizon Fund.",
+                 "pointKind": "statement",
+                 "about_entities": ["Grid Program"],
+                 "quote": "funded by Horizon Fund"},
+            ],
+            "events": [],
+            # `Sub-Program --partOf--> Grid Program`: Grid Program is `edge[1]`
+            # (container end of PART_FIRST), NOT the part end (`edge[0]`).
+            "relations": [{
+                "src": "Sub-Program",
+                "dst": "Grid Program",
+                "predicate": "partOf",
+            }],
+        }
+
+        def _inv_decider(items):
+            ans = {}
+            for item_id, _text, offered in items:
+                ans[item_id] = (
+                    "Horizon Fund" if "Horizon Fund" in offered else offered[0]
+                )
+            return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+
+        res_pf = dispatch_connections(
+            embed_part_first, decider=_inv_decider,
+            store_entities={"horizon fund": dict(stored_inv)})
+        rels_pf = {(r["src"], r["dst"], r["predicate"])
+                   for r in res_pf["relations"]}
+        assert ("Grid Program", "Horizon Fund", "partOf") in rels_pf
+
+    def test_jev_spend_preserves_unavailable_mixed_partial_unpriced_and_route_meta(self) -> None:
+        """Live `classify_tail` `unavailable`, mixed outcomes, partial unpriced rounds,
+        raising deciders, NAND `cost_reported`/`provider`/`model`, and top-level
+        `llm_stats` parity survive end-to-end into `rollup_dispatch_spend`."""
+        from tortoise.batch_normalise import closed_choice
+        from tortoise.connection_dispatch import _jev_totals, dispatch_connections
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        # 1. `classify_tail` failure shape (`calls: 0, unavailable: 1`) + raising decider.
+        def _unavail_decider(_items):
+            return {}, {"calls": 0, "cost_usd": 0.0, "unavailable": 1,
+                        "provider": "typesafe", "model_served": "jev-v2"}
+
+        ans, st_fail = closed_choice("k1", "text", ["A", "none"], _unavail_decider)
+        assert ans is None
+        assert st_fail["attempted"] == 3 and st_fail["failed"] == 3
+        assert st_fail["provider"] == "typesafe" and st_fail["model"] == "jev-v2"
+
+        def _boom_decider(_items):
+            raise RuntimeError("timeout")
+
+        ans_boom, st_boom = closed_choice("k-boom", "text", ["A", "none"], _boom_decider)
+        assert ans_boom is None
+        assert st_boom["attempted"] == 1 and st_boom["failed"] == 1
+
+        # 1b. A rung whose ROUNDS failed over must name NEITHER route (`#15954`).
+        _flip = {"n": 0}
+
+        def _failover_decider(items):
+            _flip["n"] += 1
+            item_id = items[0][0]
+            prov = "openrouter" if _flip["n"] % 2 else "deepseek"
+            mod = "deepseek-v3" if prov == "openrouter" else "deepseek-chat"
+            return {item_id: "A"}, {"calls": 1, "cost_usd": 0.001,
+                                    "cost_reported": True,
+                                    "provider": prov, "model": mod}
+
+        _ans_flip, st_flip = closed_choice("k1b", "text", ["A", "none"],
+                                           _failover_decider)
+        assert st_flip["calls"] == 3
+        assert st_flip["provider"] is None and st_flip["model"] is None
+
+        # 2. Mixed rounds: 1 priced round + 2 unpriced rounds (one with `calls_without_cost: None`)
+        #    plus partial chunk failure (`calls: 1, unavailable: 1`) without explicit `attempted`.
+        round_idx = {"n": 0}
+
+        def _mixed_decider(items):
+            round_idx["n"] += 1
+            item_id = items[0][0]
+            if round_idx["n"] == 1:
+                return {item_id: "A"}, {
+                    "calls": 1, "cost_usd": 0.001, "cost_reported": True,
+                    "input_tokens": 100, "output_tokens": 10,
+                    "provider": "openrouter", "model": "deepseek-v3",
+                }
+            if round_idx["n"] == 2:
+                return {item_id: "A"}, {
+                    "calls": 1, "cost_usd": 0.0, "cost_reported": False,
+                    "calls_without_cost": None, "input_tokens": 100, "output_tokens": 10,
+                    "provider": "openrouter", "model": "deepseek-v3",
+                }
+            return {item_id: "A"}, {
+                "calls": 1, "unavailable": 1, "cost_usd": 0.0, "cost_reported": False,
+                "calls_without_cost": 1, "input_tokens": 100, "output_tokens": 10,
+                "provider": "openrouter", "model": "deepseek-v3",
+            }
+
+        ans_mix, st_mix = closed_choice("k2", "text", ["A", "none"], _mixed_decider)
+        assert ans_mix == "A"
+        assert st_mix["calls"] == 3
+        assert st_mix["attempted"] == 4 and st_mix["failed"] == 1
+        assert st_mix["calls_without_cost"] == 2
+        assert st_mix["provider"] == "openrouter" and st_mix["model"] == "deepseek-v3"
+
+        # 3. Feed `st_mix` + a direct `unavailable` record + a double-labeled
+        #    `(attempted=2, unavailable=1)` record through `_jev_totals` + `rollup_dispatch_spend`.
+        tot = _jev_totals([
+            {"choice": st_mix},
+            {"choice": {"calls": 1, "unavailable": 1, "cost_usd": 0.0, "cost_reported": False}},
+            {"choice": {"calls": 1, "attempted": 2, "unavailable": 1,
+                        "cost_usd": 0.001, "cost_reported": True}},
+        ])
+        assert tot["calls"] == 5
+        assert tot["attempted"] == 8  # 4 + 2 + 2 (no double-count on last record)
+        assert tot["calls_without_cost"] == 3  # 2 from st_mix + 1 from direct unavail record
+        assert tot["provider"] == "openrouter" and tot["model"] == "deepseek-v3"
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(llm, {"jev": tot})
+        assert llm["calls"] == 8
+        assert llm["calls_without_cost"] == 6  # 3 producer unpriced + 3 failed attempts
+        # Session-level `llm_stats` parity with `by_stage` (#15953 P2).
+        assert llm["calls_without_usage"] == 3
+        assert llm["prompt_cache_miss_tokens"] == 300
+        assert "openrouter" in llm["by_stage"]["dispatch_jev"]
+        assert "deepseek-v3" in llm["by_stage"]["dispatch_jev"]["openrouter"]
+
+        # 3b. ⛔ ONE ROUTE, OR NONE (`#15954` review). A rung served by TWO routes must
+        # name neither: the roll-up table-prices EVERY token of the rung at the single
+        # route it is handed, so latching the first record's route invoices the rest at
+        # the wrong rates and reports the row COMPLETE (measured: 100k tokens served by
+        # an unrated route billed at the first route's price).
+        tot_mixed = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100_000,
+                        "output_tokens": 1_000,
+                        "provider": "unratedcorp", "model": "no-such-model"}},
+        ])
+        assert tot_mixed["provider"] is None and tot_mixed["model"] is None
+        llm_mixed = _empty_llm_stats()
+        rollup_dispatch_spend(llm_mixed, {"jev": tot_mixed})
+        assert llm_mixed["calls_priced_from_table"] == 0
+        assert llm_mixed["calls_without_cost"] == 2
+        assert llm_mixed["cost_complete"] is False
+        assert llm_mixed["by_stage"]["dispatch_jev"]["unknown"]["unknown"]["calls"] == 2
+
+        # 3c. …and ONE route across records still propagates and IS table-priced.
+        tot_same = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+        ])
+        assert tot_same["provider"] == "deepseek"
+        assert tot_same["model"] == "deepseek-chat"
+        llm_same = _empty_llm_stats()
+        rollup_dispatch_spend(llm_same, {"jev": tot_same})
+        assert llm_same["calls_priced_from_table"] == 2
+        assert llm_same["by_stage"]["dispatch_jev"]["deepseek"]["deepseek-chat"]["calls"] == 2
+
+        # 3d. ⛔ A TOKEN-BEARING record that names NO route vetoes the rung's route —
+        # skipping it would invoice its tokens at whichever route its siblings named
+        # (`#15954` review). A token-LESS failed attempt may abstain.
+        tot_gap = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100_000,
+                        "output_tokens": 1_000}},
+        ])
+        assert tot_gap["provider"] is None and tot_gap["model"] is None
+        llm_gap = _empty_llm_stats()
+        rollup_dispatch_spend(llm_gap, {"jev": tot_gap})
+        assert llm_gap["calls_priced_from_table"] == 0
+        assert llm_gap["cost_complete"] is False
+
+        # 3e. `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam`), and a list is NOT a model id — a roll names no model.
+        tot_roll = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "model_served": ["jev-1.13.0", "jev-1.14.0"]}},
+        ])
+        assert tot_roll["model"] is None
+
+        # 3f. The LIVE jev producer (`s2_decision_seam.classify_tail`) reports
+        # `model`/`model_served`/`unavailable` and NO `provider`, so live spend resolves
+        # to the `unknown` route and stays on the unpriced floor. Pinned so the receipt
+        # cannot silently claim a route the producer never supplied.
+        tot_live = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0,
+                        "input_tokens": 100, "output_tokens": 10,
+                        "model": "jev-latest"}},
+        ])
+        assert tot_live["provider"] is None and tot_live["model"] == "jev-latest"
+        llm_live = _empty_llm_stats()
+        rollup_dispatch_spend(llm_live, {"jev": tot_live})
+        assert llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]["calls"] == 1
+        assert llm_live["calls_priced_from_table"] == 0
+
+        # 4. NAND-only dispatch merges `cost_reported`, `provider`, and `model` into `stats["jev"]`.
+        def _nand_decider(items):
+            ans = {item_id: offered[0] for item_id, _t, offered in items}
+            return ans, {
+                "calls": 1, "cost_usd": 0.0, "cost_reported": True,
+                "provider": "typesafe", "model_served": "jev-nand-v2",
+            }
+
+        embed_nand = {
+            "entities": [{"name": "Tortoise", "kind": "product-strategy:product"}],
+            "points": [
+                {"content": "Tortoise requires PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "requires PostgreSQL"},
+                {"content": "Tortoise never uses PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "never uses PostgreSQL"},
+            ],
+            "events": [],
+            "relations": [],
+        }
+        res_nand = dispatch_connections(embed_nand, decider=_nand_decider)
+        jev_nand = res_nand["stats"]["jev"]
+        assert jev_nand["cost_reported"] is True
+        assert jev_nand["provider"] == "typesafe"
+        assert jev_nand["model"] == "jev-nand-v2"
+
+        # 4b. ⛔ A side that spent TOKENS without naming a route must NOT donate the
+        # other side's route to the merge (`#15954` review round 3): the
+        # `not _own_calls` short-circuit let a `calls: 0`-but-tokened family side
+        # borrow the NAND side's route and price its unnamed tokens at it (measured:
+        # 3,000 unnamed tokens table-priced at deepseek/deepseek-chat).
+        def _tokens_no_route_decider(items):
+            ans, sub = {}, None
+            for item_id, _t, offered in items:
+                ans[item_id] = offered[0]
+                if "none" in offered:   # part_of store arm: tokens but calls: 0, no route
+                    sub = {"calls": 0, "attempted": 1,
+                           "input_tokens": 500, "output_tokens": 50}
+                else:                    # triage: names a rate-tabled route
+                    sub = {"calls": 1, "cost_usd": 0.0,
+                           "provider": "deepseek", "model_served": "deepseek-chat"}
+            return ans, sub
+
+        embed_donor = {
+            "entities": [
+                {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+                {"name": "Tortoise", "kind": "product-strategy:product"},
+            ],
+            "points": [
+                {"content": "Retry Hardening Epic advances Reliability Theme.",
+                 "pointKind": "statement",
+                 "about_entities": ["Retry Hardening Epic"],
+                 "quote": "advances Reliability Theme"},
+                {"content": "Tortoise requires PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "requires PostgreSQL"},
+                {"content": "Tortoise never uses PostgreSQL for durable storage.",
+                 "pointKind": "statement", "about_entities": ["Tortoise"],
+                 "quote": "never uses PostgreSQL"},
+            ],
+            "events": [],
+            "relations": [],
+        }
+        res_donor = dispatch_connections(
+            embed_donor, decider=_tokens_no_route_decider,
+            store_entities={"reliability theme": {
+                "id": "obj-theme-1", "name": "Reliability Theme",
+                "kind": "dev:theme"}})
+        jev_donor = res_donor["stats"]["jev"]
+        assert jev_donor["provider"] is None and jev_donor["model"] is None
+        llm_donor = _empty_llm_stats()
+        rollup_dispatch_spend(llm_donor, res_donor["stats"])
+        assert llm_donor["calls_priced_from_table"] == 0
+        assert llm_donor["cost_complete"] is False
+
+        # 5. Usage-less succeeded call counts toward `calls_without_usage` on both bucket & top-level.
+        llm_nousage = _empty_llm_stats()
+        rollup_dispatch_spend(llm_nousage, None, escalate_stats={
+            "calls": 2, "attempted": 2, "cost_usd": 0.0, "cost_reported": False,
+            "input_tokens": 0, "output_tokens": 0,
+            "provider": "deepseek", "model": "deepseek-chat",
+        })
+        assert llm_nousage["calls_without_usage"] == 2
+        b = llm_nousage["by_stage"]["dispatch_escalate"]["deepseek"]["deepseek-chat"]
+        assert b["calls_without_usage"] == 2
