@@ -207,7 +207,7 @@ class TestTypedBucketRouting:
             assert "TIER-A user-personal-state value" in prompt, name
             # the block sits ABOVE the vocabulary it routes into
             assert (prompt.index("TYPED BUCKET ROUTING")
-                    < prompt.index("MASTER LIST")), name
+                    < prompt.index("\nMASTER LIST")), name
 
     def test_core_only_still_injects_the_pack_domain_rule_and_drops_chains(self):
         """The routing block must not disturb the core-only contract: pack-domain
@@ -229,7 +229,9 @@ class TestTypedBucketRouting:
     def test_the_routing_block_names_no_document(self):
         """GENERIC, never an example: no S1/S3 document is named in the block —
         a prompt tuned on one corpus is a prompt that only works on it."""
-        block = v2.S2_TMPL.split("TYPED BUCKET ROUTING")[1].split("MASTER LIST")[0]
+        block = (v2.S2_TMPL.split("TYPED BUCKET ROUTING", 1)[1]
+                 .split("\nMASTER LIST\n", 1)[0])
+        assert len(block) > 500
         for leaked in ("agent-coordination", "state-lifecycle", "S1", "S3",
                        "okr", "solar", "cleaning"):
             assert leaked not in block, leaked
@@ -321,22 +323,53 @@ class TestDocumentMode:
 
     def test_a_name_with_two_declared_kinds_stays_two_entities(self):
         """The write path's identity is ``(name, kind)`` — folding on the name
-        alone would destroy a distinct Object and re-point its references."""
+        alone would destroy a distinct Object and re-point its references.
+        When the second declared kind is normalized onto the first spelling,
+        its references in points and relations must also fold to that spelling."""
+        # Test WITHOUT a third no-kind row first so the different-kind branch
+        # itself must populate `aliases[key] = canonical`.
+        diff_only = v2._merge_piece_embeds([
+            {"entities": [
+                {"name": "the routing rule", "kind": "core:rule",
+                 "note": "a rule"},
+            ]},
+            {"entities": [
+                {"name": "THE ROUTING RULE", "kind": "core:target",
+                 "note": "a target"},
+            ],
+             "points": [
+                 {"content": "rule applies to the target",
+                  "about_entities": ["THE ROUTING RULE"],
+                  "slots": {"object": [{"name": "THE ROUTING RULE", "kind": "core:target"}]}},
+             ],
+             "relations": [
+                 {"src": "THE ROUTING RULE", "predicate": "dependsOn",
+                  "dst": "the routing rule"},
+             ]},
+        ])
+        assert sorted((e["kind"], e["note"]) for e in diff_only["entities"]) == [
+            ("core:rule", "a rule"),
+            ("core:target", "a target"),
+        ]
+        assert {e["name"] for e in diff_only["entities"]} == {"the routing rule"}
+        assert diff_only["points"][0]["about_entities"] == ["the routing rule"]
+        assert diff_only["points"][0]["slots"]["object"][0]["name"] == "the routing rule"
+        assert diff_only["relations"][0]["src"] == "the routing rule"
+
+        # Same name, NO kind folds onto the existing entity.
         merged = v2._merge_piece_embeds([
             {"entities": [
                 {"name": "the routing rule", "kind": "core:rule",
                  "note": "a rule"},
                 {"name": "THE ROUTING RULE", "kind": "core:target",
                  "note": "a target"},
-                # same name, NO kind: the same object described by a piece that
-                # omitted the kind — this one folds
                 {"name": "the routing rule", "note": "a rule, restated longer"},
             ]},
         ])
-        kinds = sorted((e["kind"], e["note"]) for e in merged["entities"])
-        assert kinds == [("core:rule", "a rule, restated longer"),
-                         ("core:target", "a target")]
-        assert {e["name"] for e in merged["entities"]} == {"the routing rule"}
+        assert sorted((e["kind"], e["note"]) for e in merged["entities"]) == [
+            ("core:rule", "a rule, restated longer"),
+            ("core:target", "a target"),
+        ]
 
     def test_a_garbage_relation_reaches_the_stage_that_COUNTS_it(self):
         """A non-dict relation is dropped AND CENSUSED by S5; filtering it in the
@@ -477,3 +510,14 @@ class TestModeSelection:
             extract_mode="document", piece_chars=2500)
         assert seen["kwargs"]["extract_mode"] == "document"
         assert seen["kwargs"]["piece_chars"] == 2500
+
+    def test_empty_document_conversation_records_skipped_renarrate_reason(self):
+        doc_out = v2.extract_session_v2(
+            _document_model(), [], extract_mode="document", session_id="empty-doc")
+        assert doc_out["stats"]["renarrate"] == {
+            "fired": False, "skipped_reason": "document_mode"}
+        assert doc_out["stats"]["extract_mode"] == "document"
+
+        sess_out = v2.extract_session_v2(
+            _document_model(), [], extract_mode="session", session_id="empty-sess")
+        assert sess_out["stats"]["renarrate"] == {"fired": False}

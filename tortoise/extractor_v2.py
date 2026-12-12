@@ -5874,6 +5874,7 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
                 None)
             if canonical:
                 copy["name"] = canonical
+                aliases[key] = canonical
             by_name.setdefault(key, []).append(copy)
             merged.append(copy)
             continue
@@ -18253,7 +18254,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # have to tell "did not fire" from "this build has no retry".
                 "stats": {"llm": llm_stats,
                           "recovery": recovery_stats,
-                          "renarrate": {"fired": False},
+                          "renarrate": (
+                              {"fired": False, "skipped_reason": "document_mode"}
+                              if extract_mode == "document" else {"fired": False}
+                          ),
                           # #14936: the mode is recorded on EVERY return of this
                           # function, including this hand-enumerated one — a
                           # reader must not have to tell "a document run that had
