@@ -247,6 +247,11 @@ class TestMasterList:
                     f"{where} dropped the user-personal-state vocabulary the "
                     "carve-out names — S2's Tier-A rule points the mapper at "
                     "that block")
+                for cat in master["user_personal_state"]:
+                    assert f"- {cat}: " in rendered, (
+                        f"{where} carries the vocabulary header but not the "
+                        f"`{cat}` line, so the block S2's Tier-A rule points at "
+                        "is empty")
 
         # S1 renders granularity, not the master list, and its template never
         # points at the vocabulary block — so that half is asserted only where a
