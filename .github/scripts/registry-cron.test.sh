@@ -5414,6 +5414,82 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
 assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
   "145b. a non-numeric age_s is logged as UNMEASURABLE, never as fresh"
 
+# ── 146. #3412: a deferral the driver only SEES one run late still FILES ──────
+# The sweep files its own incidents AFTER this arm has read `/status`
+# (`POST /backups/sweep` is a later step of the same run), so a sweep-produced
+# deferral is first observed a full run interval later, at an age of roughly
+# `interval - sweep offset`. The workflow measures the server-side sweep at
+# ~19-34 min, which puts that age at ~26-41 min: it straddles the app's 30 min
+# window and, on a fast sweep, EXCEEDS it. Read against the window ALONE the arm
+# took the RESOLVE branch — which no-ops when nothing is open — so an
+# ALERTER_DOWN for a sweep-only kind could never be FILED at all. The bound is
+# therefore window + one observation cycle; a bound may delay a CLEAR, never the
+# alert (#15957 review P1).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+# One healthy reading short of the close, so a WRONG resolve is a visible PATCH.
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 2400 1800)"
+run_driver
+assert_eq "$RC" 1 "146. a deferral seen one run late still reds the run"
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "146. a 40-minute-old deferral against a 30-minute window still FILES"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "146. … and it never resolves on that shape"
+
+# ── 147. #3412: recovery needs a WHOLE observation cycle, then it does clear ──
+# The other half of 146: the bound must not become a one-way latch. Past window
+# + one full cycle nothing has been deferred for a complete observation, which is
+# this signal's only recovery measurement.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 6000 1800)"
+run_driver
+assert_eq "$RC" 0 "147. a deferral older than window + one cycle stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "147. … and it DOES resolve — the bound is not a one-way latch"
+
+# ── 148. #3412: the app's OWN window is load-bearing, not decorative ─────────
+# Every other case publishes 1800s, which is also the driver's fallback, so an
+# arm that IGNORED `/status.window_s` and always used its own 30m default stayed
+# green (measured by the reviewer: forcing the extraction to `null` left the
+# whole suite green). Here the app says still-degraded for 9999s while the
+# fallback would have said recovered, so the two readings DIVERGE — and the
+# divergence is the fail-open direction (a driver ignoring the app would CLOSE a
+# channel the app still calls deaf).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 9999)"
+run_driver
+assert_eq "$RC" 1 "148. the app's own (large) window still reds the run"
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "148. window_s=9999 FILES a 7200s-old deferral (the driver's own 1800s default would have resolved it)"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "148. … and it does not close the incident the app still calls degraded"
+assert_contains "$OUT" "window 9999s" \
+  "148. the app's window is the one the arm read, not a second copy of it"
+
+# ── 149. #3412: the observation cycle tracks the SCHEDULE, not a feeling ─────
+# `ALERT_DEFERRED_OBSERVATION_S` is one run interval, and the run interval is the
+# workflow's cron. If either moves alone the bound silently tightens back toward
+# the 146 shape, so the pair is pinned together.
+assert_file_match "$DRIVER" 'ALERT_DEFERRED_OBSERVATION_S=3600' \
+  "149. the observation cycle is one hour"
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" "cron: '17 \* \* \* \*'" \
+  "149. … and the schedule it tracks is hourly (moving the cron reds this pin, not the bound)"
+
 # ── 144. #3412 x #3820 D5a: the alert path fires with the sweep OFF ──────────
 # A deliberately paused sweep must not be able to hide a dead alert channel: a
 # paused deployment still wants to page when something else breaks.

@@ -1201,7 +1201,7 @@ warning ahead of it.
 | DRIVER_DOWN | driver heartbeat stale (> 4h) — workflow disabled/dead | Re-enable the workflow; GH 60-day auto-disable |
 | R2_DOWN | #3147: R2 is **UNREACHABLE** — no probe reaches the substrate. The driver files it when its own `head-bucket` preflight fails. Filed by BOTH surfaces: the driver's preflight AND the watcher's R2 read — the watcher files it only when its own read **and** a bucket-level HEAD both fail, so a listing permission fault at the watcher is filed at the listing tier instead (#8422; see §"The two R2 tiers (#3147)") | Check R2 reachability (network/endpoint/billing) and the R2 credentials. **Auto-resolves** on the WATCHER's own evidence: its next R2 probe reaches the substrate. The driver deliberately CANNOT clear it (`resolve_global` refuses a watcher-owned kind) — its passing preflight is not the watcher's evidence |
 | R2_UNLISTABLE | #3147: R2 **answers** (a probe reaches it) but the pool cannot be **listed** — the driver's `R2_LIST_OK=0` class (typically the access key lacks `ListObjects`), or a non-null `/status.storage_error`; **and** the watcher when its own read fails while a bucket-level HEAD **answers** (#8422). The unlistable half of the old single `R2_DOWN` key | Check the R2 access key's `ListObjects` permission (`head-bucket` succeeds while `list-objects-v2` fails), the bucket policy, and — for a `storage_error` filing — the app-side storage. **Auto-resolves** on the DRIVER's whole-pool measurement: preflight OK + `storage_error` clear + `R2_LIST_OK=1`. The watcher deliberately cannot clear it (its probe measures reachability, not the pool) |
-| ALERTER_DOWN | #3412: the app's own alert path is **deaf** — a filing was DEFERRED inside the app's published window. The concrete cause is a failing GitHub **search**: `AlertStore._become_filer` refuses to file when its search fails (#3029 fail-closed — a failed search is not "no incident"), so every app-side incident is silent until it recovers. Read `/status.alert_deferred`: `count`/`last_at`/`kinds` are since process start, `age_s` is the measurement, `window_s` the app's own "still degraded" window (3 × the RUNNING `BACKUP_WATCHER_POLL_SECONDS`, default 30 min; `alert_store.ALERT_DEFERRED_WINDOW_S` is the fallback when the config cannot be read), and `last_error` is the EXCEPTION TYPE name (never its text) | **This is the alert channel, not the pipeline**: the watcher and driver heartbeats stay healthy while the app cannot file anything, so a backup failure will not page. Triage by `last_error` — a quota/rate-limit error means the search API's ~30 req/min budget is exhausting under an incident burst (a filing storm is already in progress: look for the REAL incident the app is failing to report); an auth (401/403) error means `DR_ISSUES_PAT` expired, was revoked, or lost its search / `issues: write` scope, which also stops filing and closing. Nothing is lost — the deferral retries every poll — but nothing is REPORTED either. **Auto-resolves** on `age_s` beyond the window, which requires the app to keep publishing a measured age, so a freshly deployed (or crash-looping) process leaves the incident UNTOUCHED rather than clearing it |
+| ALERTER_DOWN | #3412: the app's own alert path is **deaf** — a filing was DEFERRED inside the app's published window. The concrete cause is a failing GitHub **search**: `AlertStore._become_filer` refuses to file when its search fails (#3029 fail-closed — a failed search is not "no incident"), so every app-side incident is silent until it recovers. Read `/status.alert_deferred`: `count`/`last_at`/`kinds` are since process start, `age_s` is the measurement, `window_s` the app's own "still degraded" window (3 × the RUNNING `BACKUP_WATCHER_POLL_SECONDS`, default 30 min; `alert_store.ALERT_DEFERRED_WINDOW_S` is the fallback when the config cannot be read), and `last_error` is the EXCEPTION TYPE name (never its text) | **This is the alert channel, not the pipeline**: the watcher and driver heartbeats stay healthy while the app cannot file anything, so a backup failure will not page. Triage by `last_error` — a quota/rate-limit error means the search API's ~30 req/min budget is exhausting under an incident burst (a filing storm is already in progress: look for the REAL incident the app is failing to report); an auth (401/403) error means `DR_ISSUES_PAT` expired, was revoked, or lost its search / `issues: write` scope, which also stops filing and closing. Nothing is lost — the deferral retries every poll — but nothing is REPORTED either. **Auto-resolves** on `age_s` beyond the window plus one observation cycle (so a freshly deployed (or crash-looping) process, whose age is UNMEASURED, leaves the incident UNTOUCHED rather than clearing it) |
 | APP_DOWN | app unreachable from the driver | Fly health; cold-start OOM (#545) |
 | WATCHER_DOWN | watcher heartbeat stale (daemon dead) | Check app logs; restart |
 | SWEEP_CONFIG_ERROR | `enabled:false` **with** a non-null `config_error` — the sweep flag says "run" but `load_config()` raised (e.g. missing `REGISTRY_STREAM_KEY`). The pre-#2796 driver exited 0 here. Error text is redacted before filing | Fix the Fly secret/config (`§REGISTRY_STREAM_KEY`); the next healthy run self-heals |
@@ -1342,11 +1342,24 @@ is that the driver is entitled to act on it.
 
   The driver runs this check on EVERY run, **before** the `enabled` gate (the
   #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
-  channel. It files `ALERTER_DOWN` when `age_s <= window_s` and resolves on
-  `age_s > window_s`; an absent block, or a `null`/non-numeric `age_s`, leaves
+  channel. It files `ALERTER_DOWN` when `age_s` is within the bound and resolves
+  beyond it; an absent block, or a `null`/non-numeric `age_s`, leaves
   the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
   "no deferrals" is indistinguishable from "no filing attempted", and a fresh
   deploy (which resets the counters) must not clear a live incident.
+
+  The **bound is `window_s` plus one observation cycle** (the driver's own run
+  interval, `ALERT_DEFERRED_OBSERVATION_S` = 3600 s for the hourly schedule),
+  not `window_s` alone. `age_s` measures when the app last **recorded** a
+  deferral, not when the driver last **observed** one — and the sweep's own
+  incidents are filed *after* this check reads `/status`, so a sweep-produced
+  deferral is first seen a full run later, at an age of roughly (interval minus
+  the sweep's position in the run) ≈ 26–41 min. Against the 30-minute window
+  alone that age sometimes EXCEEDS the window, and the arm would then take the
+  resolve branch — which no-ops when nothing is open — so an `ALERTER_DOWN` for
+  a sweep-only kind could never be filed at all. Recovery therefore requires no
+  deferral across one whole observation cycle; a bound may delay a **clear**,
+  never the alert (the #3146 rule).
 
   An **unusable** `window_s` (`null`, `0`, or non-numeric) is NOT "unchanged":
   the driver substitutes its own bound `ALERT_DEFERRED_WINDOW_MIN` (a repository

@@ -62,13 +62,13 @@ deaf process).
 
 | Changed thing | Call site / consumer | What it does |
 |---|---|---|
-| `alert_store.record_deferred_filing()` | `AlertStore._become_filer` (`tortoise/alert_store.py:1171`) — the only caller | Records count/last_at/kind/exception-type before the sentinel write |
-| `alert_store.alert_path_health()` | `hosted_api._alert_deferred_block()` (`tortoise/hosted_api.py:48844`) — the only caller | Builds the `/status` block (count, last_at, age_s, kinds, last_error, window_s) |
+| `alert_store.record_deferred_filing()` | `AlertStore._become_filer` (`tortoise/alert_store.py`, the only caller) | Records count/last_at/kind/exception-type before the sentinel write |
+| `alert_store.alert_path_health()` | `hosted_api._alert_deferred_block()` (`tortoise/hosted_api.py`, the only caller) | Builds the `/status` block (count, last_at, age_s, kinds, last_error, window_s) |
 | `alert_store.reset_alert_path_health_for_tests()` | `tests/test_alert_store.py`, `tests/test_dr_endpoints.py` | Drops the process-wide counters between tests |
-| `.alert_deferred` on `/status` | `.github/scripts/registry-cron.sh` §1d (`:2211`) — 3 `jq` reads + 1 `redact` | The DRIVER's input: files `ALERTER_DOWN` when `age_s <= window_s`, resolves on `age_s > window_s` |
+| `.alert_deferred` on `/status` | `.github/scripts/registry-cron.sh` §1d (search `alert path DEFERRED`) | The DRIVER's input: files `ALERTER_DOWN` when `age_s <= window_s + one observation cycle`, resolves beyond that |
 | `KIND_ALERTER_DOWN` spec | `alert_store.KIND_OWNERS` (derived), `incident_kinds.resolve_streak_for`, `tests/test_incident_kinds.py` pins | Now `WRITER_DRIVER`, `emitted=True`, `resolve_streak=DR_RECOVERY_STREAK` |
 | Driver `kind_owner()` / `recovery_streak_declared()` mirrors | `resolve_global` (the authority gate), the cross-language contract test | Must name `ALERTER_DOWN` as driver-owned / window 2, or `resolve_global` refuses it |
-| Runbook rows (`:1204`, `:1622`, `:1270+`, `:1582`) | Operators, `tests/test_incident_kinds.py::_runbook_rows` | Triage row is live, `/status` block documented, "Kinds with no writer" now names only `LIVENESS_NO_WORK` |
+| Runbook rows (the `ALERTER_DOWN` triage row, the `.alert_deferred` diagnostic block, and "Kinds with no writer") | Operators, `tests/test_incident_kinds.py::_runbook_rows` | Triage row is live, `/status` block documented, "Kinds with no writer" now names only `LIVENESS_NO_WORK` |
 
 ## 7. Implementation steps
 

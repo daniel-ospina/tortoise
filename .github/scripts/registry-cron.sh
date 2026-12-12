@@ -2237,13 +2237,21 @@ fi
 #
 # The RESOLVE arm below is the ONE place a deferral's ABSENCE is read as recovery,
 # and it is deliberately not extended to those two shapes. `age_s` is
-# `now - last DEFERRAL`, so `age_s > window` says "nothing has been deferred for
-# three watcher polls" — which is this signal's only recovery measurement, not a
-# claim that a search succeeded. A LIVE condition cannot age out of the window:
-# the deferring branch leaves a placeholder with no `issue_number`, so the next
-# poll re-enters it and re-records (#3029). The residual — a QUIET app whose search
-# is still broken — is indistinguishable from a recovered one by construction, and
-# the next real deferral re-files.
+# `now - last DEFERRAL`, so `age_s > bound` says "nothing has been deferred for
+# three watcher polls AND one full driver run" — which is this signal's only
+# recovery measurement, not a claim that a search succeeded.
+#
+# ⚠️ The bound is window + ONE OBSERVATION CYCLE (`ALERT_DEFERRED_OBSERVATION_S`),
+# not the window alone. This driver OBSERVES the block once per RUN, and the
+# sweep's own incidents are filed AFTER this arm has read `/status`
+# (`POST /backups/sweep` is a later step of the same run), so a deferral emitted
+# by the sweep is first seen a full run interval later — at an age of roughly
+# `interval - sweep offset`. The workflow measures the server-side sweep at
+# ~19-34 min, which lands that age at ~26-41 min: it straddles the app's 30 min
+# window and, on a fast sweep, EXCEEDS it — and read against the window alone the
+# arm then took the RESOLVE branch, which no-ops when nothing is open, so an
+# ALERTER_DOWN for a sweep-only kind could never be FILED at all (#15957 review
+# P1). A bound may delay a CLEAR, never the alert (#3146).
 # ⛔ Do NOT "fix" that with a success stamp recorded on the app side: the success
 # path is only reached while an incident is being filed, so such a stamp ages out
 # in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
@@ -2303,13 +2311,20 @@ if [ -z "$ALERT_DEFERRED_WINDOW_INT" ] || [ "$ALERT_DEFERRED_WINDOW_INT" -le 0 ]
   ALERT_DEFERRED_WINDOW_INT=$(( ALERT_DEFERRED_WINDOW_INT * 60 ))
   ALERT_DEFERRED_WINDOW_NOTE=" — the app published window_s=${ALERT_DEFERRED_WINDOW_S}, which is not a usable window, so the driver's own ${ALERT_DEFERRED_WINDOW_INT}s bound applies"
 fi
+#: How long this driver needs to OBSERVE the block again — see the arm comment
+#: above. ⛔ It tracks this driver's SCHEDULE (`cron: '17 * * * *'` in
+#: `.github/workflows/registry-backup-cron.yml`, hourly); the harness pins that
+#: pair, so changing the schedule without this number reds a test instead of
+#: silently tightening the bound.
+ALERT_DEFERRED_OBSERVATION_S=3600
+ALERT_DEFERRED_BOUND_INT=$(( ALERT_DEFERRED_WINDOW_INT + ALERT_DEFERRED_OBSERVATION_S ))
 if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
   # TWO probes, not one (#15957 review, the analytics arm's rule above): the
   # comparison must be observed to have SUCCEEDED before it decides anything, and
   # a comparison ERROR must never fall into the resolve arm. Both operands are
   # digit-validated above, so this is the backstop, not the common path.
-  if [ "$ALERT_DEFERRED_AGE_INT" -le "$ALERT_DEFERRED_WINDOW_INT" ]; then
-    log "alert path DEFERRED a filing ${ALERT_DEFERRED_AGE_INT}s ago (window ${ALERT_DEFERRED_WINDOW_INT}s, count=${ALERT_DEFERRED_COUNT}) — filing ALERTER_DOWN (job red)"
+  if [ "$ALERT_DEFERRED_AGE_INT" -le "$ALERT_DEFERRED_BOUND_INT" ]; then
+    log "alert path DEFERRED a filing ${ALERT_DEFERRED_AGE_INT}s ago (window ${ALERT_DEFERRED_WINDOW_INT}s + ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, count=${ALERT_DEFERRED_COUNT}) — filing ALERTER_DOWN (job red)"
     # ⛔ The paragraphs are built with `$'\n\n'` SEGMENTS, not `\n\n` inside the
     # double-quoted text: a double-quoted bash string does not expand `\n` (only
     # `$`, backtick, `"`, `\` and a real newline are escapes there), so the body
@@ -2318,11 +2333,11 @@ if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
     # reads mid-outage (#15957 review). The other bodies in this driver either
     # avoid newlines or go through `printf`, which does expand them.
     file_alert ALERTER_DOWN "[DR] ALERTER_DOWN — the app's alert path deferred filing" \
-      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\"), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** the failing exception type is \`last_error\` (\`/status.alert_deferred\`): a QUOTA/rate-limit error means the search API's ~30 req/min budget is exhausting under a burst (it rarely recovers on its own — a filing storm is already in progress, so look for a REAL incident the app is failing to report); an AUTH/401/403 means \`DR_ISSUES_PAT\` expired, was revoked, or lost \`issues: write\` / search scope, which also stops filing and closing. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
-  elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_WINDOW_INT" ] 2>/dev/null; then
-    resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
+      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window, or within the ${ALERT_DEFERRED_OBSERVATION_S}s this driver needs to observe the block again — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\"), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** the failing exception type is \`last_error\` (\`/status.alert_deferred\`): a QUOTA/rate-limit error means the search API's ~30 req/min budget is exhausting under a burst (it rarely recovers on its own — a filing storm is already in progress, so look for a REAL incident the app is failing to report); an AUTH/401/403 means \`DR_ISSUES_PAT\` expired, was revoked, or lost \`issues: write\` / search scope, which also stops filing and closing. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
+  elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
+    resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
   else
-    log "alert path age/window NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} window=${ALERT_DEFERRED_WINDOW_INT}) — leaving ALERTER_DOWN unchanged"
+    log "alert path age/bound NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} bound=${ALERT_DEFERRED_BOUND_INT}) — leaving ALERTER_DOWN unchanged"
   fi
 else
   log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT}) — leaving ALERTER_DOWN unchanged"
