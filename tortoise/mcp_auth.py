@@ -1950,9 +1950,29 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # `resolve()` returns that context and every write of a request that
         # declared neither header DOES carry `recorded_by`. The environment is
         # a declaration too — just not this request's.
-        from tortoise.recording_context import from_headers, use_recording_context
-        recording_scope = use_recording_context(
-            from_headers(request.headers, transport="mcp-http"))
+        #
+        # #15707 slice 3 — the CREDENTIAL-attested half. `org` carries
+        # `client_id` for an OAuth access token and for nothing else
+        # (`tortoise.oauth.resolve_oauth_access_token` stamps it from the
+        # token's own row), so an API-key request resolves no client identity and
+        # records none. The composition itself lives in
+        # `recording_context.compose_request_context` — NOT here — because every
+        # rule that matters (env still reaching a credentialed request; a
+        # header-declared name never riding under the credential's attestation
+        # label) is invisible from inside an ASGI middleware and therefore
+        # untestable there. Passing the process environment explicitly is what
+        # keeps `TORTOISE_HARNESS`/`TORTOISE_MODEL`/… reaching an OAuth write:
+        # `resolve()` only falls back to `from_env()` when NOTHING is bound.
+        from tortoise.recording_context import (
+            compose_request_context,
+            from_oauth_client,
+            use_recording_context,
+        )
+        recording_scope = use_recording_context(compose_request_context(
+            request.headers,
+            from_oauth_client(org.get("client_id")),
+            os.environ,
+            transport="mcp-http"))
         with tenant_scope, recording_scope:
             return await call_next(request)
 

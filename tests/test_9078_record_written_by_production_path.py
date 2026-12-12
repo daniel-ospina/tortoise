@@ -463,6 +463,19 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `DROP COLUMN IF EXISTS` on the generated column).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261210000005_record_event_id_key.sql", None),
+    # #15708 — the three text GIN indexes REBUILT on the expression that carries
+    # `props->>'_aliasText'`, the alias mirror a user-forced merge's preserved
+    # wording lives in. Re-apply safe by construction and the same shape as the
+    # two entries above: `DROP INDEX IF EXISTS` on each superseded name,
+    # `CREATE INDEX IF NOT EXISTS` on an IMMUTABLE expression, then `ANALYZE` — a
+    # container that already ran it takes the whole file as a no-op. It adds no
+    # column, no policy and no grant, so nothing a reader parses out of the FILES
+    # diverges from the container; it is LISTED rather than excluded because
+    # `record_lexical.LABEL_SERVED` — which `#15597` made the answering text
+    # surface — reads `_aliasText`, so a container that skipped it would answer
+    # without the alias the row still holds.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261211000001_record_text_aliases.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

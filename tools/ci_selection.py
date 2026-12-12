@@ -423,7 +423,18 @@ SOURCE_PATTERNS = {
     # `--changed-files tools/ci_storage_prune.py` → `surfaces []`, and its safety suite
     # (live-run protection, dry-run default, exit codes, cache floor) never ran. Same
     # silent-drop class as `tools/reap_empty_test_graphs.py` (#1349/#3332/#3616).
-    "ci_tooling": ("config/ci-surfaces.yml", ".ci-checks/", "tools/ci_storage_prune.py"),
+    # #15919: `tools/public_repo_hygiene.py` is the public-repo confidentiality gate — its rule
+    # set is the thing a future PR will loosen, and `tests/test_public_repo_hygiene.py` sits on
+    # `core`, so a tool-only diff dropped to tier-1 smoke with the suite never executed. Measured
+    # on this head: `--changed-files tools/public_repo_hygiene.py` -> `surfaces []`, and the seven
+    # tests did not run. Same silent-drop class, and the same one-token remedy, as
+    # `tools/ci_storage_prune.py` above.
+    "ci_tooling": (
+        "config/ci-surfaces.yml",
+        ".ci-checks/",
+        "tools/ci_storage_prune.py",
+        "tools/public_repo_hygiene.py",
+    ),
     "battery": ("battery/",),
     "onboarding": ("tortoise/onboarding/",
                    # #4054: the auth surface moved to the app project — the BFF's

@@ -8092,6 +8092,79 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
     return out
 
 
+def _prune_alias_candidates(batch_norm: dict,
+                            demoted_names: set[str],
+                            *,
+                            admitted_names: list[str] | None = None) -> None:
+    """Drop admission-refused spellings from Stage-1's alias candidates.
+
+    ``#15708``. Stage 1 runs BEFORE Stage 4 admission, so by the time the verdict
+    is known a demoted mention's spelling can already sit in
+    ``batch_norm["entity_aliases"]`` or ``batch_norm["reuse_aliases"]``. An alias
+    is a lookup key, and writing one for a refused name hands a blocked phantom a
+    DURABLE ADDRESS on an existing store node — strictly worse than the phantom,
+    because the entity search would then offer it against every future mention.
+
+    A pure function of its arguments so this rule is testable without an LLM:
+    the caller owns WHEN it runs (immediately after Stage 4), this owns WHAT it
+    does.
+
+    ⛔ FOLD AS WIDE AS THE READERS DO, and say so accurately. ``_norm`` folds case
+    and inner whitespace (it is the HOLD identity the D3 re-key uses);
+    ``normalize_entity_name`` adds punctuation and a leading article. A demoted
+    ``"Acme Corp."`` must not leave the alias ``"Acme Corp"`` on a real node, and
+    each fold alone misses a shape the other catches — so the prune asks BOTH.
+    """
+    from tortoise.alias_policy import normalize_entity_aliases
+    from tortoise.entity_resolver import normalize_entity_name as fold_full
+
+    def folds(name: object) -> tuple[str, str]:
+        text = str(name or "")
+        return _norm(text), fold_full(text)
+
+    demoted_folds = {f for name in demoted_names for f in folds(name)}
+    # ⛔ A spelling admission KEPT is never pruned, whatever else was demoted
+    # under a different kind for the same name — `_row_key` is `(name, kind)`.
+    kept_folds = {f for name in (admitted_names or ()) for f in folds(name)}
+    demoted_folds -= kept_folds
+
+    def is_demoted(name: object) -> bool:
+        return any(f in demoted_folds for f in folds(name))
+
+    def as_list(value: object) -> list[str]:
+        # ⛔ A bare `str` is NEVER char-split (the rule `alias_policy` states and
+        # every other alias reader guards). `batch_normalise.plan_batch` emits
+        # lists today, so this is defensive on a now-module-level seam — but a
+        # char-split here would write one alias per CHARACTER onto a real node.
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [v for v in value if isinstance(v, str)]
+        return []
+
+    kept: dict[str, list[str]] = {}
+    entity_aliases = batch_norm.get("entity_aliases")
+    for canon, variants in (entity_aliases.items()
+                            if isinstance(entity_aliases, dict) else ()):
+        if is_demoted(canon):
+            continue
+        survivors = [v for v in as_list(variants) if not is_demoted(v)]
+        admitted = normalize_entity_aliases(survivors, canonical_name=canon)
+        if admitted:
+            kept[canon] = admitted
+    batch_norm["entity_aliases"] = kept
+    reuse: list[dict] = []
+    for row in (batch_norm.get("reuse_aliases") or ()):
+        if not isinstance(row, dict):
+            continue
+        admitted = normalize_entity_aliases(
+            [a for a in as_list(row.get("aliases")) if not is_demoted(a)],
+            canonical_name=row.get("name"))
+        if admitted:
+            reuse.append({**row, "aliases": admitted})
+    batch_norm["reuse_aliases"] = reuse
+
+
 def _apply_entity_resolution(embed_list: dict, resolution_map: dict) -> dict:
     """D3: rewrite the embed list's entity names + about_entities/slot refs
     to the canonical existing name (deep copy — the caller keeps the raw
@@ -17580,6 +17653,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                      for _old, _new in _bn["rename_map"].items()})
             batch_norm["stats"] = _bn.get("stats") or {}
             batch_norm["warnings"] = list(_bn.get("warnings") or [])
+            # ── #15708: the spellings the rename folded, so they stay addressable ──
+            # `rename_map` is applied to the payload and then gone; these are the
+            # other half — `{canonical: [variants]}` for a cluster this batch
+            # creates, and `[{id, name, aliases}]` for one bound to an existing
+            # store node. Both are already admitted through `alias_policy`, so a
+            # generic description never arrives here.
+            batch_norm["entity_aliases"] = dict(_bn.get("entity_aliases") or {})
+            batch_norm["reuse_aliases"] = list(_bn.get("reuse_aliases") or [])
             batch_norm["clusters"] = [
                 {"names": list(_c.get("names") or ()),
                  "canonical": _c.get("canonical"),
@@ -18044,6 +18125,36 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         connection_dispatch.get("nand") or (),
         lambda _m: connection_dispatch.setdefault("warnings", []).append(_m))
 
+    # ── #15708: prune the alias candidates against the ADMISSION verdict ──
+    # Stage 1 ran BEFORE Stage 4, so by now `admission["demoted"]` may name a
+    # mention whose spelling sits in `entity_aliases`/`reuse_aliases`. An alias is
+    # a lookup key that resolves a mention to a node — writing one for a name
+    # admission refused would hand a blocked phantom a durable address on an
+    # EXISTING store node, which is strictly worse than the phantom (the entity
+    # search would then offer it against future mentions). Drop the demoted
+    # spelling from both halves: from a key (that cluster will materialise nothing)
+    # and from every value list (the surviving node must not answer for it).
+    # ⛔ `_strip_names` in the admission block above cannot do this — it prunes
+    # the payload's carriers, not the alias maps, and those are a different
+    # population (`aliases` is a lookup surface, never a claim).
+    _demoted_entity_names = {
+        str(_row.get("name") or "").strip()
+        for _row in (admission.get("demoted") or [])
+        if isinstance(_row, dict) and _row.get("section") == "entities"}
+    _demoted_entity_names.discard("")
+    if _demoted_entity_names:
+        # ⛔ SUBTRACT WHAT ADMISSION KEPT. `_row_key` is `(name, kind)`, so one
+        # NAME can be demoted under an undeclared kind AND admitted under a
+        # declared one — and pruning that spelling from the alias map would
+        # delete an address the capture is about to materialise. Only a spelling
+        # NO node will carry is a phantom.
+        _prune_alias_candidates(
+            batch_norm, _demoted_entity_names,
+            admitted_names=[
+                str(_row.get("name") or "")
+                for _row in (complete_list.get("entities") or ())
+                if isinstance(_row, dict)])
+
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +
     # about_entities/slot refs to canonical existing names so execute_embed's
@@ -18162,6 +18273,45 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 if res.get("map"):
                     complete_list = _apply_entity_resolution(
                         complete_list, res["map"])
+                    # ── #15708: RE-KEY the alias candidates through D3 ──
+                    # Stage 1 renamed mention→canonical BEFORE D3 ran, so the keys
+                    # here are Stage-1 spellings. D3 then decided which of them is
+                    # an EXISTING node (`old_canon -> {id, name}`). A surviving
+                    # alias must follow its node: keyed on the Stage-1 spelling it
+                    # would name a payload entity that no longer exists (the
+                    # rename replaced it), so the alias would be silently lost —
+                    # the exact `T-alias` defect this issue fixes, one stage later.
+                    _res_map = res["map"]
+                    _held_folds = {_norm(str(h.get("name") or ""))
+                                   for h in resolution_held}
+                    _rekeyed: dict[str, list[str]] = {}
+                    for _canon, _variants in (
+                            batch_norm.get("entity_aliases") or {}).items():
+                        _hit = _res_map.get(_canon) or {}
+                        _target = str(_hit.get("name") or _canon)
+                        if _norm(_target) in _held_folds:
+                            continue
+                        _promoted = list(_variants or ())
+                        # The Stage-1 spelling itself is a variant of the node D3
+                        # bound it to — it is precisely the "Acme Corp" case.
+                        if _target != _canon:
+                            _promoted.append(_canon)
+                        from tortoise.alias_policy import (
+                            union_entity_aliases as _union_aliases,
+                        )
+
+                        _merged = _union_aliases(
+                            _rekeyed.get(_target), _promoted,
+                            canonical_name=_target)
+                        if _merged:
+                            _rekeyed[_target] = _merged
+                    batch_norm["entity_aliases"] = _rekeyed
+                    batch_norm["reuse_aliases"] = [
+                        {**_r, "aliases": [
+                            a for a in (_r.get("aliases") or ())
+                            if _norm(str(a)) not in _held_folds]}
+                        for _r in (batch_norm.get("reuse_aliases") or [])
+                        if _r.get("id")]
                 # #1695 Task 5: post-resolution re-key — the resolution may
                 # rename entities; the participant-slot kinds are re-applied
                 # (idempotent — kinds don't change, names may) so the typed
@@ -18396,6 +18546,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # one bound to an existing id and by WHICH rung, so "the batch normalised"
     # is a record rather than a claim.
     result["batch_normalisation"] = batch_norm
+    # #15708: the alias surface the WRITE path consumes, at top level so a
+    # writer does not have to know Stage-1/D3 internals. `entity_aliases` is
+    # keyed by the payload spelling the entity will be written under (D3 has
+    # already re-keyed it); `reuse_entity_aliases` names store ids for the
+    # clusters that bound to an existing node and are NOT in the payload.
+    result["entity_aliases"] = dict(batch_norm.get("entity_aliases") or {})
+    result["reuse_entity_aliases"] = list(batch_norm.get("reuse_aliases") or [])
     # #14910 stages 3+4 / #15710: the ADMISSION record (what was demoted instead
     # of becoming a node, with its verdict, quote and source) and the CONNECTION
     # record (each connection with the band and rung that decided it, plus the NAND

@@ -282,7 +282,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 32e88853cb9acf9b032207693438a9b84673f427
+cut_at_commit: de5de0f83f39d6b55dac7ef8eefe89b372ae8139
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -2572,8 +2572,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_approve_merge
-  served_from: tortoise/mcp_server.py:38a54d630028d971
-  served_attributes: 7ef9ac912a56d88b
+  served_from: tortoise/mcp_server.py:d3a87d87bb6ab6e6
+  served_attributes: 23397514056faaea
   family: review
   family_rank: 9
   served: http
@@ -2583,9 +2583,9 @@ rows:
   keyword_rank: 8
   cluster: null
   canonical: null
-  job: 'Review a dedup/temporal candidate — action=merge|reject. Wiring deferred to promotion for live priors. WRITES
-    review flags + wires edges. NOT idempotent for every branch: a repeat of a DEDUP review records its event again,
-    so it is visible twice to poll_events (the temporal branch does guard one).'
+  job: 'Review a dedup/temporal candidate — action=merge|reject. Optional target_id (#15708) picks a user-forced
+    merge''s survivor and keeps the merged-away name as a searchable alias. Wiring deferred for live priors. WRITES
+    review flags + wires edges. Not idempotent for DEDUP: a repeat re-records its event.'
   dependency: declares TortoiseSDK.approve_merge (resolves)
   lifecycle: active
   used_by: never called, tooling, docs

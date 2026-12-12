@@ -345,14 +345,24 @@ def test_the_point_index_field_set_is_pinned():
     original wording a query is phrased in, so indexing it is the correctness
     fix #11682 lands, and `sparse.POINT_INDEX_TEXT_FIELDS` keeps the BM25 and
     snapshot mirrors on the same set.
+
+    ⛔ #15708 faced it AGAIN and added `_aliasText` DELIBERATELY. It is not a
+    widening of what a query may match on a Point's OWN text — it is the alias
+    MIRROR, the flat `derive_alias_text(aliases)` string `Object`/`Subject`
+    already carry, so a point reached by a user-forced merge still answers to
+    the name it had before. Empty on every point with no aliases, so the index
+    text of every pre-#15708 point is byte-identical (asserted in
+    `tests/test_11682_quote_indexed.py`, which walks this same tuple). The
+    #10122 ruling is about `name` and remains satisfied: `name` is still absent.
     """
     from tortoise.projection import _FULLTEXT_INDEX_LABEL_FIELDS
 
     assert dict(_FULLTEXT_INDEX_LABEL_FIELDS)["Point"] == [
-        "content", "search_keys", "quote"], (
+        "content", "search_keys", "quote", "_aliasText"], (
         "the Point fulltext field set changed — the #10122 ruling (option A: "
         "warn, do NOT index `name`) and the #8486 measurement gate both rest "
-        "on this exact set; #11682 added `quote` on purpose")
+        "on this exact set; #11682 added `quote` and #15708 `_aliasText` on "
+        "purpose")
 
 
 def test_a_name_only_update_silenced_by_stored_content(sdk, caplog):

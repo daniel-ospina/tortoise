@@ -620,6 +620,9 @@ def test_the_gin_index_expression_is_the_one_the_read_actually_asks():
         REPO_ROOT / "supabase/migrations/20261206000001_record_text_search_index.sql",
         REPO_ROOT / "supabase/migrations/20261209000001_record_text_search_all_labels.sql",
         REPO_ROOT / "supabase/migrations/20261209000002_record_point_text_includes_quote.sql",
+        # #15708: the alias mirror joins every entity label's expression, and the
+        # index is re-cut on it (the supersede-by-drop pattern above).
+        REPO_ROOT / "supabase/migrations/20261211000001_record_text_aliases.sql",
     ]
     ddl = "\n".join(m.read_text() for m in migrations)
 

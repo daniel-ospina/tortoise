@@ -1,0 +1,685 @@
+"""Behavioural coverage for the public-repo confidentiality guard (#15919).
+
+One rule decides every case here: **this repository is public, so a document that
+discloses company strategy, competitive intelligence, GTM plays or unit economics must
+not be committed to it** (`CONTRIBUTING.md` -> "May this be committed to a public
+repo?"). `tools/public_repo_hygiene.py` is the mechanism, and these tests grade what it
+does rather than how it is built: each case drives the CLI/module entry point and reads
+the exit code and the printed block.
+
+Coarse-grained on purpose (`AGENTS.md` -> "Tests prove the product works, at the coarsest
+sensible grain"). One test per behaviour:
+
+* refuses a private location and a private frontmatter declaration, with advice;
+* publishes ordinary technical documentation, fixture corpora, and explicit overrides;
+* refuses a file whose overrides contradict its own private declaration;
+* asks the semantic layer (Layer 1.5) only about the candidate set it is scoped to, blocks
+  exactly one of its three labels, and fails OPEN on every way the call can fail;
+* is clean on the real tree.
+
+The failure that matters for this guard is not a wrong exit code — it is a gate that reads
+as protection while protecting nothing (fails open by accident, or refuses nothing). So the
+"allows" arms are as load-bearing as the "blocks" arms: a guard that blocks honest work gets
+`--no-verify`'d and then protects nothing either.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from tools import public_repo_hygiene as guard  # noqa: E402
+
+PRIVATE_DOC = """---
+title: "Pricing strategy"
+---
+
+# Pricing strategy
+
+Our margin multiple and the comparable we anchored the launch price to.
+"""
+
+PUBLIC_DOC = """# Hybrid retrieval
+
+How the RRF fusion between the dense and sparse legs is ranked, and why the
+candidate budget is per-leg rather than shared.
+"""
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A throwaway checkout: the guard reads files relative to `--root`."""
+    return tmp_path
+
+
+def _write(root: Path, relpath: str, content: str) -> str:
+    path = root / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return relpath
+
+
+def _write_bytes(root: Path, relpath: str, content: bytes) -> str:
+    """Write raw bytes — how a NON-UTF-8 file (UTF-16 from a Windows editor) arrives."""
+    path = root / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return relpath
+
+
+def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = guard.main(list(args))
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+# ── the two things a regex can know: location and a private declaration ──────
+
+
+def test_a_private_location_or_declaration_is_refused_with_advice(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every refusal explains WHY, WHERE it belongs, and HOW to override.
+
+    The three parts are one behaviour, not three: a refusal that names only the rule is a
+    refusal an agent routes around (rename the file, move it a directory over). The
+    destination is asserted as the SAME path under the private repo, because that is what
+    makes it actionable — and the override hints are asserted because the alternative to a
+    documented override is a `--no-verify`."""
+    refused = [
+        _write(repo, "product/strategy/launch.md", "# Launch sequencing\n"),
+        _write(repo, "product/competition/rival.md", "# Rival profile\n"),
+        _write(repo, "docs/finance/runway.md", "# Runway\n"),
+        _write(repo, "notes/true-cost-basis.md", "# What a write costs us\n"),
+        _write(repo, "docs/notes/private.md", "---\naudience: private\n---\n\n# Notes\n"),
+        _write(repo, "docs/notes/nda.md", "---\nconfidential: true\n---\n\n# NDA\n"),
+        _write(repo, "docs/notes/gtm.md", "---\ntype: gtm\n---\n\n# Motion\n"),
+        _write(repo, "docs/notes/commercial.md", "---\ntype: commercial\n---\n\n# Terms\n"),
+        # One leading blank line hid the block from the parser and the file was ALLOWED
+        # before #15921 review — the same silent bypass a BOM was, one character class over.
+        _write(repo, "docs/notes/blank-first.md", "\n---\naudience: private\n---\n\n# Notes\n"),
+        # An inline YAML comment is ordinary YAML; leaving it in the scalar made the
+        # comparison miss and the file was ALLOWED before #15921 review.
+        _write(repo, "docs/notes/commented.md", "---\nconfidential: true  # NDA terms\n---\n"),
+        _write(repo, "docs/notes/commented-type.md", "---\ntype: strategy # commercial\n---\n"),
+        # A DIRECTORY named for the class is the same private location as a file, and the
+        # trailing `*` of the file rule does not cross a separator (measured: allowed).
+        _write(repo, "docs/misc/cost-basis/q3.md", "# Q3 cost basis\n"),
+        _write(repo, "docs/misc/unit-economics/q3.md", "# Q3 unit economics\n"),
+        # Ordinary YAML spellings of the SAME declaration, every one of them ALLOWED before
+        # #15921 review: a quoted key, a typed scalar, and a block scalar whose value this
+        # parser does not read (refused rather than ignored — the fail-closed direction).
+        _write(repo, "docs/notes/quoted-key.md", '---\n"audience": private\n---\n'),
+        _write(repo, "docs/notes/quoted-key-sq.md", "---\n'confidential': true\n---\n"),
+        _write(repo, "docs/notes/tagged.md", "---\naudience: !!str private\n---\n"),
+        _write(repo, "docs/notes/block-scalar.md", "---\naudience: >\n  private\n---\n"),
+    ]
+
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+
+    assert code == 1, out
+    assert "⛔ public-repo hygiene" in out
+    for path in refused:
+        assert f"── {path}" in out, path
+        # WHERE TO PUT IT INSTEAD — the private repo mirrors this one's layout.
+        assert f"premise-labs/{path}" in out, path
+    # HOW TO OVERRIDE — both forms, named in the file the author is editing.
+    assert "audience: public" in out
+    assert f"# {guard.OVERRIDE_MARKER}" in out
+    # WHY — the rule that fired, by the class of document it protects.
+    assert "company strategy" in out
+    assert "competitive intelligence" in out
+
+
+def test_ordinary_technical_docs_and_fixture_corpora_are_published(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The guard publishes what the repo exists to publish, plus its own fixture corpora.
+
+    A guard that reds on ordinary architecture docs is worse than none (it gets disabled),
+    and a fixture corpus is test data BY CONSTRUCTION: `engineering/experiments/**` holds a
+    synthetic `D9-unit-economics.md` written by an invented CFO, which collides with a
+    private-document CLASS while disclosing nothing.
+
+    ⚠️ The exemption is the PATH rules only: a fixture may be a strategy document (that is
+    what a fixture is), but a file that DECLARES an audience is stating a fact about
+    itself, so the frontmatter rules still apply inside a fixture tree — and say so with
+    one `audience: public` line, as `test_an_explicit_override_...` pins."""
+    allowed = [
+        _write(repo, "docs/architecture/STORAGE.md", PUBLIC_DOC),
+        _write(repo, "docs/research/2026-09-09-competitor-memory-architecture.md", PUBLIC_DOC),
+        _write(repo, "tests/fixtures/cost-basis-sample.md", "# A test fixture\n"),
+        _write(repo, "tests/fixtures/unit-economics-sample.md", "# Another fixture\n"),
+        _write(repo, "engineering/experiments/E017/documents/D9-unit-economics.md", "# Q3\n"),
+        _write(repo, "product/pricing.json", '{"tiers": []}\n'),
+    ]
+
+    code, out, err = _run(capsys, "--root", str(repo), *allowed)
+
+    assert code == 0, out + err
+    assert "OK" in out
+
+
+def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Overrides work, they need a REASON, and they lose to an explicit private claim.
+
+    An override is a declaration the next reviewer can check, so:
+      * `audience: public` in frontmatter  → publishes (the documented markdown form);
+      * `# public-repo-ok: <reason>`       → publishes (the code/config form), through the
+        comment punctuation a file would actually carry;
+      * a marker with an EMPTY reason      → refused: it records a decision nobody made;
+      * `audience: public` + `confidential: true` → refused, because publishing is the
+        failure a later commit cannot undo."""
+    allowed = [
+        _write(repo, "docs/drafts/strategy-ish.md", "---\ntype: strategy\naudience: public\n---\n"),
+        _write(repo, "docs/notes/marked.md", "# public-repo-ok: mechanism-named survey, no\n"),
+        _write(repo, "docs/notes/html-marked.md", "<!-- # public-repo-ok: synthetic fixture -->\n"),
+        _write(
+            repo,
+            "docs/gtm/marked-code.ts",
+            "// public-repo-ok: published SDK example\nexport {};\n",
+        ),
+    ]
+    refused = [
+        # An empty reason is not an override: the file is graded as if the marker were absent.
+        _write(repo, "docs/notes/no-reason.md", "---\ntype: strategy\n---\n# public-repo-ok:\n"),
+        # The frontmatter rules reach into a fixture tree; the fixture exemption is PATH-only.
+        _write(repo, "tests/fixtures/strategy-fixture.md", "---\ntype: strategy\n---\n# Fixture\n"),
+        _write(
+            repo,
+            "docs/notes/contradiction.md",
+            "---\naudience: public\nconfidential: true\n---\n\n# Contradiction\n",
+        ),
+        # The private declaration also beats a marker, not only the frontmatter override.
+        _write(
+            repo,
+            "docs/notes/declared-private.md",
+            "---\naudience: private\n---\n# public-repo-ok: someone tried it\n",
+        ),
+    ]
+
+    code_allowed, out_allowed, _ = _run(capsys, "--root", str(repo), *allowed)
+    assert code_allowed == 0, out_allowed
+
+    code_refused, out_refused, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code_refused == 1, out_refused
+    assert out_refused.count("── ") == len(refused)
+    assert "confidential: true" in out_refused
+
+
+# ── Layer 1.5: the local semantic pass ───────────────────────────────────────
+
+
+def _candidates(repo: Path) -> list[str]:
+    """A changed-markdown set spanning every branch of the semantic candidate filter."""
+    return [
+        _write(repo, "docs/research/new-comparison.md", PUBLIC_DOC),
+        _write(repo, "docs/research/declared-public.md", "---\naudience: public\n---\n# T\n"),
+        _write(repo, "tests/fixtures/new-fixture.md", PUBLIC_DOC),
+        _write(repo, "docs/research/not-markdown.py", "print('x')\n"),
+    ]
+
+
+def _configure_key(monkeypatch: pytest.MonkeyPatch, *, key: str | None) -> None:
+    """Point the key resolution at a throwaway HOME, so the box's own store is not read."""
+    monkeypatch.setenv("HOME", str(REPO / ".nonexistent-home"))
+    for name in guard.SEMANTIC_KEY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    if key is not None:
+        monkeypatch.setenv("TYPESAFE_API_KEY", key)
+
+
+def _answer(label: str) -> dict:
+    return {"answers": {"classify_doc0": {"type": "choice", "choice": label}}, "model": "jev"}
+
+
+def test_the_semantic_layer_blocks_only_private_strategy_and_commercial(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The closed 3-way label decides the outcome, and only one label blocks.
+
+    `uncertain` must PASS: the model has to have an honest answer that is not a coin flip,
+    or it will guess `private` on an architecture doc and the layer becomes a tax. The
+    payload is asserted at the transport boundary so the real request builder and the real
+    answer parser are exercised — a fake on `semantic_verdict` would test nothing."""
+    _configure_key(monkeypatch, key="k")
+
+    seen: list[dict] = []
+
+    def answer_with(label: str):
+        """A transport that records the request and answers with ONE label."""
+
+        def post(payload: dict, key: str, timeout: float) -> dict:
+            seen.append(payload)
+            return _answer(label)
+
+        return post
+
+    for label, expected in (
+        ("private_strategy_or_commercial", 1),
+        ("public_technical_doc", 0),
+        ("uncertain", 0),
+    ):
+        monkeypatch.setattr(guard, "_post", answer_with(label))
+        code, out, err = _run(capsys, "--root", str(repo), *_candidates(repo), "--semantic")
+        assert code == expected, f"{label}: {out}{err}"
+
+    # Only the plain new document was ever asked about: `audience: public` already answered
+    # the question, a fixture corpus is not product documentation, and a `.py` file is not a
+    # markdown document. One covered class, not four.
+    asked = [json.dumps(payload) for payload in seen]
+    assert len(asked) == 3, asked
+    assert all("docs/research/new-comparison.md" in payload for payload in asked)
+
+    # The blocking verdict carries the same AX block as Layer 1: why + destination + override.
+    monkeypatch.setattr(guard, "_post", lambda p, k, t: _answer("private_strategy_or_commercial"))
+    code, out, _ = _run(
+        capsys, "--root", str(repo), "docs/research/new-comparison.md", "--semantic"
+    )
+    assert code == 1
+    assert "semantic" in out
+    assert "premise-labs/docs/research/new-comparison.md" in out
+    assert "audience: public" in out
+
+
+def test_the_semantic_layer_honours_the_override_it_prints(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal must not print a remedy that does not work on the layer that refused.
+
+    The Layer 1.5 refusal prints the same block as Layer 1, including
+    `# public-repo-ok: <reason>`. Measured before this was pinned: that marker cleared
+    Layer 1 but was never consulted by the Layer 1.5 candidate filter, so an author who
+    did exactly what the refusal asked was refused again with an identical message — the
+    shape that teaches `--no-verify`, on a gate whose whole design is "the override is
+    the point"."""
+    _configure_key(monkeypatch, key="k")
+    monkeypatch.setattr(guard, "_post", lambda p, k, t: _answer("private_strategy_or_commercial"))
+
+    marked = _write(repo, "docs/research/marked.md", "# public-repo-ok: published survey\n\n# T\n")
+    unmarked = _write(repo, "docs/research/unmarked.md", PUBLIC_DOC)
+
+    code, out, _ = _run(capsys, "--root", str(repo), marked, "--semantic")
+    assert code == 0, out
+
+    code, out, _ = _run(capsys, "--root", str(repo), unmarked, "--semantic")
+    assert code == 1, out
+    assert "semantic" in out
+
+
+def test_the_semantic_layer_fails_open_on_every_way_the_call_can_fail(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unconfigured, offline, timed out, erroring or unreadable → WARN and pass.
+
+    Layer 1.5 is a local convenience over a network dependency, and it must never be the
+    reason a push cannot happen: a fork without a key, an offline laptop and a slow endpoint
+    are all ordinary. Each arm asserts the SAME two things — exit 0 (the deterministic layer
+    passed) and exactly one warning line, so a silent skip cannot pass as a clean run."""
+    _configure_key(monkeypatch, key=None)
+    code, out, err = _run(capsys, "--root", str(repo), *_candidates(repo), "--semantic")
+    assert code == 0, out
+    assert len(err.strip().splitlines()) == 1, err
+    assert "FAILING OPEN" in err
+
+    _configure_key(monkeypatch, key="k")
+
+    def raise_timeout(payload: dict, key: str, timeout: float) -> dict:
+        raise TimeoutError("timed out")
+
+    def raise_offline(payload: dict, key: str, timeout: float) -> dict:
+        raise urllib.error.URLError("no route to host")
+
+    def raise_http(payload: dict, key: str, timeout: float) -> dict:
+        raise urllib.error.HTTPError(guard.SEMANTIC_ENDPOINT, 429, "slow down", {}, None)
+
+    def raise_malformed(payload: dict, key: str, timeout: float) -> dict:
+        # ⛔ NOT an OSError: `BadStatusLine`/`IncompleteRead`/`LineTooLong` inherit from
+        # `http.client.HTTPException`, so leaving them out of the caught tuple lets a
+        # truncated or proxied response escape as a traceback whose exit status is 1 —
+        # the code this tool defines as "refused". Measured before it was caught: a
+        # flaky endpoint blocked a push and read as a confidentiality verdict.
+        raise http.client.BadStatusLine("malformed")
+
+    unreadable = [
+        lambda p, k, t: {},
+        lambda p, k, t: {"answers": {}},
+        lambda p, k, t: _answer("some_label_the_caller_never_offered"),
+    ]
+    for arm in (raise_timeout, raise_offline, raise_http, raise_malformed, *unreadable):
+        monkeypatch.setattr(guard, "_post", arm)
+        code, out, err = _run(capsys, "--root", str(repo), *_candidates(repo), "--semantic")
+        assert code == 0, f"{arm}: {out}{err}"
+        assert "FAILING OPEN" in err, f"{arm}: {err}"
+
+
+def test_the_semantic_layer_is_refused_with_all(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--semantic --all` is a usage error, not a whole-repository billing event.
+
+    Layer 1.5 classifies what a CHANGE adds. `--all` would be one billed call per tracked
+    markdown document, so the pair is refused where it is asked for rather than left to a
+    reader of the run's cost."""
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo), "--all", "--semantic"])
+    assert caught.value.code == 2
+
+
+# ── the real tree ────────────────────────────────────────────────────────────
+
+
+def test_the_repository_itself_is_clean(capsys: pytest.CaptureFixture[str]) -> None:
+    """`--all` on this checkout exits 0 — the arm CI runs.
+
+    Not a tautology: it is the assertion that no tracked file trips a private rule, which is
+    what makes the CI job's green meaningful and is the check that would have caught the 22
+    files #15919 retired."""
+    code, out, err = _run(capsys, "--all")
+    assert code == 0, out + err
+    assert "OK" in out
+
+
+# ── the three target modes: what each one grades ────────────────────────────
+
+
+def _git(root: Path, *args: str) -> str:
+    """One git call in the throwaway repo, with an identity configured in it.
+
+    `-c user.name/email` per invocation rather than a global config: the test must not
+    depend on the box's git identity (CI has none) and must not touch the developer's.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return proc.stdout
+
+
+def _git_repo(root: Path) -> None:
+    """A throwaway git repo — the file-set derivation is git's answer, not ours."""
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "-q", "-b", "main")
+    _write(root, "docs/architecture/STORAGE.md", PUBLIC_DOC)
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "base")
+
+
+def test_each_target_mode_grades_the_file_set_it_claims(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--staged`, `--diff` and `--all` answer different questions, and each one is right.
+
+    This is the mode that decides *what* is graded — the whole of both hooks — and it is
+    the arm where a silent regression disables the prevention layer while the suite stays
+    green. Three properties, in the order they matter:
+
+    1. `--staged` grades what the commit is about to record;
+    2. `--diff <base>` grades the HISTORY the push publishes, so a document added in one
+       commit and deleted in the next is still refused — the deletion does not unpublish it
+       (`CONTRIBUTING.md`), and a tree-shaped population cannot see it at all;
+    3. `--all` grades the tree, which by then is clean — the two answers differ because
+       they are different questions, not because one of them is broken.
+    """
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    # 1. Staged: the file is in the index, not yet a commit.
+    _write(repo, "product/strategy/launch.md", "# Sequencing\n")
+    _git(repo, "add", ".")
+    code, out, _ = _run(capsys, "--root", str(repo), "--staged")
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
+
+    # 2. Committed, then DELETED in the same branch: still published by the push.
+    _git(repo, "commit", "-qm", "add")
+    _git(repo, "rm", "-q", "product/strategy/launch.md")
+    _git(repo, "commit", "-qm", "remove")
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
+
+    # 3. The tree itself is clean now — same repository, different question.
+    code, out, _ = _run(capsys, "--root", str(repo), "--all")
+    assert code == 0, out
+
+    # 4. A branch that PREDATES a base which deleted a private path is not asked about it.
+    # A two-dot diff would list main's deletions against this tree and refuse a push that
+    # publishes none of them — measured on a clean checkout at the commit before #15919
+    # merged: 22 refusals for files the lane never touched, with advice that would be wrong
+    # to follow. The population is the branch's own divergence, i.e. the merge base.
+    stale = tmp_path / "stale"
+    _git_repo(stale)
+    _write(stale, "product/competition/rival.md", "# Profile\n")
+    _git(stale, "add", ".")
+    _git(stale, "commit", "-qm", "profile")
+    _git(stale, "checkout", "-q", "-b", "feature")
+    _git(stale, "checkout", "-q", "main")
+    _git(stale, "rm", "-q", "product/competition/rival.md")
+    _git(stale, "commit", "-qm", "retire")
+    _git(stale, "checkout", "-q", "feature")
+    code, out, _ = _run(capsys, "--root", str(stale), "--diff", "main")
+    assert code == 0, out
+    assert "0 file(s)" in out, out
+
+
+def test_the_git_modes_grade_the_bytes_git_will_ship(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--staged` grades the INDEX and `--diff` grades HEAD — never the working tree.
+
+    `test_each_target_mode_grades_the_file_set_it_claims` pins WHICH files each mode
+    grades; this pins WHICH BYTES of them, and the second half is where the false PASS
+    lived: the working tree is a THIRD state, so a private declaration in the index plus a
+    scrubbed on-disk copy read as clean while the commit recorded the private blob
+    (measured before this fix: `--staged` printed `OK — 1 file(s) checked` and exited 0).
+    Same shape on pre-push, where HEAD is what leaves the machine.
+
+    One behaviour across both wired modes, so one test — the assertion is "the bytes that
+    ship decide", not "this mode has an `if`"."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+    path = "docs/notes/private.md"
+
+    # --staged: the declaration is in the INDEX; the disk copy no longer has it.
+    _write(repo, path, "---\naudience: private\n---\n\n# Notes\n")
+    _git(repo, "add", path)
+    _write(repo, path, "# Notes\n")
+    code, out, _ = _run(capsys, "--root", str(repo), "--staged")
+    assert code == 1, out
+    assert "audience: private" in out
+
+    # --diff: the declaration is in HEAD (the commit records the INDEX, still private),
+    # the working tree diverges again, so HEAD's bytes are what must be graded.
+    _git(repo, "commit", "-qm", "private")
+    assert "audience: private" in _git(repo, "show", f"HEAD:{path}")
+    _write(repo, path, "# Notes\n")
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 1, out
+    assert "audience: private" in out
+
+
+def test_a_positional_path_is_normalised_before_it_is_graded(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The path an author NAMED is the path that gets graded, however it is spelled.
+
+    The positional form is what the docs tell an author to run, and the shell/editor shapes
+    it: tab-completion gives `./docs/…`, "copy path" gives an absolute one. The rules are
+    anchored `^…$`, so a verbatim `./product/strategy/x.md` matched nothing and the tool
+    reported it publishable — a false PASS in the tool whose purpose is to refuse (#15921
+    review). An absolute path OUTSIDE the root cannot be graded at all, so it exits 2: "I
+    did not check this" must never read as "this is clean"."""
+    _write(repo, "product/strategy/x.md", "# Sequencing\n")
+
+    for spelling in (
+        "product/strategy/x.md",
+        "./product/strategy/x.md",
+        str(repo / "product/strategy/x.md"),
+    ):
+        code, out, _ = _run(capsys, "--root", str(repo), spelling)
+        assert code == 1, f"{spelling}: {out}"
+        assert "── product/strategy/x.md" in out, spelling
+
+    # Outside the root: a usage error (2), not a pass.
+    outside = _write(repo.parent, "elsewhere/notes.md", "# Notes\n")
+    code, _, err = _run(capsys, "--root", str(repo), str(repo.parent / outside))
+    assert code == 2, err
+
+    # `--diff` and positional paths are different target sets; silently letting the
+    # positional branch win would grade the working tree with both flags ignored.
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo), "--diff", "HEAD", "product/strategy/x.md"])
+    assert caught.value.code == 2
+
+
+def test_diff_at_grades_the_ref_being_pushed_not_this_checkout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--diff --at <sha>` grades the ref git is publishing, not this checkout's HEAD.
+
+    git hands a pre-push hook the refs it is about to publish on stdin. Without `--at`, the
+    hook graded `HEAD`, so `git push origin other-branch` from a checkout on a different
+    branch published commits the local layer never looked at — a fail-open in the only
+    check that can refuse before the object leaves the machine (#15921 review).
+
+    Two answers from ONE repository: the pushed branch is refused, and this checkout (which
+    is clean) still reports clean. A test that only asserted the refusal would pass for a
+    guard that graded every commit it could reach."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    _git(repo, "checkout", "-q", "-b", "side")
+    _write(repo, "product/strategy/launch.md", "# Sequencing\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "side")
+    pushed = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "main")
+
+    # This checkout is clean, so a HEAD-graded run says nothing about `side`.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 0, out
+
+    # The ref being pushed is graded, and it carries a private document.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base, "--at", pushed)
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
+
+
+def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No git repository must not read as "nothing to check".
+
+    An empty population is the shape of a false PASS: the check would report OK over the
+    zero files it managed to enumerate. Exit 2 is a third state — "could not run" — and it
+    is distinguishable from 0 (clean) and 1 (refused) on purpose."""
+    code, _, err = _run(capsys, "--root", str(tmp_path), "--all")
+    assert code == 2, err
+    assert "cannot determine the file set" in err
+
+    code, _, err = _run(capsys, "--root", str(tmp_path), "--diff", "no-such-ref")
+    assert code == 2, err
+
+
+# ── two encodings that must not be able to disarm the guard ─────────────────
+
+
+def test_a_byte_order_mark_cannot_disarm_the_frontmatter_or_the_marker(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A BOM is an encoding artifact, so it must not turn a check off.
+
+    Measured before this was pinned: a file whose first bytes are `EF BB BF` decoded its
+    `---` as `\\ufeff---`, so `frontmatter()` returned `{}` and the override-marker scan
+    never matched — the "a document that SAYS it is private" half was off for any file a
+    Windows editor or a generator had touched, AND the two escapes the refusal block prints
+    did not work on it either. Both directions are graded here, because a fix that only
+    makes the refusal fire would leave the override broken.
+
+    Every encoding in `_TEXT_BOMS` is graded for the same reason, and UTF-16/32 are the ones
+    that bite twice: they are MOSTLY NUL bytes, so the binary heuristic classified them as
+    unreadable and skipped every content arm — `_head_text` returned None. Measured before
+    the BOM table: `\\ufeff---\\nconfidential: true\\n---` as `utf-16-le` and `utf-16-be`
+    both passed `--all`/`--staged`/`--diff`, while the UTF-8-BOM twin was refused.
+    `Out-File`/`>` in PowerShell 5.1 and Notepad's "Unicode" write exactly those bytes."""
+    bom = "\ufeff"
+    utf8_doc = f"{bom}---\nconfidential: true\n---\n"
+    public_doc = f"{bom}---\naudience: public\n---\n"
+
+    refused = [
+        _write(repo, "docs/notes/bom-private.md", utf8_doc),
+        _write_bytes(repo, "docs/notes/utf16le-private.md", utf8_doc.encode("utf-16-le")),
+        _write_bytes(repo, "docs/notes/utf16be-private.md", utf8_doc.encode("utf-16-be")),
+        _write_bytes(repo, "docs/notes/utf32le-private.md", utf8_doc.encode("utf-32-le")),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code == 1, out
+    for path in refused:
+        assert f"── {path}" in out, path
+    assert out.count("confidential: true") >= len(refused)
+
+    allowed = [
+        _write(repo, "docs/notes/bom-public.md", public_doc),
+        _write(repo, "docs/gtm/bom-marked.md", f"{bom}# public-repo-ok: published example\n"),
+        # The override must survive the encoding too, or the refusal prints an escape
+        # that does not work on the files it is aimed at.
+        _write_bytes(repo, "docs/notes/utf16le-public.md", public_doc.encode("utf-16-le")),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *allowed)
+    assert code == 0, out
+
+
+def test_a_path_rule_names_a_directory_and_directories_have_no_case(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`product/Strategy/` is the same directory on the fleet's macOS boxes.
+
+    A case-sensitive rule made the verdict depend on the spelling stored in the index
+    rather than on which directory the file is in — and a capitalised directory is a normal
+    thing for an agent to write."""
+    refused = [
+        _write(repo, "product/Strategy/launch.md", "# Sequencing\n"),
+        _write(repo, "docs/Sales/playbook.md", "# Playbook\n"),
+        _write(repo, "Docs/gtm/motion.md", "# Motion\n"),
+    ]
+    code, out, _ = _run(capsys, "--root", str(repo), *refused)
+    assert code == 1, out
+    assert out.count("── ") == len(refused)
+
+
+def test_a_fixture_corpus_exemption_folds_case_like_the_rules_do(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exemption and the rules must agree about case, or one of them is wrong.
+
+    The rules are case-insensitive because on the fleet's macOS boxes `product/Strategy/`
+    IS `product/strategy/`. An exact-match prefix test for the fixture corpus broke the
+    other direction of the same fact: `engineering/Experiments/D9-UNIT-ECONOMICS.md` was
+    refused (a legitimate synthetic fixture, over-blocked) while the lowercase spelling is
+    exempt — i.e. the verdict depended on spelling."""
+    allowed = _write(repo, "engineering/Experiments/E017/D9-UNIT-ECONOMICS.md", "# Q3\n")
+    code, out, _ = _run(capsys, "--root", str(repo), allowed)
+    assert code == 0, out
+
+    refused = _write(repo, "Product/Strategy/launch.md", "# Sequencing\n")
+    code, out, _ = _run(capsys, "--root", str(repo), refused)
+    assert code == 1, out

@@ -120,9 +120,15 @@ def test_the_point_index_field_set_carries_the_quote() -> None:
     )
     from tortoise.sparse import POINT_INDEX_TEXT_FIELDS
 
-    assert POINT_INDEX_TEXT_FIELDS == ("content", "search_keys", "quote"), (
-        "the Point lexical field set must carry the verbatim quote (#11682) — "
-        "without it a quote-only phrase is unreachable by the FTS/BM25 legs")
+    # ⛔ MEMBERSHIP, not an exact tuple: the field set is a CAPABILITY list that
+    # grows (`_aliasText` joined it in #15708, `quote` in #11682), and pinning the
+    # tuple made every addition a re-pin of this test rather than a statement
+    # about what the legs can find. The invariant that matters is below: the DDL,
+    # the migration target and the declaration are ONE set.
+    for field in ("content", "search_keys", "quote"):
+        assert field in POINT_INDEX_TEXT_FIELDS, (
+            f"the Point lexical field set must carry {field!r} — without it that "
+            "text is unreachable by the FTS/BM25 legs")
     assert dict(_FULLTEXT_INDEX_LABEL_FIELDS)["Point"] == \
         list(POINT_INDEX_TEXT_FIELDS), (
             "the index DDL broke away from the ONE field-set declaration")
@@ -394,9 +400,13 @@ def test_the_bm25_corpus_select_and_join_carry_every_declared_field() -> None:
             return SimpleNamespace(result_set=self.rows)
 
     reset_circuit_breakers()
+    # The row shape is the Cypher's OWN column list (id, content, search_keys,
+    # quote, recency, _aliasText) — the fake answers the query the arm emits, so a
+    # column the arm adds must be added here too or the fake is answering a
+    # different question than the production read.
     graph = _FakeGraph([
-        ("p1", PARAPHRASE, None, VERBATIM, None),
-        ("decoy", DECOY, None, "", None),
+        ("p1", PARAPHRASE, None, VERBATIM, None, ""),
+        ("decoy", DECOY, None, "", None, ""),
     ])
     try:
         hits = dict(run_bm25_query(

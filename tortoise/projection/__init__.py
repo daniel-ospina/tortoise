@@ -7573,11 +7573,16 @@ _FULLTEXT_INDEX_LABEL_FIELDS: tuple[tuple[str, list[str]], ...] = (
     # #244: AgentSession events populate name (not subject) — index both so
     # session name matches surface through FTS.
     ("Event", ["subject", "name"]),
-    ("Subject", ["name"]),
+    # #15708: the alias mirror rides every entity label's FTS index, so a
+    # spelling a merge recorded is retrievable by the SAME lexical legs that
+    # answer for `name` — an alias that only exact lookup can see is a lookup
+    # key, not addressability. `_aliasText` (never `aliases`) is indexed because
+    # RediSearch does not index array-valued properties (#5444).
+    ("Subject", ["name", "_aliasText"]),
     # #1350 S3: the extractor's entity search (existing items by name) needs
     # the Object FTS leg — without it S3's entities bucket is dead on the real
     # backend.
-    ("Object", ["name"]),
+    ("Object", ["name", "_aliasText"]),
     ("Source", ["_searchText"]),  # #125 Document FTS
     # (D10: the doc node is a :Source, so the
     # full-text leg rides the Source label).
@@ -8151,6 +8156,9 @@ from tortoise.projection.entities import (  # noqa: E402, I001
     identifier_tokens_enabled,
     promote_status_applies,
     revise_identifier_aliases,
+    # #15708: the ONE reader for "does this Point payload state aliases?" — the
+    # writer and the journal view's carry-forward must not spell it twice.
+    stated_point_aliases,
 )
 from tortoise.projection.edges import _EdgeHandlers  # noqa: E402
 from tortoise.projection.grounding import _GroundingMixin  # noqa: E402
@@ -10793,6 +10801,25 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 # Each key is gated on the writer's rule for THAT key, not on
                 # `key not in p`: an explicit `None`/`""`/`[]` writes no
                 # property either, so the stored value survives there too.
+                # ── #15708: a Point's forced-merge aliases survive a re-emit ──
+                # `_upsert_point_props` writes `aliases` only when the payload
+                # states a NON-EMPTY list (the same presence rule `tags` uses), so
+                # a later creation-shaped record that states none leaves the
+                # stored array on the node. Replacing the journal view outright
+                # would make `fold()` and `rebuild_all` disagree about the same
+                # journal — and, worse, a `#15700`-style evidence re-emit would
+                # look like it had wiped the wording the user merged away.
+                # ⛔ The SAME reader the writer uses (`entities.stated_point_aliases`),
+                # never a local re-spelling: a payload stating `aliases: [""]` is
+                # non-empty, but the writer drops the blank entry and writes
+                # NOTHING — so a naive gate here would keep a value the node never
+                # had and red `check_consistency` with an unclearable divergence
+                # (the `#8317` class, one prop over).
+                _stated_aliases, _ = stated_point_aliases(p)
+                if not _stated_aliases and "aliases" in _prev:
+                    _carried["aliases"] = _prev["aliases"]
+                    if "_aliasText" in _prev:
+                        _carried["_aliasText"] = _prev["_aliasText"]
                 if not p.get("extractedFrom") and "extractedFrom" in _prev:
                     _carried["extractedFrom"] = _prev["extractedFrom"]
                 _ef_all = p.get("extractedFromAll")
@@ -16765,6 +16792,13 @@ class FalkorProjection(
                         "    n.sourceVersionTransit = NULL, "
                         "    n.extractedFromAll = NULL, "
                         "    n.tags = NULL, "
+                        # #15708: a re-created Point is a DIFFERENT incarnation,
+                        # so the wording a user forced onto the old one must not
+                        # come back with it. Same class as `tags` above and the
+                        # same #4042 rule: the wipe covers every replay-derived
+                        # property, and `_apply_one`'s carry-forward is gated OFF
+                        # on exactly this boundary so the two halves agree.
+                        "    n.aliases = NULL, n._aliasText = NULL, "
                         "    n.mentions = NULL, "
                         "    n.eventId = NULL, n.source_session = NULL, "
                         "    n.source_harness = NULL, n.ingested_at = NULL",
@@ -22038,10 +22072,20 @@ class FalkorProjection(
         # pre-#11682 two-field index reads NOT current, so it takes the
         # drop→recreate migration instead of silently keeping the gap.
         ("Point", "quote", "FULLTEXT"),
+        # #15708: the alias mirror, on every entity label. Naming it HERE is what
+        # makes an existing graph read NOT current (`_schema_is_current` derives
+        # `required` from this literal, not from the declared tuple), so the
+        # sweep runs and the field is actually created — adding it to
+        # `_FULLTEXT_INDEX_LABEL_FIELDS` alone would create it on fresh databases
+        # only and leave every deployed graph un-migrated (`#11706`'s measured
+        # trap, pinned by `test_5407_index_label_parity.py`).
+        ("Point", "_aliasText", "FULLTEXT"),
         ("Event", "subject", "FULLTEXT"),
         ("Event", "name", "FULLTEXT"),
         ("Subject", "name", "FULLTEXT"),
+        ("Subject", "_aliasText", "FULLTEXT"),
         ("Object", "name", "FULLTEXT"),
+        ("Object", "_aliasText", "FULLTEXT"),
         # #4465 — the doc-node FTS leg rides ``:Source``, NOT the retired
         # ``:Document``: the sweep creates ``("Source", ["_searchText"])``
         # under the comment "#125 Document FTS" (D10: the doc node is a
@@ -22312,22 +22356,103 @@ class FalkorProjection(
         (declared ⊆ required) that makes that a red instead of a silent no-op.
 
         A probe that cannot run returns True (repair, never assume done).
+
+        ⛔ ``#15708`` review (P3): this used to answer from the FIRST
+        ``CALL db.indexes()`` row whose label is ``Point`` — the exact first-match
+        reading ``_label_fts_index_is_current`` was generalised to remove. It is
+        the same hazard one label over: the catalogue is a per-INDEX listing, so
+        where a label answers several rows (the shape
+        ``tests/test_indexes.py::_range_indexes`` already normalises) a RANGE row
+        leading a FULLTEXT row read *missing* for an index that WAS current — and
+        this probe's ``True`` is the gate on the UNCONDITIONAL drop→recreate in
+        ``_fix_point_array_fts_props``. So the question is asked through that
+        helper, over EVERY row for the label MERGED, with the polarity inverted
+        (``is_current`` False ⇒ missing True). That also makes the FULLTEXT
+        requirement explicit: a RANGE index on a field cannot answer
+        ``queryNodes``, so it is not coverage.
         """
-        try:
-            for row in self.g.query("CALL db.indexes()").result_set:
-                if row and row[0] == "Point":
-                    kinds = row[2] or {}
-                    return any(f not in kinds
-                               for f in self._POINT_FTS_TARGET_FIELDS)
-            return True
-        except Exception:
-            return True
+        return not self._label_fts_index_is_current(
+            "Point", self._POINT_FTS_TARGET_FIELDS)
 
     #: The fields the Event FULLTEXT index is SUPPOSED to carry (#244) — the
     #: SAME list the sweep CREATES it with, so the migration's target cannot
     #: drift from the schema it migrates to.
     _EVENT_FTS_TARGET_FIELDS: tuple[str, ...] = tuple(
         dict(_FULLTEXT_INDEX_LABEL_FIELDS)["Event"])
+
+    def _label_fts_index_is_current(
+            self, label: str, target_fields: tuple[str, ...]) -> bool:
+        """Does the EXISTING ``label`` FULLTEXT index already index every field?
+
+        ``#15708`` generalises the ``Event`` probe (#5440) to ANY label, because
+        the same trap recurs for every entity label whose FTS field set widens:
+        the drop→recreate migration is gated on a ONE-TIME marker, the marker is
+        ABSENT on a graph whose index is already the target shape (a fresh build
+        mints only the Point marker; a restore/DR graph carries no indexes and
+        skips the markers), and a drop against a healthy in-use index is a
+        destructive no-op that leaves a crash window where the label has no
+        index at all.
+
+        Requires each field to be indexed AS FULLTEXT (a RANGE index on a field
+        cannot answer ``queryNodes``), read from the same kinds map
+        ``_schema_is_current`` reads. Cannot-answer returns **False** — migrate,
+        never assume done.
+
+        ⛔ **EVERY row for the label is read, and their kinds are MERGED** —
+        the same walk ``_schema_is_current`` performs (it folds all rows into one
+        ``(label, prop, KIND)`` set) and the same one ``_graph_fulltext_labels``
+        performs. Answering from the FIRST row for the label made this a
+        first-match reading, and that is only safe if a label's rows are
+        interchangeable — which they are not by contract: the catalogue is a
+        per-INDEX listing, and ``tests/test_indexes.py::_range_indexes`` already
+        normalises a shape in which one label answers several rows (*"3.x servers
+        return a flat per-field list (one row per field)"*). On such a shape a
+        first-match answer reads RANGE where it should read FULLTEXT and returns
+        **False for an index that IS current** — and the caller's response to
+        False is the destructive drop→recreate branch (`#15708` review P2),
+        against a healthy in-use index: the crash window and concurrent-boot
+        hazard `#5440` exists to prevent.
+
+        ⚠️ **THE CLAIM IS NO WIDER THAN THE MEASUREMENT, and it is NARROWER than
+        the report above.** The deployed docker engine answers **ONE merged row
+        per label**, so the first-match version was CORRECT there. Measured on
+        this worktree's lane container, graph module **ver 42006**, three
+        construction paths — RANGE DDL then ``CREATE FULLTEXT INDEX`` DDL; RANGE
+        DDL then the LEGACY ``CALL db.idx.fulltext.createNodeIndex(…)``
+        procedure (the form `_drop_fulltext_index`'s comment records on server
+        v4.16.7); and two successive FULLTEXT DDL creations on ONE label — every
+        path answered exactly **1 row** for the label with all properties merged
+        into its kinds map. So this merge is a **defensive correction** for the
+        row shapes the two sibling reads already handle, not a fix for a
+        reproducible defect on 4.20.6: on that engine old and new code agree.
+        `tests/test_15708_entity_aliases.py` pins it as the merge property, and
+        says so in its docstring.
+
+        The embedded engine emits a SINGLE row per label with all properties
+        merged into one kinds map, which this walk handles unchanged — one row is
+        simply a merge of one.
+        """
+        try:
+            merged: dict[str, set[str]] = {}
+            seen = False
+            for row in self.g.query("CALL db.indexes()").result_set:
+                if not row or str(row[0]) != label:
+                    continue
+                if len(row) < 3 or not isinstance(row[2], dict):
+                    return False
+                seen = True
+                for prop, kinds in row[2].items():
+                    if isinstance(kinds, str):
+                        kinds = [kinds]
+                    merged.setdefault(str(prop), set()).update(
+                        str(k).upper() for k in (kinds or ()))
+            if not seen:
+                return False
+            return all(
+                "FULLTEXT" in merged.get(field, set())
+                for field in target_fields)
+        except Exception:
+            return False
 
     def _event_fts_index_is_current(self) -> bool:
         """Does the EXISTING Event FULLTEXT index already index BOTH fields?
@@ -22353,22 +22478,19 @@ class FalkorProjection(
         ``_schema_is_current`` reads. A probe that cannot answer returns
         False — migrate, never assume done.
         """
-        try:
-            for row in self.g.query("CALL db.indexes()").result_set:
-                if not row or str(row[0]) != "Event":
-                    continue
-                if len(row) < 3 or not isinstance(row[2], dict):
-                    return False
-                for field in self._EVENT_FTS_TARGET_FIELDS:
-                    kinds = row[2].get(field)
-                    if isinstance(kinds, str):
-                        kinds = [kinds]
-                    if "FULLTEXT" not in {str(k).upper() for k in (kinds or ())}:
-                        return False
-                return True
-            return False
-        except Exception:
-            return False
+        return self._label_fts_index_is_current(
+            "Event", self._EVENT_FTS_TARGET_FIELDS)
+
+    @staticmethod
+    def _entity_fts_target_fields(label: str) -> tuple[str, ...]:
+        """The fields an entity label's FULLTEXT index is SUPPOSED to carry.
+
+        Static because it reads ONE module-level declaration and no store state —
+        the same reason `_POINT_FTS_TARGET_FIELDS` is a class attribute. That also
+        lets a test assert the migration's target without constructing a
+        projection against a live engine.
+        """
+        return tuple(dict(_FULLTEXT_INDEX_LABEL_FIELDS)[label])
 
     def _array_valued_fts_prop_exists(self) -> bool:
         """Does any Point still store a DECLARED FTS prop as an ARRAY?
@@ -23461,6 +23583,41 @@ class FalkorProjection(
                                 # decision as the Point branch.
                                 _level, _msg = self._classify_fts_migration_failure(
                                     "Event", created, dropped, e
+                                )
+                                logger.log(_level, _msg)
+                        elif label in ("Object", "Subject"):
+                            # ── #15708: widen the entity labels to `_aliasText` ──
+                            # Same shape as the Event branch (#244/#5440) and for
+                            # the same reason: a FULLTEXT index cannot be widened
+                            # in place, so the field set is migrated by
+                            # drop→recreate — gated on the SCHEMA probe, never on
+                            # a marker alone. No `Meta` node is minted (a new flag
+                            # for a fact `db.indexes()` already answers is
+                            # bookkeeping that goes stale); the probe IS the
+                            # watermark, so a second open takes the
+                            # `_schema_is_current()` fast path above.
+                            # ⚠️ STATED RESIDUAL: that fast path holds only when the
+                            # widening SUCCEEDS. On an engine that cannot drop a
+                            # FULLTEXT index (FalkorDBLite embedded — the Event
+                            # branch above documents the same limitation), the
+                            # index stays narrow, `_schema_is_current()` can never
+                            # read current again, and every construction re-runs
+                            # the sweep. That is the pre-existing Event shape, not
+                            # a new failure mode; the alternative (a marker) would
+                            # record "migrated" over an index that is not.
+                            _target = self._entity_fts_target_fields(label)
+                            created = False
+                            dropped = False
+                            try:
+                                if not self._label_fts_index_is_current(
+                                        label, _target):
+                                    dropped = self._drop_fulltext_index(label)
+                                    self._create_fulltext_index(
+                                        label, list(_target))
+                                    created = True
+                            except Exception as e:
+                                _level, _msg = self._classify_fts_migration_failure(
+                                    label, created, dropped, e
                                 )
                                 logger.log(_level, _msg)
                     else:
@@ -24968,6 +25125,25 @@ class FalkorProjection(
             if not isinstance(state, dict):
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
                 return 0
+            # ⛔ #15708: COPY BEFORE TOUCHING IT. `state` is the caller's own dict
+            # reference (`ev["state"]`) — the arms below POP managed keys and, new
+            # in this change, DERIVE `_aliasText`. Mutating it in place made the
+            # same record read differently on a second pass and let a derived
+            # value escape into the journal view `fold()` compares against, which
+            # is the #331 parity rule this fold exists to keep.
+            state = dict(state)
+            # ``aliases[]`` and its derived flat mirror. A record written before
+            # #15708 (an `#12047` merge journal, say) carries the array and no
+            # mirror, so the DERIVATION here is what makes an existing graph's
+            # recorded aliases searchable on the next `rebuild_all` instead of
+            # only the ones written after this change.
+            if label in ("Object", "Subject", "Point") \
+                    and "aliases" in state and "_aliasText" not in state:
+                from ..alias_policy import derive_alias_text
+
+                _derived_text = derive_alias_text(state.get("aliases"))
+                if _derived_text is not None:
+                    state["_aliasText"] = _derived_text
             # #3585 (P1-1): a well-formed state op whose target the journal
             # materializes only LATER is a forward reference (the live write
             # no-op'd it). SKIP the fold entirely — on `rebuild_all` the node

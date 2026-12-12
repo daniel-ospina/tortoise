@@ -278,6 +278,16 @@ from .projection.entities import (
     flatten_search_keys_prop as _flatten_search_keys_prop,
     revise_identifier_aliases as _revise_identifier_aliases,
 )
+# #15707 slice 2 — `Subject.externalIds`'s list→JSON encode, its door-level AX
+# refusal and its read-side decode. Same ONE-HOME rule as the `mentions` pair
+# above: the SDK doors, the generic update door and the replay fold all call the
+# projection's own helpers rather than re-spelling the rule (#7369's silent drop
+# is the failure mode; a second copy is how the next door re-introduces it).
+from .projection.entities import (
+    decode_subject_json_record_props as _decode_subject_json_record_props,
+    encode_subject_json_record_props as _encode_subject_json_record_props,
+    validate_external_ids as _validate_external_ids,
+)
 # #8933 Stage 2 — the write half at the CREATE door. Both are the SAME helpers
 # `_upsert_point_props` uses, so a live create and a rebuild replay derive
 # identically instead of drifting (the ruling's criterion 2).
@@ -22792,6 +22802,30 @@ class TortoiseSDK:
         # it drops F6's case too).
         subject_entity_names: set[str] = set()
         subject_entity_names_folded: set[str] = set()
+        #: #15708 — `{variant spelling: [aliases]}` from Stage 1 + D3, keyed the
+        #: way this loop writes entities. The rename that folds `Acme Corp` onto
+        #: `Acme` used to leave the variant unaddressable (`T-alias` 0.000 in
+        #: `#14922`); it rides `create_entity` so it lands on the node THIS write
+        #: resolves to (a fresh mint AND a link-before-create reuse alike, because
+        #: the projection unions the array either way).
+        _alias_map: dict[str, list[str]] = {}
+        _alias_fold_map: dict[str, list[str]] = {}
+        # #15708: ONE alias vocabulary for both halves of this loop — the
+        # admission/union rule (`alias_policy`) the projection's `ON MATCH` also
+        # uses, so the write path and the fold cannot diverge.
+        from .alias_policy import entity_alias_key as _alias_key
+        from .alias_policy import union_entity_aliases as _union_aliases
+        #: #15708 review P1 — `{entity id: {alias key, …}}`, the spellings this
+        #: capture ACTUALLY carried on a `create_entity` for that id. It is the
+        #: only sound reason to skip a `reuse_entity_aliases` row below: an id
+        #: being in `entity_index` says a write happened, NOT that it carried
+        #: THIS cluster's variants (they live in `reuse_aliases`, not
+        #: `entity_aliases`, so the create passed no `aliases` at all).
+        _carried_aliases: dict[str, set[str]] = {}
+        for _k, _v in (out.get("entity_aliases") or {}).items():
+            if isinstance(_k, str) and _v:
+                _alias_map[_k] = list(_v)
+                _alias_fold_map[_k.casefold()] = list(_v)
         # #11237: `{name: [(graph_id, kind), …]}` — every entity THIS capture
         # wrote, so the S5 Job 1 relation leg can resolve a stated endpoint
         # name to the node it denotes (see the write leg below).
@@ -22830,16 +22864,22 @@ class TortoiseSDK:
                 # delta-maintain it, which cannot express "another name still holds
                 # this folded key".
                 subject_entity_names.add(name)
+            _aliases_for_name = _alias_map.get(name) or _alias_fold_map.get(
+                name.casefold())
             try:
                 if _is_subject:
                     _written = self.create_entity(
                         "subject", name,
                         **({"subjectKind": _ekind} if _ekind is not None else {}),
+                        **({"aliases": _aliases_for_name}
+                           if _aliases_for_name else {}),
                         is_episodic=False)
                 else:
                     _written = self.create_entity(
                         "object", name,
                         **({"objectKind": _ekind} if _ekind is not None else {}),
+                        **({"aliases": _aliases_for_name}
+                           if _aliases_for_name else {}),
                         is_episodic=False)
                 # #11237: the S5 Job 1 relation write leg needs the GRAPH id
                 # each emitted entity resolved to — a relation names two
@@ -22857,6 +22897,10 @@ class TortoiseSDK:
                     _written, "subject" if _is_subject else "object", _ekind)
                 _landed_layers.setdefault(name, set()).add(_landed_layer)
                 if _node_id:
+                    if _aliases_for_name:
+                        _carried_aliases[_node_id] = (
+                            _carried_aliases.get(_node_id, set())
+                            | {_alias_key(_a) for _a in _aliases_for_name})
                     # The LANDED kind, not the declared one: the node carries the
                     # redirected kind, and Layer-1 identity is `(name, kind)`
                     # (#11235) — the relation leg below resolves graph ids from
@@ -22901,6 +22945,81 @@ class TortoiseSDK:
         # holds.
         subject_entity_names_folded = {
             _fold(_n) for _n in subject_entity_names}
+        # ── #15708: aliases for a STORE-BOUND cluster ──
+        # Stage 1 binds a mention to an existing store node and RENAMES the
+        # payload to that node's spelling (`batch_normalise.plan_batch`), so the
+        # cluster's own variants never ride `entity_aliases` — they ride
+        # `reuse_entity_aliases`, naming the store id directly. Two defects have
+        # lived here, and they must be fixed TOGETHER because fixing either one
+        # alone exposes the other (`#15794` review P1/P2):
+        #
+        # ⛔ P1 — the skip must be about the SPELLINGS, never about the id. The
+        # rename means the reuse target IS in the payload, so its node id lands
+        # in `entity_index` in the ordinary case; a guard on "was this id written
+        # above" therefore skipped this write EVERY time, and a second capture
+        # that re-mentioned an existing entity never persisted the new spelling
+        # (`T-alias` stayed 0 for exactly the re-mention stream that needs a
+        # durable lookup key most). The id was also not evidence of coverage: the
+        # create path passes `aliases` only from `entity_aliases`, which for a
+        # reuse cluster is empty. So the skip is now keyed on
+        # `_carried_aliases` — did THIS capture already put these spellings on
+        # that node — and only when every incoming spelling is covered.
+        #
+        # ⛔ P2 — the write must be a UNION, never a replacement. `_update_entity`
+        # writes `SET n += $props`, so passing this batch's array alone REPLACED
+        # the stored one (and its `_aliasText` mirror): an alias the node already
+        # answered to was durably dropped, and the record row received the same
+        # replaced array, so a replay reproduced the loss instead of healing it.
+        # The union is the SAME rule the projection's `ON MATCH` applies
+        # (`projection.entities._union_entity_aliases`), and it is written through
+        # `update_knowledge` so the live node, the `EntityMutated` journal line
+        # (`state.aliases` + `state._aliasText`) and the replay fold all carry one
+        # array — `derived == replay(journal)`.
+        for _row in (out.get("reuse_entity_aliases") or []):
+            if not isinstance(_row, dict):
+                continue
+            _rid = str(_row.get("id") or "")
+            _reuse_aliases = _row.get("aliases")
+            if not _rid or not _reuse_aliases:
+                continue
+            _already_carried = _carried_aliases.get(_rid) or set()
+            if all(_alias_key(_a) in _already_carried
+                   for _a in _reuse_aliases):
+                # A true repeat: this capture already wrote every one of these
+                # spellings onto that very node. Nothing to add.
+                continue
+            try:
+                # The node's OWN state is read here, not assumed: the union is
+                # only as good as the array it starts from, and `_get_entity` is
+                # the SDK's internal cache-only accessor (no record-seam
+                # round trip mid-write).
+                _stored = self._get_entity(_rid) or {}
+                _stored_name = str(_stored.get("name") or "")
+                _union = _union_aliases(
+                    _stored.get("aliases"), _reuse_aliases,
+                    canonical_name=_stored_name or str(_row.get("name") or ""),
+                    filter_generic=False)
+                # A union that equals what the node already stores is NOT a
+                # write: `_carried_aliases` already skips the spellings this
+                # capture wrote, and this covers the other repeat — a spelling a
+                # PREVIOUS capture persisted. Writing it anyway would append an
+                # `EntityMutated` line per re-mention for no change in state
+                # (the same journal-growth shape `_create_entity` measures and
+                # accepts for duplicate registrations; here it is avoidable).
+                if _union == _union_aliases(
+                        _stored.get("aliases"), [],
+                        canonical_name=_stored_name or
+                        str(_row.get("name") or ""),
+                        filter_generic=False):
+                    continue
+                self.update_knowledge(_rid, aliases=_union)
+            except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
+                # An alias is a courtesy lookup key; losing one must never fail a
+                # capture whose entities and claims are already written. NAMED,
+                # never silent (#2164's warning-grade channel for entity writes).
+                warnings.append(
+                    f"alias write failed for entity {_rid}: "
+                    f"{type(exc).__name__}: {exc}")
         if entity_failures:
             warnings.extend(entity_failures)
             warnings.append(
@@ -30703,8 +30822,20 @@ class TortoiseSDK:
             })
         return out
 
-    def approve_merge(self, candidate_id: str, action: str = "merge") -> dict:
+    def approve_merge(self, candidate_id: str, action: str = "merge",
+                      target_id: str | None = None) -> dict:
         """Review a dedup candidate — a content Point OR an entity (Object/Subject).
+
+        ``target_id`` (#15708, owner-approved 2026-12-09) is the EXPLICIT
+        survivor: it turns the verb from *"apply the pair the queue shows"* into
+        *"merge these two, because a user said so"*. Optional and additive — the
+        surface does not grow (0 new MCP tools, 0 new public SDK methods).
+
+        A user-forced merge is the ONE place a merged-away spelling is preserved
+        even when it looks like a generic description: the user asserted the
+        equivalence, and losing the wording they merged away is the defect
+        ``#14910`` names. ``filter_generic=False`` on every forced arm — the
+        mechanical bounds (count, length) still apply.
 
         action='reject' → the candidate stays separate (reviewed=true, a
         DedupeRejected event) and is no longer surfaced by list_dedup_candidates.
@@ -30752,6 +30883,20 @@ class TortoiseSDK:
         """
         if action not in ("merge", "reject"):
             raise ValueError(f"action must be 'merge' or 'reject', got {action!r}")
+        # ── #15708: the FORCED-survivor validation, before any read ──
+        # Both refusals are shape errors a caller can see without touching the
+        # graph, and both would otherwise write a nonsense verdict (a reject that
+        # names a survivor; a node merged into itself, which `apply_entity_merge`
+        # refuses one layer down with a message about "two distinct entities" that
+        # does not say which input was wrong).
+        if target_id is not None and action != "merge":
+            raise ValueError(
+                "target_id is only valid with action='merge' — a 'reject' names a "
+                "pair it refuses, not a survivor (#15708)")
+        if target_id is not None and str(candidate_id) == str(target_id):
+            raise ValueError(
+                f"Cannot merge {candidate_id!r} into itself — a forced merge "
+                "needs two distinct nodes (#15708)")
         proj = self._get_proj()
         # ── #12047: entity branch FIRST — an Object/Subject id is not a Point id.
         # ⛔ LABEL-SCOPED probes, never `MATCH (n) WHERE n.id = $id AND
@@ -30768,7 +30913,8 @@ class TortoiseSDK:
             if ent_rows:
                 break
         if ent_rows:
-            _entity_verdict = self._approve_entity_merge(candidate_id, action, ent_rows[0])
+            _entity_verdict = self._approve_entity_merge(
+                candidate_id, action, ent_rows[0], target_id=target_id)
             # `None` = "this id is an entity, but there is no entity verdict and it
             # is ALSO a Point" — fall through to the content branch below rather
             # than making a legitimate content verdict unreachable (review).
@@ -30782,9 +30928,19 @@ class TortoiseSDK:
             raise ValueError(f"No point {candidate_id!r}")
         props = rows[0][0]
         is_temporal = bool(props.get("temporal_candidate"))
-        if not (props.get("dedup_candidate") or is_temporal):
+        if not (props.get("dedup_candidate") or is_temporal
+                or target_id is not None):
             raise ValueError(
                 f"Point {candidate_id!r} is not a dedup/temporal candidate")
+        if target_id is not None and is_temporal:
+            # ⛔ A temporal pair is wired at PROMOTION (the live-prior rule), and
+            # a forced `target_id` would be a THIRD survivor for a decision that
+            # already carries one. Refusing is better than silently ignoring one
+            # of the two targets.
+            raise ValueError(
+                f"Point {candidate_id!r} is a temporal candidate — its pair is "
+                "wired at promotion and cannot take a forced target_id "
+                "(#15708); use the dedup/entity surface for a forced merge")
         if is_temporal:
             # Temporal candidates: mark reviewed; the wire/supersede happens
             # at promotion (live-prior rule — never draft→live wiring).
@@ -30813,7 +30969,45 @@ class TortoiseSDK:
                     "wired": False,
                     "deferred_to_promotion": action == "merge",
                     "target_id": props.get("temporal_target_id")}
-        target_id = props.get("dedup_target_id")
+        target_id = target_id or props.get("dedup_target_id")
+        if action == "merge" and target_id:
+            # ── #15708: the survivor must be a MERGEABLE Point ──
+            # ⛔ GATED ON `target_id`, NOT on `forced` (review P2): the alias
+            # write below runs on BOTH merge doors — a reviewer confirming a
+            # queued dedup candidate is the same act as a forced merge — so a
+            # validation that covered only the forced door left the other one
+            # writing preserved wording onto an operator or a terminal claim,
+            # i.e. onto a node no read surface serves.
+            # A merge into an operator would make a claim into a logical
+            # connective's home (an operator's slots are the belief model's
+            # input), and a merge into a TERMINAL claim would park preserved
+            # wording on a node every read surface already excludes — the alias
+            # would exist and be unreachable, which is the defect this issue is
+            # about, one door over.
+            from tortoise.live import is_terminal_status as _is_terminal
+
+            _trow = proj.g.ro_query(
+                "MATCH (n:Point {id:$id}) RETURN properties(n)",
+                params={"id": target_id},
+            ).result_set
+            if not _trow:
+                raise ValueError(
+                    f"No point {target_id!r} to merge {candidate_id!r} into "
+                    "(#15708 target_id)")
+            _tprops = _trow[0][0] or {}
+            if _tprops.get("is_operator"):
+                raise ValueError(
+                    f"Point {target_id!r} is an OPERATOR — a claim cannot merge "
+                    "into a logical connective (#15708)")
+            if _is_terminal(
+                    _tprops.get("status"), bool(_tprops.get("outdated")),
+                    is_closed=_tprops.get("isClosed"),
+                    stage_slot=_tprops.get("stage_slot")):
+                raise ValueError(
+                    f"Point {target_id!r} is TERMINAL "
+                    f"(status={_tprops.get('status')!r}) — preserved aliases "
+                    "must land on a live survivor or no read surface will see "
+                    "them (#15708)")
         proj.g.query(
             "MATCH (n:Point {id:$id}) SET n.dedup_reviewed = $a, n.reviewed = true",
             params={"id": candidate_id, "a": action},
@@ -30843,17 +31037,113 @@ class TortoiseSDK:
                     wired = True  # already linked — idempotent approve
             else:
                 deferred = True  # wired at promotion (Variant C)
+        preserved: list[str] = []
+        if action == "merge" and target_id:
+            # ── #15708: KEEP THE WORDING THE USER MERGED AWAY ──
+            # Runs on BOTH merge doors — a forced `target_id` and a reviewer
+            # confirming a queued dedup candidate are the same act (a human said
+            # these two are one claim). The candidate's content and any aliases it
+            # already carried move onto the survivor as searchable aliases; the
+            # candidate keeps its own text (`apply_entity_merge`'s
+            # non-destructive rule, `#12047`/`#783`), so lineage is preserved and
+            # nothing is deleted.
+            preserved = self._preserve_point_merge_alias(target_id, props)
         if action == "reject":
             self._emit_event("DedupeRejected", point=self._get_point(candidate_id))
         else:
             self._emit_event("DedupeRecorded", point=self._get_point(candidate_id))
         return {"candidate_id": candidate_id, "action": action,
                 "wired": wired, "deferred_to_promotion": deferred,
-                "target_id": target_id}
+                "target_id": target_id,
+                **({"aliases": preserved} if preserved else {})}
+
+    @staticmethod
+    def _aliases_decoration(row) -> dict:
+        """``{"aliases": [...]}`` for an entity hit row whose last column is it.
+
+        ``(#15708)`` Additive and absent-when-empty, the same rule the capture
+        receipt uses. Never char-splits a bare-string array: a pre-#15708 graph
+        may hold one (``aliases`` is undeclared-but-writable), and iterating it
+        would return ``["T", "h", "e", …]`` to a caller.
+        """
+        if len(row) <= 5 or not row[5]:
+            return {}
+        stored = row[5]
+        if isinstance(stored, str):
+            stored = [stored]
+        aliases = [a for a in stored if isinstance(a, str) and a]
+        return {"aliases": aliases} if aliases else {}
+
+    def _preserve_point_merge_alias(self, survivor_id: str,
+                                    candidate_props: dict) -> list[str]:
+        """Union a merged-away claim's text into the survivor's ``aliases[]``.
+
+        ``#15708``'s Point half. Automatic paraphrase folding writes ZERO aliases
+        (each source's verbatim quote rides its ``extractedFrom`` edge — the
+        owner ruling that ``Point`` must not accumulate paraphrases); this runs
+        only when a USER forced or confirmed the merge.
+
+        ⛔ Journalled AND live. A bare ``SET`` would be the ``#7951`` class — state
+        a rebuild loses — so the write goes through ``_journal_entity_mutation``
+        with the same values it applied, exactly as ``apply_entity_merge`` does
+        for entities.
+        """
+        from .alias_policy import (
+            derive_alias_text,
+            union_point_merge_aliases,
+        )
+
+        proj = self._get_proj()
+        rows = proj.g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases",
+            params={"id": survivor_id},
+        ).result_set
+        if not rows:
+            return []
+        survivor_content = rows[0][0] or ""
+        existing = rows[0][1]
+        incoming = [candidate_props.get("content") or ""]
+        if isinstance(candidate_props.get("aliases"), (list, tuple)):
+            incoming.extend(candidate_props.get("aliases") or [])
+        elif isinstance(candidate_props.get("aliases"), str):
+            incoming.append(candidate_props["aliases"])
+        new_aliases = union_point_merge_aliases(
+            existing, incoming, canonical_content=survivor_content)
+        if not new_aliases:
+            return []
+        alias_text = derive_alias_text(new_aliases)
+        # Routed through the projection's extra-props lane — the one home for
+        # writing props the fold does not declare — rather than a hand-rolled
+        # `SET` from the SDK. Same single statement, one writer of the rule.
+        proj._persist_extra_props(
+            "MATCH (n:Point {id:$id})", {"id": survivor_id},
+            {"aliases": new_aliases, "_aliasText": alias_text},
+            frozenset())
+        # APPLY-FIRST, DECLARED: the cache write above, then this record (the
+        # lane `approve_merge` carries, and `_preserve_point_merge_alias` is
+        # inventoried in `tests/test_9124_declared_live_doors.py`). ⛔ The
+        # append's OUTCOME is not ignored (#15708 review P2): a failed append
+        # leaves the alias LIVE-ONLY, so the next `rebuild_all` drops the wording
+        # the user merged away — named here rather than left to `_emit_event`'s
+        # generic warning, because THIS is the row a reader would need to know
+        # about.
+        if self._journal_entity_mutation(
+                "Point", survivor_id, "revise",
+                state={"aliases": new_aliases, "_aliasText": alias_text}) is False:
+            _logger.warning(
+                "the preserved alias on Point %r could not be journalled — it is "
+                "LIVE-ONLY and a rebuild will drop it (#15708)", survivor_id)
+        return new_aliases
 
     def _approve_entity_merge(self, candidate_id: str, action: str,
-                              row) -> dict | None:
+                              row, target_id: str | None = None) -> dict | None:
         """The entity half of :meth:`approve_merge` (#12047).
+
+        ``target_id`` (#15708) is the forced survivor. It REPLACES the recomputed
+        pair — not a hint the resolver is asked to agree with — because a user
+        naming the survivor is exactly the case the queue could not serve
+        (ambiguous pair, or a pair the scan never offered). The same non-
+        destructive semantics apply, with ``method='user_forced'``.
 
         Split out so the content/temporal Point branch above keeps its exact
         shape (three pinned suites read it) and this branch owns the entity
@@ -30980,10 +31270,91 @@ class TortoiseSDK:
             return {"candidate_id": candidate_id, "action": "reject",
                     "candidate_type": "entity", "wired": False,
                     "deferred_to_promotion": False, "target_id": target_id}
-        # ⛔ A MERGE never takes the lenient path: it needs the survivor the queue
-        # showed, so `EntityScanUnavailable` (a truncated window) propagates and
-        # the caller is told to re-list, rather than folding into a guessed node.
-        pair = entity_pair_for(proj.g, candidate_id)
+        # ── #15708: the FORCED survivor, validated and label-matched ──
+        forced = target_id is not None
+        if forced:
+            # ⛔ SAME LABEL ONLY. A merge is a recorded alias on a survivor, and
+            # an alias that crosses labels would resolve a mention of one kind to
+            # a node of another (the `#12296` kind_conflict veto exists precisely
+            # to refuse that inference). `Subject` <-> `Object` is therefore
+            # refused rather than "made to work".
+            _labels, _props = row
+            _cand_labels = {str(x) for x in (_labels or ())}
+            _trow = None
+            _tlabel = None
+            # ⛔ TWO LITERAL STATEMENTS, never one f-string with the label
+            # interpolated: `#9124`'s §17.1 classifier cannot prove an f-string
+            # statement read-only, so a label-formatted PROBE was graded a WRITE
+            # reached with no declared lane (measured: the census redded on this
+            # line). The label set is closed and stated here, which is the same
+            # reason the sibling probes above spell both.
+            _trow = proj.g.ro_query(
+                "MATCH (n:Object {id: $id}) RETURN labels(n), properties(n)",
+                params={"id": str(target_id)},
+            ).result_set
+            _tlabel = "Object" if _trow else None
+            if not _trow:
+                _trow = proj.g.ro_query(
+                    "MATCH (n:Subject {id: $id}) RETURN labels(n), properties(n)",
+                    params={"id": str(target_id)},
+                ).result_set
+                _tlabel = "Subject" if _trow else None
+            if not _trow:
+                raise ValueError(
+                    f"No entity {target_id!r} to merge {candidate_id!r} into "
+                    "(#15708 target_id)")
+            if _tlabel not in _cand_labels:
+                raise ValueError(
+                    f"Cannot merge a {'/'.join(sorted(_cand_labels))} into a "
+                    f"{_tlabel} — a forced merge needs the SAME label on both "
+                    "sides (#15708)")
+            _tprops = _trow[0][1] or {}
+            if _tprops.get("resolved_from"):
+                raise ValueError(
+                    f"Entity {target_id!r} was itself merged away "
+                    f"(resolved_from={_tprops.get('resolved_from')!r}) — a forced "
+                    "merge needs a LIVE survivor, not a retired carrier "
+                    "(#15708)")
+            # ⛔ AND NOT A TERMINAL ONE (#15708 review, P3): a preserved alias on a
+            # `deprecated`/`superseded` node is an alias no read surface serves —
+            # the same unreachability the Point arm refuses, one label over. The
+            # vocabulary is `commit_ops`' own dead set for the label (the same one
+            # the supersession doors consult), never a literal here.
+            _dead_statuses = _SUPERSESSION_DEAD_SETS.get(_tlabel) or frozenset()
+            _tstatus = str(_tprops.get("status") or "")
+            # ⛔ THE CARRIER IS A DEAD STATE TOO (#15708 review, P3). An
+            # `:Object`/`:Subject` redacted by the supersession door carries
+            # `supersededBy` (and usually `supersededAt`) and may carry NO
+            # `status` at all — `#10192`'s own note records that such a row IS
+            # persisted and that the record answers `superseded` for it, and
+            # `live._terminal_excluded` drops it from recall. A status-only test
+            # therefore merged into a node no read surface serves: the exact
+            # unreachability this check exists to prevent, on the one shape the
+            # legacy fold still produces.
+            # ⛔ ALL FOUR CARRIER SPELLINGS, and that is the whole point: the
+            # record fold this check mirrors reads `superseded_by` **and**
+            # `superseded_at` (`sdk.py:6580`'s CASE), `#10192`'s own note records
+            # that the SNAKE spelling was measured reachable pre-guard, and a
+            # legacy id-only `ObjectSuperseded` writes `superseded_at` alone. A
+            # camelCase-only test is narrower than the predicate it cites — the
+            # exact mistake `#10192`'s camel-only tuple already cost once.
+            _superseded = any(
+                _tprops.get(_k) for _k in ("supersededBy", "superseded_by",
+                                           "supersededAt", "superseded_at"))
+            if (_tstatus and _tstatus in _dead_statuses) or _superseded:
+                raise ValueError(
+                    f"Entity {target_id!r} is TERMINAL "
+                    f"(status={_tstatus or _tprops.get('supersededBy')!r}) — "
+                    "preserved aliases must land on a live survivor or no read "
+                    "surface will see them (#15708)")
+            pair = {"survivor_id": str(target_id), "method": "user_forced",
+                    "similarity": 1.0}
+        else:
+            # ⛔ A MERGE never takes the lenient path: it needs the survivor the
+            # queue showed, so `EntityScanUnavailable` (a truncated window)
+            # propagates and the caller is told to re-list, rather than folding
+            # into a guessed node.
+            pair = entity_pair_for(proj.g, candidate_id)
         if pair is None:
             # An id can be carried by BOTH a Point and an Object/Subject (the
             # explicit-id doors make that reachable). The entity probes above run
@@ -31023,7 +31394,17 @@ class TortoiseSDK:
                     f"verdict with 'merge' onto the same survivor")
         result = apply_entity_merge(
             self, candidate_id, pair["survivor_id"],
-            method=pair["method"], similarity=pair["similarity"])
+            method=pair["method"], similarity=pair["similarity"],
+            # ⛔ `filter_generic=False` on BOTH doors, and it is not a preference:
+            # the generic-description rule is an AUTOMATIC-CAPTURE admission rule
+            # (`#15708`'s boundary), and a merge — forced or reviewer-confirmed —
+            # is a decision that has already been made. `union_entity_aliases`
+            # re-normalises the side it is given, so passing `True` for the queued
+            # arm did not "keep the default": it re-judged the SURVIVOR'S STORED
+            # aliases and silently DELETED one the tree had already accepted
+            # (`the team`, written by a prior merge and load-bearing for
+            # `#12296`'s alias escape). A merge must add, never subtract.
+            filter_generic=False,)
         return {"candidate_id": candidate_id, "action": "merge",
                 "candidate_type": "entity", "wired": True,
                 "deferred_to_promotion": False,
@@ -53274,7 +53655,7 @@ class TortoiseSDK:
             elif entity_type == "subject":
                 rows = graph.query(
                     "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
-                    "n.subjectKind, n.status, n.supersededBy",
+                    "n.subjectKind, n.status, n.supersededBy, n.aliases",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -53282,6 +53663,12 @@ class TortoiseSDK:
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #15708: the spellings the entity ALSO answers to, so a
+                        # caller reading a hit can tell `Acme` from `Acme Corp`
+                        # without a second exact-lookup round trip. Additive:
+                        # absent (not `[]`) when there are none, which is the
+                        # same rule the capture receipt uses.
+                        **self._aliases_decoration(row),
                         # #14853 (the SUBJECT arm): the SAME epistemic
                         # decoration the object arm below carries (`:49898`), and
                         # for the same two reasons. `_supersede_entity` writes
@@ -53327,7 +53714,8 @@ class TortoiseSDK:
             elif entity_type == "object":
                 rows = graph.query(
                     "MATCH (n:Object) WHERE n.id IN $ids "
-                    "RETURN n.id, n.name, n.objectKind, n.status, n.supersededBy",
+                    "RETURN n.id, n.name, n.objectKind, n.status, n.supersededBy, "
+                    "n.aliases",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -53335,6 +53723,8 @@ class TortoiseSDK:
                     entity_data[oid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
+                        # #15708: the Subject arm's alias decoration, verbatim.
+                        **self._aliases_decoration(row),
                         # #1350: projection-owned status + successor (Object
                         # status fold). #9974 R1: the field is a LIVENESS
                         # decoration, so an absent stored status renders live
@@ -54016,7 +54406,13 @@ class TortoiseSDK:
             rows = proj.g.query(
                 "MATCH (o:Object) WHERE o.id IN $ids "
                 "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
-                "RETURN o.id, o.name, collect(coalesce(p.search_keys, ''))",
+                # #15708: the anchor's OWN recorded spellings ride the harvest.
+                # They are the highest-precision expansion terms there are — the
+                # graph has already decided these names denote this node — and
+                # leaving them out meant a query spelled `Acme Corp` expanded from
+                # an anchor named `Acme` without ever trying `Acme Corp` itself.
+                "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                "o.aliases",
                 params={"ids": anchor_ids},
             ).result_set
         except Exception:
@@ -54033,6 +54429,17 @@ class TortoiseSDK:
             name = str(row[1] or "").strip()
             if name:
                 aliases.append(name)
+            # The anchor's recorded aliases (see the RETURN above).
+            # ⛔ `aliases` is undeclared-but-writable, so a pre-#15708 graph can
+            # hold a BARE STRING (`update_entity(id, aliases="foo")` is
+            # reachable — `entity_resolver`'s own reader guards this). Iterating
+            # it would feed `T`, `h`, `e`, … into the expansion query as aliases.
+            _stored_aliases = row[3] if len(row) > 3 else None
+            if isinstance(_stored_aliases, str):
+                _stored_aliases = [_stored_aliases]
+            for stored in (_stored_aliases or ()):
+                if isinstance(stored, str) and stored.strip():
+                    aliases.append(stored.strip())
             # Bound per-anchor fan-out client-side (the collect() has no
             # LIMIT — a high-degree anchor must not unboundedly feed the
             # tokenizer; P2 #2557 review).
@@ -58415,6 +58822,44 @@ class TortoiseSDK:
         # contract.
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
             apply_result = proj.apply(event)
+        # ⛔ #15708: journal the array the WRITER stored, never the caller's.
+        # `Object`/`Subject` are MERGE folds and their alias rule is a UNION in
+        # the writer (`projection.entities._union_entity_aliases`, existing
+        # spellings first). This funnel journals the applied dict, so a
+        # re-mention that carries a PARTIAL array would put only that array in
+        # the record while the node kept the union — and since the record row is
+        # a KEY-LEVEL merge (`props = <table>.props || EXCLUDED.props`,
+        # `record_projection`), `aliases` and its `_aliasText` mirror were
+        # REPLACED: an alias that had already been captured and indexed stopped
+        # being searchable on the leg that answers (`#15597` retired the graph
+        # index on a record-backed store). Measured door: `create_entity(
+        # type='subject')` re-states the key on EVERY call (it is `_create_entity`
+        # unconditionally, unlike the `_obj_created`-gated object arm).
+        #
+        # Read AFTER the apply, so what is journaled is what the graph holds —
+        # the same "state = the values the GRAPH stored" rule `_update_entity`
+        # already applies to its own `EntityMutated`. A single reader, and the
+        # record seam still derives `_aliasText` with `derive_alias_text` (one
+        # derivation, not a second one here). Cost: one query per create that
+        # carries aliases; a create carrying none pays nothing.
+        if label in ("Object", "Subject") and event.get("aliases"):
+            _stored_alias_rows = proj.g.ro_query(
+                f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
+                params={"id": id_val}).result_set
+            if _stored_alias_rows:
+                _stored_aliases = _stored_alias_rows[0][0]
+                if isinstance(_stored_aliases, str):
+                    _stored_aliases = [_stored_aliases]
+                _stored_aliases = [a for a in (_stored_aliases or ())
+                                   if isinstance(a, str) and a.strip()]
+                if _stored_aliases:
+                    event["aliases"] = _stored_aliases
+                else:
+                    # The node states no alias (the writer writes the property
+                    # only when the array is non-empty), so the record must not
+                    # either — a stray `aliases: []` here would make the two
+                    # stores disagree about the property's SHAPE.
+                    event.pop("aliases", None)
         if label == "Event":
             # #2061: journal EventRecorded so SDK-created Events survive
             # rebuild_all (fold parity for Event-input operators).
@@ -58629,6 +59074,16 @@ class TortoiseSDK:
                     "property name(s) %s — WITHHELD from the read (#3998: the "
                     "graph indexes the raw, it is not the raw store). Run "
                     "`rebuild_all` to scrub them.", id_val, len(_denied), _denied)
+        # #15707 slice 2 — the READ half of the `externalIds` encode. The node
+        # holds ONE compact JSON scalar (an array of maps is silently dropped by
+        # the store, #7369); a caller asking for a Subject's external identity
+        # map means the `{provider, id, permanence?}` records, not a string it
+        # has to know how to parse. Non-mutating (a copy is returned only when a
+        # key was actually decoded), and a value that will not parse is left as
+        # stored rather than dropped. Graded on the WHOLE label set, like the
+        # publishability test above: a hybrid `(:Subject:Object)` is a Subject.
+        if "Subject" in (_labs or [resolved[0].get("label") or ""]):
+            _props = _decode_subject_json_record_props(_props)
         return _props
 
     def _stored_source_document_kinds(self, g, id_val: str):
@@ -59687,6 +60142,63 @@ class TortoiseSDK:
                                 # space THIS DOOR uses).
                                 goal_ending=lambda: _stored_goal_ending_view(
                                     self._get_proj(), id_val))
+        # ── #15708: `aliases` is ONE value across two stores ──
+        # The array is normalised through the SHARED policy's MECHANICAL bounds
+        # (per-item shape/length, the cap, the no-self-alias rule) and
+        # `_aliasText` is DERIVED here rather than accepted: it is an index
+        # mirror, and a caller-supplied mirror is a second source of truth for a
+        # value the write already knows (`alias_policy.derive_alias_text` is the
+        # one derivation, used by the projection fold too).
+        # ⛔ `filter_generic=False` is DELIBERATE and the boundary it leaves is
+        # stated rather than implied: this door serves CONFIRMED merges
+        # (`apply_entity_merge` writes through it), where the owner ruling on
+        # `#14910` is that the wording a user merged away is preserved. So a
+        # caller CAN store a generic alias (`"the vendor"`) here — the
+        # proper-name admission rule is an AUTOMATIC-CAPTURE rule and lives in the
+        # extractor (`#15708`'s Stage 1), not at this door.
+        # ⛔ THE BOUNDS ARE TYPE-DISPATCHED, because the two alias kinds are not
+        # the same value (#15708 review, P2). An ENTITY alias is a proper-name
+        # variant and is bounded as one (``MAX_ENTITY_ALIAS_CHARS`` 120,
+        # ``MAX_ENTITY_ALIAS_WORDS`` 8); a ``:Point`` alias is the verbatim
+        # wording a user merged AWAY, bounded generously
+        # (``MAX_POINT_ALIAS_CHARS`` 500, no word bound) so the claim sentence
+        # survives. This door used the entity bounds on BOTH, and the two
+        # values overlap: a merged-away claim sentence written here through
+        # ``update_knowledge(<point_id>, aliases=[…])`` failed the 8-word test,
+        # was DROPPED silently, and ``_aliasText`` was derived from the empty
+        # result — wiping wording ``_preserve_point_merge_alias`` had preserved,
+        # with no warning and no record. Every other ``:Point`` alias writer
+        # (``alias_policy.union_point_merge_aliases``) already used the Point
+        # bounds; this is the same rule on the surviving write door.
+        # ⛔ ``filter_generic=False`` is unchanged for entities, and the Point
+        # bound takes no ``filter_generic`` at all (there is nothing to filter:
+        # a merged-away claim is not a name).
+        # ⛔ Presence-gated: an unrelated `update_entity` pays nothing and leaves a
+        # stored alias array alone — the label probe below is spent only when a
+        # caller actually names ``aliases``.
+        if "aliases" in props:
+            from .alias_policy import derive_alias_text as _derive_alias_text
+            from .alias_policy import (
+                normalize_entity_aliases as _normalize_aliases,
+            )
+            from .alias_policy import (
+                normalize_point_merge_aliases as _normalize_point_aliases,
+            )
+
+            # The label is asked through the SAME key discipline the write below
+            # uses (``_label_reachable_by``), not a hand-rolled ``{id:$id}``
+            # MATCH: ``:Point`` is keyed by ``id`` only today, and a second
+            # reader of that rule is how a guard and its write drift apart.
+            # A hybrid (``:Point:Object``) takes the POINT bound, the same
+            # ``#3311`` Point-label precedence the ``status`` arm below applies:
+            # the more generous bound preserves wording, and over-refusing it is
+            # the loss this dispatch exists to stop.
+            if self._label_reachable_by(self._get_proj().g, "Point", id_val):
+                props["aliases"] = _normalize_point_aliases(props["aliases"])
+            else:
+                props["aliases"] = _normalize_aliases(
+                    props["aliases"], filter_generic=False)
+            props["_aliasText"] = _derive_alias_text(props["aliases"])
         # ── #5475 (residual): the UPDATE door onto every label ──
         # ``update_entity`` is the documented tenant route onto Object /
         # Subject / Event / Document / Source nodes, and each of those carries
@@ -59871,6 +60383,14 @@ class TortoiseSDK:
         # maps (see `projection.entities.encode_json_record_props`). Idempotent
         # for an already-canonical string.
         _encode_json_record_props(props)
+        # #15707 slice 2: the `:Subject` layer's own counterpart, for exactly the
+        # same reason — `externalIds` is a list of identity records and the node
+        # holds one compact JSON scalar (an array of maps is silently dropped,
+        # #7369). The door-level refusal runs FIRST so a malformed map is refused
+        # loudly here rather than degraded into a stored string the reader cannot
+        # trust; both calls are no-ops when the key is absent.
+        _validate_external_ids(props.get("externalIds"), door="update_entity")
+        _encode_subject_json_record_props(props)
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
         # its Point branch below writes caller props straight through
@@ -61931,6 +62451,19 @@ class TortoiseSDK:
                             and res.result_set[0][0]):
                         self._emit_event("PointRevised", id=id_val,
                                          **journaled_updates, **belief_updates)
+                    # #15708: a Point's `aliases` is the ONE prop this door writes
+                    # that `PointRevised` does not fold, so without this the value
+                    # landed LIVE and a rebuild dropped it — the `#7951` class, on
+                    # the very feature that promises durability. `EntityMutated`
+                    # is the recorded shape for a property revise (the same record
+                    # `apply_entity_merge` and the forced-merge path emit), and it
+                    # is emitted only after the write LANDED.
+                    if (res.result_set and res.result_set[0][0]
+                            and "aliases" in point_props):
+                        self._journal_entity_mutation(
+                            "Point", id_val, "revise",
+                            state={"aliases": point_props["aliases"],
+                                   "_aliasText": point_props.get("_aliasText")})
                 else:
                     # C1 (#3312 statuses, #3377 rename): this branch used to apply
                     # caller props with a live `SET n += $p` and emit NOTHING — so
@@ -62296,6 +62829,13 @@ class TortoiseSDK:
                     for _lifecycle_key in _lifecycle_keys:
                         props[_lifecycle_key] = _lifecycle_word
         if t == "subject":
+            # #15707 slice 2 — `externalIds` is a list of RECORDS on the payload
+            # and ONE compact JSON scalar on the node (FalkorDB drops an array of
+            # maps, #7369). Validate at the DOOR, where a caller can still act on
+            # the refusal, and encode before the write so the graph, the journal
+            # payload and the replay fold all carry the same spelling.
+            _validate_external_ids(props.get("externalIds"), door="create_entity")
+            _encode_subject_json_record_props(props)
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
             # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
             # deliberately distinct from ``memberOf``, ``:206``), following the
@@ -67872,7 +68412,18 @@ class TortoiseSDK:
             # `entity_absent_wire` is that rule's one home and returns `{}`
             # (falsy) only when it holds.
             return entity_absent_wire(answer)
-        return {**answer.props, **answer.as_wire()}
+        # #15707 slice 2 — the READ half of the `externalIds` encode, at the
+        # UNION door too. The record store holds the payload's snapshot
+        # (`SubjectAdded` → `NodeSnapshot(path=None)`), so it answers with the
+        # compact JSON scale the create door wrote while the cache side answers
+        # through `_get_entity`, which decodes. Without this the same id and the
+        # same prop answer in two shapes depending on which store replied — and
+        # `prefer` can flip shape inside one call. `_get_entity_served`'s own
+        # invariant is that both sides are compared through one reader; this is
+        # that reader's other arm. Idempotent when the cache side already
+        # answered in record form.
+        return {**_decode_subject_json_record_props(dict(answer.props)),
+                **answer.as_wire()}
 
     def _update_entity_any(self, id_val: str, **props) -> dict:
         """Update any entity's properties. Implementation behind

@@ -941,7 +941,8 @@ def _dependents_of(graph, node_id: str) -> list[str]:
 
 
 def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
-                       method: str, similarity: float) -> dict:
+                       method: str, similarity: float,
+                       filter_generic: bool = False) -> dict:
     """Fold ``candidate_id`` onto ``survivor_id`` WITHOUT deleting either node.
 
     The merge is recorded, not performed destructively (#2730 §6.7.3 — "record
@@ -1020,10 +1021,74 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         candidate_aliases = [candidate_aliases]
     elif not isinstance(candidate_aliases, (list, tuple, set)):
         candidate_aliases = []
-    alias_list = sorted(
-        {a for a in (aliases or []) if isinstance(a, str)}
-        | {a for a in candidate_aliases if isinstance(a, str)}
-        | {folded})
+    # ⛔ ONE alias policy (#15708): the union, the caps and the admission rule all
+    # come from `alias_policy`, the same module the extraction-time capture path
+    # uses — so a spelling this merge records and a spelling capture records are
+    # judged by ONE rule, not two.
+    #
+    # `filter_generic=False` by DEFAULT and that is deliberate: this function only
+    # runs for a CONFIRMED merge (a reviewer-approved pair, or a user-forced
+    # `target_id`), and the owner ruling on #14910 is that the wording a user
+    # merged away is preserved. Refusing `"the team"` here would delete the alias
+    # `#12296`'s alias escape depends on. The generic-description rule governs
+    # AUTOMATIC capture-time aliasing, where no human asserted an equivalence.
+    #
+    # ⛔ THE SURVIVOR'S STORED ALIASES ARE NEVER RE-JUDGED (#15708 review, P0).
+    # `union_entity_aliases` normalises BOTH sides, so a `filter_generic=True`
+    # here would run the capture-time admission rule over aliases the tree has
+    # ALREADY accepted — measured: a survivor carrying `aliases=["the team"]`
+    # (written by an earlier merge, and exactly what `#12296`'s alias escape
+    # reads) lost it on the next queued merge, with no warning and no record.
+    # Stored state is preserved; only genuinely NEW spellings are admitted under
+    # the caller's rule.
+    from .alias_policy import union_entity_aliases
+
+    # ⛔ FILTER THE INCOMING SIDE ON ITS OWN, THEN UNION — never hand the stored
+    # side back to `union_entity_aliases` with a filter turned on. That function
+    # normalises BOTH of its arguments, so the earlier two-call shape (union the
+    # survivor in, then union the candidate in "with the caller's rule") re-judged
+    # the survivor's stored aliases anyway and the invariant held only because
+    # every caller happened to pass `False` — a latent P0 for the next caller.
+    # Now the rule can only ever see the candidate's spellings.
+    alias_list = union_entity_aliases(
+        list(aliases or []),
+        [],
+        canonical_name=survivor_name,
+        filter_generic=False)
+    incoming_admitted = union_entity_aliases(
+        [],
+        list(candidate_aliases or []),
+        canonical_name=survivor_name,
+        filter_generic=filter_generic)
+    alias_list = union_entity_aliases(
+        alias_list,
+        incoming_admitted,
+        canonical_name=survivor_name,
+        filter_generic=False)
+    # ⛔ The CANDIDATE's fold is unioned UNCONDITIONALLY — including when it equals
+    # the survivor's own spelling. A merge of two same-fold rows legitimately
+    # leaves the survivor's own fold in `aliases[]`, and `#12296` pins that as a
+    # REVIEWER'S RECORD the readers narrow (`mention_is_own_name`), never a value
+    # the writer drops. So the canonical-name exclusion applies to the CALLER's
+    # aliases only, and the fold is added after it — under the same cap, but with
+    # a slot RESERVED for it (see the block below: it is the contract spelling).
+    if folded:
+        # ⛔ THE FOLD OWNS A SLOT AT THE CAP (#15708 review P2-D). `alias_list` is
+        # already capped at `MAX_ENTITY_ALIASES` by every union above, and its
+        # rule is "existing spellings first" — so on a survivor already holding
+        # 16 aliases the fold landed at position 17 and was cut, and the survivor
+        # gained NEITHER the candidate's aliases NOR its folded name. The fold is
+        # the `#12296` CONTRACT spelling (it is what makes a later write of the
+        # variant resolve instead of minting a twin), so it outranks a 16th stored
+        # variant: reserve one slot for it, exactly when it is not already there.
+        from .alias_policy import MAX_ENTITY_ALIASES, entity_alias_key
+
+        if (len(alias_list) >= MAX_ENTITY_ALIASES
+                and entity_alias_key(folded)
+                not in {entity_alias_key(a) for a in alias_list}):
+            alias_list = alias_list[:MAX_ENTITY_ALIASES - 1]
+        alias_list = union_entity_aliases(
+            alias_list, [folded], filter_generic=False)
     # The survivor's folded key is only FILLED, never rewritten: a caller may
     # have supplied its own `canonical_name` (`_with_folded_entity_name`
     # setdefaults), and a merge has no business overwriting what the caller

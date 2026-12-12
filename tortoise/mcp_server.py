@@ -10171,7 +10171,8 @@ def tortoise_list_dedup_candidates(candidate_type: str = "content",
 
 
 def tortoise_approve_merge(candidate_id: str,
-                           action: str = "merge") -> dict:
+                           action: str = "merge",
+                           target_id: str | None = None) -> dict:
     """Review a dedup/temporal candidate (W-2/W-4, #787).
 
     action='merge' → content: wire the alreadyDecided IMPL (draft prior) or
@@ -10179,13 +10180,19 @@ def tortoise_approve_merge(candidate_id: str,
     promotion. action='reject' → the candidate stays separate and is no
     longer surfaced.
 
+    ``target_id`` (#15708) names the survivor explicitly — a USER-FORCED merge.
+    The merged-away name/content is preserved as a searchable alias on the
+    survivor (entities: ``aliases[]``; Points: ``aliases[]`` + ``_aliasText``).
+    Valid only with ``action='merge'``. Additive: no new tool, no new method.
+
     ⛔ NOT idempotent for every branch: the temporal branch guards a repeat of the
     same action, but the dedup branch emits its DedupeRecorded/DedupeRejected
     event unconditionally after the already-linked check — so a retry is visible
     twice to poll_events.
     """
 
-    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action)
+    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action,
+                 target_id=target_id)
 
 
 def tortoise_promote_point(point_id: str) -> dict:

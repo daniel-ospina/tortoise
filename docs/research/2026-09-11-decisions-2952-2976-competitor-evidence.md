@@ -8,7 +8,7 @@ doc_status: live
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise-retrieval, tortoise-longmemeval
-extends: product/competition/hindsight.md, product/competition/zep.md, product/competition/_analysis.md, docs/research/2026-09-09-competitor-memory-architecture.md, docs/research/2026-09-11-subgraph-retrieval-research.md
+extends: docs/research/2026-09-09-competitor-memory-architecture.md, docs/research/2026-09-11-subgraph-retrieval-research.md
 related: "#2952 (retrieval non-determinism), #2976 (temporal 0/52), #2978 (content-less slots), #2985 (battery keyword-only), #2165 (deterministic temporal assembler)"
 ---
 
@@ -113,9 +113,14 @@ that its cost is the industry norm rather than an exotic add-on.
 
 ## Sources
 
-- In-repo: `product/competition/hindsight.md` (§6 TEMPR), `zep.md` (§6), `letta-cognee.md`,
-  `kumiho.md`, `_analysis.md` (§3a matrix, Findings 5–8); `docs/research/2026-09-09-competitor-memory-architecture.md`;
-  `docs/research/2026-09-11-subgraph-retrieval-research.md`; `battery/arms/a2_mem0.py`, `a2b_zep.py`.
+- In-repo: `docs/research/2026-09-09-competitor-memory-architecture.md` (§TEMPR/temporal arms
+  and the mechanism matrix); `docs/research/2026-09-11-subgraph-retrieval-research.md`;
+  `battery/arms/a2_mem0.py`, `a2b_zep.py`.
+  <!-- #15919: the per-vendor deep-dive profiles (`product/competition/hindsight.md` §6 TEMPR,
+       `zep.md`, `letta-cognee.md`, `kumiho.md`, `_analysis.md` §3a) were retired from this public
+       repo — company competitive intelligence lives in `premise-labs`. The public
+       mechanism-named survey that carries the same comparisons is the
+       competitor-memory-architecture doc cited above. -->
 - External: Hindsight retrieval docs (`hindsight.vectorize.io/developer/retrieval`) + arXiv
   2512.12818v1 (TEMPR); Zep/Graphiti docs; supermemory docs (`supermemory.ai/docs/concepts/how-it-works`);
   LongMemEval (arXiv 2410.10813) temporal-reasoning definition ("counting time intervals and ordering events").
