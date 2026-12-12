@@ -388,6 +388,13 @@ _GUARD_KEY_IN_FLOW = re.compile(
     r"(?:^|[{,\[])\s*(?:" + "|".join(sorted(GUARD_KEYS)) + r")\s*:",
     re.IGNORECASE,
 )
+#: One double- or single-quoted span — the unit a flow scan has to tell a KEY from a VALUE by.
+_QUOTED_SPAN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+#: A YAML/JSON escape inside a quoted key — `"\u0063onfidential"` IS `confidential`.
+_ESCAPED_CHAR = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+#: A leading tag or anchor on a node (`!!map {…}`, `&anchor {…}`) names its type, not its
+#: content — the collection still starts after it.
+_NODE_PREFIX = re.compile(r"^(?:[!&]\S+\s+)+")
 BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
 
 
@@ -472,16 +479,33 @@ def _flow_depth(line: str) -> int:
     return depth
 
 
+def _unescape(body: str) -> str:
+    """The character a YAML/JSON escape names, so a quoted KEY compares as itself."""
+
+    def char(match: re.Match[str]) -> str:
+        return chr(int(match.group(1) or match.group(2), 16))
+
+    return _ESCAPED_CHAR.sub(char, body)
+
+
 def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     """Does a flow collection (possibly spanning lines) name a key this guard reads?
 
     ⛔ The `{`/`[` and the key are often on DIFFERENT lines, and a JSON key is QUOTED — a
     line-local, bare-word scan missed `{\n  "audience": "private"\n}`, which is ordinary
-    Jekyll/Hugo JSON frontmatter and read as no declaration at all (#15929 review). Quotes
-    are stripped before the scan, and the whole collection is joined first.
+    Jekyll/Hugo JSON frontmatter and read as no declaration at all (#15929 review).
+
+    A quoted span followed by `:` is a KEY and is unquoted (and unescaped, so
+    `"\u0063onfidential"` reads as `confidential`); anywhere else it is a VALUE and is
+    blanked, because a value that merely MENTIONS a guard key
+    (`{note: "see, audience: private above"}`) declares nothing (#15929 review).
     """
     text = "\n".join(flow)
-    return bool(_GUARD_KEY_IN_FLOW.search(text.replace('"', "").replace("'", "")))
+
+    def swap(match: re.Match[str]) -> str:
+        return _unescape(match.group(0)[1:-1]) if re.match(r"\s*:", text[match.end() :]) else '""'
+
+    return bool(_GUARD_KEY_IN_FLOW.search(_QUOTED_SPAN.sub(swap, text)))
 
 
 def _block_value(lines: Sequence[str], index: int) -> str:
@@ -574,8 +598,10 @@ def frontmatter(text: str) -> Frontmatter:
         # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
         # `key:` line at all, so every declaration inside it is invisible to this parser.
         # It is a DECLARATION only if it names a key this guard reads; a collection that
-        # names none of them (`{tags: [public, docs]}`) declares nothing and is ignored.
-        if line[:1] in {"{", "["}:
+        # names none of them (`{tags: [public, docs]}`) declares nothing and is ignored. A
+        # leading tag/anchor names the node's type, not its content, so `!!map {…}` is the
+        # same collection (#15929 review).
+        if _NODE_PREFIX.sub("", line)[:1] in {"{", "["}:
             flow_depth = _flow_depth(line)
             flow = [line]
             if flow_depth <= 0:
@@ -629,28 +655,14 @@ def override_reason(text: str) -> str | None:
 def _hard_private_declaration(fields: Frontmatter) -> str | None:
     """Why the frontmatter declares this document private, or None.
 
-    THREE arms, and they beat every override — see the module docstring — because
-    publishing is the failure that cannot be undone by a later commit. The third is the one
-    that needs the :class:`Frontmatter` type rather than a plain `dict`: a flow collection
-    that names a guard key is a declaration in a form this parser cannot read, and treating
-    it as PRIVATE (rather than as unknown) is what keeps `---\naudience: public\n
-    {confidential: true}\n---` from publishing while its inline twin is refused."""
+    These TWO beat every override — see the module docstring — because publishing is the
+    failure that cannot be undone by a later commit. A declaration in a form this parser
+    cannot read is NOT one of them: it is an UNKNOWN, refused by :func:`evaluate`'s step 2b,
+    where the marker still lifts it."""
     if fields.get("audience", "").strip().lower() == "private":
         return "the file's YAML frontmatter declares `audience: private`"
     if fields.get("confidential", "").strip().lower() in _TRUE_VALUES:
         return "the file's YAML frontmatter declares `confidential: true`"
-    # ⛔ An UNREADABLE declaration of a key this guard reads is treated as PRIVATE, not as
-    # unknown. Precedence is the reason: the documented rule is that an explicit private
-    # declaration wins over any override, so a value we cannot read must not be outbidden by
-    # an `audience: public` or a `public-repo-ok` line in the same file — that combination
-    # published `---\naudience: public\n{confidential: true}\n---` at #15929 review, while
-    # its inline twin was refused. The remedy is to state the value inline.
-    if fields.unreadable_flow:
-        return (
-            "the file's YAML frontmatter declares `audience` / `confidential` / `type` "
-            "inside a flow mapping (`{…}` / `[…]`), a form this parser cannot read — state "
-            "that value inline"
-        )
     return None
 
 
@@ -700,6 +712,25 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
 
     if lenient is not None and override_reason(lenient) is not None:
         return None
+
+    # 2b. a declaration written in a form this parser cannot READ — a flow collection
+    #     naming a guard key, or a wholly-indented block — is refused rather than skipped.
+    #     It is an UNKNOWN, not a violation: the marker above has already had its chance
+    #     (the documented "the override beats an UNKNOWN"), and it sits BEFORE the
+    #     `audience: public` arm so a readable public claim cannot outbid an unreadable
+    #     declaration (#15929 review, both directions).
+    if fields.unreadable_flow:
+        return Finding(
+            path=path,
+            layer="path/frontmatter",
+            rule="unparsed-frontmatter-form",
+            reason=(
+                "the frontmatter declares `audience` / `confidential` / `type` in a form "
+                "this parser does not read — a flow collection (`{…}` / `[…]`, including "
+                "JSON frontmatter), or a nested or wholly-indented block. State that value "
+                "inline at the top level"
+            ),
+        )
 
     if _declares_public(fields):
         return None
@@ -827,12 +858,16 @@ def _git_blob_reader(root: Path, spec: str) -> Reader:
                 ["git", "-C", str(root), "show", f"{spec}{path}"],
                 capture_output=True,
                 check=False,
+                env=_GIT_ENV,
             )
         except OSError as exc:  # git absent
             raise UsageError(f"cannot run git: {exc}") from exc
         if proc.returncode != 0:
             # `git show` fails for two different reasons and only ONE of them means "not
             # part of this artifact": a missing object is an answer, a broken one is not.
+            # The messages below are matched in ENGLISH, which is why every git call runs
+            # with :data:`_GIT_ENV` — git ships gettext translations, and an NLS-enabled
+            # box would otherwise turn "absent" into "cannot grade" (#15929 review).
             detail = proc.stderr.decode("utf-8", "replace").strip()
             absent = (
                 "does not exist" in detail
@@ -853,6 +888,13 @@ class UsageError(RuntimeError):
     """A target set could not be determined (git absent, not a repo, bad ref)."""
 
 
+#: Git runs with a FIXED locale: `_git_blob_reader` distinguishes "this object does not
+#: exist" from "this object cannot be read" by matching git's own message, and git ships
+#: gettext translations — on an NLS-enabled box the absence message is translated and the
+#: answer flips to exit 2 (#15929 review).
+_GIT_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+
+
 def _git(root: Path, *args: str) -> str:
     try:
         proc = subprocess.run(
@@ -860,6 +902,7 @@ def _git(root: Path, *args: str) -> str:
             capture_output=True,
             text=True,
             check=False,
+            env=_GIT_ENV,
         )
     except OSError as exc:  # git absent
         raise UsageError(f"cannot run git: {exc}") from exc
@@ -1019,9 +1062,9 @@ def render(findings: Sequence[Finding]) -> str:
             if finding.escapes
             else [
                 "   HOW TO FIX (this one is not overridable):",
-                "        restate the declaration as ONE inline `key: value` line — an explicit",
-                "        private declaration is refused outright, because publishing cannot be",
-                "        undone by a later commit.",
+                "        a private declaration cannot be overridden by a marker or by an",
+                "        `audience: public` line — the destination above is where the",
+                "        content belongs.",
                 "",
             ]
         )
