@@ -8,13 +8,13 @@ installed packs' business logic — from a business document?** A point with no
 entity and no relation is a fact in a list, not an operating model.
 
 So this probe measures three things per gold row, not one:
-  1. KIND    — was a point emitted whose kind matches the row's declared kind
+  1. KIND    — was an item emitted whose kind matches the row's declared kind
                (`agent-ops:rule`, `venture:actionItem`, …)? The ladder's 6th
                column is that annotation, so the gold already carries it.
-  2. CONTENT — does that point's text match the row (content-word overlap)?
-  3. LINKED  — does the emitted point carry entities (`slots`/`about_entities`)
-               or participate in an operator? An unlinked point is not connected
-               business logic.
+  2. CONTENT — does that item's text match the row (content-word overlap)?
+  3. LINKED  — does the emitted item carry entities (`slots`/`about_entities`)
+               or participate in a relation/operator? An unlinked item is not
+               connected business logic.
 
 ARMS
 ----
@@ -25,12 +25,75 @@ ARMS
 Both arms run the SAME model, the SAME master list and the SAME gold, so the
 difference is attributable to the input shape.
 
+WHY IT SEARCHES EVERY BUCKET, AND RESOLVES THE KIND (#15960)
+-----------------------------------------------------------
+Three instrument defects made the acceptance number structurally unreachable —
+a measurement that cannot report success is not a measurement:
+
+  1. **`kind_match` was an exact string comparison** between a declared kind and
+     the ladder's RAW cell. The ladder writes its kinds backticked
+     (`` `agent-ops:rule` ``) and, under a namespace it does not declare, on 28
+     rows as `core:rule` and on 25 as `core:statement` (53 rows over those two
+     spellings; 94 over every `core:*` label), while an emission never carries a
+     backtick.
+     No emission could ever equal that cell, so the score was `0` BY
+     CONSTRUCTION. The gold and the emission are now both RESOLVED against the
+     master vocabulary with `kind_oracle.resolve_kind` — the same resolver, and
+     the same `kind_menu`/`kind_index`/`UNRATED_KINDS`, that `tools/kind_oracle.py`
+     uses — so a spelling that names exactly one declared kind is scored as that
+     kind, and a spelling that names none (`core:observation`) or two is reported
+     as the vocabulary question it is rather than as a model miss.
+  2. **It searched `points` only.** Every Point carries `pointKind:
+     "statement"`, while the typed Objects the packs declare (`agent-ops:rule`,
+     `core:target`, `dev:bug`) are emitted into `entities` and the typed Events
+     (`core:decision`, `core:friction`, `core:experiment`) into `events`. Two
+     thirds of the operating model were invisible to the scorer — both as a
+     content match and as a kind match. `BUCKETS` is now the three of them, and
+     each result records WHICH bucket matched.
+  3. **The `raw` arm dropped `relations`**, and `_is_linked()` only looked at
+     `about_entities`/`slots`. A row recovered as a connected entity-plus-edge
+     scored as unlinked because the edge had been discarded before scoring, and
+     an item that participates in an operator (the other half of the operating
+     model) was never recognised. `relations` is preserved by the merge, and
+     `_is_linked()` reads relation and operator participation too.
+
+WHY A NAME IS SCORED BY A DIFFERENT RULE (#15960 open decision 2)
+-----------------------------------------------------------------
+An Object is emitted as `{name, kind, lifecycle, supersedes, note}` — its only
+free text is `note`. A two-word name cannot COVER a twelve-word ladder sentence
+(the real ladder's rows carry 4–26 content words, median 12), so scoring an
+entity by "how much of the row does it contain" makes the Object bucket
+unreachable for a reason that has nothing to do with the model: measured, a
+two-word name clears the 0.45 threshold on **1 of 45** rows, a three-word name on
+4. The question a name CAN answer is the one that matters anyway — *was this
+Object named in the row?* — so the entity bucket also matches by NAME
+CONTAINMENT (`_named_in_row`), and `matched_by` records which rule credited the
+row. That is not a looser threshold in disguise: the name's content words must
+ALL appear in the row and the name must carry at least two of them, so a generic
+one-word name cannot credit anything.
+
 WHAT IT DOES NOT DO
 -------------------
 - It does not assert the pack's business logic is *correct*, only whether the
   emitted graph is connected and typed the way the pack's kinds describe.
 - It does not grade relation *semantics* (does `supports` mean what the operator
   says); that needs the typed-edge vocabulary and is a later stage.
+- **Its connectivity is not a re-implementation of the write path, and where it
+  cannot call the write path it says so.** A relation counts only when
+  `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
+  gate can drift. Three residuals remain, all stated at their source rather than
+  left to be discovered: a relation whose endpoint resolves only against a STORED
+  row (#15701) reads as dropped here, because a single emission has no store; and
+  operator connectivity errs in BOTH directions, in more than one state. It
+  UNDER-counts where the writer MINTS an endpoint it cannot resolve (#2552); it
+  OVER-counts where the mint is instead REFUSED or HELD — a `MITIGATES` target pair
+  carrying a mechanism a target cannot declare, a target naming a GRAPH entity that
+  was not re-emitted this session (#4716 — the emitted-entity refusal IS modelled
+  statically), and an `unresolved`/`partial` identity lookup that HOLDS the endpoint
+  with its edge (#10997 S3). `_operator_endpoints` is the authoritative
+  enumeration of those arms. Operator-derived `linked` is therefore not a
+  conservative bound in either direction: read it as approximate, and read
+  relation-derived connectivity as the exact half.
 """
 from __future__ import annotations
 
@@ -47,6 +110,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import collections
 import json
 from pathlib import Path
 
@@ -54,72 +118,626 @@ _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "tools"))
 
+import kind_oracle as oracle  # noqa: E402
 import s1_survival as S  # noqa: E402
 
+#: Every bucket an operating-model row can be emitted into:
+#: ``(label, key, text fields, kind fields, matches_by_name)``.
+#:
+#: The label is what a result records as the bucket that MATCHED, so a reader can
+#: see whether a row landed as a claim, a typed Object or a typed Event — the
+#: three shapes the packs describe, and the three the pre-#15960 scorer could not
+#: distinguish because it only looked at the first.
+#:
+#: The TEXT fields are JOINED before scoring. `OUTPUT_CONTRACT` emits
+#: ``points[content]``, ``events[content]`` and ``entities{name, note}`` — an
+#: entity carries NO `content`/`description`, which is exactly why it needs the
+#: name-containment rule below; the extra entity fields are read defensively
+#: because a STORED row carries its own free text, and joining them cannot lose a
+#: match. The KIND fields are read in order: the graph's stored spellings
+#: (`objectKind`/`subjectKind`) first, then the emission's own `kind`.
+BUCKETS = (
+    ("point", "points", ("content", "name"), ("pointKind", "kind"), False),
+    ("entity", "entities",
+     ("name", "note", "description", "rationale", "summary", "content"),
+     ("objectKind", "subjectKind", "kind"), True),
+    ("event", "events", ("content", "name", "description", "summary"),
+     ("eventKind", "kind"), False),
+)
 
-def _points_of(embed_list: dict) -> list[dict]:
-    pts = embed_list.get("points") or []
-    if isinstance(pts, dict):  # some paths key points by id
-        pts = list(pts.values())
-    return [p for p in pts if isinstance(p, dict)]
+#: How many content words a NAME must carry before containment may credit a row.
+#: A one-word name (`Team`, `Revenue`) is not a distinguishing label — it appears
+#: in almost every sentence — so crediting on it would saturate the metric instead
+#: of measuring it.
+NAME_MATCH_MIN_WORDS = 2
+
+#: The operator mechanisms the write path admits. `extractor_v2.py` upper-cases
+#: `op_type` and drops anything else outright ("operator with unknown op_type …
+#: dropped"), BEFORE any endpoint is resolved — so an operator carrying an
+#: unrecognised mechanism never reaches the graph and cannot connect a row.
+OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
 
 
-def _is_linked(p: dict) -> bool:
-    """A point is 'connected' if it names entities or slots anything."""
+def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
+    """A section as a list of mappings.
+
+    Two shapes are tolerated: an id-keyed mapping (ALL of whose values are
+    mappings) is unwrapped, and a SINGLE item emitted where a list was asked for is
+    kept as one item. The second is not hypothetical — the writer's own RELATION
+    reader recovers "the realistic mistype (the triple where a list was asked for)",
+    so treating such a mapping as its VALUES (three strings) would silently drop an
+    item the product keeps.
+
+    ⛔ ``mapping_ok=False`` for every section the writer does NOT recover that
+    mistype in. The recovery is relations-only (`_relation_candidates`), and
+    `_assemble_relations` is handed the RAW embed list so it applies its own;
+    `points`/`entities`/`events`/`operators` are read by the pipeline as plain
+    sequences, so a bare triple there yields ZERO items and no edge. Tolerating it
+    credited connectivity the graph never receives (#15960 review).
+    """
+    if isinstance(value, dict):
+        if not mapping_ok:
+            return []
+        value = (list(value.values())
+                 if value and all(isinstance(v, dict) for v in value.values())
+                 else [value])
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [v for v in value if isinstance(v, dict)]
+
+
+def _walk_names(value, into: set[str]) -> None:
+    """Every non-empty name spellable inside ``value``, folded for comparison.
+
+    A mapping is read through its ``name`` when it has one: a slot entry is
+    ``{name, kind, confidence}``, and harvesting its other values would put
+    ``core:team`` in the name set — a row could then look "referenced" merely
+    because it was typed the same way.
+    """
+    if isinstance(value, str):
+        v = _fold(value)
+        if v:
+            into.add(v)
+    elif isinstance(value, dict):
+        if isinstance(value.get("name"), str):
+            _walk_names(value["name"], into)
+            return
+        for v in value.values():
+            _walk_names(v, into)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _walk_names(v, into)
+
+
+def _fold(name: str) -> str:
+    """The comparison key for an endpoint spelling: case and whitespace folded."""
+    return " ".join(str(name).split()).casefold()
+
+
+def _resolver(names: list[str]):
+    """Map an endpoint spelling to the EMITTED spelling it resolves to, or None.
+
+    Exact first, then the case/whitespace fold — the writer's own order
+    (`_resolve_relation_endpoint`). Returning the emitted spelling (not the raw
+    one) is what lets the self-edge test below compare exactly, as the writer
+    does: two entities whose names differ only in case are DISTINCT Objects, so a
+    raw fold test would wrongly drop a real edge.
+    """
+    names = [n for n in names if n.strip()]
+    exact = {n: n for n in names}
+    folded: dict[str, list[str]] = {}
+    for n in names:
+        # ⛔ DEDUPE the bucket, exactly as the writer's ONE fold index does
+        # (`_endpoint_fold_index`: `if name not in bucket: bucket.append(name)`).
+        # Appending a repeated spelling made ONE name look like two fold hits, so
+        # the ambiguity test below refused it — losing an edge the writer keeps.
+        # Duplicates are the normal case here: the `raw` arm concatenates pieces
+        # without dedupe, and the operator leg resolves through the writer's
+        # `_norm`-deduped `point_ids`, which carries a repeat onto the earlier
+        # occurrence.
+        bucket = folded.setdefault(_fold(n), [])
+        if n not in bucket:
+            bucket.append(n)
+
+    def resolve(name: str) -> str | None:
+        if name in exact:
+            return exact[name]
+        hits = folded.get(_fold(name)) or []
+        if not hits:
+            return None
+        # ⛔ NO ambiguity refusal here. This resolver serves the OPERATOR leg only
+        # (the relations leg delegates to the writer's `_assemble_relations`), and
+        # that leg resolves through the `point_ids`/`event_ids` DICTS, keyed on
+        # `_norm` — two spellings that fold together are ONE node there and the
+        # operator is wired. The relations leg's "two entities one fold apart resolve
+        # to nothing" rule is the writer's, and the writer now applies it itself.
+        return hits[0]
+        # 2+ fold hits is AMBIGUOUS for the RELATIONS leg, and the writer refuses it
+        # rather than guessing (`_resolve_relation_endpoint`: "an ambiguous match —
+        # two entities differing only by a fold — resolves to None … guessing which
+        # one the story meant would attribute an edge to the wrong node").
+        # ⛔ That rule does NOT apply to the operator leg: it resolves through the
+        # `point_ids`/`event_ids` DICTS, keyed on `_norm`, so two spellings that fold
+        # together are ONE node there and the operator is wired. Hence the flag.
+        return None
+
+    return resolve
+
+
+def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
+    """The relations the WRITE PATH itself would keep — ASKED, not re-implemented.
+
+    `_assemble_relations` is a pure function of the emission, so the probe calls it
+    instead of mirroring its gates. A mirror is a second, worse copy of the design:
+    the writer drops a relation for a missing side, an unresolved endpoint, a
+    self-relation, a missing `predicate` AND an undeclared verb, and refuses a
+    fold-ambiguous endpoint — every one of those arms is a chance for the copy to
+    disagree, and the disagreement is invisible (it moves the headline number with
+    no diagnostic).
+
+    ⛔ RESIDUAL, stated rather than hidden: the call passes no store, so an edge
+    whose endpoint resolves only against a STORED row (#15701) reads as dropped
+    here. The probe measures one emission in isolation, which has no store to
+    resolve against.
+    """
+    from tortoise.extractor_v2 import _assemble_relations
+
+    kept, _dropped = _assemble_relations(
+        embed_list, [{"name": n} for n in entity_names if n], [])
+    return [r for r in kept if isinstance(r, dict)]
+
+
+def _operator_endpoints(embed_list: dict,
+                        entity_names: list[str]) -> dict[str, set[str]]:
+    """The emitted point/event names an operator wires — only the operators it keeps.
+
+    The operator path has no pure writer-side predicate to call, so this is a
+    deliberately SIMPLE reading that models the writer's drop arms it CAN decide
+    statically, and states the residuals in BOTH directions:
+
+    * an operator whose `op_type` is missing or outside `OPERATOR_TYPES` is skipped
+      — the writer drops it before resolving anything;
+    * only `src`/`dst` are read, plus a `MITIGATES` operator's `target`/
+      `target_edge` pair (which the writer wires as its own edge). ⛔ NOT
+      `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
+      path, so reading them can only invent connectivity;
+    * an operator whose endpoint folds to an emitted ENTITY **and does not resolve to
+      an emitted point/event** is skipped — the writer resolves first
+      (`_resolve`, which consults `point_ids`/`event_ids`) and its entity guard
+      lives in the mint, reached only when the ref did NOT resolve, so an endpoint
+      that names an emitted claim is wired even when it also folds to an entity;
+    * a resolved self-edge is skipped, as the writer skips it;
+    * a `MITIGATES` whose target pair is ABSENT is skipped ENTIRELY — with nothing
+      to mint, the writer drops the whole operator, its own edge included
+      (`_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`,
+      then `continue`s before the payload append). A pair that is PRESENT and
+      resolves is wired; a pair that is PRESENT but does not resolve is MINTED (see
+      the under-count arm below); and two sides that name ONE node — a resolved
+      self-pair, or ONE repeated spelling, which mints one node — are dropped;
+    * ⛔ STORED ENTITY NAMES ARE INVISIBLE HERE: the writer's mint refusal also fires
+      for an entity that already exists in the GRAPH but was not re-emitted this
+      session (`graph_entity_names`, #4716), and it drops the WHOLE operator — this
+      probe sees only `embed_list["entities"]`, so such an operator is kept and its
+      resolved side credited. A single emission cannot decide it, so it is stated,
+      not modelled.
+    * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
+      mint-before-wire, including a `MITIGATES` `target_edge`'s src/dst), so an
+      operator naming one emitted claim and one never-emitted claim IS kept by the
+      product — this credits only the emitted side rather than modelling the mint
+      (a minted name is not an emitted item, so it could not be credited as a row
+      anyway);
+    * ⛔ OVER-COUNT in the opposite LOOKUP state, which the mint bullet above does
+      not cover: the mint is gated on the identity lookup RESOLVING — `_mint_endpoint`
+      HOLDS on an `unresolved`/`partial` lookup ("operator endpoint HELD not minted
+      (#10997 S3 HOLD): … held with its edge") and the operator then DROPS (measured
+      on the writer: 0 payload operators). A store-less measurement cannot establish
+      that state, so in it this credits a claim the graph does not wire. The same
+      holds for the mint's `#10360` value-fidelity refusal. Its entity guard also
+      reads the graph's entity rows (#4716), which one emission does not carry;
+    * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
+      cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
+      and deciding that needs the whole `emitted_edges` set — so such an operator's
+      endpoints are credited here;
+    * ⛔ NOT MODELLED AT ALL: a `target`/`target_edge` that is not a mapping makes
+      the writer RAISE (its `target.get` is unguarded) and the S5 wrapper then
+      discards the WHOLE emission rather than one operator. Skipping that operator
+      is a safe local default, not a model of that path — an emission in that shape
+      is a `s5_failed` capture, and this instrument still scores the rest of it.
+    """
+    points = _as_dicts(embed_list.get("points") or [], mapping_ok=False)
+    events = _as_dicts(embed_list.get("events") or [], mapping_ok=False)
+    atoms = points + events
+    resolve = _resolver([_name_of(a) for a in atoms])
+    entities = {_fold(n) for n in entity_names if n}
+    # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
+    # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
+    # nodes (`_content_id("pt", …)` vs `_content_id("ev", …)`), so one operator naming
+    # a text that exists as BOTH a Point and an Event wires the POINT only. One merged
+    # set of folded names credits whichever of the two the row happened to be credited
+    # as — and dual emission is the NORMAL case here (a typed Object plus a
+    # `statement` paraphrase). So each endpoint is recorded into the bucket it
+    # actually resolves to.
+    point_names = {_fold(_name_of(a)) for a in points}
+    out: dict[str, set[str]] = {"point": set(), "event": set()}
+
+    def _bucket_of(resolved: str) -> str:
+        """Which bucket the writer resolved this ref into (point wins, then event)."""
+        return "point" if _fold(resolved) in point_names else "event"
+    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
+        op_type = str(op.get("op_type") or "").upper()
+        if op_type not in OPERATOR_TYPES:
+            continue
+        src = str(op.get("src") or "").strip()
+        dst = str(op.get("dst") or "").strip()
+        if not src or not dst:
+            continue
+        left, right = resolve(src), resolve(dst)
+        # the writer resolves FIRST and refuses an entity only through the mint,
+        # which a resolved ref never reaches — so the entity test keys on the
+        # UNRESOLVED side (#15960 review)
+        if ((left is None and _fold(src) in entities)
+                or (right is None and _fold(dst) in entities)):
+            continue
+        # ONE repeated spelling mints ONE node, so two unresolved spellings that fold
+        # together ARE a self-edge to the writer and drop the operator — the same
+        # collapse the target pair below applies, and decidable on the RAW text.
+        if left is None and right is None and _fold(src) == _fold(dst):
+            continue
+        # the writer's operator identity is `_norm` (`point_ids`/`event_ids` are keyed
+        # on it), so two RESOLVED spellings that fold together are ONE node too and the
+        # operator is dropped — comparing the resolved spellings exactly missed that
+        # and credited an edge the graph does not carry
+        if left is not None and right is not None and _fold(left) == _fold(right):
+            continue
+            continue
+        if op_type == "MITIGATES":
+            target = op.get("target") or op.get("target_edge") or {}
+            if not isinstance(target, dict):
+                continue
+            raw_src = str(target.get("src") or "").strip()
+            raw_dst = str(target.get("dst") or "").strip()
+            # an ABSENT pair leaves nothing to mint, so the writer drops the whole
+            # operator; a present-but-unresolvable pair is MINTED (#2552 pre-pass),
+            # so the operator and its own edge survive
+            if not raw_src or not raw_dst:
+                continue
+            t_src, t_dst = resolve(raw_src), resolve(raw_dst)
+            # the entity refusal keys on the UNRESOLVED side, exactly as for the
+            # operator's own endpoints: a resolved name never reaches the mint.
+            if ((t_src is None and _fold(raw_src) in entities)
+                    or (t_dst is None and _fold(raw_dst) in entities)):
+                continue
+            # ONE repeated spelling mints ONE node, and the writer then finds
+            # `t_src == t_dst` and drops the operator. Decided on the RAW text
+            # because both sides resolve to nothing, so the test below cannot see it.
+            if t_src is None and t_dst is None and _fold(raw_src) == _fold(raw_dst):
+                continue
+            # ⛔ FOLD equality: the writer's identity here is `_norm`, and the pair is
+            # compared by id. Two emitted spellings that fold together are ONE node, so
+            # the pair is never in `emitted_edges` and `_mitigation_target_warning`
+            # drops the WHOLE operator — its own edge included (#15960 review).
+            if t_src is not None and t_dst is not None and _fold(t_src) == _fold(t_dst):
+                continue
+            for n in (t_src, t_dst):
+                if n:
+                    out[_bucket_of(n)].add(_fold(n))
+        for n in (left, right):
+            if n:
+                out[_bucket_of(n)].add(_fold(n))
+    return out
+
+
+def _referenced_names(embed_list: dict) -> set[str]:
+    """Every name a claim/event names via ``about_entities`` or a participant slot.
+
+    An Object is connected to the operating model when a Point/Event is ABOUT it —
+    the product's most common Object linkage — and an entity carries neither
+    field itself, so this is linkage evidence FOR the entity that no per-item read
+    could see (#15960 review).
+    """
+    out: set[str] = set()
+    for _label, key, *_rest in BUCKETS:
+        for item in _as_dicts(embed_list.get(key) or []):
+            _walk_names(item.get("about_entities"), out)
+            slots = item.get("slots") or {}
+            if isinstance(slots, dict):
+                # ⛔ subject/object ONLY. `slots.event` binds event-as-CONTENT
+                # (#1417 B2) and nothing resolves it against emitted entities, so a
+                # held SURFACE name there is not a reference to an Object (#11021);
+                # the writer's `_SLOT_ENTITY_ROLES` is the same pair.
+                for part in ("subject", "object"):
+                    for entry in _as_dicts(slots.get(part) or []):
+                        _walk_names(entry.get("name"), out)
+    return out
+
+
+def _named_in_row(item: dict, row_text: str) -> bool:
+    """Is this item's NAME fully present in the row, and specific enough to mean it?
+
+    The rule the entity bucket's `name`-only text can answer (see the module
+    docstring): every content word of the name must appear in the row, and the
+    name must carry at least ``NAME_MATCH_MIN_WORDS`` of them. Containment is
+    ALL-or-nothing on purpose — a ratio here would reintroduce the same
+    "short thing cannot cover a long thing" defect on the other side.
+    """
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return False
+    name_words = S.content_words(name)
+    if len(name_words) < NAME_MATCH_MIN_WORDS:
+        return False
+    return set(name_words) <= set(S.content_words(row_text))
+
+
+def _name_of(item: dict) -> str:
+    """The spelling another section uses to NAME this item.
+
+    `name` for an entity, `content` for a point/event — the field the operator
+    resolver matches a `src`/`dst` against.
+    """
+    for key in ("name", "content"):
+        v = item.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def _exact_names(item: dict) -> set[str]:
+    """The item's OWN spellings, exactly as emitted.
+
+    `name` for an entity, `content` for a point/event (which is what an
+    operator's endpoints resolve against), and `id` when the list is id-keyed.
+    Kept EXACT, not folded: a kept relation names its endpoints exactly as the
+    writer resolved them, and two Objects differing only in case are distinct
+    nodes (`execute_embed` dedupes on `(name, kind)`) — folding here would credit
+    an Object the edge does not touch.
+    """
+    out: set[str] = set()
+    for key in ("id", "name", "content"):
+        v = item.get(key)
+        if isinstance(v, str) and v.strip():
+            out.add(v.strip())
+    return out
+
+
+def _is_linked(p: dict, bucket: str = "",
+               relations: set[str] | None = None,
+               operators: dict[str, set[str]] | None = None,
+               referenced: set[str] | None = None) -> bool:
+    """Is this item connected to the rest of the emitted operating model?
+
+    Five ways, any of which is connectivity:
+
+    * ``about_entities`` — the claim is about named entities;
+    * ``slots`` — subject/object/event participants are filled;
+    * ``referenced`` — the item IS one of those names: an Object named by a claim
+      is connected to it, though an entity carries neither field itself;
+    * participation in ``relations`` — an entity that is an endpoint of a relation
+      the write path KEEPS (see `_kept_relations`);
+    * participation in ``operators`` — a point/event named by an IMPL/NAND/
+      coherence edge. ⛔ This one errs in BOTH directions and is APPROXIMATE — see
+      `_operator_endpoints` for the mint (#2552, under-count) and mechanism
+      (over-count) arms.
+
+    The sets are passed in pre-collected by :func:`score` so each section is
+    walked once for the whole arm rather than once per row.
+    """
     if p.get("about_entities"):
         return True
     slots = p.get("slots") or {}
-    return any(slots.get(k) for k in ("subject", "object", "event"))
+    if isinstance(slots, dict) and any(slots.get(k) for k in ("subject", "object", "event")):
+        return True
+    exact = _exact_names(p)
+    if not exact:
+        return False
+    # ⛔ Each connectivity set is scoped to the buckets whose nodes it can actually
+    # reach, and it is matched against the credited item's OWN bucket:
+    #   * a kept relation wires ENTITY↔ENTITY, so it connects an entity and nothing
+    #     else — a Point whose content happens to equal an entity endpoint is a
+    #     different node;
+    #   * `referenced` is a claim naming an Object, so it connects the ENTITY it
+    #     names;
+    #   * an operator wires points/events, bucket-keyed (its own id space), so a
+    #     Point is credited only by a POINT endpoint and an Event only by an EVENT one.
+    # Without this, a name that exists in two buckets credited whichever node the row
+    # was credited as, inflating `matched_and_linked` — the epic's end-goal number.
+    if bucket == "entity":
+        return bool(exact & (relations or set()) or {_fold(n) for n in exact} & (referenced or set()))
+    if bucket in ("point", "event"):
+        return bool({_fold(n) for n in exact} & ((operators or {}).get(bucket) or set()))
+    return False
 
 
-def score(rows: list[dict], embed_list: dict, threshold: float) -> dict:
-    pts = _points_of(embed_list)
-    entities = embed_list.get("entities") or []
-    operators = embed_list.get("operators") or []
+def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
+    """The item's OWN declared kind, read from the bucket's kind field(s)."""
+    for field in fields:
+        v = item.get(field)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
 
-    def kind_of(p: dict) -> str:
-        return str(p.get("pointKind") or p.get("kind") or "").strip()
+
+def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...], bool]]:
+    """Every emitted operating-model item, with its bucket label, text and rule."""
+    out: list[tuple[str, dict, str, tuple[str, ...], bool]] = []
+    for label, key, text_fields, kind_fields, by_name in BUCKETS:
+        for item in _as_dicts(embed_list.get(key) or []):
+            text = " ".join(
+                str(item[f]) for f in text_fields
+                if isinstance(item.get(f), str) and item[f].strip()
+            )
+            if text.strip() or by_name:
+                out.append((label, item, text, kind_fields, by_name))
+    return out
+
+
+def _resolve_gold(row: dict, menu: dict[str, str],
+                  index: dict[str, list[str]]) -> tuple[str, str | None, str]:
+    """``(cleaned spelling, resolved declared key, how)`` for a ladder row's kind.
+
+    The ladder cell is written backticked (`` `agent-ops:rule` ``), so it is
+    CLEANED before anything else — comparing an emission to the raw cell is what
+    made ``kind_match`` structurally zero. An em dash (or an empty cell) is
+    ``unrated``: neither a match nor a miss.
+    """
+    spelling = oracle.clean(row.get("kind") or "")
+    if not spelling or spelling in oracle.UNRATED_KINDS:
+        return spelling, None, "unrated"
+    key, how = oracle.resolve_kind(spelling, menu, index)
+    return spelling, key, how
+
+
+def _population(gold_key: str | None, gold_how: str) -> str:
+    """Which denominator a row belongs to — only ``choosable`` can be a miss."""
+    if gold_how == "unrated":
+        return "unrated"
+    if gold_key is not None:
+        return "choosable"
+    return "ambiguous" if gold_how == "ambiguous" else "oov"
+
+
+def _default_menu() -> dict[str, str]:
+    import tortoise.extractor_v2 as v2
+
+    return oracle.kind_menu(v2.build_master_list())
+
+
+def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
+              index: dict[str, list[str]]):
+    """The ONE item a row is credited to: the item carrying the gold kind first,
+    then the best text overlap.
+
+    That order is the #15960 review's finding. A row can be emitted both as a
+    correctly-typed Event and as a `statement` point paraphrasing the same
+    sentence better; crediting the point reported a kind match of FALSE for a
+    kind that WAS emitted — a false zero of exactly the class this repair is for.
+    """
+    def key(hit):
+        _ratio, _how, _label, item, fields = hit
+        k = oracle.resolve_kind(_emitted_kind(item, fields), menu, index)[0]
+        return (1 if gold_key is not None and k == gold_key else 0, _ratio)
+
+    return max(hits, key=key)
+
+
+def score(rows: list[dict], embed_list: dict, threshold: float,
+          menu: dict[str, str] | None = None) -> dict:
+    """Score the gold rows against ONE arm's emit list.
+
+    ``menu`` is the declared claim-kind vocabulary (`kind_oracle.kind_menu`); it
+    defaults to the live master list so the tool needs nothing passed in.
+
+    A row is credited to ONE item, chosen from everything that matched it:
+    first the item that CARRIES the gold kind, then the best text overlap. That
+    order matters and is the #15960 review's finding — a row can be emitted both
+    as a correctly-typed Event and as a `statement` point paraphrasing the same
+    sentence better, and crediting the point scored a kind match of FALSE for a
+    kind that WAS emitted. Every metric on the row (`bucket`, `emitted_kind`,
+    `linked`) describes the credited item.
+    """
+    if menu is None:
+        menu = _default_menu()
+    index = oracle.kind_index(menu)
+    candidates = _candidates(embed_list)
+    referenced = _referenced_names(embed_list)
+    entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [], mapping_ok=False)]
+    kept_relations = _kept_relations(embed_list, entity_names)
+    # EXACT spellings — the writer resolved these against emitted entity names, and
+    # folding them would credit a case-distinct Object the edge does not touch.
+    relations = {str(rel.get(side) or "").strip()
+                 for rel in kept_relations for side in ("src", "dst")} - {""}
+    operators = _operator_endpoints(embed_list, entity_names)
 
     results = []
     for r in rows:
-        best, best_ratio = None, 0.0
-        for p in pts:
-            text = str(p.get("content") or p.get("name") or "")
+        spelling, gold_key, gold_how = _resolve_gold(r, menu, index)
+        population = _population(gold_key, gold_how)
+
+        hits: list[tuple[float, str, str, dict, tuple[str, ...]]] = []
+        for label, item, text, kind_fields, by_name in candidates:
             ratio = S.overlap_ratio(r["text"], set(S.content_words(text)))
-            if ratio > best_ratio:
-                best, best_ratio = p, ratio
-        matched = best is not None and best_ratio >= threshold
-        gold_kind = (r.get("kind") or "").strip()
+            how = "text" if ratio >= threshold else ""
+            if not how and by_name and _named_in_row(item, r["text"]):
+                how = "name"
+            if how:
+                hits.append((ratio, how, label, item, kind_fields))
+
+        matched = bool(hits)
+        bucket, emitted_kind, emitted_key, matched_by = "", "", None, ""
+        overlap = 0.0
+        linked = False
+        if matched:
+            overlap, matched_by, bucket, item, kind_fields = _credited(
+                hits, gold_key, menu, index)
+            emitted_kind = _emitted_kind(item, kind_fields)
+            emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
+                           if emitted_kind else None)
+            linked = _is_linked(item, bucket, relations, operators, referenced)
+
         results.append(
             {
                 "id": r["id"],
                 "lane": r["lane"],
-                "gold_kind": gold_kind,
+                "gold_kind": spelling,
+                "gold_resolved_to": gold_key,
+                "gold_resolution": gold_how,
+                "population": population,
+                "choosable": population == "choosable",
                 "matched": matched,
-                "overlap": round(best_ratio, 4),
-                "kind_match": bool(matched and gold_kind and kind_of(best) == gold_kind),
-                "linked": bool(matched and _is_linked(best)),
-                "emitted_kind": kind_of(best) if matched else "",
+                "matched_by": matched_by,
+                "overlap": round(overlap, 4),
+                "bucket": bucket,
+                "kind_match": bool(matched and gold_key is not None and emitted_key == gold_key),
+                "linked": bool(matched and linked),
+                "emitted_kind": emitted_kind,
+                "emitted_resolved_to": emitted_key,
             }
         )
 
     gated = [x for x in results if x["lane"] in S.GATED_LANES]
-    def agg(sel):
-        n = len(sel)
-        if not n:
-            return {}
+
+    def agg(sel: list[dict]) -> dict:
+        choosable = [x for x in sel if x["choosable"]]
+        buckets = collections.Counter(x["bucket"] for x in sel if x["matched"])
         return {
-            "total": n,
+            "total": len(sel),
+            "choosable": len(choosable),
+            "unrated": sum(1 for x in sel if x["population"] == "unrated"),
+            "oov": sum(1 for x in sel if x["population"] == "oov"),
+            "ambiguous": sum(1 for x in sel if x["population"] == "ambiguous"),
+            # the gold reached its declared kind through a spelling the vocabulary
+            # does not own. It is a MATCH — and it is disclosed, because it is the
+            # one population that RAISES the score by mapping the ladder onto a kind.
+            "alias": sum(1 for x in sel if x["gold_resolution"] == "alias"),
             "matched": sum(1 for x in sel if x["matched"]),
+            "matched_by_name": sum(1 for x in sel if x["matched_by"] == "name"),
+            "matched_by_bucket": {label: buckets.get(label, 0) for label, *_ in BUCKETS},
             "kind_match": sum(1 for x in sel if x["kind_match"]),
+            "kind_match_choosable": sum(1 for x in choosable if x["kind_match"]),
             "linked": sum(1 for x in sel if x["linked"]),
             "matched_and_linked": sum(1 for x in sel if x["matched"] and x["linked"]),
         }
+
+    alias_gold = collections.Counter(
+        f'{x["gold_kind"]} -> {x["gold_resolved_to"]}'
+        for x in results if x["gold_resolution"] == "alias")
+
+    oov_gold = collections.Counter(x["gold_kind"] for x in results if x["population"] == "oov")
+    ambiguous_gold = collections.Counter(
+        x["gold_kind"] for x in results if x["population"] == "ambiguous")
     return {
         "threshold": threshold,
-        "emitted_points": len(pts),
-        "emitted_entities": len(entities),
-        "emitted_operators": len(operators),
+        "emitted_points": len(_as_dicts(embed_list.get("points") or [], mapping_ok=False)),
+        "emitted_entities": len(_as_dicts(embed_list.get("entities") or [], mapping_ok=False)),
+        "emitted_events": len(_as_dicts(embed_list.get("events") or [], mapping_ok=False)),
+        "emitted_relations": len(_as_dicts(embed_list.get("relations") or [])),
+        # the writer's own answer, not the emission's claim: a relation it drops is
+        # not an edge, so it cannot be what connects a row.
+        "kept_relations": len(kept_relations),
+        "emitted_operators": len(_as_dicts(embed_list.get("operators") or [], mapping_ok=False)),
+        "oov_gold_kinds": dict(sorted(oov_gold.items())),
+        "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
+        "alias_gold_kinds": dict(sorted(alias_gold.items())),
         "gated": agg(gated),
         "all": agg(results),
         "items": results,
@@ -132,18 +750,54 @@ def render(arm: str, res: dict, label: str) -> str:
         f"# Operating-model probe — {label} — **{arm}**",
         "",
         f"- emitted: **{res['emitted_points']}** points, **{res['emitted_entities']}** entities, "
+        f"**{res['emitted_events']}** events, **{res['emitted_relations']}** relations "
+        f"(**{res['kept_relations']}** the write path would keep), "
         f"**{res['emitted_operators']}** operators",
         f"- match threshold: {res['threshold']} content-word overlap",
+        f"- kind populations (all rows): **{a['choosable']}** choosable · "
+        f"{a['unrated']} unrated · {a['oov']} out-of-vocabulary · {a['ambiguous']} ambiguous "
+        f"— {a['alias']} of the choosable rows reach their kind by a spelling the "
+        f"vocabulary does not own (resolved, and disclosed here because it RAISES the "
+        f"score); only a *choosable* row can be a model miss",
         "",
-        "| population | rows | matched | kind match | linked | matched **and** linked |",
-        "|---|---|---|---|---|---|",
-        f"| A/B (gated) | {g.get('total')} | {g.get('matched')} | {g.get('kind_match')} | "
-        f"{g.get('linked')} | **{g.get('matched_and_linked')}** |",
-        f"| all | {a.get('total')} | {a.get('matched')} | {a.get('kind_match')} | "
-        f"{a.get('linked')} | {a.get('matched_and_linked')} |",
+        "| population | rows | choosable | matched | kind match | kind match (choosable) "
+        "| linked | matched **and** linked |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, sel in (("A/B (gated)", g), ("all", a)):
+        lines.append(
+            f"| {name} | {sel['total']} | {sel['choosable']} | {sel['matched']} | "
+            f"{sel['kind_match']} | **{sel['kind_match_choosable']}** | {sel['linked']} | "
+            f"**{sel['matched_and_linked']}** |"
+        )
+    lines += [
+        "",
+        "matched rows by bucket (point / entity / event): gated "
+        + " / ".join(str(g["matched_by_bucket"][k]) for k, *_ in BUCKETS)
+        + " · all "
+        + " / ".join(str(a["matched_by_bucket"][k]) for k, *_ in BUCKETS)
+        + f" — of which credited by NAME containment: gated {g['matched_by_name']} · "
+        f"all {a['matched_by_name']}",
+    ]
+    if res["oov_gold_kinds"]:
+        lines.append(
+            "- out-of-vocabulary gold kinds (undeclared ladder labels — a vocabulary "
+            f"question, NOT a model miss): `{res['oov_gold_kinds']}`"
+        )
+    if res["alias_gold_kinds"]:
+        lines.append(
+            "- gold kinds reached through an UNDECLARED spelling (resolved, so scored; "
+            f"named so the mapping is visible): `{res['alias_gold_kinds']}`"
+        )
+    if res["ambiguous_gold_kinds"]:
+        lines.append(
+            "- ambiguous gold kinds (two declared kinds share the word — NOT a model "
+            f"miss): `{res['ambiguous_gold_kinds']}`"
+        )
+    lines += [
         "",
         "**`matched and linked` is the end-goal number**: the row was recovered AND carried "
-        "entities/relations, i.e. it is connected operating model rather than a bare fact.",
+        "entities/relations/operators, i.e. it is connected operating model rather than a bare fact.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -166,6 +820,7 @@ def main(argv=None) -> int:
     if not rows:
         raise SystemExit(f"no ladder rows belong to {args.only_doc}")
     master = v2.build_master_list()
+    menu = oracle.kind_menu(master)
     model = S._provider_model()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     results = {}
@@ -185,7 +840,12 @@ def main(argv=None) -> int:
             # turn is ONE EDU -- so it does not split a document at all (measured:
             # an 81,145-char piece went to S2 and its output truncated at 32k
             # tokens). Pieces must be LENGTH-bounded, which is the owner's ruling.
-            merged = {"entities": [], "events": [], "points": [], "operators": []}
+            # ⛔ `relations` MUST be in this dict (#15960): a section the merge does
+            # not name is a section every piece silently drops, and the probe then
+            # scores an arm whose edges were thrown away before scoring.
+            merged: dict[str, list] = {
+                "entities": [], "events": [], "points": [], "relations": [], "operators": [],
+            }
             full = "\n".join(e["text"] for e in edus)
             size = args.piece_chars
             pieces = [full[i:i + size] for i in range(0, len(full), size)]
@@ -194,12 +854,12 @@ def main(argv=None) -> int:
                 print(f"  raw piece {i}: {len(text)} chars", file=sys.stderr)
                 out = v2.run_s2(model, text, master, edus=chunk)
                 for k in merged:
-                    merged[k].extend(out.get(k) or [])
+                    merged[k].extend(_as_dicts(out.get(k)))
             embed = merged
         else:
             raise SystemExit(f"unknown arm {arm}")
 
-        res = score(rows, embed, args.threshold)
+        res = score(rows, embed, args.threshold, menu=menu)
         res["arm"] = arm
         results[arm] = res
         (args.out_dir / f"{arm}.json").write_text(json.dumps(res, indent=2) + "\n")

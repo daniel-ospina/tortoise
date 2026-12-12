@@ -1,0 +1,748 @@
+"""#15960 — the operating-model probe must be ABLE to report success.
+
+`tools/operating_model_probe.py` measures the #14936 end goal: does extraction
+produce the pack's KINDS, CONNECTED? Three instrument defects made that number
+unreachable, so the arm could not be read as evidence either way:
+
+1. **`kind_match` compared a declared kind to a raw ladder cell.** The ladder
+   writes its kinds backticked (`` `agent-ops:rule` ``), and under a namespace it
+   does not declare: 28 rows carry `core:rule` and 25 carry `core:statement`
+   (53 over those two spellings, 94 over every `core:*` label). An emission never
+   carries a backtick, so the comparison could never be true — `0/45` was
+   arithmetic, not a model failure.
+2. **It searched `points` only.** Points all carry `pointKind: "statement"`,
+   while the typed Objects live in `entities` and the typed Events in `events`,
+   so two thirds of the operating model were invisible to the scorer.
+3. **The `raw` arm dropped `relations`**, and `_is_linked()` only read
+   `about_entities`/`slots` — so a row recovered as a connected entity edge
+   scored as an unlinked bare fact.
+
+These are BEHAVIOURAL pins, at the coarsest grain that still discriminates: a
+kind that resolves scores a match in whichever bucket it was emitted into; a
+population that no assignment could match is not counted as a model miss; an
+item connected by a relation or an operator is connected. No golden numbers from
+a live run are pinned here — the run is the artifact under measurement, and its
+figures move with the model.
+
+Hermetic: a hand-built emit list and a stubbed `run_s2`. No DB, no graph, no
+network, no provider key, no model call.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+import operating_model_probe as probe
+
+#: A ladder of our own. The REAL ladder is the artifact under measurement: its
+#: rows and its kinds are expected to move, so keying a fixture to its sentences
+#: would red this suite on an unrelated re-cut.
+SYNTHETIC_LADDER = """\
+| # | source § | item text | lane | family | kind |
+|---|---|---|---|---|---|
+| 1 | S1 §1 | the release gate requires a second approval | A | f | `agent-ops:rule` |
+| 2 | S1 §2 | we adopted the shipping cadence we agreed last quarter on friday | A | f | `core:rule` |
+| 3 | S1 §3 | we decided to freeze the schema | B | f | `core:decision` |
+| 4 | S1 §4 | retention is ninety days | A | f | `core:statement` |
+| 5 | S1 §5 | the team observed a latency spike | A | f | `core:observation` |
+| 6 | S1 §6 | an item nobody classified | C | f | — |
+"""
+
+#: A vocabulary of our own, for the RESOLUTION behaviour. The rule under test is
+#: "a spelling that names exactly one declared kind is scored as that kind", and
+#: that rule does not need the live roster: pinning it against today's pack kinds
+#: would red this suite the day a second pack declares a `rule`-bearing kind, on a
+#: change that is not a defect here.
+MENU = {
+    "statement": "a claim",
+    "agent-ops:rule": "an operational rule",
+    "core:decision": "a decision",
+    "core:target": "a target",
+}
+
+
+def _row(i: int, lane: str, text: str, kind: str) -> dict:
+    return {"id": i, "lane": lane, "doc": "S1", "location": "S1 §1",
+            "text": text, "family": "f", "kind": kind}
+
+
+def test_a_backticked_or_aliased_ladder_kind_matches_in_every_bucket():
+    """The end-goal score on a graph that IS correct must not be zero (#15960).
+
+    The ladder spells its kinds under a namespace it does not own — backticked
+    `` `agent-ops:rule` ``, or `` `core:rule` ``/`` `core:statement` `` whose bare
+    word is declared on exactly one key — while the emission carries the DECLARED
+    spelling. Both sides are resolved, so a spelling that names one declared kind
+    is scored as that kind, and the bucket a row was emitted into (a typed Object
+    in `entities`, a typed Event in `events`, a claim in `points`) is recorded
+    rather than assumed.
+
+    The entity fixture is the shape `OUTPUT_CONTRACT` actually emits —
+    ``{name, kind, lifecycle, note}``, with NO `content`/`description` — because a
+    fixture with a field the extractor never emits would prove the bucket works
+    on a shape that cannot occur (§ `_named_in_row`).
+    """
+    rows = [
+        _row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`"),
+        _row(2, "A", "we adopted the shipping cadence we agreed last quarter on friday",
+             "`core:rule`"),
+        _row(3, "B", "we decided to freeze the schema", "`core:decision`"),
+        _row(4, "A", "retention is ninety days", "`core:statement`"),
+    ]
+    embed = {
+        "entities": [
+            # the contract shape: a name and an optional note, nothing else
+            {"name": "Release gate", "kind": "agent-ops:rule", "lifecycle": "created",
+             "note": "requires a second approval"},
+            {"name": "Shipping cadence", "kind": "agent-ops:rule", "lifecycle": "created",
+             "note": None},
+        ],
+        "events": [
+            {"content": "we decided to freeze the schema", "eventKind": "core:decision"},
+        ],
+        "points": [
+            {"content": "retention is ninety days", "pointKind": "statement"},
+        ],
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert all(r["matched"] for r in res["items"]), res["items"]
+    # the defect was arithmetic: every one of these was a guaranteed miss
+    assert [r["kind_match"] for r in res["items"]] == [True] * 4
+    assert [r["bucket"] for r in res["items"]] == ["entity", "entity", "event", "point"]
+    # row 2 is a two-word Object NAME contained in the row — the only question a
+    # contract-shaped entity can answer, and the open decision #15960 names
+    assert res["items"][1]["matched_by"] == "name"
+    assert res["items"][0]["matched_by"] == "text"
+    # an undeclared spelling that names one declared kind is RESOLVED and reported
+    assert res["items"][1]["gold_resolution"] == "alias"
+    assert res["items"][1]["gold_resolved_to"] == "agent-ops:rule"
+    assert res["items"][3]["gold_resolved_to"] == "statement"
+    assert res["all"]["kind_match"] == res["all"]["matched"] == 4
+    assert res["all"]["matched_by_bucket"] == {"point": 1, "entity": 2, "event": 1}
+
+
+def test_a_correctly_typed_item_is_credited_over_a_better_paraphrase():
+    """The kind must be read from the item that CARRIES it, not the best text (#15960).
+
+    A row is usually emitted twice: once as the typed object the pack declares,
+    and once as a `statement` point paraphrasing it. Crediting the point reported
+    `kind_match=False` for a kind that WAS emitted — a false zero of the same
+    class as the backticked comparison this suite exists for.
+    """
+    rows = [_row(1, "A", "we decided to freeze the schema now", "`core:decision`")]
+    embed = {
+        "events": [{"content": "we decided to freeze the schema",
+                    "eventKind": "core:decision"}],
+        # the point covers MORE of the row's words than the event does
+        "points": [{"content": "we decided to freeze the schema now",
+                    "pointKind": "statement"}],
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    item = res["items"][0]
+    assert item["matched"]
+    assert item["bucket"] == "event", item
+    assert item["kind_match"] is True, item
+
+
+def test_a_one_word_object_name_cannot_credit_a_row():
+    """Name containment must be specific, or it saturates the metric (#15960).
+
+    A generic one-word Object name (`Team`) appears in nearly every sentence of a
+    business document, so crediting on it would report every row as recovered and
+    destroy the number's meaning.
+    """
+    rows = [_row(1, "A", "the team adopted a new cadence", "`core:target`")]
+    embed = {"entities": [{"name": "Team", "kind": "core:target"}]}
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["items"][0]["matched"] is False, res["items"][0]
+
+
+def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
+    """Only a row whose gold resolves to a declared kind can be a MISS (#15960).
+
+    An out-of-vocabulary gold (`core:observation` — no declared kind shares the
+    word) and an unrated row (`—`) are vocabulary/labelling facts, not model
+    failures. Counting them in the denominator is what made a perfect model
+    report a capped number, and blaming the model for them is the instrument
+    defect this pins.
+    """
+    rows = [
+        _row(1, "A", "we decided to freeze the schema", "`core:decision`"),
+        _row(2, "A", "the team observed a latency spike", "`core:observation`"),
+        _row(3, "C", "an item nobody classified", "—"),
+    ]
+    embed = {"events": [{"content": "we decided to freeze the schema",
+                         "eventKind": "core:decision"}]}
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    all_ = res["all"]
+    assert all_["total"] == 3
+    assert all_["choosable"] == 1, "only the declared gold kind is a candidate"
+    assert all_["oov"] == 1 and all_["unrated"] == 1
+    assert res["oov_gold_kinds"] == {"core:observation": 1}
+    # the population a row sits in is explicit, and the oov/unrated rows are in
+    # neither the choosable denominator nor the matched numerator
+    assert [r["population"] for r in res["items"]] == ["choosable", "oov", "unrated"]
+    assert all_["kind_match_choosable"] == 1
+    # a denominator that counted the unmatchable rows would cap the score on them:
+    # every choosable row here matched, so the two numbers must agree
+    assert all_["kind_match_choosable"] == all_["choosable"]
+    # and an undeclared label is never scored as a match, even when the emission
+    # echoes a kind: nothing declared can equal it
+    assert res["items"][1]["kind_match"] is False
+    # the rendered report names the vocabulary question instead of silently
+    # absorbing it into the score
+    assert "out-of-vocabulary" in probe.render("raw", res, "synthetic.md")
+
+    # ⛔ the AMBIGUOUS population is a FOURTH denominator and must be separated too.
+    # Two declared kinds sharing the bare word make the gold un-assignable, so the row
+    # is neither a miss nor choosable; folding it into `oov` (or into `choosable`)
+    # turns a vocabulary question back into a model failure — the exact defect this
+    # test pins for the other two populations.
+    amb_menu = {**MENU, "dev:rule": "a development rule"}  # `rule` now names two kinds
+    amb = probe.score([_row(9, "A", "some rule", "`core:rule`")], {},
+                      0.45, menu=amb_menu)
+    assert amb["items"][0]["population"] == "ambiguous"
+    assert amb["all"]["ambiguous"] == 1 and amb["all"]["choosable"] == 0
+    assert amb["ambiguous_gold_kinds"] == {"core:rule": 1}
+    assert "ambiguous gold kinds" in probe.render("raw", amb, "synthetic.md")
+
+
+def test_an_object_connected_by_a_relation_endpoint_is_linked():
+    """An entity that is an endpoint of a KEPT edge is connected (#15960).
+
+    The `raw` arm's relations were discarded before scoring, so an entity that was
+    emitted WITH its edge scored as an unlinked bare fact.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "Retention", "kind": "core:other"}],
+        "relations": [{"src": "Release gate", "dst": "Retention",
+                       "predicate": "dependsOn"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["bucket"] == "entity" and item["linked"] is True, item
+
+
+def test_a_claim_named_by_an_operator_is_linked():
+    """A claim an operator names is connected — the inference half of the model.
+
+    Both operator shapes count: the direct `src`/`dst` edge, and the nested
+    `target_edge` of a `MITIGATES` (which is the edge being mitigated, judged like
+    any other).
+    """
+    for operators in (
+        [{"src": "retention is ninety days", "dst": "the schema freeze", "op_type": "IMPL"}],
+        [{"src": "the schema freeze", "dst": "at risk", "op_type": "MITIGATES",
+          "target_edge": {"src": "retention is ninety days",
+                          "dst": "the schema freeze", "op_type": "IMPL"}}],
+    ):
+        rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+        embed = {
+            "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                       {"content": "the schema freeze", "pointKind": "statement"},
+                       {"content": "at risk", "pointKind": "statement"}],
+            "operators": operators,
+        }
+        item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+        assert item["linked"] is True, (operators, item)
+
+
+def test_an_unconnected_item_stays_unlinked():
+    """The predicate must DISCRIMINATE, not merely return True (#15960)."""
+    rows = [_row(1, "A", "an unrelated claim about nothing", "`agent-ops:rule`")]
+    embed = {"points": [{"content": "an unrelated claim about nothing",
+                         "pointKind": "statement"}]}
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is False, item
+
+
+def test_an_edge_the_writer_would_drop_does_not_connect():
+    """Connectivity counts only relations the WRITE PATH keeps (#15960 review).
+
+    Every arm here is one `_assemble_relations` drops — an unresolved endpoint, a
+    missing side, a self-relation, a missing `predicate`, an undeclared verb — and
+    each was once credited by a mirror of that gate. The probe now ASKS the writer
+    (it is a pure function of the emission), so no arm can drift from it.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    base = {"entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                         {"name": "Retention", "kind": "core:other"}]}
+
+    for relations in (
+        [{"src": "Release gate", "dst": "Ghost entity", "predicate": "dependsOn"}],
+        [{"src": "Release gate", "predicate": "dependsOn"}],
+        [{"src": "Release gate", "dst": "Retention"}],
+        [{"src": "Release gate", "dst": "Retention", "predicate": "bamboozles"}],
+        [{"src": "Release gate", "dst": "Release gate", "predicate": "related"}],
+    ):
+        item = probe.score(rows, {**base, "relations": relations},
+                           0.45, menu=MENU)["items"][0]
+        assert item["linked"] is False, (relations, item)
+
+
+def test_an_ambiguous_endpoint_fold_does_not_connect():
+    """Two entities one FOLD apart make the endpoint AMBIGUOUS, so no edge wires.
+
+    `_resolve_relation_endpoint` returns an emitted name only on a UNIQUE fold
+    match — "guessing which one the story meant would attribute an edge to the
+    wrong node, which is worse than the missing edge" — so the writer drops it.
+    This pins the delegation against a re-derivation that folds with `setdefault`
+    and silently picks one; the EXACT-match counterpart (two entities differing
+    only in case, both spellings resolving) is a real edge, pinned separately by
+    `test_a_case_only_edge_is_a_real_edge_not_a_self_edge`.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "RELEASE GATE", "kind": "core:other"}],
+        "relations": [{"src": "release gate", "dst": "RELEASE GATE",
+                       "predicate": "related"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is False, item
+
+
+def test_a_claim_emitted_twice_still_resolves_its_operator_endpoint():
+    """A repeated spelling is ONE node, not an ambiguity (#15960 review).
+
+    The writer's fold index dedupes (`if name not in bucket`) and the operator leg
+    resolves through the `_norm`-deduped `point_ids`, so the same claim emitted
+    twice — the normal case for the `raw` arm, which concatenates pieces without
+    dedupe — resolves to its one canonical node and the edge is WIRED. Counting
+    the duplicate as two fold hits made the resolver refuse it, so a claim that IS
+    an operator's endpoint scored unlinked: the under-count this probe exists to
+    remove.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "points": [{"content": "Retention is ninety days", "pointKind": "statement"},
+                   {"content": "Retention is ninety days", "pointKind": "statement"}],
+        # a fold-only reference: exact would bypass the ambiguity test entirely
+        "operators": [{"src": "retention is ninety days", "dst": "the schema freeze",
+                       "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is True, item
+
+    # ⛔ and the operator leg carries NO ambiguity refusal at all: it resolves
+    # through the writer's `point_ids`/`event_ids` dicts, keyed on `_norm`, so two
+    # DIFFERENT spellings that fold together are still ONE node there. Applying the
+    # relations leg's ambiguity rule here dropped an edge the graph wires.
+    two_spellings = {**embed,
+                     "points": [{"content": "Retention is ninety days",
+                                 "pointKind": "statement"},
+                                {"content": "RETENTION IS NINETY DAYS",
+                                 "pointKind": "statement"}]}
+    item = probe.score(rows, two_spellings, 0.45, menu=MENU)["items"][0]
+    assert item["linked"] is True, item
+
+
+def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
+    """A bare triple IS a relation — the writer recovers it, so the probe must too.
+
+    "the realistic mistype (the triple where a list was asked for) was KEPT" reads
+    the writer's own note; a reader that turned that mapping into its VALUES (three
+    strings) silently lost an edge the product creates.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "Retention", "kind": "core:other"}],
+        "relations": {"src": "Release gate", "dst": "Retention",
+                      "predicate": "dependsOn"},
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["emitted_relations"] == 1 and res["kept_relations"] == 1, res
+    assert res["items"][0]["linked"] is True, res["items"][0]
+
+
+def test_an_operator_with_one_minted_endpoint_still_connects_the_emitted_side():
+    """Operator connectivity is a LOWER bound, and the bound is stated (#15960).
+
+    The writer MINTS an endpoint it cannot resolve (#2552 mint-before-wire), so an
+    operator naming one emitted claim and one never-emitted claim IS kept. The probe
+    credits the emitted side rather than modelling the mint — under-crediting is the
+    honest direction, and the residual is documented at `_operator_endpoints`.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"src": "retention is ninety days",
+                       "dst": "a claim the model never emitted", "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["linked"] is True, item
+
+
+def test_an_operator_naming_an_entity_does_not_connect():
+    """An entity is wired through `about_entities`, not through an operator.
+
+    The writer refuses an operator endpoint that names an emitted ENTITY — but only
+    through the MINT, which is reached after `_resolve` has already consulted
+    `point_ids`/`event_ids`. So the refusal applies to a side that did NOT resolve
+    to an emitted claim; the same spelling emitted as a Point as well IS wired, and
+    refusing it there would drop an edge the graph carries.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Retention", "kind": "core:other"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"src": "retention is ninety days", "dst": "Retention",
+                       "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["linked"] is False, item
+
+    # the entity spelling is ALSO an emitted claim: the writer resolves it first
+    # (`_resolve` -> `point_ids`), so the edge is kept
+    both = {**embed,
+            "points": embed["points"] + [{"content": "Retention",
+                                            "pointKind": "statement"}]}
+    item = probe.score(rows, both, 0.45, menu=MENU)["items"][0]
+    assert item["linked"] is True, item
+
+
+def test_the_alias_population_is_disclosed_because_it_raises_the_score():
+    """A gold kind reached through an UNDECLARED spelling is a match, and is named.
+
+    It is the one population that RAISES the score by mapping the ladder onto a
+    declared kind, so hiding it would let a reader conclude the vocabulary covered
+    the row when it did not — the sibling instrument reports it for that reason.
+    """
+    rows = [_row(1, "A", "we adopted the shipping cadence we agreed last quarter on friday",
+                 "`core:rule`")]
+    embed = {"entities": [{"name": "Shipping cadence", "kind": "agent-ops:rule"}]}
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["alias_gold_kinds"] == {"core:rule -> agent-ops:rule": 1}
+    assert res["all"]["alias"] == 1
+    assert "UNDECLARED spelling" in probe.render("raw", res, "x.md")
+
+
+def test_an_object_named_by_a_claim_is_connected():
+    """An Object is connected when a claim is ABOUT it (#15960 review).
+
+    An entity carries neither `about_entities` nor `slots` — those live on the
+    claim that names it — so a per-item read reported every Object as unlinked even
+    when a recovered Point was explicitly about it. That is the product's most
+    common Object linkage, and the end-goal numerator under-reported it.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule",
+                      "lifecycle": "created"}],
+        "points": [{"content": "a second approval is needed", "pointKind": "statement",
+                    "about_entities": ["Release gate"]}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["bucket"] == "entity", item
+    assert item["linked"] is True, item
+
+
+def test_the_preexisting_link_paths_still_count():
+    """`about_entities` and filled `slots` remain connectivity (#15960 is additive).
+
+    Expressed through `score()` — the probe's OUTPUT — rather than against the
+    private `_is_linked()` helper. That helper has moved its call shape on each of
+    the last two commits (`relations`/`operators`, then `referenced`), so pinning
+    it constrains a signature that is legitimately changing rather than a behaviour
+    (AGENTS.md, "Tests prove the product works": a shape pin is a second, worse
+    copy of the design). The negative half is already pinned by
+    `test_an_unconnected_item_stays_unlinked`.
+    """
+    row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
+    for extra in ({"about_entities": ["Retention"]},
+                  {"slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}):
+        item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
+        res = probe.score([row], {"points": [item]}, 0.45, menu=MENU)
+        assert res["items"][0]["matched"], (extra, res["items"][0])
+        assert res["items"][0]["linked"] is True, (extra, res["items"][0])
+
+
+def test_an_operator_the_writer_never_receives_does_not_connect():
+    """Only the operator fields and mechanisms the writer reads can connect (#15960).
+
+    `extractor_v2.py` upper-cases `op_type` and drops anything outside
+    `IMPL|NAND|COHERENCE|MITIGATES` before resolving an endpoint, and it reads only
+    `src`/`dst` — `premises`/`conclusion`/`targets` appear nowhere in that path. A
+    reader that accepts them reports an edge the graph never receives.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    points = [{"content": "retention is ninety days", "pointKind": "statement"},
+              {"content": "the schema freeze", "pointKind": "statement"}]
+
+    for operator in (
+        {"src": "retention is ninety days", "dst": "the schema freeze"},            # no op_type
+        {"src": "retention is ninety days", "dst": "the schema freeze", "op_type": "SUPPORTS"},
+        {"src": "retention is ninety days", "dst": "the schema freeze", "op_type": None},
+        # the aliases the writer does not read
+        {"premises": "retention is ninety days", "conclusion": "the schema freeze",
+         "op_type": "IMPL"},
+        {"premises": ["retention is ninety days"], "targets": ["the schema freeze"],
+         "op_type": "IMPL"},
+    ):
+        item = probe.score(rows, {"points": points, "operators": [operator]},
+                           0.45, menu=MENU)["items"][0]
+        assert item["matched"], (operator, item)
+        assert item["linked"] is False, (operator, item)
+
+
+def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
+    """The MITIGATES target pair decides what the WRITER does, and the probe matches.
+
+    * ABSENT pair — nothing to mint, so `_mitigation_target_warning` returns the
+      drop for `not (t_src and t_dst)` and the pass `continue`s before the payload
+      append: the whole operator goes, its own edge included.
+    * TWO SIDES THAT NAME ONE NODE — a resolved self-pair, or ONE repeated spelling
+      the emission never produced (it mints one node, then finds `t_src == t_dst`).
+      Dropped too, so nothing it names wires. The repeated spelling is decidable on
+      the RAW text only: both sides resolve to nothing.
+    * A SIDE NAMING AN EMITTED ENTITY that resolves to no claim — it cannot be
+      minted, so the pair never materialises and the whole operator goes.
+    * PRESENT but UNRESOLVABLE pair — ⛔ NOT a drop: the #2552 mint pre-pass
+      (`extractor_v2.py:14124-14147`) materializes the target_edge endpoints as
+      statement Points BEFORE that check, so the operator and its own `src`→`dst`
+      edge are KEPT. Treating it as a drop scored the mitigation — and the claim
+      it mitigates — as unlinked, an under-count in the direction this probe exists
+      to remove.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    points = [{"content": "retention is ninety days", "pointKind": "statement"},
+              {"content": "the schema freeze", "pointKind": "statement"}]
+    base = {"src": "retention is ninety days", "dst": "the schema freeze",
+            "op_type": "MITIGATES"}
+
+    for operator in (
+        # no target pair at all — nothing to mint, the operator is dropped
+        dict(base),
+        # a target pair that resolves to ONE node on both sides — dropped
+        {**base, "target_edge": {"src": "retention is ninety days",
+                                 "dst": "retention is ninety days", "op_type": "IMPL"}},
+        # ONE repeated spelling the emission never produced: it mints ONE node, so
+        # the writer finds t_src == t_dst and drops the operator. Decidable on the
+        # RAW text only — both sides resolve to nothing.
+        {**base, "target_edge": {"src": "ghost one", "dst": "Ghost  One",
+                                 "op_type": "IMPL"}},
+        # a side naming an emitted ENTITY that resolves to no claim cannot be
+        # minted, so the pair never materialises and the whole operator goes
+        {**base, "target_edge": {"src": "Retention", "dst": "ghost two",
+                                 "op_type": "IMPL"}},
+    ):
+        item = probe.score(rows, {"points": points, "operators": [operator],
+                                  "entities": [{"name": "Retention", "kind": "core:other"}]},
+                           0.45, menu=MENU)["items"][0]
+        assert item["matched"], (operator, item)
+        assert item["linked"] is False, (operator, item)
+
+    # the SAME collapse applies to the operator's OWN endpoints: two unresolved
+    # spellings that fold together mint ONE node, so the writer sees a self-edge and
+    # drops the operator — its resolvable target pair must not then be credited.
+    folded_self = {**base, "src": "ghost claim", "dst": "Ghost  Claim",
+                   "target_edge": {"src": "retention is ninety days",
+                                   "dst": "the schema freeze", "op_type": "IMPL"}}
+    item = probe.score(rows, {"points": points, "operators": [folded_self]},
+                       0.45, menu=MENU)["items"][0]
+    assert item["linked"] is False, item
+
+    # ...but a pair naming nothing this emission produced is MINTED, so it is kept
+    minted = {**base, "target_edge": {"src": "ghost one", "dst": "ghost two",
+                                       "op_type": "IMPL"}}
+    item = probe.score(rows, {"points": points, "operators": [minted]},
+                       0.45, menu=MENU)["items"][0]
+    assert item["matched"] and item["linked"] is True, item
+
+
+def test_connectivity_is_scoped_to_the_bucket_the_edge_actually_reaches():
+    """An operator wires ONE node per id space, so a name match is not an edge.
+
+    The writer resolves operators bucket-ORDERED (`point_ids` before `event_ids`)
+    and the two id spaces are distinct (`_content_id("pt", …)` vs
+    `_content_id("ev", …)`). Dual emission — the typed Event plus a `statement`
+    point paraphrasing it — is the NORMAL case here, so crediting an Event because
+    a Point of the same text is wired would inflate `matched_and_linked`, the
+    epic's end-goal number. The event-only control keeps the fix from becoming an
+    over-correction, and the last arm pins the MITIGATES target pair's FOLD
+    self-test, which the writer also drops.
+    """
+    text = "we decided to freeze the schema"
+    row = _row(1, "A", text, "`core:decision`")
+    wired_by_a_point = {
+        "points": [{"content": text, "pointKind": "statement"}],
+        "events": [{"content": text, "eventKind": "core:decision"}],
+        "operators": [{"src": text, "dst": "something else", "op_type": "IMPL"}],
+    }
+    item = probe.score([row], wired_by_a_point, 0.45, menu=MENU)["items"][0]
+    assert item["bucket"] == "event" and item["linked"] is False, item
+
+    # control: the same text wired as an EVENT does connect the Event
+    wired_by_an_event = {
+        "points": [{"content": "something else", "pointKind": "statement"}],
+        "events": [{"content": text, "eventKind": "core:decision"}],
+        "operators": [{"src": text, "dst": "something else", "op_type": "IMPL"}],
+    }
+    item = probe.score([row], wired_by_an_event, 0.45, menu=MENU)["items"][0]
+    assert item["bucket"] == "event" and item["linked"] is True, item
+
+    # a MITIGATES target pair whose two sides are fold-equal spellings is ONE node,
+    # so the writer never gets a target edge and drops the whole operator
+    mit_row = _row(2, "A", "retention is ninety days", "`agent-ops:rule`")
+    mit = {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                   {"content": "RETENTION  IS NINETY DAYS", "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"src": "the schema freeze", "dst": "at risk", "op_type": "MITIGATES",
+                       "target_edge": {"src": "retention is ninety days",
+                                       "dst": "RETENTION  IS NINETY DAYS",
+                                       "op_type": "IMPL"}}],
+    }
+    item = probe.score([mit_row], mit, 0.45, menu=MENU)["items"][0]
+    assert item["matched"] and item["linked"] is False, item
+
+
+def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():
+    """A kept relation names its endpoints EXACTLY (#15960 review).
+
+    `apple` and `APPLE` are two Objects, so an edge from `apple` does not touch
+    `APPLE`. Folding the endpoint set would credit `APPLE` with connectivity the
+    writer never gave it — the false-PASS direction.
+    """
+    rows = [_row(1, "A", "apple", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "apple", "kind": "core:other"},
+                     {"name": "APPLE", "kind": "agent-ops:rule"},
+                     {"name": "Zeta gate", "kind": "core:other"}],
+        "relations": [{"src": "apple", "dst": "Zeta gate", "predicate": "dependsOn"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["bucket"] == "entity" and item["linked"] is False, item
+
+
+def test_a_case_only_edge_is_a_real_edge_not_a_self_edge():
+    """Two Objects differing only in CASE are distinct, so their edge is real.
+
+    `execute_embed` dedupes on `(name, kind)`, so `apple` and `APPLE` are two
+    nodes; the writer therefore tests self-relation on RESOLVED names, and a raw
+    fold test is recorded there as explicitly wrong (`tortoise/extractor_v2.py`).
+    A case-folded test would drop this edge and withdraw it from BOTH endpoints,
+    so a correctly-connected row scored as an unlinked bare fact — the same
+    false-negative class this PR exists to remove.
+    """
+    row = _row(1, "A", "apple", "`agent-ops:rule`")
+    embed = {"entities": [{"name": "apple", "kind": "agent-ops:rule"},
+                          {"name": "APPLE", "kind": "agent-ops:rule"}],
+             "relations": [{"src": "apple", "dst": "APPLE", "predicate": "related"}]}
+
+    item = probe.score([row], embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"], item
+    assert item["bucket"] == "entity", item
+    assert item["linked"] is True, item
+
+
+def test_the_raw_arm_keeps_every_relation_it_emitted(monkeypatch, tmp_path):
+    """The `raw` arm's merge must name `relations`, or the edges die before scoring.
+
+    The arm pieces a document by length and merges each piece's emit list. A
+    section the merge dict does not name is silently dropped from EVERY piece —
+    so the arm was scored on a graph whose relations had already been thrown
+    away, and no per-row connectivity could be attributable to relations at all.
+    """
+    from tortoise import extractor_v2 as v2
+
+    calls: list[str] = []
+    # a contract-shaped emit: entities carry `name`/`kind`/`note`, and the edge is
+    # between TWO different names (the write path drops a self-relation).
+    note = "the release gate requires a second approval"
+
+    def fake_run_s2(model, story, master=None, **kwargs):
+        calls.append(story)
+        return {
+            "entities": [
+                {"name": "Release gate", "kind": "agent-ops:rule", "note": note},
+                {"name": "Shipping cadence", "kind": "agent-ops:rule"},
+            ],
+            "events": [],
+            "points": [],
+            "relations": [{"src": "Release gate", "dst": "Shipping cadence",
+                           "predicate": "dependsOn"}],
+            "operators": [],
+        }
+
+    monkeypatch.setattr(v2, "run_s2", fake_run_s2)
+    monkeypatch.setattr(probe.S, "_provider_model", lambda: object())
+
+    ladder = tmp_path / "ladder.md"
+    ladder.write_text(SYNTHETIC_LADDER)
+    source = tmp_path / "source.md"
+    source.write_text("the release gate requires a second approval. "
+                      "we adopted the release gate on friday.\n")
+    out_dir = tmp_path / "om-probe"
+
+    assert probe.main([
+        "--ladder", str(ladder), "--source", str(source), "--only-doc", "S1",
+        "--arms", "raw", "--piece-chars", "40", "--out-dir", str(out_dir),
+    ]) == 0
+
+    assert len(calls) > 1, "the arm must piece a length-bounded document"
+    res = json.loads((out_dir / "raw.json").read_text())
+    assert res["emitted_relations"] == len(calls), (
+        "every piece emitted one relation; a merge that drops the section loses them all")
+    assert res["emitted_entities"] == 2 * len(calls)
+    # and the relation is what makes the recovered row connected
+    first = next(r for r in res["items"] if r["id"] == 1)
+    assert first["matched"] and first["linked"], first
+    assert first["bucket"] == "entity", first
+
+
+def test_a_tool_only_diff_selects_its_own_pins():
+    """`tools/` is in NON_PYTHON_PREFIXES, so a tool-only diff selected NOTHING (#1349).
+
+    Measured before the `CORE_ALSO` entry: `select(["tools/operating_model_probe.py"])
+    -> surfaces: []`, so the PR that changes the instrument would merge with every
+    pin in this file unrun — the `0/45` shape could return unopposed.
+    """
+    from tools import ci_selection
+
+    manifest = ci_selection.load_manifest()
+    result = ci_selection.select(["tools/operating_model_probe.py"], "pull_request", manifest)
+    assert "core" in result["surfaces"], result["surfaces"]
+    assert "test_14936_operating_model_probe.py" in result["test_files"]
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(pytest.main([__file__, "-v"]))
