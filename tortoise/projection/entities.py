@@ -12,9 +12,11 @@ below own the status/flag/stamp/CORRECTS half only.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 from datetime import datetime, timezone
+from operator import methodcaller
 from typing import Any
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
@@ -8634,6 +8636,177 @@ class _EntityHandlers:
 
         append_event(self, next_seq(self), kind, payload,
                      str(ev.get("event_id") or ""), ts=ev.get("ts"))
+
+    # ── SKOS ConceptScheme & Concept folds (#15781, #15705 Phase 1) ──────────
+
+    @staticmethod
+    def _exec_skos_cypher(graph: Any, cypher: str, params: dict[str, Any]) -> Any:
+        return methodcaller("query", cypher, params=params)(graph)
+
+    @staticmethod
+    def _skos_alt_labels(raw: Any) -> list[str]:
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            s = raw.strip()
+            return [s] if s else []
+        if isinstance(raw, (list, tuple)):
+            out: list[str] = []
+            seen: set[str] = set()
+            for item in raw:
+                if isinstance(item, str):
+                    s = item.strip()
+                    if s and s not in seen:
+                        seen.add(s)
+                        out.append(s)
+            return out
+        return []
+
+    def _upsert_concept_scheme(self, ev: dict) -> int:
+        """MERGE a SKOS ``:ConceptScheme`` node by canonical ``id``."""
+        from tortoise.ids import deterministic_scheme_id
+        from tortoise.projection import _writable_id
+
+        slug = ev.get("slug")
+        sid = ev.get("id") or (deterministic_scheme_id(slug) if isinstance(slug, str) and slug.strip() else None)
+        if not _writable_id(sid) or not _writable_id(slug):
+            return 0
+        role = ev.get("role") or "topic"
+        gov = ev.get("governance_mode") or ev.get("governanceMode") or "open"
+        title = ev.get("title") or slug
+        desc = ev.get("description")
+        r = self._exec_skos_cypher(
+            self.g,
+            "MERGE (s:ConceptScheme {id:$id}) "
+            "SET s.id=$id, s.slug=$slug, s.role=$role, "
+            "    s.governanceMode=$gov, s.title=$title, s.description=$desc "
+            "RETURN s.id",
+            {
+                "id": sid, "slug": slug, "role": role,
+                "gov": gov, "title": title, "desc": desc,
+            },
+        )
+        return 1 if r.result_set else 0
+
+    def _upsert_concept(self, ev: dict) -> int:
+        """MERGE a SKOS ``:Concept`` node by canonical ``id`` (ZERO embedding stored)."""
+        from tortoise.ids import concept_id_for_origin
+        from tortoise.projection import _writable_id
+
+        scheme_id = ev.get("scheme_id") or ev.get("schemeId")
+        slug = ev.get("slug")
+        origin = ev.get("origin") or "runtime"
+        scheme_slug = ev.get("scheme_slug") or ev.get("schemeSlug") or ""
+        cid = ev.get("id")
+        if not cid and isinstance(slug, str) and slug.strip() and isinstance(scheme_slug, str) and scheme_slug.strip():
+            cid = concept_id_for_origin(origin, scheme_slug, slug)
+        if not _writable_id(cid) or not _writable_id(scheme_id) or not _writable_id(slug):
+            return 0
+        pref_label = ev.get("pref_label") or ev.get("prefLabel") or slug
+        if not _writable_id(pref_label):
+            return 0
+        scheme_role = ev.get("scheme_role") or ev.get("schemeRole") or "topic"
+        alt_labels = self._skos_alt_labels(ev.get("alt_labels", ev.get("altLabels")))
+        status = ev.get("status") or "live"
+        pack_id = ev.get("pack_id") or ev.get("packId")
+        definition = ev.get("definition")
+        behavior = ev.get("behavior")
+        behavior_json = (
+            json.dumps(behavior, sort_keys=True)
+            if isinstance(behavior, dict) and behavior
+            else None
+        )
+        # Note: deliberately NEVER set `embedding` on FalkorDB :Concept nodes (#15781).
+        r = self._exec_skos_cypher(
+            self.g,
+            "MERGE (c:Concept {id:$id}) "
+            "ON CREATE SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
+            "              c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
+            "              c.status=$status, c.origin=$origin, c.packId=$pack_id, "
+            "              c.definition=$definition, c.behaviorJson=$behavior_json "
+            "ON MATCH SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
+            "             c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
+            "             c.status=coalesce($status, c.status), "
+            "             c.origin=coalesce($origin, c.origin), "
+            "             c.packId=coalesce($pack_id, c.packId), "
+            "             c.definition=coalesce($definition, c.definition), "
+            "             c.behaviorJson=coalesce($behavior_json, c.behaviorJson) "
+            "RETURN c.id",
+            {
+                "id": cid,
+                "scheme_id": scheme_id,
+                "scheme_role": scheme_role,
+                "slug": slug,
+                "pref_label": pref_label,
+                "alt_labels": alt_labels,
+                "status": status,
+                "origin": origin,
+                "pack_id": pack_id,
+                "definition": definition,
+                "behavior_json": behavior_json,
+            },
+        )
+        return 1 if r.result_set else 0
+
+    def _update_concept(self, ev: dict) -> int:
+        """Apply partial field updates to an existing ``:Concept`` node."""
+        from tortoise.projection import _writable_id
+
+        cid = ev.get("id")
+        if not _writable_id(cid):
+            return 0
+        pref_label = ev.get("pref_label", ev.get("prefLabel"))
+        has_alts = "alt_labels" in ev or "altLabels" in ev
+        alt_labels = (
+            self._skos_alt_labels(ev.get("alt_labels", ev.get("altLabels")))
+            if has_alts else None
+        )
+        status = ev.get("status")
+        definition = ev.get("definition")
+        behavior = ev.get("behavior")
+        behavior_json = (
+            json.dumps(behavior, sort_keys=True)
+            if isinstance(behavior, dict)
+            else None
+        )
+        r = self._exec_skos_cypher(
+            self.g,
+            "MATCH (c:Concept {id:$id}) "
+            "SET c.prefLabel = CASE WHEN $pref_label IS NOT NULL THEN $pref_label ELSE c.prefLabel END, "
+            "    c.altLabels = CASE WHEN $has_alts THEN $alt_labels ELSE c.altLabels END, "
+            "    c.status = CASE WHEN $status IS NOT NULL THEN $status ELSE c.status END, "
+            "    c.definition = CASE WHEN $definition IS NOT NULL THEN $definition ELSE c.definition END, "
+            "    c.behaviorJson = CASE WHEN $behavior_json IS NOT NULL THEN $behavior_json ELSE c.behaviorJson END "
+            "RETURN c.id",
+            {
+                "id": cid,
+                "pref_label": pref_label,
+                "has_alts": has_alts,
+                "alt_labels": alt_labels if alt_labels is not None else [],
+                "status": status,
+                "definition": definition,
+                "behavior_json": behavior_json,
+            },
+        )
+        return 1 if r.result_set else 0
+
+    def _fold_concept_superseded(self, ev: dict) -> int:
+        """Fold ``ConceptSuperseded`` onto an existing ``:Concept`` node."""
+        from tortoise.projection import _writable_id
+
+        cid = ev.get("id")
+        if not _writable_id(cid):
+            return 0
+        sup_by = ev.get("superseded_by", ev.get("supersededBy"))
+        r = self._exec_skos_cypher(
+            self.g,
+            "MATCH (c:Concept {id:$id}) "
+            "SET c.status='superseded', "
+            "    c.supersededBy=coalesce($sup_by, c.supersededBy) "
+            "RETURN c.id",
+            {"id": cid, "sup_by": sup_by},
+        )
+        return 1 if r.result_set else 0
 
 
 #: #3998 (D30): the declared `:Source` node-property surface, exposed at module

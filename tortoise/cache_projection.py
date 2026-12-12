@@ -3957,6 +3957,7 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     # (whose denominator excludes it): a silent edge loss with no signal.
     for row in _rows(cur, f"SELECT * FROM public.{RELATION_TABLE} "
                           "WHERE org_id = %s AND graph_id = %s "
+                          "AND src_label <> 'Concept' AND tgt_label <> 'Concept' "
                           f"AND NOT (src_label = 'Point' AND src_key IN ({record_only})) "
                           f"AND NOT (tgt_label = 'Point' AND tgt_key IN ({record_only}))",
                      (org_id, graph_id,
@@ -3978,6 +3979,30 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
     return RecordView(nodes=apply_event_stream_folds(nodes, events),
                       relations=tuple(relations), lifecycle_events=events)
+
+
+def read_skos_view(conn: Any, *, org_id: str, graph_id: str) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Read Postgres SKOS ``concept_scheme``, ``concept``, and Concept edges for one tenant scope."""
+    cur = _rp.scope_connection(conn, org_id)
+    schemes = tuple(_rows(
+        cur,
+        "SELECT * FROM public.concept_scheme WHERE org_id = %s AND graph_id = %s ORDER BY id",
+        (org_id, graph_id),
+    ))
+    concepts = tuple(_rows(
+        cur,
+        "SELECT * FROM public.concept WHERE org_id = %s AND graph_id = %s ORDER BY node_key",
+        (org_id, graph_id),
+    ))
+    relations = tuple(_rows(
+        cur,
+        f"SELECT * FROM public.{RELATION_TABLE} "
+        "WHERE org_id = %s AND graph_id = %s "
+        "AND src_label = 'Concept' AND tgt_label = 'Concept' "
+        "ORDER BY rel_type, src_key, tgt_key",
+        (org_id, graph_id),
+    ))
+    return {"schemes": schemes, "concepts": concepts, "relations": relations}
 
 
 def _rows(cur: Any, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:

@@ -85,6 +85,20 @@ def mechanism_rel_type(op_type: str) -> str:
     that reached a factor was stored under its own name)."""
     return MECHANISM_REL_TYPES.get(op_type, op_type)
 
+
+#: Only epistemic factor edges carry EP belief messages; SKOS taxonomy edges are
+#: unconditionally EP-inert (#15781).
+EP_TRAVERSAL_RELS: frozenset[str] = frozenset({"IMPL", "NAND"})
+SKOS_INERT_RELS: frozenset[str] = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
+
+
+def _validate_ep_rel(rel_type: str) -> str:
+    if rel_type not in EP_TRAVERSAL_RELS:
+        raise ValueError(
+            f"EP refuses non-epistemic / SKOS-inert relation type {rel_type!r}"
+        )
+    return rel_type
+
 # ── Degeneration-guard thresholds (#395, Phase-3 profiling pinned) ──
 # A max_hops=None closure must not expand unboundedly on the interactive
 # path. Two bounds, aligned with the 200-operator precedent (analyze.py):
@@ -874,6 +888,7 @@ class TortoiseEP:
 
     def _read_message(self, op_id: str, claim_id: str,
                       rel_type: str = "IMPL") -> tuple[float, float]:
+        _validate_ep_rel(rel_type)
         key = (op_id, claim_id, rel_type)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None and key in _cache:
@@ -1006,6 +1021,7 @@ class TortoiseEP:
             # SOURCE hit it, the same node under a binary factor did not.
             # See `_message_informs` for what counts as null, and why.
             _touched.add(claim_id)
+        _validate_ep_rel(rel_type)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
             _cache[key] = (msg_alpha, msg_beta)
@@ -1033,6 +1049,7 @@ class TortoiseEP:
 
     def _read_back_message(self, src_id: str, tgt_id: str,
                            rel_type: str = "IMPL") -> tuple[float, float]:
+        _validate_ep_rel(rel_type)
         key = (src_id, tgt_id, rel_type)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None and key in _cache:
@@ -1056,6 +1073,7 @@ class TortoiseEP:
                             rel_type: str = "IMPL",
                             raw: tuple[float, float] | None = None,
                             scale: float | None = None) -> None:
+        _validate_ep_rel(rel_type)
         key = (src_id, tgt_id, rel_type)
         # #15151: a back-message is written ON the direct edge but bears on the
         # SOURCE claim's posterior (see `_update_claim_posterior`), so the source

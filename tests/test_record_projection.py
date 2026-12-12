@@ -262,6 +262,13 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                           "edge_type": "IMPL"},
     "IngestStarted": {"run_id": "r1"},
     "CalibrationRecorded": {"value": 0.5},
+    "ConceptSchemeUpserted": {"id": "cs_kinds", "slug": "kinds", "role": "kind",
+                              "governance_mode": "open", "title": "Kinds"},
+    "ConceptCreated": {"id": "cpt_claim", "scheme_id": "cs_kinds", "slug": "claim",
+                       "pref_label": "Claim", "origin": "core", "status": "live"},
+    "ConceptUpdated": {"id": "cpt_claim", "pref_label": "Claim Updated"},
+    "ConceptSuperseded": {"id": "cpt_claim", "superseded_by": "cpt_claim_v2"},
+    "ConceptLinked": {"src_id": "cpt_sub", "rel_type": "BROADER", "tgt_id": "cpt_claim"},
 }
 
 
