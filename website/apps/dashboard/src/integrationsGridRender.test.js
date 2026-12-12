@@ -1000,10 +1000,10 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
     'the tile <button> carries its OWN onClick handler — the click IS the demand signal, '
     + 'so a handler on a child does not satisfy this row')
   const handlerSrc = mainCode.slice(tileHandler.start, tileHandler.end)
-  assert.match(handlerSrc, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
+  assert.match(handlerSrc, /isComingSoon[\s\S]*openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
-  assert.match(handlerSrc, /openComingSoon\(t\.key, e\.currentTarget\) : setOpenTile\(t\.source\)/,
-    'a shipped tile expands its panel instead')
+  assert.match(handlerSrc, /isSourceModal \? openSourceModal\(t\.source, e\.currentTarget\) : setOpenTile\(t\.source\)/,
+    'shipped GitHub tiles open the source modal; sessions expands inline')
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {

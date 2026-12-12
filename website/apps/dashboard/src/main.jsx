@@ -14330,6 +14330,43 @@ function MemorySources(props) {
   // not open on it either (an `openTile` naming a panel that is not rendered is
   // a permanent no-op that would also keep the first tile from expanding).
   const [openTile, setOpenTile] = React.useState(surface === DEMAND_SURFACE_WIZARD ? null : 'sessions')
+  // #16013: shipped GitHub sources (issues / docs) open in a centered modal
+  // dialog rather than an inline panel below the fold, while 'sessions' stays
+  // inline on Settings so opening/closing a GitHub modal never collapses it.
+  const [sourceModal, setSourceModal] = React.useState(null)
+  const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
+  const sourceModalRestoreRef = React.useRef(null)
+  const sourceModalDialogRef = React.useRef(null)
+  const sourceModalInertRef = React.useRef(null)
+  const sourceModalCloseRef = React.useRef(null)
+  React.useEffect(() => {
+    if (!sourceModalArmed || typeof document === 'undefined') return undefined
+    const el = sourceModalDialogRef.current
+    if (!el) return undefined
+    const release = applyBackgroundInert(el, document)
+    sourceModalInertRef.current = release
+    if (typeof el.focus === 'function'
+      && !(el.contains && el.contains(document.activeElement))) el.focus()
+    return () => { sourceModalInertRef.current = null; release() }
+  }, [sourceModalArmed])
+  const closeSourceModal = () => {
+    setSourceModal(null)
+    if (sourceModalInertRef.current) sourceModalInertRef.current()
+    requestAnimationFrame(() => restoreFocus(sourceModalRestoreRef))
+  }
+  const openSourceModal = (source, trigger) => {
+    rememberFocusedTrigger(sourceModalRestoreRef, undefined)
+    if (trigger) rememberRestoreTarget(sourceModalRestoreRef, trigger)
+    setSourceModal(source)
+  }
+  React.useEffect(() => {
+    if (!sourceModalArmed) return undefined
+    function onKeyDown(e) {
+      if (e.key === 'Escape') closeSourceModal()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [sourceModalArmed])
   const [comingSoonKey, setComingSoonKey] = React.useState(null)
   const [comingSoonExpanded, setComingSoonExpanded] = React.useState(false)
   // #2392: restore focus to the tile that opened the dialog (dialogFocus.js),
@@ -14530,8 +14567,9 @@ function MemorySources(props) {
       <ul className="integrations-grid" aria-label="Memory sources">
         {gridTiles.map((t) => {
           const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
+          const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
           const mark = tileMark(t)
-          const open = !isComingSoon && openTile === t.source
+          const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
           return (
             <li key={t.key}>
               <button
@@ -14542,9 +14580,12 @@ function MemorySources(props) {
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
                 aria-label={tileAriaLabel(t, tileStatusInputs)}
-                aria-expanded={isComingSoon ? undefined : open}
-                aria-controls={isComingSoon ? undefined : `integration-panel-${t.source}`}
-                onClick={(e) => (isComingSoon ? openComingSoon(t.key, e.currentTarget) : setOpenTile(t.source))}
+                aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
+                aria-expanded={isComingSoon || isSourceModal ? undefined : open}
+                aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
+                onClick={(e) => (isComingSoon
+                  ? openComingSoon(t.key, e.currentTarget)
+                  : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
               >
                 {/* the fixed-size logo slot: a REAL logo when the tile
                     declares one (a vendored mark under `public/marks/`, per
@@ -14613,8 +14654,41 @@ function MemorySources(props) {
         </p>
       )}
 
-      {/* ── Issues toggle ── */}
-      <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={openTile !== 'issues'}>
+      {/* #16013: GitHub issues & docs configuration opens in a centered,
+          APG-contained modal dialog rather than an inline panel below the fold. */}
+      {sourceModalArmed && (
+        <div
+          className="integration-source-modal-backdrop"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) closeSourceModal() }}
+        >
+          <div
+            className="integration-source-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="integration-source-modal-title"
+            ref={sourceModalDialogRef}
+            tabIndex={-1}
+            onKeyDown={(e) => {
+              if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
+              else if (e.key === 'Escape') closeSourceModal()
+            }}
+          >
+            <div className="integration-source-modal-head">
+              <h3 id="integration-source-modal-title">
+                {sourceModal === 'issues' ? 'GitHub issues' : 'GitHub docs'}
+              </h3>
+              <button
+                type="button"
+                className="ghost small"
+                ref={sourceModalCloseRef}
+                aria-label="Close"
+                onClick={closeSourceModal}
+              >
+                Close
+              </button>
+            </div>
+            {/* ── Issues toggle ── */}
+            <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={sourceModal !== 'issues'}>
         <button
           type="button"
           className="switch"
@@ -14701,7 +14775,7 @@ function MemorySources(props) {
       </div>
 
       {/* ── Docs toggle ── */}
-      <div className="toggle-row integration-panel" id="integration-panel-docs" hidden={openTile !== 'docs'}>
+      <div className="toggle-row integration-panel" id="integration-panel-docs" hidden={sourceModal !== 'docs'}>
         <button
           type="button"
           className="switch"
@@ -14828,6 +14902,12 @@ function MemorySources(props) {
           {memoryErrors.docs && <p className="error" role="alert">{memoryErrors.docs}</p>}
         </div>
       </div>
+            <div className="wizard-actions" style={{ marginTop: '0.75rem' }}>
+              <button type="button" className="btn-primary" onClick={closeSourceModal}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ──
           #14907: SETTINGS ONLY. The wizard's data-sources step no longer renders

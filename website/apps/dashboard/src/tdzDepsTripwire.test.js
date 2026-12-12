@@ -463,6 +463,9 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   // #8670 adds a THIRD MemorySources dialog effect in the same shape: the
   // coming-soon dialog's containment (keyed on `comingSoonKey` alone), so this
   // expression appears twice — once for containment, once for focus.
+  // #16013: the GitHub issues/docs source modal's inert + document-Escape effects.
+  "sourceModalArmed",
+  "sourceModalArmed",
   "comingSoonKey",
   "comingSoonKey",
   "comingSoonKey, comingSoonStatus",

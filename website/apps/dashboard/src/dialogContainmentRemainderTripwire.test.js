@@ -154,8 +154,9 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
   // #14907 wave 3: 10 → 11 — the wizard's advance warning is the eleventh
   // aria-modal surface, and it lands here as a counted, wired dialog rather than
   // as a new pattern.
-  assert.equal(surfaces.length, 11,
-    `expected 11 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + the #14907 advance warning), found ${surfaces.length}: `
+  // #16013: 11 → 12 — the GitHub issues/docs source configuration modal.
+  assert.equal(surfaces.length, 12,
+    `expected 12 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + #14907 advance warning + #16013 source modal), found ${surfaces.length}: `
     + surfaces.map((s) => `${s.file}@${s.index}`).join(', '))
   const files = [...new Set(surfaces.map((s) => s.file))].sort()
   assert.deepEqual(files, ['accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
@@ -201,6 +202,7 @@ test('#8670: each of the six dialogs makes the background inert while open', () 
     ['key-create', 'keyModalDialogRef', 'applyBackgroundInert(el, document)', 'keyModalOpen'],
     ['graph delete', 'graphDeleteDialogRef', 'applyBackgroundInert(el, document)', 'graphDeleteArmed'],
     ['integration coming-soon', 'comingSoonDialogRef', 'applyBackgroundInert(el, document)', 'comingSoonKey'],
+    ['integration source modal', 'sourceModalDialogRef', 'applyBackgroundInert(el, document)', 'sourceModalArmed'],
   ]
   for (const [name, ref, call, dep] of inline) {
     assert.ok(mainJsx.includes(`ref={${ref}}`), `${name}: the dialog needs its own ref`)
@@ -535,7 +537,10 @@ test('#8670: existing Escape / busy wiring is preserved on every wired dialog', 
   // …and the modals still announce themselves as modal: an inert-trapped dialog
   // that stopped claiming modality would be a silent a11y regression.
   // #14907 wave 3: 7 → 8 (the wizard's advance warning).
-  assert.equal(count(mainJsx, 'aria-modal="true"'), 8)
+  // #16013: 8 → 9 (the GitHub issues/docs source configuration modal).
+  assert.equal(count(mainJsx, 'aria-modal="true"'), 9)
+  assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-source-modal-title"', 900),
+    /e\.key === 'Escape'/, '#16013 source modal: Escape closes it')
   assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),
     /e\.key === 'Escape'/, '#14907 advance warning: Escape closes it (and does NOT advance)')
   assert.equal(count(profileJsx, 'aria-modal="true"'), 1)

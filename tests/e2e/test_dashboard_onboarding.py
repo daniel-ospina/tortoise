@@ -871,10 +871,16 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     expect(page.locator("#integration-panel-issues")).to_be_hidden()
     assert _visible_panel_count() == 0, \
         "no panel is open at entry — the wizard grid presents SOURCES, not recording"
-    page.locator('.integration-tile[data-integration-key="github_issues"]').click()
+    issues_tile = page.locator('.integration-tile[data-integration-key="github_issues"]')
+    issues_tile.click()
+    source_dialog = page.locator('.integration-source-modal[role="dialog"][aria-modal="true"]')
+    expect(source_dialog).to_be_visible()
     expect(page.locator("#integration-panel-issues")).to_be_visible()
     assert _visible_panel_count() == 1, \
-        "expanding one tile must collapse the other — never all four panels at once"
+        "opening one source modal must display only that source panel"
+    # #16013: close the source modal via Escape (restoring focus) before advancing.
+    page.keyboard.press("Escape")
+    expect(source_dialog).to_be_hidden()
     # Continue does not block on an incomplete connection and reaches done.
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)

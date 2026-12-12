@@ -1168,7 +1168,8 @@ input::placeholder, textarea::placeholder {
    `.toggle-row`'s (0,1,0). */
 .integration-panel[hidden] { display: none; }
 .integration-disclosure { margin: 8px 0 0; }
-.integration-modal-backdrop {
+.integration-modal-backdrop,
+.integration-source-modal-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(2, 6, 23, 0.72);
@@ -1178,7 +1179,8 @@ input::placeholder, textarea::placeholder {
   padding: 20px;
   z-index: 40;
 }
-.integration-modal {
+.integration-modal,
+.integration-source-modal {
   max-width: 460px;
   width: 100%;
   background: var(--surface, #0d1a2d);
@@ -1186,6 +1188,20 @@ input::placeholder, textarea::placeholder {
   border-radius: 12px;
   padding: 20px;
 }
+.integration-source-modal {
+  max-width: 560px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  color-scheme: dark;
+}
+.integration-source-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.integration-source-modal-head h3 { margin: 0; font-size: 16px; }
 .integration-modal h3 { margin: 0 0 8px; font-size: 16px; }
 .integration-modal p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
 /* #3514: the coming-soon dialog's post-action status region. ONE LINE IS
