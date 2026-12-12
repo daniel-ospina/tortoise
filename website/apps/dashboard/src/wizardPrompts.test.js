@@ -190,8 +190,9 @@ test('#15763 / #16018: Step 5 starter prompts offer role and Day-1 seeding optio
   assert.equal(DECIDE_PROMPT_OPTIONS[0].text, DECIDE_PROMPT,
     'the default Product option must preserve the owner DECIDE_PROMPT verbatim')
   const seed = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === 'seed')
-  assert.ok(seed && /roadmap/i.test(seed.text) && /decisions/i.test(seed.text) && /handoffs/i.test(seed.text),
-    'the Day-1 seed prompt must guide ingesting distilled repo docs, decisions, roadmap, and handoffs')
+  assert.ok(seed, '#16018: Step 5 must offer a Day-1 repo seeding starter prompt')
+  assert.match(seed.text, /tortoise_ingest_knowledge/,
+    '#16018: the seed prompt must name the ingestion path the durable repo docs go through')
   assert.ok(DECIDE_PAYOFF_NOTE.length > 0, 'the persistent-memory payoff note must be non-empty')
   for (const opt of DECIDE_PROMPT_OPTIONS) {
     assert.ok(!opt.label.includes('—'), `Step 5 option label must not contain an em dash: ${opt.label}`)

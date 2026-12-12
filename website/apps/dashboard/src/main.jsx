@@ -784,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code>, or installing the extension on Pi) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
+          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi, Hermes or OpenClaw) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off. New captures are stored and searchable, but not extracted until you turn extraction back on under Data sources above.
+            Extraction into memory is off. New captures are stored and searchable, but not extracted. They stay unextracted until extraction is turned back on under Data sources above and they are captured again, for example with <code>tortoise sessions import</code>.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -10329,7 +10329,9 @@ function claimIntentInFlight() {
                                   <p>
                                     This is the Organization-wide setting, not a per-machine switch.
                                     Turning it off stops session recording and extraction for every
-                                    machine and member in this Organization.
+                                    machine and member in this Organization. It also reads off whenever
+                                    either half is off, so an Organization that stores sessions
+                                    without extracting them shows off here too.
                                   </p>
                                   {/* GAP-7 (moved here by #14907): the
                                       disclosure is product transparency, not
@@ -11603,8 +11605,12 @@ function claimIntentInFlight() {
                         // again here would say one thing twice in one viewport.
                         // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
                         // Step 5 keeps the clean success screen and adds a lightweight
-                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // starter prompt switcher (Product / Engineering / Founder)
                         // plus a 1-line persistent-memory payoff note (no em dashes).
+                        // ⛔ #16018 (owner-authored, 2026-12-12) adds a 4th Day-1 seeding
+                        // chip, so the switcher is no longer 3 chips.
+                        // OVERRIDES: #15763 DECISION 3's 3-chip count. The owner asked for a
+                        // starter onboarding/seeding prompt covering distilled repo docs.
                         (() => {
                           const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
                           return (

@@ -302,7 +302,7 @@ export const DECIDE_PROMPT_SEED = `Let's seed Tortoise with the distilled contex
 
 Inspect our repo's durable documentation first: architecture docs, recorded decisions (ADRs), roadmap, product specs, and recent handoffs. Skip raw old chat logs and ephemeral scratch files.
 
-Summarize what you found, ask me if anything is outdated or out of scope, and then store the durable business context, active decisions, and open constraints in Tortoise.`
+Summarize what you found, ask me if anything is outdated or out of scope, then store the durable business context, active decisions, and open constraints in Tortoise with tortoise_ingest_knowledge, one document per call.`
 
 export const DECIDE_PROMPT_OPTIONS = Object.freeze([
   { id: 'product', label: 'Product: Prioritize next 2 weeks', text: DECIDE_PROMPT },

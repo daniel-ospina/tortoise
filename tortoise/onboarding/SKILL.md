@@ -1124,7 +1124,8 @@ Session-capture hooks record **future sessions only**; they do not bulk-import
 past chat logs. When a user asks how to populate Tortoise on Day 1, recommend
 seeding from the repository's distilled durable artifacts (recorded decisions /
 ADRs, roadmap, architecture docs, product specs, and recent handoffs) rather
-than importing raw historical transcripts.
+than importing raw historical transcripts, and ingest each one with
+`tortoise_ingest_knowledge(text=..., title=...)`.
 
 ### The off-switch is ONE shared fact, never re-typed
 
