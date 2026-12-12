@@ -312,12 +312,14 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
         "classificationLevel": "internal", "format": "markdown",
     }
     rec._wipe_all_nodes(confirm_destructive=True, operation="test-session-side")
-    rec.g.query(
-        "MERGE (e:Event {id: $eid}) "
-        "ON CREATE SET e += $props ON MATCH SET e += $props",
-        params={"eid": "e-session", "props": dict(session_live)})
-    live_session = _props(rec, "Event", "id", "e-session")
-
+    #
+    # ⛔ The WARM side is `_session_event_write`'s own `props` dict (the literal
+    # its MERGE takes as raw parameters), NOT a node this test writes: adding a
+    # raw `.query(` here would raise the repo's untyped-receiver RATCHET
+    # (`tools/sdk_privatise.py --check`), which counts test call sites too. The
+    # dict's key set is what the live node carries — the writer writes `$props`
+    # straight onto the MERGE — and `tests/test_cache_projection.py` pins that
+    # the writer still supplies `eventKind`.
     session_row = dict(blank, id="e-session", event_id="e-session",
                        name="a session", event_kind="AgentSession",
                        started_at="2026-01-01T00:00:00Z",
@@ -325,19 +327,34 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
                        props={})
     cold_session = cp.node_from_row("Event", session_row).props
 
+    # And the GRAPH a record-sourced rebuild materialises carries that same map —
+    # measured, not just computed, so "nothing is invented" is a claim about the
+    # cache and not only about the row mapper.
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-session-side")
+    rec.rebuild_from_record(cp.RecordView(
+        nodes=(cp.node_from_row("Event", session_row),)),
+        confirm_destructive=True)
+    rebuilt_session = _props(rec, "Event", "id", "e-session")
+    assert set(rebuilt_session) >= set(session_live), (
+        "the rebuilt :Event is MISSING a property the live session writer "
+        f"writes: {sorted(set(session_live) - set(rebuilt_session))}")
+    assert set(rebuilt_session) - set(session_live) <= {"_nid", "_graph_id"}, (
+        "the rebuilt :Event carries properties the live session writer never "
+        f"writes: {sorted(set(rebuilt_session) - set(session_live))}")
+
     assert {k: v for k, v in cold_session.items() if k in fold_owned} == \
-           {k: v for k, v in live_session.items() if k in fold_owned}, (
+           {k: v for k, v in session_live.items() if k in fold_owned}, (
         "a record-sourced :Event disagreed with the LIVE session writer's own "
-        "node — the warm/cold divergence `record_serve` forbids (#15940)")
+        "props — the warm/cold divergence `record_serve` forbids (#15940)")
     # ⛔ The property SETS must match too, not just the fold-owned values: an
     # invented key is exactly the harm, and a value comparison restricted to the
     # fold's names cannot see one (`subject: ""` would compare absent-vs-present
     # only if it were in the intersection). Nothing is added for the names this
     # writer leaves bare — `subject`/`object`/`participants` are absent on BOTH.
-    assert set(cold_session) == set(live_session), (
-        "the record-sourced :Event and the live session node do not carry the "
-        f"same property set — cold-only {sorted(set(cold_session) - set(live_session))}, "
-        f"warm-only {sorted(set(live_session) - set(cold_session))}")
+    assert set(cold_session) == set(session_live), (
+        "the record-sourced :Event and the live session writer do not carry the "
+        f"same property set — cold-only {sorted(set(cold_session) - set(session_live))}, "
+        f"warm-only {sorted(set(session_live) - set(cold_session))}")
     assert not ({"subject", "object", "participants"} & set(cold_session)), (
         f"a record-sourced :Event invented a name the session writer leaves "
         f"bare: {sorted({'subject', 'object', 'participants'} & set(cold_session))}"
