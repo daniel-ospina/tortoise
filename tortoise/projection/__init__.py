@@ -22346,24 +22346,38 @@ class FalkorProjection(
         ``_schema_is_current`` reads. Cannot-answer returns **False** — migrate,
         never assume done.
 
-        ⛔ **EVERY row for the label is read, and their kinds are MERGED.** On
-        docker/server FalkorDB ``CALL db.indexes()`` emits **one row per index**,
-        so a label with four RANGE indexes (`id`, `name`, `canonical_name`,
-        `resolved_from`) and one FULLTEXT index answers FIVE rows — four of which
-        do not mention `_aliasText` at all. An early return on the FIRST row for
-        the label therefore answered about whichever index happened to come
-        first: when a RANGE row led, ``row[2].get("_aliasText")`` was ``None``,
-        this probe returned **False for an index that IS current**, and the
-        caller took the destructive drop→recreate branch against a healthy
-        in-use index — the crash window and concurrent-boot hazard `#5440`
-        exists to prevent (#15708 review P2). This is exactly the HARD RULE
-        against taking a destructive action from a first-match reading.
+        ⛔ **EVERY row for the label is read, and their kinds are MERGED** —
+        the same walk ``_schema_is_current`` performs (it folds all rows into one
+        ``(label, prop, KIND)`` set) and the same one ``_graph_fulltext_labels``
+        performs. Answering from the FIRST row for the label made this a
+        first-match reading, and that is only safe if a label's rows are
+        interchangeable — which they are not by contract: the catalogue is a
+        per-INDEX listing, and ``tests/test_indexes.py::_range_indexes`` already
+        normalises a shape in which one label answers several rows (*"3.x servers
+        return a flat per-field list (one row per field)"*). On such a shape a
+        first-match answer reads RANGE where it should read FULLTEXT and returns
+        **False for an index that IS current** — and the caller's response to
+        False is the destructive drop→recreate branch (`#15708` review P2),
+        against a healthy in-use index: the crash window and concurrent-boot
+        hazard `#5440` exists to prevent.
 
-        The merge is the same one ``_schema_is_current`` performs (it folds all
-        rows into one ``(label, prop, KIND)`` set) and the same one
-        ``_graph_fulltext_labels`` performs (it walks every row). The
-        embedded engine emits a SINGLE row per label with all properties merged
-        into one kinds map, which this walk handles unchanged — one row is
+        ⚠️ **THE CLAIM IS NO WIDER THAN THE MEASUREMENT, and it is NARROWER than
+        the report above.** The deployed docker engine answers **ONE merged row
+        per label**, so the first-match version was CORRECT there. Measured on
+        this worktree's lane container, graph module **ver 42006**, three
+        construction paths — RANGE DDL then ``CREATE FULLTEXT INDEX`` DDL; RANGE
+        DDL then the LEGACY ``CALL db.idx.fulltext.createNodeIndex(…)``
+        procedure (the form `_drop_fulltext_index`'s comment records on server
+        v4.16.7); and two successive FULLTEXT DDL creations on ONE label — every
+        path answered exactly **1 row** for the label with all properties merged
+        into its kinds map. So this merge is a **defensive correction** for the
+        row shapes the two sibling reads already handle, not a fix for a
+        reproducible defect on 4.20.6: on that engine old and new code agree.
+        `tests/test_15708_entity_aliases.py` pins it as the merge property, and
+        says so in its docstring.
+
+        The embedded engine emits a SINGLE row per label with all properties
+        merged into one kinds map, which this walk handles unchanged — one row is
         simply a merge of one.
         """
         try:

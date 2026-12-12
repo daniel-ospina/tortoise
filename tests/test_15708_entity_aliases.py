@@ -770,11 +770,15 @@ def test_an_automatic_point_write_adds_zero_aliases(sdk_factory):
 
 
 class _FakeCatalogue:
-    """`CALL db.indexes()` in the docker/server shape: ONE ROW PER INDEX.
+    """`CALL db.indexes()` in the per-INDEX row shape.
 
-    The embedded engine answers ONE row per label with every property merged
-    into a single kinds map, which is exactly why a first-match probe passed on
-    the embedded lane and answered about the wrong index on a server.
+    The catalogue is a listing of INDEXES, and `tests/test_indexes.py::_range_indexes`
+    already normalises a shape where one label answers several rows ("3.x servers
+    return a flat per-field list (one row per field)"), which `_graph_fulltext_labels`
+    walks row by row. ⚠️ The embedded engine AND the deployed docker engine
+    (measured: graph module ver 42006) both merge a label's properties into ONE
+    row, so this shape is what the probe must be DEFENSIVE against, not what a
+    4.20.6 box emits today.
     """
 
     def __init__(self, rows: list[list]) -> None:
@@ -789,15 +793,21 @@ def _index_row(label: str, kinds: dict[str, list[str]]) -> list:
 
 
 def test_the_fulltext_probe_reads_EVERY_row_for_the_label():
-    """A RANGE row ahead of the FULLTEXT row must not read as "index missing".
+    """The probe must answer from ALL of a label's rows, never from the first.
 
-    This probe gates a drop→recreate, so a False answer on a healthy index is a
-    destructive action taken from a first-match reading (#15708 review P2). On
-    the docker/server engine `Object` carries four RANGE rows (`id`, `name`,
-    `canonical_name`, `resolved_from`) BEFORE its FULLTEXT row — so the first row
-    for the label names no `_aliasText` at all, and the index a peer may be using
-    was dropped and recreated on every full sweep. `_schema_is_current` and
+    The probe gates a drop→recreate, so a False answer on a healthy index is a
+    destructive action taken from a first-match reading (`#15708` review P2): if
+    a label's RANGE rows lead (four of them — `id`, `name`, `canonical_name`,
+    `resolved_from`), the first row names no `_aliasText`, and the healthy index
+    a peer may be reading is dropped and recreated. `_schema_is_current` and
     `_graph_fulltext_labels` already merge across rows; this probe must too.
+
+    ⚠️ Honest scope: on the deployed docker engine (graph module 42006) the
+    catalogue answers ONE merged row per label — measured across the DDL, the
+    legacy procedure and repeated-creation paths — so a first-match read was
+    CORRECT there and this is a **defensive pin**, not a reproduction of a live
+    4.20.6 defect. It is still the pin that stops the merge from being
+    "simplified" back into a first-match read.
     """
     from tortoise.projection import FalkorProjection
 
