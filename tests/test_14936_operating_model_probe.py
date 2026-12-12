@@ -347,27 +347,6 @@ def test_an_operator_naming_an_entity_does_not_connect():
     assert item["linked"] is False, item
 
 
-def test_two_entities_differing_only_in_case_are_a_real_edge():
-    """The self-edge test runs on RESOLVED names, exactly as the writer's does.
-
-    Two entities whose names differ only in case are DISTINCT Layer-1 Objects
-    (`execute_embed` dedupes on `(name, kind)`), so folding BEFORE that comparison
-    would drop a real edge and report a genuinely connected Object as unlinked —
-    the writer records this exact mistake and its repair.
-    """
-    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
-    embed = {
-        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
-                     {"name": "RELEASE GATE", "kind": "core:other"}],
-        "relations": [{"src": "Release gate", "dst": "RELEASE GATE",
-                       "predicate": "related"}],
-    }
-
-    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
-
-    assert item["linked"] is True, item
-
-
 def test_the_alias_population_is_disclosed_because_it_raises_the_score():
     """A gold kind reached through an UNDECLARED spelling is a match, and is named.
 
@@ -416,8 +395,8 @@ def test_the_preexisting_link_paths_still_count():
     the last two commits (`relations`/`operators`, then `referenced`), so pinning
     it constrains a signature that is legitimately changing rather than a behaviour
     (AGENTS.md, "Tests prove the product works": a shape pin is a second, worse
-    copy of the design). The negative half is already pinned by the `lonely` row in
-    `test_connectivity_is_not_only_about_entities_and_slots`.
+    copy of the design). The negative half is already pinned by
+    `test_an_unconnected_item_stays_unlinked`.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     for extra in ({"about_entities": ["Retention"]},

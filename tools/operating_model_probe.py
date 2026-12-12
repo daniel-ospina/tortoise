@@ -143,10 +143,10 @@ BUCKETS = (
 #: of measuring it.
 NAME_MATCH_MIN_WORDS = 2
 
-#: The endpoint spellings on each side of an edge, in lookup order. The second
-#: aliases are the legacy/alternative operator shapes the issue names
-#: (`premises`/`conclusion`/`targets`).
-RELATION_ENDPOINTS = (("src", "from", "source"), ("dst", "to", "target"))
+#: The endpoint spellings on each side of an OPERATOR, in lookup order. The second
+#: aliases are the legacy/alternative shapes the issue names
+#: (`premises`/`conclusion`/`targets`). Relations need no such table: the probe asks
+#: `_assemble_relations` directly (`_kept_relations`).
 OPERATOR_ENDPOINTS = (("src", "premises"), ("dst", "conclusion", "targets"))
 
 
