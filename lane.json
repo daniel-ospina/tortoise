@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-fix-15866-1797088417-p894476-78382511",
+  "_sha": "34e6581c2d07917d996bb54ced09e947f4f3875d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15866.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15866-guard1-inverted-fold"
+    },
+    {
+      "kind": "sha",
+      "value": "835270f61fe7b297470a5368d51d224ec854554e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-15866"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1083,
+  "ended_at": 1797089500,
+  "exit_code": 0,
+  "heartbeat_at": 1797089500,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-fix-15866-1797088417-p894476-78382511",
+  "lease_until": 1797126100,
+  "pid": 894476,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797088417,
+  "state": "DONE",
+  "tag": "fix-15866",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15866"
+}
