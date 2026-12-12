@@ -144,9 +144,10 @@ mode → teach-human fallback).
 > and filesystem, and it reads customization from two scopes: workspace
 > `.agents/` (project) and `~/.gemini/config/` (global —
 > applies to all workspaces for the current OS user). Your global MCP entry is
-> `mcpServers.tortoise` in `~/.gemini/config/mcp_config.json` (using `"url"`,
-> which Antigravity's built-in docs standardize, or `"serverUrl"` — still
-> accepted, and still what `tortoise install antigravity` writes today — set to
+> `mcpServers.tortoise` in `~/.gemini/config/mcp_config.json` (the endpoint key is
+> `"serverUrl"` on Antigravity's public MCP page — "`url` also works" — and the
+> built-in `agy-customizations` docs show `"url"`; BOTH are accepted, and
+> `tortoise install antigravity` writes `"serverUrl"`. Set it to
 > `https://api.premiselabs.co/mcp`; OAuth works out of the box with no API key
 > required, and enabled plugins can add their own `mcp_config.json`). The
 > optional local capture seam is a hook pair in
@@ -504,14 +505,17 @@ projects for the current OS user only; note that older Antigravity builds used
 - **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
 - **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
 
-> **Sources for the block above:** the global file, the plugin
-> `plugins/<name>/mcp_config.json` path and the customization order are in
-> Antigravity's built-in `agy-customizations` docs
-> (`docs/mcp_servers.md`, `SKILL.md`); `agy mcp add [flags] <name> <url>` with
-> `--type http` is the form on `antigravity.google/docs/mcp`; the App/IDE UI
-> paths, the workspace `.agents/mcp_config.json` scope and the
-> `~/.gemini/antigravity/mcp_config.json` → `~/.gemini/config/` migration were
-> observed on a live macOS install (2026-12-12, #16022).
+> **Sources for the block above:** `antigravity.google/docs/mcp` documents it —
+> the App paths (**Customizations → Installed → MCP Servers**, **Copy Config File
+> Path**, per-server **More actions (⋮)**), the IDE path (**… → MCP Servers →
+> Manage MCP Servers → View raw config**), the CLI (`/mcp`, and
+> `agy mcp add [flags] <name> <commandOrUrl>` with `-t/--type stdio|http`), the
+> global and workspace files, and the plugin `mcp_config.json` path. The
+> customization order is in the built-in `agy-customizations` docs
+> (`docs/mcp_servers.md`, `SKILL.md`). The
+> `~/.gemini/antigravity/mcp_config.json` → `~/.gemini/config/` migration was
+> observed on a live macOS install (2026-12-12, #16022) — no current page states
+> it, so it is recorded as an observation, not a citation.
 
 **MCP-only setup (zero local CLI/hooks required):**
 Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Antigravity handles OAuth 2.0 + PKCE directly; both `"url"`, which Antigravity's built-in docs standardize, and `"serverUrl"` are accepted):
@@ -569,8 +573,11 @@ MCP entries are read at conversation start. In Antigravity CLI you can inspect
 loaded hooks with `/hooks` and MCP servers with `/mcp`; in Antigravity App use
 **Customizations → Installed → MCP Servers**. MCP tools are lazy-loaded by
 default: call them through `call_mcp_tool` with `ServerName "tortoise"`, or read
-their cached schemas under `~/.gemini/antigravity/mcp/tortoise/` (App & IDE) or
-`~/.gemini/antigravity-cli/mcp/tortoise/` (CLI).
+their cached schemas under `<app_data_dir>/mcp/tortoise/` — measured at
+`~/.gemini/antigravity/mcp/tortoise/` in the App and
+`~/.gemini/antigravity-cli/mcp/tortoise/` in the CLI; the IDE's `<app_data_dir>`
+is `~/.gemini/antigravity-ide/` per its hooks page, which this install did not
+measure.
 
 Session capture comes from the same pair: `Stop` files the conversation with
 `harness=antigravity`, reading the transcript path from the hook payload

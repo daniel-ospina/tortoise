@@ -137,8 +137,9 @@ WORKSPACE_CONFIG_DIR = ".agents"
 
 #: The two places an entry can live, and the value ``tortoise install
 #: antigravity --scope`` takes beyond them. ``both`` is the default because the
-#: SAME entry in both makes the workspace-over-global ranking moot (see the
-#: module docstring).
+#: SAME entry in both makes the question moot — no source settles which of two
+#: DIFFERING ``mcpServers`` entries wins, so there is no ranking to get wrong
+#: (see the module docstring).
 SCOPES = ("global", "workspace", "both")
 
 #: ⛔ NO MARKER KEY IS WRITTEN INSIDE THE ENTRY. An earlier cut added a

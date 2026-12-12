@@ -316,7 +316,7 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
     }
   }
 }</code></pre>
-      <p>Restart Antigravity (or start a new conversation) to complete OAuth sign-in. Antigravity lazy-loads MCP tools by default — reach them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code> (schemas cache under <code>~/.gemini/antigravity/mcp/tortoise/</code> in App/IDE or <code>~/.gemini/antigravity-cli/mcp/tortoise/</code> in CLI).</p>
+      <p>Restart Antigravity (or start a new conversation) to complete OAuth sign-in. Antigravity lazy-loads MCP tools by default — reach them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code> (schemas cache under <code>~/.gemini/antigravity/mcp/tortoise/</code> in the App, <code>~/.gemini/antigravity-cli/mcp/tortoise/</code> in the CLI, and <code>~/.gemini/antigravity-ide/mcp/tortoise/</code> in the IDE per its data directory).</p>
 
       <h4>Claude Desktop</h4>
       <p>Add the server from <strong>Settings → Connectors → Add custom connector</strong>: Server URL <code>https://api.premiselabs.co/mcp/</code>, request header <code>Authorization: Bearer YOUR_KEY</code>. Do <em>not</em> use <code>claude_desktop_config.json</code> — it only accepts local stdio servers, so a remote HTTP server placed there is silently ignored.</p>

@@ -7250,8 +7250,10 @@ def _cmd_install_antigravity(args) -> int:
     Google Antigravity install the hosted ``https://api.premiselabs.co/mcp``
     endpoint completed OAuth on the first attempt, lazy tool loading works via
     ``call_mcp_tool(ServerName="tortoise", …)``, and cached schemas land under
-    ``~/.gemini/antigravity/mcp/tortoise/`` (App/IDE) or
-    ``~/.gemini/antigravity-cli/mcp/tortoise/`` (CLI). The ``Stop`` hook's
+    ``<app_data_dir>/mcp/tortoise/`` — ``~/.gemini/antigravity/`` in the App and
+    ``~/.gemini/antigravity-cli/`` in the CLI, both measured; the IDE's
+    ``<app_data_dir>`` is ``~/.gemini/antigravity-ide/`` per its hooks page. The
+    ``Stop`` hook's
     stdin payload has NOT been observed on a live run, so this command still
     claims only what it wrote — never that the client connected.
     """
