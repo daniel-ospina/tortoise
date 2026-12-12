@@ -582,10 +582,11 @@ place.
 >
 > ⛔ **This release's importer still reads the OLD shape.** `parse_antigravity`
 > accepts `role` / `message.role` records only, so a session captured today
-> imports ZERO turns while `tortoise session verify antigravity` passes on its
-> own synthetic probe — a false PASS (#16011 / #16022). Confirm capture by
-> reading `transcript.jsonl` directly, not by trusting the verify verb, until
-> the parser maps `USER_INPUT` → user and `PLANNER_RESPONSE` → assistant.
+> imports ZERO turns while `tortoise session verify --harness antigravity`
+> passes on its own synthetic probe — a false PASS (#16011 / #16022). Confirm
+> capture by reading `transcript.jsonl` directly, not by trusting the verify
+> verb, until the parser maps `USER_INPUT` → user and `PLANNER_RESPONSE` →
+> assistant.
 >
 > If you observe any discrepancy on the `Stop` hook stdin payload or on another
 > Antigravity surface, report what you saw rather than working around it.

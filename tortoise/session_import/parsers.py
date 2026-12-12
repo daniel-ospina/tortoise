@@ -618,8 +618,8 @@ def parse_antigravity(path: str | Path) -> list[dict]:
     ``tortoise session verify`` passes on its own synthetic ``role`` probe.
 
     What it accepts, chosen because it is the union of the shapes the sibling
-    harnesses in this module already read — so a real Antigravity transcript is
-    likely to hit one of them:
+    harnesses in this module already read (none of which a live Antigravity
+    transcript uses — see above):
 
     * ``{"role": "user"|"assistant", "content": <str | parts>}``
     * ``{"message": {"role": …, "content": <str | parts>}}``
