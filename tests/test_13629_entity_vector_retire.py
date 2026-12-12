@@ -2678,10 +2678,11 @@ def test_the_census_write_gate_degrades_to_the_unmeasured_fallback_on_an_old_str
     (`#13806`, since CLOSED), so an unpatched run answered `ready is False` for the WRITER's
     reason and a `strip_readiness` that invented a denominator still passed (measured: **112
     passed** under `readiness_probe(graph_population=lambda _: 0)` before this correction).
-    The patch below still certifies the writer half on purpose, but it is no longer
-    LOAD-BEARING at this head: the census already passes for `:Object`, and the first arm
-    returns at the unmeasured gate before the census is consulted at all. It stays so this
-    test's subject does not silently change if a future writer stops asking. The AMBIENT
+    The patch below still certifies the writer half, but NOTHING IN THIS TEST CONSULTS IT
+    any more: the first arm returns at the unmeasured gate before the census is consulted
+    (`_fold_consults_gate` is never called — measured), and the second only asserts an
+    identity. It is kept as the certified shape the test was written against, not as a guard;
+    a future writer that stopped asking would not change this test's outcome. The AMBIENT
     TENANT is the one that still has to be installed, because
     without a tenant the verdict refuses at the tenant door and the invented denominator is
     never consulted either.
