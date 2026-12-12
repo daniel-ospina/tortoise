@@ -535,7 +535,13 @@ def test_apply_graph_auto_inject_override_offloads_registry_io(monkeypatch):
     assert res == {"graph_id": "g-1", "auto_inject": False}
     assert written_calls == [("org-15922", "g-1", False)]
     assert closed["n"] == 1
-    assert seen_on_loop == [("make_sdk", False), ("query", False), ("write", False)]
+    # The FUNCTIONALITY: every graph-seam call the handler made ran off the loop.
+    # Deliberately not "which calls, in what order" — a better implementation of the
+    # same behaviour (e.g. dropping the redundant pre-read, since
+    # `_set_graph_auto_inject` re-runs the same registry query and already returns
+    # False for an absent graph) must not redden this test.
+    assert seen_on_loop, "expected the registry graph seam to be exercised"
+    assert not any(on_loop for _, on_loop in seen_on_loop), seen_on_loop
 
     with pytest.raises(HTTPException) as exc_404:
         asyncio.run(
