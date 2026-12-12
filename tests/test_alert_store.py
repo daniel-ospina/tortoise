@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -229,6 +229,92 @@ def test_github_failure_does_not_block_telegram_push():
     assert len(ch.telegram) == 1
 
 
+def test_a_create_failure_is_also_recorded_as_a_deferred_filing():
+    """BOTH ways `_become_filer` defers are published, not just the search arm.
+
+    A fine-grained token's `search`, `issues: write` and `Contents: write` grants
+    are SEPARATE (#10930), so a credential can search perfectly while every WRITE
+    403s — the app can then file NOTHING. Recording only the search failure left
+    `/status.alert_deferred` byte-identical to a healthy path for that class, so
+    the driver filed no ALERTER_DOWN while the whole alert path was deaf: the
+    exact #3033 condition this signal exists to expose, and the class the runbook
+    row and the filed body's triage paragraph both already promise is covered
+    (#15957 review).
+    """
+    from tortoise.alert_store import alert_path_health, reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    ch = _FakeChannels()
+    ch.fail_file = True          # the SEARCH succeeds; only the WRITE fails
+    store = _store(ch)
+    assert store.open_incident("STALE") is True
+
+    block = alert_path_health()
+    assert block["count"] == 1, "a refused WRITE is a deferral too"
+    assert block["kinds"] == {"STALE": 1}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what tells an operator this is a write/auth fault, "
+        "not the search quota the sibling arm reports")
+    assert block["last_error_status"] is None, (
+        "a non-HTTP fault carries NO status — unmeasured, never a fabricated 0")
+    assert block["age_s"] is not None
+    reset_alert_path_health_for_tests()
+
+
+def test_the_deferred_filing_publishes_the_http_status_not_only_the_type():
+    """#15957 review: the numeric status is the datum the triage keys on.
+
+    `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
+    the TYPE NAME is identical for an expired PAT (401), a search quota (403/429)
+    and a transport fault (0). The runbook row and the filed body both tell the
+    operator to pick a remedy by that distinction, so publishing only the type
+    name made the guidance unactionable. The status is an INT, which keeps the
+    "never publish the error TEXT" invariant (a number cannot carry a request URL
+    or a credential fragment).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+    from tortoise.github_issue import GithubApiError
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+
+    block = alert_path_health()
+    assert block["last_error"] == "GithubApiError"
+    assert block["last_error_status"] == 401, (
+        "the 401 is what separates an expired PAT from a quota — the type name "
+        "cannot, and `Bad credentials` must never be published")
+    assert "Bad credentials" not in json.dumps(block), (
+        "the exception TEXT stays out of the block published into a public issue")
+
+    # A non-int status is UNMEASURED, not coerced: a string "401" from a proxy
+    # or a rolling-deploy revision must not read as a number the driver trusts.
+    class _Odd(RuntimeError):
+        status = "401"
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=_Odd("x"))
+    assert alert_path_health()["last_error_status"] is None
+
+    # ⛔ The PAIR moves together. A status-less fault AFTER a status-bearing one
+    # must CLEAR the status, or `/status` publishes two different faults at once
+    # and the driver files the previous fault's remedy — an expired-PAT
+    # instruction for a JSON decode error (#15957 review). Deliberately no
+    # `reset` between the two calls: the transition IS the behaviour.
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+    assert alert_path_health()["last_error_status"] == 401
+    record_deferred_filing("NEVER_BACKED_UP", error=RuntimeError("no status"))
+    block = alert_path_health()
+    assert block["last_error"] == "RuntimeError"
+    assert block["last_error_status"] is None, (
+        "the new fault carries no status, so the OLD fault's 401 must not survive it")
+    reset_alert_path_health_for_tests()
+
+
 def test_all_alert_kinds_push_telegram_on_open():
     """Every alert kind in the taxonomy sends a Telegram message on open."""
     # Alert kinds from the DR runbook taxonomy (docs/ops/registry-backup-dr.md).
@@ -243,6 +329,15 @@ def test_all_alert_kinds_push_telegram_on_open():
         "WATCHER_DOWN",
         "SIZE_GUARD_ABORT",
         "DATA_LOSS_CANDIDATE",
+        # #3412 restored this entry: the list had to drop it while the kind had
+        # no writer (#3033). ⚠️ For THIS kind the row is INERT in production: it
+        # is filed by the DRIVER from `/status.alert_deferred` via `file_alert`,
+        # and nothing in the app calls `open_incident("ALERTER_DOWN")` (the store
+        # has no per-kind gate, so this row pins the store's generic contract, not
+        # this kind's notification path). The leg that ACTUALLY pages a human for
+        # a driver-filed ALERTER_DOWN is asserted in `registry-cron.test.sh`
+        # case 141 (#15957 review P3).
+        "ALERTER_DOWN",
     ]
     for kind in kinds:
         ch = _FakeChannels()
@@ -435,6 +530,119 @@ def test_search_failure_defers_filing_fail_closed():
     ch.fail_search = False
     assert store.open_incident("STALE") is True
     assert len(ch.issues) == 1
+
+
+def test_a_deferred_filing_is_recorded_as_alert_path_health():
+    """#3412: N failed searches are RECORDED, and the `/status` block carries them.
+
+    The #3029 branch above deliberately does not file, and before #3412 its only
+    trace was an ERROR log line — so the app-side alert path could be deaf for
+    days while every heartbeat stayed healthy (`ALERTER_DOWN` had no writer).
+    This asserts the signal the DR driver's arm decides on: the count, the age,
+    the kind, and the exception TYPE (never its text — the block is published
+    into a public issue body).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+
+    reset_alert_path_health_for_tests()
+    # No deferral yet is UNMEASURED (`age_s` null), not "fresh": the driver
+    # leaves an open incident alone on exactly this shape.
+    assert alert_path_health()["age_s"] is None
+
+    ch = _FakeChannels()
+    ch.fail_search = True
+    store = _store(ch, MemoryStorage())
+    for _ in range(3):
+        store.open_incident("STALE")  # each poll re-enters the deferred branch
+
+    block = alert_path_health()
+    assert block["count"] == 3
+    assert block["kinds"] == {"STALE": 3}
+    assert block["last_error"] == "RuntimeError"
+    assert block["age_s"] is not None and block["age_s"] >= 0
+    assert block["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on: the
+    # counters are per-process and a deploy lands on every push touching
+    # `tortoise/**`, so `age_s: null` alone can never age out and an incident open
+    # across a deploy would stay open for ever. It must also track the caller's
+    # clock, or a long-lived process cannot be simulated (#15957 review).
+    assert block["uptime_s"] >= 0, "uptime_s must be published and non-negative"
+    # The AGE is the measurement, so it must move with the clock.
+    later = alert_path_health(now=datetime.now(UTC) + timedelta(seconds=600))
+    assert later["age_s"] >= 600
+    assert later["uptime_s"] > block["uptime_s"], (
+        "uptime_s must follow the clock the caller supplies, not a frozen import-time value")
+    # ⛔ But the property the driver's resolve arm depends on is "time since BOOT,
+    # INDEPENDENT of deferrals". A mutant that reports the last deferral's age as
+    # the uptime (0 exactly when `age_s` is null, making the arm unreachable and
+    # silently restoring "stranded OPEN for ever") passes every assertion above,
+    # and the harness cannot catch it because it stubs `uptime_s`. So age the BOOT
+    # STAMP with NO deferral recorded and require the uptime to show it — the same
+    # shape the `.analytics` pin uses (#15957 review).
+    from tortoise import alert_store as _alert_store
+
+    booted = datetime.now(UTC) - timedelta(seconds=1000)
+    # Set under the lock, then RELEASE it: `alert_path_health` takes the same
+    # non-reentrant lock itself.
+    with _alert_store._ALERT_PATH_LOCK:
+        saved_last = _alert_store._alert_deferred["last_at"]
+        _alert_store._alert_deferred["last_at"] = None
+        original_boot = _alert_store._ALERT_PATH_BOOT_AT
+        _alert_store._ALERT_PATH_BOOT_AT = booted
+    try:
+        aged = _alert_store.alert_path_health()
+    finally:
+        with _alert_store._ALERT_PATH_LOCK:
+            _alert_store._ALERT_PATH_BOOT_AT = original_boot
+            _alert_store._alert_deferred["last_at"] = saved_last
+    assert aged["age_s"] is None, "control: this shape must carry NO deferral age"
+    assert aged["uptime_s"] >= 995, (
+        "uptime_s must be time since boot even with no deferral — the only datum "
+        "that lets a deployed process clear a stranded incident")
+
+    # A recovered search records nothing new, so the age keeps growing past the
+    # window and the driver resolves — a healthy path never RE-arms the signal.
+    reset_alert_path_health_for_tests()
+    ch.fail_search = False
+    store.open_incident("NEVER_BACKED_UP")
+    assert alert_path_health()["count"] == 0
+
+    # The reported kind set is BOUNDED: `kind` is a plain string argument, so an
+    # unbounded map would be caller-supplied memory growth.
+    for i in range(20):
+        record_deferred_filing(f"KIND_{i}")
+    kinds = alert_path_health()["kinds"]
+    assert len(kinds) == 13, "12 named kinds plus the shared overflow entry"
+    assert kinds["+other"] == 8
+
+
+def test_the_published_window_follows_the_live_watcher_cadence():
+    """`window_s` is 3 * the LIVE `BACKUP_WATCHER_POLL_SECONDS`, never a second
+    copy of it.
+
+    The window exists to exceed the gap between two recordings, so that a
+    persisting deferral cannot age out of it and be mistaken for RECOVERY. The
+    gap is the operator's poll period (`backup_config.py`), so a pinned 1800 s
+    stops covering it the moment that knob exceeds 600 s — the driver would then
+    resolve a live ALERTER_DOWN and delete its dedup sentinel (#15957 review).
+
+    One behaviour, one test: derive it, and keep the declared default for a
+    caller that cannot supply the cadence.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The default cadence must reproduce the declared 30m window.
+    assert alert_path_health(watcher_poll_seconds=600)["window_s"] == 1800.0
+    # A slower watcher moves the window with it — the whole point.
+    assert alert_path_health(watcher_poll_seconds=1800)["window_s"] == 5400.0
+    # No/unusable cadence falls back to the DECLARED default, never to 0 (which
+    # the driver would read as "never degraded", the fail-open direction).
+    for bad in (None, 0, -60, "abc", float("nan"), float("inf"), 10**9):
+        assert alert_path_health(watcher_poll_seconds=bad)["window_s"] == 1800.0, bad
 
 
 def test_a_filed_incident_is_adopted_from_the_object_without_any_search():
@@ -658,55 +866,209 @@ def test_platform_incident_key_contract():
     assert store._keys("STALE", "team_a") == ("ops/alerts/STALE/team_a.json",)
     assert store._key("STALE", "team_a") == "ops/alerts/STALE/team_a.json"
     # #2844 (round-7 P2): a REAL subject literally named `global` (or `_`) is
-    # not the subject-less platform incident. It keeps its OWN single key and is
-    # never an alias SET: aliasing it to the platform spelling would give one
-    # condition two create-once points (bash `alert_key` -> `_.json` vs this
-    # store -> `global.json`), consuming two sentinels and filing two issues.
-    assert store._keys("STALE", "global") == ("ops/alerts/STALE/global.json",)
-    assert store._key("STALE", "global") == "ops/alerts/STALE/global.json"
-    assert store._keys("STALE", "_") == ("ops/alerts/STALE/_.json",)
-    assert store._key("STALE", "_") == "ops/alerts/STALE/_.json"
+    # not the subject-less platform incident. #3402: its OWN spelling is a
+    # platform spelling, so the store WRITES the escaped spelling and still
+    # READS the platform one — that is where a pre-#3402 sentinel for this same
+    # real subject lives. Writing to the platform spelling would hand one
+    # condition two incidents' worth of meaning on one create-once point.
+    assert store._keys("STALE", "global") == (
+        "ops/alerts/STALE/global#subject.json", "ops/alerts/STALE/global.json")
+    assert store._key("STALE", "global") == "ops/alerts/STALE/global#subject.json"
+    assert store._keys("STALE", "_") == (
+        "ops/alerts/STALE/_#subject.json", "ops/alerts/STALE/_.json")
+    assert store._key("STALE", "_") == "ops/alerts/STALE/_#subject.json"
 
 
-def test_real_subject_named_global_never_cross_adopts_a_platform_incident():
-    """A real subject `global` and the subject-less platform incident stay apart.
+def test_a_reserved_subject_name_is_its_own_incident_not_the_platform_one():
+    """#3402: `global` and `_` as REAL subject names never become the platform
+    incident — neither by adopting it nor by being adopted BY it.
 
-    #2844 (round-7 P2): the two writers must agree on the KEY, but that
-    agreement must not be bought by merging two DIFFERENT incidents. A real
-    subject literally named `global` and the subject-less platform incident are
-    distinct: neither may adopt the other's sentinel, or recovery closes the
-    wrong issue while one condition silently loses its incident.
+    Pre-fix `open_incident(KIND, "global")` answered DEDUP (the real incident was
+    swallowed, never filed) and `resolve_incident(KIND, "global")` closed the
+    unrelated platform issue and DELETED its sentinel — a false "resolved" plus a
+    stranded/silenced platform incident. The two directions are pinned for BOTH
+    reserved names, and the discrimination is load-bearing: remove the body check
+    in `_alias_states` and the open arm (filed=False) and the resolve arm
+    (closes #55) both go red.
     """
-    # A real subject's sentinel (it carries its subject) must not be adopted by
-    # the platform incident — that would swallow the real team's issue #42.
-    real = MemoryStorage()
-    real.upload(
-        "ops/alerts/R2_DOWN/global.json",
-        json.dumps({"kind": "R2_DOWN", "team_id": "global", "issue_number": 42}).encode(),
+    for reserved in ("global", "_"):
+        # The platform sentinel, under the spelling a real subject of this name
+        # collides with, body-less — the driver's pre-#2844 shape and the only
+        # shape the platform writer ever produced.
+        platform_key = f"ops/alerts/R2_DOWN/{reserved}.json"
+        platform_sentinel = json.dumps({"kind": "R2_DOWN", "issue_number": 55})
+
+        storage = MemoryStorage()
+        storage.upload(platform_key, platform_sentinel.encode())
+        ch = _FakeChannels()
+        ch.issues[55] = "[DR] R2_DOWN"
+        ch._next = 56
+        store = _store(ch, storage=storage)
+
+        # The real subject FILES its own incident…
+        assert store.open_incident("R2_DOWN", reserved) is True
+        assert ch.issues == {55: "[DR] R2_DOWN", 56: f"[DR] R2_DOWN — {reserved}"}
+
+        # …and its resolve closes ONLY its own issue and deletes ONLY its own
+        # sentinel: the platform incident and its object survive untouched.
+        assert store.resolve_incident("R2_DOWN", reserved) is True
+        assert ch.closed == [56]
+        assert store.incident_open("R2_DOWN", "") is True
+        assert json.loads(storage.download(platform_key))["issue_number"] == 55
+
+        # The mirror: the platform incident must not read the real subject's
+        # sentinel as its own either — its resolve would close that issue and
+        # delete that sentinel, which is #2844's false "resolved" one layer over.
+        mirror = MemoryStorage()
+        mirror.upload(platform_key, json.dumps(
+            {"kind": "R2_DOWN", "team_id": reserved, "issue_number": 42}).encode())
+        ch2 = _FakeChannels()
+        ch2.issues[42] = f"[DR] R2_DOWN — {reserved}"
+        store2 = _store(ch2, storage=mirror)
+        assert store2.incident_open("R2_DOWN", "") is False
+        assert store2.resolve_incident("R2_DOWN", "") is False
+        assert ch2.closed == []
+        assert json.loads(mirror.download(platform_key))["issue_number"] == 42
+
+        # …and a pre-#3402 sentinel for this SAME real subject, at the platform
+        # spelling, is still ADOPTED: the escape must not orphan a live incident
+        # into a duplicate filing. Both body field names are read (`team_id` is
+        # what `#14003` writes, `org_id` what main's writers before it wrote).
+        for field in ("team_id", "org_id"):
+            legacy = MemoryStorage()
+            legacy.upload(platform_key, json.dumps(
+                {"kind": "R2_DOWN", field: reserved, "issue_number": 42}).encode())
+            ch3 = _FakeChannels()
+            ch3.issues[42] = f"[DR] R2_DOWN — {reserved}"
+            store3 = _store(ch3, storage=legacy)
+            assert store3.open_incident("R2_DOWN", reserved) is False
+            assert ch3.issues == {42: f"[DR] R2_DOWN — {reserved}"}
+
+
+def test_the_body_predicate_is_one_table():
+    """#3402 review: `_owns_state` is the ONE body predicate — pin its table.
+
+    Every read, delete and create path asks it, and the bash driver's
+    `object_owned_by` mirrors it (case 67b pins the agreement). The table is the
+    contract: an EMPTY `team_id` falls through to `org_id` (a `""` beside a set
+    `org_id` names that subject), a body-less sentinel is the platform's, and a
+    reserved name owns only the sentinel that names it — otherwise one incident
+    adopts or deletes another's object, which is the whole defect.
+    """
+    owned = AlertStore._owns_state
+    # an EMPTY body claims nothing — absence is the CALLER's case, and the
+    # shared predicate answers the same on both sides (case 67b)
+    assert owned("", {}) is False
+    assert owned("_", {}) is False
+    assert owned("teamA", {}) is False
+    # the platform owns a sentinel that names no subject…
+    assert owned("", {"kind": "X"}) is True
+    assert owned("", {"team_id": "", "org_id": ""}) is True
+    # …and not one that names a subject.
+    assert owned("", {"team_id": "_"}) is False
+    assert owned("", {"team_id": "", "org_id": "eldato"}) is False
+    # a reserved name owns only the sentinel that names IT
+    assert owned("global", {"team_id": "global"}) is True
+    assert owned("global", {"team_id": "", "org_id": "global"}) is True
+    assert owned("global", {"kind": "X"}) is False
+    assert owned("_", {"team_id": "_"}) is True
+    assert owned("_", {"team_id": "global"}) is False
+    # any other subject owns its own spelling outright
+    assert owned("teamA", {"kind": "X"}) is True
+    assert owned("teamA:g1", {"kind": "X"}) is True
+    # …and a body names a subject ONLY when it carries a non-empty STRING
+    # (#3402 review). A falsy non-null value and a truthy non-string both name
+    # NOBODY, so the platform owns them — the bash `body_subject` applies the same
+    # string-only test (case 67b), and Python's `or` is deliberately not used
+    # here: it would read `{"team_id": true, "org_id": "x"}` as naming `true`.
+    for _nameless in (0, [], {}, True, ["a"], 1.5):
+        assert owned("", {"team_id": _nameless}) is True
+        assert owned("global", {"team_id": _nameless}) is False
+        assert owned("", {"team_id": _nameless, "org_id": "eldato"}) is False
+        assert owned("", {"team_id": "eldato", "org_id": _nameless}) is False
+
+
+def test_the_create_once_path_never_adopts_another_incidents_sentinel():
+    """#3402 review P1: the body test must gate the CREATE path, not only reads.
+
+    A real subject named `_` wrote `_.json` before the escape existed, and
+    `_.json` is the PLATFORM incident's own write key. Pre-fix the platform's
+    `create_if_not_exists` answered 412, the 412 branch adopted that sentinel —
+    so the platform incident was never filed and never paged, and its recurrence
+    comment landed on the team's issue. With a CLOSED issue on it the same branch
+    went further and OVERWROTE the team's sentinel via `_become_filer`. The
+    foreign object is left untouched and the platform files on its other spelling.
+    """
+    storage = MemoryStorage()
+    storage.upload(
+        "ops/alerts/R2_DOWN/_.json",
+        json.dumps({"kind": "R2_DOWN", "team_id": "_", "issue_number": 42}).encode(),
     )
     ch = _FakeChannels()
-    store = _store(ch, storage=real)
-    assert store.open_incident("R2_DOWN", "") is True
-    assert list(ch.issues.values()) == ["[DR] R2_DOWN"]
+    ch.issues[42] = "[DR] R2_DOWN — _"
+    ch._next = 43
+    store = _store(ch, storage=storage)
 
-    # …and the mirror: the real subject must not adopt the platform sentinel
-    # (which predates the `team_id` field, so it carries none).
-    platform = MemoryStorage()
-    platform.upload(
-        "ops/alerts/R2_DOWN/_.json",
-        json.dumps({"kind": "R2_DOWN", "issue_number": 77}).encode(),
-    )
-    ch2 = _FakeChannels()
-    store2 = _store(ch2, storage=platform)
-    assert store2.open_incident("R2_DOWN", "global") is True
-    assert list(ch2.issues.values()) == ["[DR] R2_DOWN — global"]
+    assert store.open_incident("R2_DOWN", "") is True, \
+        "the platform incident must FILE, not dedup onto another incident's issue"
+    # The platform took its OWN object, on its own spelling…
+    assert "ops/alerts/R2_DOWN/global.json" in storage.list("ops/alerts/R2_DOWN/")
+    assert store.incident_record("R2_DOWN", "").get("team_id") == ""
+    # …and the team's sentinel is neither adopted nor overwritten: it still
+    # names issue #42 and still names its subject. (The GH-search fallback is a
+    # DIFFERENT adoption leg with its own pre-existing title ambiguity — a
+    # platform title legitimately carries a prose tail — so it is not asserted
+    # here; this test is the body/sentinel contract.)
+    assert json.loads(storage.download("ops/alerts/R2_DOWN/_.json")) == {
+        "kind": "R2_DOWN", "team_id": "_", "issue_number": 42}
+    assert store.incident_record("R2_DOWN", "_").get("issue_number") == 42
 
 
-def _sentinel(storage, kind, issue_number, writer=None, *, key="global"):
+def test_a_listing_alone_still_sees_a_reserved_subjects_incident():
+    """#3402 review P2: `open_subjects` reports the spellings the STORE writes.
+
+    A real subject named `global` files `global#subject.json`, so a caller that
+    compared its own SUBJECT against the listing's raw key segments never saw
+    its own open incident — the sweep's candidate→open test did exactly that, so
+    a team named `global` (or `_`) would never have its P0 incident cleared: it
+    stays open forever, and because it stays open every recurrence DEDUPs, so a
+    recurring fault re-pages only on its FIRST occurrence. The match therefore
+    asks the store, through the same `_keys()` table that writes the object.
+    """
+    for reserved in ("global", "_"):
+        storage = MemoryStorage()
+        ch = _FakeChannels()
+        ch.issues[7] = f"[DR] R2_DOWN — {reserved}"
+        ch._next = 8
+        store = _store(ch, storage=storage)
+        assert store.open_incident("R2_DOWN", reserved) is True
+        listing = store.open_subjects("R2_DOWN")
+        # The trap itself, pinned: the subject is not one of the segments.
+        assert reserved not in listing
+        assert store.is_open_in_listing("R2_DOWN", reserved, listing) is True
+
+    # A platform incident is found through EITHER of its spellings, so the
+    # caller no longer needs the spelling table to ask the question.
+    for key in ("_", "global"):
+        storage = MemoryStorage()
+        _sentinel(storage, "R2_DOWN", 9, key=key)
+        store = _store(_FakeChannels(), storage=storage)
+        listing = store.open_subjects("R2_DOWN")
+        assert store.is_open_in_listing("R2_DOWN", "", listing) is True
+
+    # Nothing open is not "open" for any subject.
+    store = _store(_FakeChannels(), storage=MemoryStorage())
+    assert store.is_open_in_listing("R2_DOWN", "", store.open_subjects("R2_DOWN")) is False
+    assert store.is_open_in_listing("R2_DOWN", "global", set()) is False
+
+
+def _sentinel(storage, kind, issue_number, writer=None, *, key="global",
+              team_id=None):
     """Seed the R2 create-once object a writer's filing path writes for ``kind``.
 
     Same shape as :func:`_driver_sentinel`, generalised to any kind so the #3147
     two-tier ownership tests can seed `R2_UNLISTABLE` as well as `R2_DOWN`.
+    ``team_id=None`` leaves the field ABSENT, which is the pre-#2844 shape.
     """
     payload = {
         "kind": kind,
@@ -715,6 +1077,8 @@ def _sentinel(storage, kind, issue_number, writer=None, *, key="global"):
     }
     if writer is not None:
         payload["writer"] = writer
+    if team_id is not None:
+        payload["team_id"] = team_id
     storage.upload(f"ops/alerts/{kind}/{key}.json", json.dumps(payload).encode())
 
 
@@ -722,11 +1086,15 @@ def _driver_sentinel(storage, issue_number, writer=None):
     """Seed the R2 object the bash DR driver's `file_alert` writes.
 
     Shape mirrors `.github/scripts/registry-cron.sh` (`kind`, `issue_number`,
-    `filed_at` with a `date -u +%FT%TZ` timestamp, plus `writer` since #3127),
-    under the legacy `global` alias so the alias-consulting paths are the ones
-    exercised.
+    `filed_at` with a `date -u +%FT%TZ` timestamp, `writer` since #3127, and the
+    EMPTY `team_id` every platform object carries since #3402), under the legacy
+    `global` alias so the alias-consulting paths are the ones exercised. An
+    object written before #2844 carries no `team_id` at all — and since the
+    store's body test treats ``""`` and an ABSENT field as the same "names no
+    subject" (#3402), BOTH shapes read as PLATFORM. The stamp is what makes the
+    two distinguishable from an object that names a subject.
     """
-    _sentinel(storage, "R2_DOWN", issue_number, writer)
+    _sentinel(storage, "R2_DOWN", issue_number, writer, team_id="")
 
 
 class _RefilingStorage(MemoryStorage):

@@ -68,19 +68,13 @@ export const WIZARD_STEPS = Object.freeze([
   },
   {
     id: 'data-sources',
-    // #3513: the step ASKS what to remember, so the label says that. "Data
-    // sources" is the epic's slice name and is the id, not the user copy.
-    // #3513 review P2 (the #2912 class): the card body already instructs
-    // ("Choose what Tortoise should remember. Everything here is optional …"),
-    // so this header sub DESCRIBES the substrate instead of repeating the
-    // instruction — one viewport must not state the guided action twice.
-    // #14907: "Additional data sources" — the page now holds ONLY the extra
-    // sources. Agent session recording moved to the harness page (block 4),
-    // which is why the old label ("Choose your memory sources") no longer
-    // describes what is on it: the memory source the wizard cares most about is
-    // decided one page earlier.
-    label: 'Additional data sources',
-    sub: "Each source below becomes part of your Organization's memory.",
+    // #16013 (owner decision 2026-12-12): unified on "Data sources" across both
+    // Step 4 and Settings (replacing the Step 4 "Additional data sources" vs
+    // Settings "Memory sources" split). Keeps the #2912/#3513 non-restatement
+    // rule: the sub describes what connecting sources does without repeating
+    // the card body's "Choose what Tortoise should remember" instruction.
+    label: 'Data sources',
+    sub: 'Connect tools like GitHub so Tortoise stays up to date with your work.',
   },
   {
     id: 'done',

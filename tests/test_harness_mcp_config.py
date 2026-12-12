@@ -1787,7 +1787,10 @@ class TestDocsPageAndSkillConfig:
         for raw in blocks:
             server = json.loads(raw)["mcpServers"]["tortoise"]
             assert "tt_" not in json.dumps(server), f"literal key in hosted block: {server}"
-            if "url" in server:
+            assert "tk_" not in json.dumps(server), f"literal key in hosted block: {server}"
+            # Keyless OAuth blocks (e.g. Antigravity) omit headers entirely;
+            # any block carrying Authorization headers must keep the key in an env var.
+            if "url" in server and "headers" in server:
                 assert "${" in server["headers"]["Authorization"], (
                     f"hosted block is not env-indirected: {server}")
         # Identify each block by heading slice — Claude Code and Pi share the

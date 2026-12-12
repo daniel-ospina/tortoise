@@ -351,16 +351,34 @@ def test_create_edge_hetero(sdk):
     assert n == 1
 
 
-def test_create_edge_url_stub_target_returns_false(sdk):
+def test_create_edge_resolves_a_url_named_source_target(sdk):
+    """#15735 — the TARGET OR-set gained `Source.url`.
+
+    A `:Source` used to be reachable by `by_id` alone because its `id` WAS its
+    `url`. The id is opaque now, so a caller naming a document the way the
+    public surface always has (``create_event(aboutDocument=<url>)``, the
+    `aboutDocument` contract itself) would address nothing and wire no edge.
+    `url` exists on `:Source` only and the hits are filtered to the rel's own
+    target label, so no other label's resolution widens.
+
+    The negative half is kept: a target that names NO node still returns False
+    and mints nothing — the OR-set widening must not turn a miss into a stub.
+    """
     proj = sdk._get_proj()
     proj.g.query("CREATE (p:Point {id:'pt1', content:'x', pointKind:'statement', is_operator:false})")
-    proj.g.query("CREATE (src:Source {url:'http://only-url'})")  # no id
+    # a PRE-#15735 node: url is the only identity it carries
+    proj.g.query("CREATE (src:Source {url:'http://only-url'})")
     ok = proj.create_edge("pt1", "http://only-url", "references")
-    assert ok is False  # target OR-set is id|eventId — url-only stub not matched
+    assert ok is True
     n = proj.g.query(
         "MATCH (:Point {id:'pt1'})-[:references]->(:Source {url:'http://only-url'}) "
         "RETURN count(*)").result_set[0][0]
-    assert n == 0
+    assert n == 1
+
+    assert proj.create_edge("pt1", "http://names-nothing", "references") is False
+    assert proj.g.query(
+        "MATCH (:Source {url:'http://names-nothing'}) RETURN count(*)"
+    ).result_set[0][0] == 0
 
 
 def test_create_about_edge_parity(sdk):

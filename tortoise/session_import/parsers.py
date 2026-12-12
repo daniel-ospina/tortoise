@@ -50,14 +50,11 @@ Supported stores:
   - ``antigravity``: Google Antigravity's per-conversation transcript
     (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
     transcript.jsonl``, the path its hook payload hands us as
-    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
-    Antigravity's docs name the file and its location but not its schema, and
-    no live install exists on the machine this was written on. The reader is
-    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
-    two shapes every other harness in this family uses (a record-level
-    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
-    and skips anything else. A schema this cannot read yields 0 turns and a
-    recorded parse failure, never a wrong transcript.
+    ``transcriptPath``). Live transcripts use ``type`` records
+    (``USER_INPUT`` / ``PLANNER_RESPONSE``), mapped in
+    ``_antigravity_role_content`` (#16011 / #16012); the union of the sibling
+    harness shapes is kept as a fallback. An unrecognised schema yields 0 turns
+    and a recorded parse failure, never a wrong transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent
@@ -603,18 +600,27 @@ def parse_openclaw(path: str | Path) -> list[dict]:
     return turns
 
 
+_ANTIGRAVITY_TYPE_ROLES = {
+    "USER_INPUT": "user",
+    "PLANNER_RESPONSE": "assistant",
+}
+
+
 def parse_antigravity(path: str | Path) -> list[dict]:
     """Parse an Antigravity conversation transcript into turns.
 
-    ⛔ THE SHAPE IS UNVERIFIED (#15607 unknown 1) and this function says so
-    instead of pretending otherwise. Antigravity's hook reference documents the
-    transcript's LOCATION (``<app_data_dir>/brain/<conversationId>/
-    .system_generated/logs/transcript.jsonl``) and hands it to every hook as
-    ``transcriptPath``; it documents no record schema.
+    Antigravity writes ``<app_data_dir>/brain/<conversationId>/
+    .system_generated/logs/transcript.jsonl`` and hands it to every hook as
+    ``transcriptPath``. Live transcripts (#16011, resolving #15607 unknown 1)
+    use ``type`` rather than ``role``:
 
-    What it accepts, chosen because it is the union of the shapes the sibling
-    harnesses in this module already read — so a real Antigravity transcript is
-    likely to hit one of them:
+    * ``{"type": "USER_INPUT", "content": <str>, ...}`` → ``user``
+    * ``{"type": "PLANNER_RESPONSE", "content": <str | null>, ...}`` →
+      ``assistant`` (tool-only steps carry ``content: null`` or omit it and are
+      skipped)
+    * ``GENERIC``, ``SYSTEM_MESSAGE``, ``CHECKPOINT`` → skipped as noise
+
+    The union of sibling shapes is also kept as fallback:
 
     * ``{"role": "user"|"assistant", "content": <str | parts>}``
     * ``{"message": {"role": …, "content": <str | parts>}}``
@@ -659,10 +665,13 @@ def parse_antigravity(path: str | Path) -> list[dict]:
 def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:
     """``(role, content)`` from one Antigravity record, or ``(None, None)``.
 
-    Tolerant on purpose — see :func:`parse_antigravity`. A record that names a
-    role of its own and a record that nests one under ``message`` are both
-    accepted; anything else is noise.
+    Checks live Antigravity ``type`` records (``USER_INPUT``,
+    ``PLANNER_RESPONSE``) first (#16011), then falls back to records that name
+    a ``role`` directly or nest one under ``message``; anything else is noise.
     """
+    rec_type = rec.get("type")
+    if isinstance(rec_type, str) and rec_type in _ANTIGRAVITY_TYPE_ROLES:
+        return _ANTIGRAVITY_TYPE_ROLES[rec_type], rec.get("content")
     role = rec.get("role")
     if isinstance(role, str) and role in _KEEP_ROLES:
         return role, rec.get("content")

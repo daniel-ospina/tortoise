@@ -172,6 +172,9 @@ import {
   serializeIssuesScope, serializeDocsScope,
   buildIssuesJobBody, buildDocsJobBody,
   shouldHydrate, shouldPersist, shouldResetBranch,
+  REPO_SCOPE_ALL, REPO_SCOPE_SELECTED,
+  repoScopeMode, isScopePersistable, toggleScopeRepo, canRunScopedIndex,
+  repoScopeSummary, displayedReposCount,
 } from './sourceScope.js'
 // #1765: identity surface — pure predicates + presentational components
 import { bannerShow, shouldRefetchOnFocus } from './identity.js'
@@ -599,10 +602,16 @@ function SettingsTab(props) {
     // the home renders ONE state and the App stays the single owner of it.
     graphs, packs,
   } = props
+  const settingsReposCount = displayedReposCount({
+    reposLoaded: reposCount != null,
+    reposLoadFailed: false,
+    reposListLength: reposCount,
+    statusReposCount: github.repos,
+  })
   const reposNote = githubConnected
-    ? (github.repos != null ? `${github.repos} repos available`
-      : (reposCount != null && reposCount > 0 ? `${reposCount} repos available`
-        : 'repos available'))
+    ? (settingsReposCount != null
+      ? `${settingsReposCount} repo${settingsReposCount === 1 ? '' : 's'} available`
+      : 'repos available')
     : null
   const fmt = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString() } catch { return iso } }
   // #2002 (W6): one captured session is expanded at a time — the open row
@@ -708,18 +717,18 @@ function SettingsTab(props) {
           below; this home owns the OAuth connection state. Connect errors
           surface on the issues row (one mechanism — no drift). ── */}
       <section className="settings-home" aria-labelledby="settings-github-heading">
-        <h3 id="settings-github-heading" tabIndex={-1}>GitHub connect</h3>
+        <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
         {loading ? (
           <p className="dim">Loading GitHub status…</p>
         ) : githubConnected ? (
           <p className="dim small">
-            <span className="live">Connected</span>{reposNote ? ` — ${reposNote}. ` : '. '}
-            Issues and docs index to this Organization's graph. Manage scope and re-index under Memory sources below.
+            <span className="live">Connected</span>{reposNote ? ` (${reposNote}). ` : '. '}
+            Choose which repositories to sync under Data sources below.
           </p>
         ) : (
           <>
             <p className="dim small">
-              Connect GitHub to bring issues and repo docs into your Organization as memory sources.
+              Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
             </p>
             <div style={{ marginTop: '0.5rem' }}>
               <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
@@ -763,8 +772,8 @@ function SettingsTab(props) {
         {/* #3890: tabIndex -1 makes the heading a programmatic focus target —
             the deep link from the Overview empty state moves focus here
             (WCAG 2.4.3 / 2.4.11) and scroll-margin-top keeps it clear. */}
-        <h3 id="settings-memory-heading" tabIndex={-1}>Memory sources</h3>
-        <p className="dim small">Choose what Tortoise remembers — sources you switch on index to this Organization's graph. Session recording is permission for this Organization: it is on unless you switch it off, but each machine's Claude Code, Codex or Cursor hooks still opt in separately (<code>{CAPTURE_OPT_IN_LINE}</code>) before they file anything — on a Pi machine, installing the extension is the opt-in. Turning this on grants the permission; it is not the switch.</p>
+        <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
+        <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
       </section>
 
@@ -775,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Memory sources.
+          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Data sources.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Memory sources above.
+            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Data sources above.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -794,7 +803,7 @@ function SettingsTab(props) {
           <p className="dim">Couldn't load capture status — refresh to retry.</p>
         ) : !sessionsOn ? (
           <p className="dim">
-            Session recording is off — new sessions are not captured. Turn it on under Memory sources above.
+            Session recording is off — new sessions are not captured. Turn it on under Data sources above.
           </p>
         ) : !sessionsLoaded ? (
           /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
@@ -2123,9 +2132,11 @@ function claimIntentInFlight() {
     return orgIdRef.current ? `${sep}org_id=${encodeURIComponent(orgIdRef.current)}` : ''
   }
 
-  function persistScope(payload) {
+  function persistScope(payload, onPersisted) {
     // fire-and-forget: a failed persist never blocks the UI; the next
-    // change re-persists the full list.
+    // change re-persists the full list. #16014 review: "persisted" is only
+    // advanced once the PATCH RESOLVES (`onPersisted`), so a swallowed
+    // failure cannot make the next identical selection a silent no-op.
     // #1893 (code-review P1): capture the team at CALL time — the queue
     // drains asynchronously, and a switchTeam before flush must NOT retarget
     // a queued PATCH (built with team A's scope) at team B. Evaluated here,
@@ -2134,6 +2145,7 @@ function claimIntentInFlight() {
     scopePersistQueueRef.current = scopePersistQueueRef.current
       .then(() => api(`/v1/onboarding/state${_teamQ}`, { method: 'PATCH', useSession: true,
         body: JSON.stringify(payload) }))
+      .then((resp) => { if (onPersisted) onPersisted(resp) })
       .catch(() => {})
   }
 
@@ -2143,34 +2155,39 @@ function claimIntentInFlight() {
   // persist ordering-independent of React passive-effect flush timing).
   const issuesScopeRef = React.useRef({ repos: [] })
   const docsScopeRef = React.useRef({ repos: [], branches: {} })
+  // #16014: track the last hydrated/persisted wire JSON separately from UI
+  // state so Selected-mode-with-0-repos stays purely local (never overwriting
+  // a persisted selection with []), while switching back to All repos still
+  // detects the real wire diff against the persisted value.
+  const issuesPersistedJsonRef = React.useRef('[]')
+  const docsPersistedJsonRef = React.useRef('[]')
 
   function handleIssuesScopeChange(next) {
-    // #1893: NO DEBOUNCE by design — the persist fires synchronously on
-    // every change so a logout in the REAUTH window (<400ms after a
-    // toggle) can never lose the last selection (the observed production
-    // incident). Timing is untestable at the pure-node layer; covered by
-    // manual clickthrough (documented in the PR body).
-    // #1893 (code-review P2): value-diff guard — a same-value no-op toggle
-    // (e.g. re-clicking the already-checked "All repos" row while the repos
-    // list is still loading) must NOT mark the key touched: the hydration
-    // touched-branch would then persist the un-seeded default over the
-    // stored selection, silently clobbering it.
-    if (JSON.stringify(serializeIssuesScope(next)) ===
-        JSON.stringify(serializeIssuesScope(issuesScopeRef.current))) return
-    scopeTouchedRef.current.issues = true
     issuesScopeRef.current = next
     setIssuesScope(next)
-    if (shouldPersist(scopeReadyRef.current)) persistScope({ github_issues_scope: serializeIssuesScope(next) })
+    if (!isScopePersistable(next)) return
+    const nextJson = JSON.stringify(serializeIssuesScope(next))
+    if (nextJson === issuesPersistedJsonRef.current) return
+    scopeTouchedRef.current.issues = true
+    if (shouldPersist(scopeReadyRef.current)) {
+      const wire = serializeIssuesScope(next)
+      persistScope({ github_issues_scope: wire },
+        () => { issuesPersistedJsonRef.current = JSON.stringify(wire) })
+    }
   }
 
   function handleDocsScopeChange(next) {
-    // #1893 (code-review P2): value-diff guard — see handleIssuesScopeChange.
-    if (JSON.stringify(serializeDocsScope(next)) ===
-        JSON.stringify(serializeDocsScope(docsScopeRef.current))) return
-    scopeTouchedRef.current.docs = true
     docsScopeRef.current = next
     setDocsScope(next)
-    if (shouldPersist(scopeReadyRef.current)) persistScope({ github_docs_scope: serializeDocsScope(next) })
+    if (!isScopePersistable(next)) return
+    const nextJson = JSON.stringify(serializeDocsScope(next))
+    if (nextJson === docsPersistedJsonRef.current) return
+    scopeTouchedRef.current.docs = true
+    if (shouldPersist(scopeReadyRef.current)) {
+      const wire = serializeDocsScope(next)
+      persistScope({ github_docs_scope: wire },
+        () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
+    }
   }
   const [wizardSeedDone, setWizardSeedDone] = React.useState(false)
   const [wizardSeeding, setWizardSeeding] = React.useState(false)
@@ -3064,14 +3081,18 @@ function claimIntentInFlight() {
       setIssuesScope(seeded)
       issuesScopeRef.current = seeded  // mirror the ref (code-review P2 —
       // the touched-branch serialize must never read a STALE closure)
-    } else {
+      issuesPersistedJsonRef.current = JSON.stringify(serializeIssuesScope(seeded))
+    } else if (isScopePersistable(issuesScopeRef.current)) {
       // serialize from the ref mirror — never the effect closure (P2)
-      persistScope({ github_issues_scope: serializeIssuesScope(issuesScopeRef.current) })
+      const wire = serializeIssuesScope(issuesScopeRef.current)
+      persistScope({ github_issues_scope: wire },
+        () => { issuesPersistedJsonRef.current = JSON.stringify(wire) })
     }
     if (!scopeTouchedRef.current.docs) {
       const seeded = reconcileDocsScope(onboarding.github_docs_scope, reposList)
       setDocsScope(seeded)
       docsScopeRef.current = seeded  // mirror the ref (see the heal effect)
+      docsPersistedJsonRef.current = JSON.stringify(serializeDocsScope(seeded))
       // code-review P2: hydration must load each seeded repo's branch
       // options — loadBranches fires only from the checkbox onChange, so
       // seeded repos would otherwise render a picker with only the
@@ -3079,8 +3100,10 @@ function claimIntentInFlight() {
       // stale persisted branch (it trusts values while no options are
       // loaded). The branchLists effect then reconciles + heals on load.
       seeded.repos.forEach((r) => loadBranches(r))
-    } else {
-      persistScope({ github_docs_scope: serializeDocsScope(docsScopeRef.current) })
+    } else if (isScopePersistable(docsScopeRef.current)) {
+      const wire = serializeDocsScope(docsScopeRef.current)
+      persistScope({ github_docs_scope: wire },
+        () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
     }
     scopeTouchedRef.current = { issues: false, docs: false }
     scopeReadyRef.current = true
@@ -4969,14 +4992,14 @@ function claimIntentInFlight() {
       setIndexJob(null)
       setIssuesWantOn(false)
       await setSourceEnabled('issues_enabled', false, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       return
     }
     // ON: clear any persisted off-intent first, so the switch, the row and the
     // server never disagree about what the user asked for.
     if (onboarding && onboarding.issues_enabled === false) {
       const ok = await setSourceEnabled('issues_enabled', true, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       if (!ok) return
     }
     if (onboarding && onboarding.github_connected) {
@@ -5001,12 +5024,12 @@ function claimIntentInFlight() {
       setDocsJob(null)
       setDocsWantOn(false)
       await setSourceEnabled('docs_enabled', false, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       return
     }
     if (onboarding && onboarding.docs_enabled === false) {
       const ok = await setSourceEnabled('docs_enabled', true, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       if (!ok) return
     }
     // #1835/#1894: toggle-on reveals the explicit Index-docs action (T1-P7) —
@@ -5017,6 +5040,7 @@ function claimIntentInFlight() {
 
   async function reindexGithub() {
     if (indexBusy) return
+    if (issuesScope && issuesScope.mode === 'selected' && issuesScope.repos.length === 0) return
     setIndexBusy(true)
     setRowError('issues', '')
     setIndexJob({ status: 'starting' })
@@ -5050,7 +5074,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('issues', (e && e.message) || 'Could not start GitHub indexing — try again.')
+      setRowError('issues', (e && e.message) || 'Could not start GitHub Issues sync — try again.')
       setIndexJob(null)
     } finally {
       setIndexBusy(false)
@@ -5059,6 +5083,7 @@ function claimIntentInFlight() {
 
   async function indexDocs() {
     if (docsBusy) return
+    if (docsScope && docsScope.mode === 'selected' && docsScope.repos.length === 0) return
     setDocsBusy(true)
     setRowError('docs', '')
     setDocsJob({ status: 'starting' })
@@ -5094,7 +5119,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('docs', (e && e.message) || 'Could not start docs indexing — try again.')
+      setRowError('docs', (e && e.message) || 'Could not start GitHub Docs sync — try again.')
       setDocsJob(null)
     } finally {
       setDocsBusy(false)
@@ -6361,6 +6386,8 @@ function claimIntentInFlight() {
     scopeTouchedRef.current = { issues: false, docs: false }
     issuesScopeRef.current = { repos: [] }
     docsScopeRef.current = { repos: [], branches: {} }
+    issuesPersistedJsonRef.current = '[]'
+    docsPersistedJsonRef.current = '[]'
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
     setReposLoadFailed(false)
     setReposLoaded(false)
@@ -7255,6 +7282,8 @@ function claimIntentInFlight() {
     scopeTouchedRef.current = { issues: false, docs: false }
     issuesScopeRef.current = { repos: [] }
     docsScopeRef.current = { repos: [], branches: {} }
+    issuesPersistedJsonRef.current = '[]'
+    docsPersistedJsonRef.current = '[]'
     setReposLoadFailed(false)
     setReposLoaded(false)
     setReposList([])
@@ -11442,8 +11471,8 @@ function claimIntentInFlight() {
                   {wizardStep === 3 && (
                     <div className="data-sources">
                       <p className="dim" style={{ lineHeight: 1.6 }}>
-                        Choose what Tortoise should remember. Everything here is optional and can be
-                        changed any time from Settings → Memory sources.
+                        Choose what Tortoise should remember. Everything here is optional, and you can
+                        change it anytime in Settings → Data sources.
                       </p>
                       <MemorySources
                         {...memorySourcesProps}
@@ -11462,7 +11491,20 @@ function claimIntentInFlight() {
                               were identical in outcome — a redundant control
                               and a write to state nothing reads. One forward
                               control; Back is the only way out. */}
-                          <button type="button" className="btn-primary" onClick={() => setWizardStep(4)}>Continue →</button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => {
+                              // #16013 (Option 2): persist that the user reviewed Step 4 so
+                              // resumeStep() advances past Additional data sources to Done.
+                              api(`/v1/onboarding/state${onboardingTeamQ()}`, {
+                                method: 'PATCH',
+                                useSession: true,
+                                body: JSON.stringify({ data_sources_reviewed: true }),
+                              }).then(() => refreshOnboarding()).catch(() => {})
+                              setWizardStep(4)
+                            }}
+                          >Continue →</button>
                         </div>
                       </div>
                     </div>
@@ -12731,7 +12773,7 @@ function claimIntentInFlight() {
             onResumeSetup={openResumeWizard}
             github={wizardGithub}
             githubConnected={!!(onboarding && onboarding.github_connected)}
-            reposCount={reposLoaded ? reposList.length : null}
+            reposCount={reposLoaded && !reposLoadFailed ? reposList.length : null}
             onConnectGithub={wizardConnectGithub}
             githubError={memoryErrors.issues}
             githubDisconnect={githubDisconnect}
@@ -13289,7 +13331,7 @@ function claimIntentInFlight() {
                         <span
                           title={teamAutoInjectEnabled(team)
                             ? undefined
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           <select
                             className="graph-recording-select"
@@ -13309,7 +13351,7 @@ function claimIntentInFlight() {
                           className="dim small"
                           title={teamAutoInjectEnabled(team)
                             ? 'Only owners and admins can change per-graph memory injection.'
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           {graphAutoInjectLabel(g, teamAutoInjectEnabled(team))}
                         </span>
@@ -14330,6 +14372,63 @@ function MemorySources(props) {
   // not open on it either (an `openTile` naming a panel that is not rendered is
   // a permanent no-op that would also keep the first tile from expanding).
   const [openTile, setOpenTile] = React.useState(surface === DEMAND_SURFACE_WIZARD ? null : 'sessions')
+  // #16013: shipped GitHub sources (issues / docs) open in a centered modal
+  // dialog rather than an inline panel below the fold, while 'sessions' stays
+  // inline on Settings so opening/closing a GitHub modal never collapses it.
+  const [sourceModal, setSourceModal] = React.useState(null)
+  // #16013 review: a hover/focus tooltip is "content on hover or focus", so
+  // WCAG 2.1 SC 1.4.13 requires a way to DISMISS it without moving the pointer
+  // or focus, and the APG Tooltip Pattern lists Escape as a required keyboard
+  // interaction. A pure-CSS `:hover` reveal has no dismiss path at all. Holding
+  // the dismissed tile's key here is what makes Escape work; it clears on the
+  // next focus, so re-focusing the tile shows the tooltip again.
+  const [tooltipDismissed, setTooltipDismissed] = React.useState(null)
+  const [tooltipHovered, setTooltipHovered] = React.useState(null)
+  // SC 1.4.13 "dismissible", HOVER path: the tile's own `onKeyDown` fires only
+  // when the tile has keyboard FOCUS, and hovering a button does not focus it —
+  // so Escape did nothing for the pointer user, who is exactly the one a hover
+  // tooltip is shown to. While a tooltip tile is hovered, listen at the document
+  // and close it there. (The modal's own Escape listener is separate and is
+  // registered only while `sourceModalArmed`, and no tile is hoverable then.)
+  React.useEffect(() => {
+    if (!tooltipHovered) return undefined
+    const onKeyDown = (e) => { if (e.key === 'Escape') setTooltipDismissed(tooltipHovered) }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [tooltipHovered])
+  const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
+  const sourceModalRestoreRef = React.useRef(null)
+  const sourceModalDialogRef = React.useRef(null)
+  const sourceModalInertRef = React.useRef(null)
+  const sourceModalCloseRef = React.useRef(null)
+  React.useEffect(() => {
+    if (!sourceModalArmed || typeof document === 'undefined') return undefined
+    const el = sourceModalDialogRef.current
+    if (!el) return undefined
+    const release = applyBackgroundInert(el, document)
+    sourceModalInertRef.current = release
+    if (typeof el.focus === 'function'
+      && !(el.contains && el.contains(document.activeElement))) el.focus()
+    return () => { sourceModalInertRef.current = null; release() }
+  }, [sourceModalArmed])
+  const closeSourceModal = () => {
+    setSourceModal(null)
+    if (sourceModalInertRef.current) sourceModalInertRef.current()
+    requestAnimationFrame(() => restoreFocus(sourceModalRestoreRef))
+  }
+  const openSourceModal = (source, trigger) => {
+    rememberFocusedTrigger(sourceModalRestoreRef, undefined)
+    if (trigger) rememberRestoreTarget(sourceModalRestoreRef, trigger)
+    setSourceModal(source)
+  }
+  React.useEffect(() => {
+    if (!sourceModalArmed) return undefined
+    function onKeyDown(e) {
+      if (e.key === 'Escape') closeSourceModal()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [sourceModalArmed])
   const [comingSoonKey, setComingSoonKey] = React.useState(null)
   const [comingSoonExpanded, setComingSoonExpanded] = React.useState(false)
   // #2392: restore focus to the tile that opened the dialog (dialogFocus.js),
@@ -14458,12 +14557,12 @@ function MemorySources(props) {
   }, [comingSoonKey, comingSoonStatus])
 
   if (loading) {
-    return <div className="memory-sources"><p className="dim">Loading memory sources…</p></div>
+    return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
   }
   if (!state) {
     return (
       <div className="memory-sources">
-        <p className="error" role="alert">Couldn't load memory sources — refresh to try again.</p>
+        <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
       </div>
     )
   }
@@ -14486,6 +14585,19 @@ function MemorySources(props) {
   // connectivity: the label is a historical claim about indexing.
   const docsLabel = docsIndexedLabel(state, now)
   const githubLastIndexed = formatRelativeTime(state.github_indexed_at, now)
+  // #16014: derive repo-scope modes, runnable gates, and displayed repo count
+  // from pure helpers so the header count matches the checklist and deselection
+  // never re-selects repos.
+  const issuesMode = repoScopeMode(issuesScope)
+  const docsMode = repoScopeMode(docsScope)
+  const issuesCanRun = canRunScopedIndex(issuesScope)
+  const docsCanRun = canRunScopedIndex(docsScope)
+  const availableReposCount = displayedReposCount({
+    reposLoaded,
+    reposLoadFailed,
+    reposListLength: reposList.length,
+    statusReposCount: github.repos,
+  })
 
   // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
   // that read them: the derivations are only ever consumed by a row, and keeping
@@ -14527,13 +14639,28 @@ function MemorySources(props) {
           and `.harness-surface` (the button-tile interaction). Every tile is a
           real <button> in the tab order — not a roving-tabindex composite —
           because these are independent actions, not a data grid. */}
-      <ul className="integrations-grid" aria-label="Memory sources">
+      <ul className="integrations-grid" aria-label="Data sources">
         {gridTiles.map((t) => {
           const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
+          const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
           const mark = tileMark(t)
-          const open = !isComingSoon && openTile === t.source
+          const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
+          const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
           return (
-            <li key={t.key}>
+            <li
+              key={t.key}
+              className="integration-tile-cell"
+              data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
+              onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
+              onMouseLeave={() => {
+                // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
+                // episode, not forever — WCAG 2.1's "persistent" requirement is
+                // that it stays until dismissed or the trigger is no longer
+                // hovered/focused.
+                setTooltipHovered((cur) => (cur === t.key ? null : cur))
+                setTooltipDismissed((cur) => (cur === t.key ? null : cur))
+              }}
+            >
               <button
                 type="button"
                 className={'integration-tile'
@@ -14542,9 +14669,22 @@ function MemorySources(props) {
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
                 aria-label={tileAriaLabel(t, tileStatusInputs)}
-                aria-expanded={isComingSoon ? undefined : open}
-                aria-controls={isComingSoon ? undefined : `integration-panel-${t.source}`}
-                onClick={(e) => (isComingSoon ? openComingSoon(t.key, e.currentTarget) : setOpenTile(t.source))}
+                aria-describedby={tooltipId}
+                aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
+                aria-expanded={isComingSoon || isSourceModal ? undefined : open}
+                aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
+                onClick={(e) => (isComingSoon
+                  ? openComingSoon(t.key, e.currentTarget)
+                  : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
+                onKeyDown={(e) => {
+                  // SC 1.4.13 dismissible: Escape hides the tooltip while focus
+                  // stays on the tile. No `stopPropagation` — the document-level
+                  // Escape listener belongs to the source modal, and the tile is
+                  // never focused while that modal is open.
+                  if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
+                }}
+                onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+                onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
               >
                 {/* the fixed-size logo slot: a REAL logo when the tile
                     declares one (a vendored mark under `public/marks/`, per
@@ -14555,7 +14695,12 @@ function MemorySources(props) {
                   ? <img className="integration-mark" src={mark.src} alt="" aria-hidden="true" />
                   : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
                 <span className="integration-tile-body">
-                  <span className="integration-name">{t.name}</span>
+                  <span className="integration-name-row">
+                    <span className="integration-name">{t.name}</span>
+                    {t.tooltip && (
+                      <span className="integration-info-dot" aria-hidden="true">i</span>
+                    )}
+                  </span>
                   {/* #14907: the tile SUBTITLE (one-line description) is removed.
                       It restated the name in a sentence, made every tile two
                       lines tall, and the state badge below carries the only
@@ -14578,6 +14723,21 @@ function MemorySources(props) {
                   </span>
                 </span>
               </button>
+              {/* #16013 review: the tooltip is a SIBLING of the tile button, not a
+                  descendant. `<button>` has `Children Presentational: true`
+                  (WAI-ARIA 1.2), so a `role="tooltip"` element nested inside it
+                  never reaches the accessibility tree; as a sibling the role is
+                  real, while `aria-describedby` (above) still binds its text to
+                  the tile. There is deliberately NO `title` attribute: `title`
+                  is consulted only when no `aria-describedby` exists, so it
+                  could never be the fallback the first version claimed — it just
+                  produced a second, native browser tooltip saying the same
+                  thing. */}
+              {t.tooltip && (
+                <span id={tooltipId} role="tooltip" className="integration-tooltip">
+                  {t.tooltip}
+                </span>
+              )}
             </li>
           )
         })}
@@ -14613,72 +14773,135 @@ function MemorySources(props) {
         </p>
       )}
 
-      {/* ── Issues toggle ── */}
-      <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={openTile !== 'issues'}>
+      {/* #16013: GitHub issues & docs configuration opens in a centered,
+          APG-contained modal dialog rather than an inline panel below the fold. */}
+      {sourceModalArmed && (
+        <div
+          className="integration-source-modal-backdrop"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) closeSourceModal() }}
+        >
+          <div
+            className="integration-source-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="integration-source-modal-title"
+            ref={sourceModalDialogRef}
+            tabIndex={-1}
+            onKeyDown={(e) => {
+              if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
+              else if (e.key === 'Escape') closeSourceModal()
+            }}
+          >
+            <div className="integration-source-modal-head">
+              <h3 id="integration-source-modal-title">
+                {sourceModal === 'issues' ? 'GitHub Issues' : 'GitHub Docs'}
+              </h3>
+              <button
+                type="button"
+                className="ghost small"
+                ref={sourceModalCloseRef}
+                aria-label="Close"
+                onClick={closeSourceModal}
+              >
+                Close
+              </button>
+            </div>
+            {/* ── Issues toggle ── */}
+            <div className="toggle-row integration-panel" id="integration-panel-issues" hidden={sourceModal !== 'issues'}>
         <button
           type="button"
           className="switch"
           role="switch"
           aria-checked={issuesOn}
           data-on={issuesOn ? 'true' : 'false'}
-          aria-label="GitHub issues as a memory source"
+          aria-label="GitHub Issues as a data source"
           onClick={() => onToggleIssues(!issuesOn)}
           disabled={memoryBusy === 'issues'}
         />
         <div className="toggle-body">
-          <h4>GitHub issues</h4>
-          <p>Issues become work items with a lifecycle record.</p>
+          <h4>GitHub Issues</h4>
+          <p>Syncs issues, pull requests, and status history from your repositories.</p>
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
-                {github.repos != null ? `Connected — ${github.repos} repos available. ` : 'Connected. '}
-                {githubLastIndexed ? `Last indexed ${githubLastIndexed}. ` : ''}
-                <button type="button" className="small" onClick={onReindexGithub} disabled={memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
-                  {indexJob && indexJob.status === 'started' ? 'Indexing…' : 'Re-index'}
+                {availableReposCount != null ? `Connected (${availableReposCount} ${availableReposCount === 1 ? 'repo' : 'repos'} available). ` : 'Connected. '}
+                {githubLastIndexed ? `Last synced ${githubLastIndexed}. ` : ''}
+                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
+                  {indexJob && indexJob.status === 'started' ? 'Syncing…' : 'Sync now'}
                 </button>
               </p>
-              {/* #1845: repo-scope selector (multi-select checkboxes, "All
-                  repos" default) — the list comes from GET
-                  /v1/onboarding/github/repos (server-side token), never a
-                  client GitHub call. repos: [] = ALL; a non-empty list =
-                  exactly those repos. */}
+              {/* #1845 / #16014: repo-scope selector (explicit All repos vs
+                  Select specific repos mode — switching to specific repos starts
+                  empty instead of re-selecting all repos, and unchecking every
+                  repo stays honest instead of snapping back to All repos). */}
               {!(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started')) && (
                 <div className="scope-selector">
                   <fieldset className="scope-fieldset">
-                    <legend className="dim small">Repos to index</legend>
-                    <label className="scope-option">
-                      <input
-                        type="checkbox"
-                        checked={issuesScope.repos.length === 0}
-                        onChange={(e) => onIssuesScopeChange({ repos: e.target.checked ? [] : [...reposList] })}
-                      />
-                      All repos
-                    </label>
-                    {reposList.map((r) => (
-                      <label key={r} className="scope-option">
+                    <legend className="dim small">Repos to sync</legend>
+                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Issues repository scope">
+                      <label className="scope-option">
                         <input
-                          type="checkbox"
-                          checked={issuesScope.repos.includes(r)}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? issuesScope.repos.includes(r) ? issuesScope.repos : [...issuesScope.repos, r]
-                              : issuesScope.repos.filter((x) => x !== r)
-                            onIssuesScopeChange({ repos: next })
-                          }}
+                          type="radio"
+                          name="issues-repo-scope-mode"
+                          checked={issuesMode === REPO_SCOPE_ALL}
+                          onChange={() => onIssuesScopeChange({ repos: [] })}
                         />
-                        {r}
+                        All repos{reposLoaded && reposList.length > 0 ? ` (${reposList.length})` : ''}
                       </label>
-                    ))}
+                      <label className="scope-option">
+                        <input
+                          type="radio"
+                          name="issues-repo-scope-mode"
+                          checked={issuesMode === REPO_SCOPE_SELECTED}
+                          onChange={() => onIssuesScopeChange({ repos: issuesScope.repos, mode: REPO_SCOPE_SELECTED })}
+                        />
+                        Select specific repos
+                      </label>
+                    </div>
+                    {issuesMode === REPO_SCOPE_SELECTED && reposList.length > 0 && (
+                      <>
+                        <div className="scope-list-actions">
+                          <button type="button" className="ghost small" onClick={() => {
+                            onIssuesScopeChange({ repos: [...reposList], mode: REPO_SCOPE_SELECTED })
+                          }}>
+                            Select all
+                          </button>
+                          <button type="button" className="ghost small" onClick={() => {
+                            onIssuesScopeChange({ repos: [], mode: REPO_SCOPE_SELECTED })
+                          }}>
+                            Clear
+                          </button>
+                        </div>
+                        <div className="scope-repo-list">
+                          {reposList.map((r) => (
+                            <label key={r} className="scope-option">
+                              <input
+                                type="checkbox"
+                                checked={issuesScope.repos.includes(r)}
+                                onChange={(e) => {
+                                  const next = toggleScopeRepo(issuesScope.repos, r, e.target.checked)
+                                  onIssuesScopeChange({ repos: next, mode: REPO_SCOPE_SELECTED })
+                                }}
+                              />
+                              {r}
+                            </label>
+                          ))}
+                        </div>
+                      </>
+                    )}
                     {reposLoaded && reposList.length === 0 && (
                       reposLoadFailed
-                        ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                        : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                        ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                        : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                     )}
                   </fieldset>
                   <span className="dim small" aria-live="polite">
-                    {issuesScope.repos.length
-                      ? `Indexing ${issuesScope.repos.length} selected repo${issuesScope.repos.length > 1 ? 's' : ''}.`
-                      : (reposLoaded && reposList.length > 0 ? `Indexing all ${reposList.length} repos.` : 'Indexing all repos.')}
+                    {repoScopeSummary({
+                      mode: issuesMode,
+                      selectedCount: issuesScope.repos.length,
+                      totalCount: reposList.length,
+                      reposLoaded,
+                    })}
                   </span>
                 </div>
               )}
@@ -14688,12 +14911,12 @@ function MemorySources(props) {
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to bring issues in as memory sources.
+              to sync issues and pull requests.
             </p>
           ) : githubConnected ? (
             // #1924: Issues off is NOT a GitHub disconnect — say so, so the
             // off state never reads as "your connection was torn down".
-            <p className="dim small">Issues are off. GitHub stays connected for docs — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Issues is paused. Your GitHub connection stays active for GitHub Docs, and you can turn issues back on anytime.</p>
           ) : null}
           {issuesOn && indexJob && <GithubIndexStatus job={indexJob} now={now} />}
           {memoryErrors.issues && <p className="error" role="alert">{memoryErrors.issues}</p>}
@@ -14701,126 +14924,160 @@ function MemorySources(props) {
       </div>
 
       {/* ── Docs toggle ── */}
-      <div className="toggle-row integration-panel" id="integration-panel-docs" hidden={openTile !== 'docs'}>
+      <div className="toggle-row integration-panel" id="integration-panel-docs" hidden={sourceModal !== 'docs'}>
         <button
           type="button"
           className="switch"
           role="switch"
           aria-checked={docsOn}
           data-on={docsOn ? 'true' : 'false'}
-          aria-label="GitHub docs as a memory source"
+          aria-label="GitHub Docs as a data source"
           onClick={() => onToggleDocs(!docsOn)}
           disabled={memoryBusy === 'docs'}  // #1924: NOT terminal once indexed — docs can be turned off independently of the GitHub connection (and of issues)
         />
         <div className="toggle-body">
-          <h4>GitHub docs</h4>
-          <p>Your repos' docs/ folders are fetched server-side and indexed as Sources.</p>
+          <h4>GitHub Docs</h4>
+          <p>Syncs markdown files from your repositories' docs/ folders.</p>
           {!githubConnected && !docsIndexed && docsWantOn ? (
             <p className="dim small">
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to index docs/ as memory sources.
+              to sync docs from your repositories.
             </p>
           ) : !githubConnected && !docsIndexed ? (
-            <p className="dim small">Connect GitHub first to index docs.</p>
+            <p className="dim small">Connect GitHub first to sync docs.</p>
           ) : null}
           {docsOn && docsIndexed && docsLabel && (
             <p className="memory-source-state" aria-live="polite">{docsLabel}</p>
           )}
           {githubConnected && !docsOn && docsIndexed && (
             // #1924: docs off is a source choice, not a disconnect or a delete.
-            <p className="dim small">Docs are off. Your indexed docs stay in the graph — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Docs is paused. Previously synced docs stay in your Organization, and you can turn syncing back on anytime.</p>
           )}
           {githubConnected && docsOn && !docsJob && (
             <>
-              {/* #1845: repo + branch scope for the docs index — "All repos"
-                  default; when specific repos are picked, each gets its own
-                  branch picker ('' = default main/master fallback,
-                  'all' = every branch, else a real branch from
-                  GET /v1/onboarding/github/branches). */}
+              {/* #1845 / #16014: repo + branch scope for the docs index — explicit
+                  All repos vs Select specific repos mode; when specific repos are
+                  picked, each gets its own branch picker. */}
               <div className="scope-selector">
                 <fieldset className="scope-fieldset">
-                  <legend className="dim small">Repos to index</legend>
-                  <label className="scope-option">
-                    <input
-                      type="checkbox"
-                      checked={docsScope.repos.length === 0}
-                      onChange={(e) => {
-                        const repos = e.target.checked ? [] : [...reposList]
-                        onDocsScopeChange({ ...docsScope, repos })
-                      }}
-                    />
-                    All repos
-                  </label>
-                  {reposList.map((r) => {
-                    const checked = docsScope.repos.includes(r)
-                    const repoInfo = Object.prototype.hasOwnProperty.call(branchLists, r)
-                      ? branchLists[r] || { branches: [], defaultBranch: '' }
-                      : { branches: [], defaultBranch: '' }
-                    const branches = repoInfo.branches || []
-                    const defaultBranch = repoInfo.defaultBranch || ''
-                    const currentBranch = docsScope.branches[r] || ''
-                    return (
-                      <div key={r} className="scope-repo-row">
-                        <label className="scope-option">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = e.target.checked
-                                ? docsScope.repos.includes(r) ? docsScope.repos : [...docsScope.repos, r]
-                                : docsScope.repos.filter((x) => x !== r)
-                              onDocsScopeChange({ ...docsScope, repos: next })
-                              if (e.target.checked) onLoadBranches(r)
-                            }}
-                          />
-                          {r}
-                        </label>
-                        {checked && (
-                          <label className="scope-branch">
-                            <span className="dim small">branch</span>
-                            <select
-                              value={currentBranch}
-                              onChange={(e) => onDocsScopeChange({
-                                ...docsScope,
-                                branches: { ...docsScope.branches, [r]: e.target.value },
-                              })}
-                            >
-                              {/* review P2-4: the default option carries the
-                                  repo's API default branch ('' falls back to
-                                  main/master server-side); the seeding effect
-                                  sets branches[r] to that same value so the
-                                  select matches. */}
-                              <option value={defaultBranch || ''}>default ({defaultBranch || 'main'})</option>
-                              <option value="all">all branches</option>
-                              {branches.filter((b) => b !== defaultBranch && b !== '' && b !== 'all').map((b) => (
-                                <option key={b} value={b}>{b}</option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
+                  <legend className="dim small">Repos to sync</legend>
+                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Docs repository scope">
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="docs-repo-scope-mode"
+                        checked={docsMode === REPO_SCOPE_ALL}
+                        onChange={() => onDocsScopeChange({ ...docsScope, repos: [], mode: REPO_SCOPE_ALL })}
+                      />
+                      All repos{reposLoaded && reposList.length > 0 ? ` (${reposList.length})` : ''}
+                    </label>
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="docs-repo-scope-mode"
+                        checked={docsMode === REPO_SCOPE_SELECTED}
+                        onChange={() => onDocsScopeChange({ ...docsScope, mode: REPO_SCOPE_SELECTED })}
+                      />
+                      Select specific repos
+                    </label>
+                  </div>
+                  {docsMode === REPO_SCOPE_SELECTED && reposList.length > 0 && (
+                    <>
+                      <div className="scope-list-actions">
+                        <button type="button" className="ghost small" onClick={() => {
+                          onDocsScopeChange({ ...docsScope, repos: [...reposList], mode: REPO_SCOPE_SELECTED })
+                          if (reposList.length <= 10) reposList.forEach((r) => onLoadBranches(r))
+                        }}>
+                          Select all
+                        </button>
+                        <button type="button" className="ghost small" onClick={() => {
+                          onDocsScopeChange({ ...docsScope, repos: [], mode: REPO_SCOPE_SELECTED })
+                        }}>
+                          Clear
+                        </button>
                       </div>
-                    )
-                  })}
+                      <div className="scope-repo-list">
+                        {reposList.map((r) => {
+                          const checked = docsScope.repos.includes(r)
+                          const repoInfo = Object.prototype.hasOwnProperty.call(branchLists, r)
+                            ? branchLists[r] || { branches: [], defaultBranch: '' }
+                            : { branches: [], defaultBranch: '' }
+                          const branches = repoInfo.branches || []
+                          const defaultBranch = repoInfo.defaultBranch || ''
+                          const currentBranch = docsScope.branches[r] || ''
+                          return (
+                            <div key={r} className="scope-repo-row">
+                              <label className="scope-option">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const next = toggleScopeRepo(docsScope.repos, r, e.target.checked)
+                                    onDocsScopeChange({ ...docsScope, repos: next, mode: REPO_SCOPE_SELECTED })
+                                    if (e.target.checked) onLoadBranches(r)
+                                  }}
+                                />
+                                {r}
+                              </label>
+                              {checked && (
+                                <label className="scope-branch">
+                                  <span className="dim small">branch</span>
+                                  <select
+                                    value={currentBranch}
+                                    onFocus={() => onLoadBranches(r)}
+                                    onChange={(e) => onDocsScopeChange({
+                                      ...docsScope,
+                                      branches: { ...docsScope.branches, [r]: e.target.value },
+                                    })}
+                                  >
+                                    {/* review P2-4: the default option carries the
+                                        repo's API default branch ('' falls back to
+                                        main/master server-side); the seeding effect
+                                        sets branches[r] to that same value so the
+                                        select matches. */}
+                                    <option value={defaultBranch || ''}>default ({defaultBranch || 'main'})</option>
+                                    <option value="all">all branches</option>
+                                    {branches.filter((b) => b !== defaultBranch && b !== '' && b !== 'all').map((b) => (
+                                      <option key={b} value={b}>{b}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
                   {reposLoaded && reposList.length === 0 && (
                     reposLoadFailed
-                      ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                      : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                      ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                      : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                   )}
                 </fieldset>
                 <span className="dim small" aria-live="polite">
-                  {docsScope.repos.length
-                    ? `Indexing ${docsScope.repos.length} selected repo${docsScope.repos.length > 1 ? 's' : ''}.`
-                    : (reposLoaded && reposList.length > 0 ? `Indexing all ${reposList.length} repos.` : 'Indexing all repos.')}
+                  {repoScopeSummary({
+                    mode: docsMode,
+                    selectedCount: docsScope.repos.length,
+                    totalCount: reposList.length,
+                    reposLoaded,
+                  })}
                 </span>
               </div>
-              <p className="dim small">Parts you want to keep private stay out — scope the index to the repos you choose.</p>
+              {/* #16013 review: this sentence replaced an INVITATION ("scope the
+                  index to the repos you choose") with an absolute claim, and the
+                  absolute is false in the DEFAULT scope — the summary one line
+                  above reads "Syncing all N repos." under `All repos`, so the
+                  same viewport contradicted itself on a privacy question. State
+                  the mechanism, which is true in both modes. */}
+              <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
-                <button type="button" className="small" onClick={onIndexDocs} disabled={memoryBusy === 'docs'}>
-                  {memoryBusy === 'docs' ? 'Indexing…' : docsIndexed ? 'Re-index docs' : 'Index docs'}
+                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
+                  {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
                 </button>{' '}
-                {docsIndexed ? 'to refresh indexed docs.' : 'to bring your repo docs in as memory sources.'}
+                {docsIndexed ? 'to refresh your synced docs.' : 'to bring docs from your repositories into your Organization.'}
               </p>
             </>
           )}
@@ -14828,6 +15085,12 @@ function MemorySources(props) {
           {memoryErrors.docs && <p className="error" role="alert">{memoryErrors.docs}</p>}
         </div>
       </div>
+            <div className="wizard-actions" style={{ marginTop: '0.75rem' }}>
+              <button type="button" className="btn-primary" onClick={closeSourceModal}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Sessions toggle (off-switch; default ON per ToS — per-harness status) ──
           #14907: SETTINGS ONLY. The wizard's data-sources step no longer renders
@@ -15083,16 +15346,16 @@ function GithubIndexStatus({ job, now }) {
     // #1894: live progress line (elapsed + repos + ETA from REAL signal —
     // ETA suppressed until progress > 0, never fabricated).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Indexing… · ${line}` : 'Indexing in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Syncing… · ${line}` : 'Syncing in progress…'}</p>
   }
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
     const beyond = job.issues_beyond_window ? `; ${job.issues_beyond_window} issues beyond window` : ''
-    const quota = job.quota_hit ? ' (plan quota reached — index more later)' : ''
-    return <p className="dim small" aria-live="polite">Indexing complete{repos}{beyond}{quota}.</p>
+    const quota = job.quota_hit ? ' (plan quota reached — sync more later)' : ''
+    return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.</p>
   }
   if (job.status === 'failed') {
-    return <p className="error small" role="alert">Indexing failed — {job.error || 'retry'}</p>
+    return <p className="error small" role="alert">Sync failed — {job.error || 'retry'}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>
@@ -15112,7 +15375,7 @@ function DocsIndexStatus({ job, now }) {
     // review P2-10: 'starting' is the pre-POST state — same in-progress line.
     // #1894: live progress line (elapsed + repos + ETA).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Docs indexing… · ${line}` : 'Indexing docs in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Docs syncing… · ${line}` : 'Syncing docs in progress…'}</p>
   }
   if (job.status === 'completed') {
     const quota = job.quota_hit ? ' (plan quota reached)' : ''
@@ -15128,7 +15391,7 @@ function DocsIndexStatus({ job, now }) {
         : /in[- ]flight|already running/i.test(err)
           ? 'a docs job is already running'
           : 'retry'
-    return <p className="error small" role="alert">Docs indexing failed — {reason}</p>
+    return <p className="error small" role="alert">Docs sync failed — {reason}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>

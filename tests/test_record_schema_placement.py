@@ -99,6 +99,13 @@ MIGRATIONS = sorted(
         # leaving it out would make the directory read and this list disagree —
         # the exact FALSE PASS the `#13220` note above records.
         "20261210000005_record_event_id_key.sql",
+        # #15735 (`#15702` slice 2) — the FORWARD migration that re-keys
+        # `Source` from `url` to `id` and RE-DECLARES
+        # `chk_source_node_key_is_contract_key`. Listed for the same reason as
+        # the `#15734` row above: it contributes a NEW pin body
+        # (`id IS NOT NULL AND url IS NOT NULL AND node_key = id`), so leaving
+        # it out makes the directory read and this list disagree.
+        "20261212000001_record_source_id_key.sql",
     )
 )
 
@@ -2941,7 +2948,9 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
-        "session_narrative", "record_cursor", "graph_event"}, (
+        "session_narrative", "record_cursor", "graph_event",
+        "concept_scheme", "concept",
+    }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
         missing = independent[table] - real[table]

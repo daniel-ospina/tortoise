@@ -553,6 +553,37 @@ class TestReplaySourceMintAnchorIsDerived:
             "session:created-not-merged": 7,
         }, "the mint observer is not structurally tied to the write"
 
+    def test_observer_reads_the_url_from_an_id_keyed_mint(self):
+        """`#15735` moved the url OUT of the MERGE pattern: a `:Source` is keyed
+        on its immutable `id`, and the url is written as the LOOKUP property in
+        the statement's SET list. The anchor asks "did a later record
+        re-materialise `session:<id>`?", so it must read the url from the
+        write's own assignment — otherwise the anchor is silently DISARMED while
+        this suite's structural claim ("keys off the write") still looks true.
+
+        Both real spellings are covered, because both exist in the tree: the
+        plain `s.url=$url` (``_mint_source_stub``) and the
+        `SET s.url=coalesce(s.url, $did)` the hosted transcript writer issues,
+        whose url param is not even called `url`.
+        """
+        from tortoise.projection import FalkorProjection
+
+        proj = object.__new__(FalkorProjection)
+        proj._replay_mint_seq = {}
+        proj._replay_seq = 4
+        proj._observe_replay_mint(
+            "MERGE (s:Source {id:$id}) ON CREATE SET s.url=$url, "
+            "s.canonicalUrl=$cu",
+            {"id": "src_abc", "url": "session:id-keyed", "cu": "session:id-keyed"})
+        proj._observe_replay_mint(
+            "MERGE (s:Source {id:$did}) SET s.url=coalesce(s.url, $did), "
+            "s.title=$title",
+            {"did": "session:coalesced", "title": "t"})
+        assert proj._replay_mint_seq == {
+            "session:id-keyed": 4,
+            "session:coalesced": 4,
+        }, "an id-keyed mint escaped the Source anchor (#15735)"
+
     def test_observer_records_any_session_minting_statement(self):
         """Round 3: the CONTAINER anchor is derived the same way — every
         `:Session` mint is observed, including the snapshot-restore spelling

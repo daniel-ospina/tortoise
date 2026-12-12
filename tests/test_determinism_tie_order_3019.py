@@ -267,16 +267,23 @@ def test_structural_leg_orders_documents_by_their_canonical_key(sdk):
             params={"url": url, "kind": "note"},
         )
 
-    # FIXTURE NOT REACHED guard: the premise of this test is that a document can
-    # carry documentKind with NO id. If a writer starts setting `id` on the stub
-    # path, this test would pass for the WRONG reason — so assert the premise.
+    # FIXTURE NOT REACHED guard, restated for `#15735`: the stub mint now stamps
+    # the DETERMINISTIC canonical id (`src_<sha256(canonical_url)[:16]>`), which
+    # is what makes a fold mint reproducible on replay. The guard asserts THAT —
+    # a mint that stopped stamping an id would restore the pre-#15735 shape (a
+    # document the leg cannot address), and a mint that stamped a RANDOM id would
+    # make live and replay disagree (#3590 D9). Both are asserted, not narrated.
+    from tortoise.source_identity import deterministic_source_id
+
     stored = graph.query(
         "MATCH (s:Source) RETURN s.url, s.id, s.documentKind").result_set
     assert len(stored) == 3, f"FIXTURE NOT REACHED: expected 3 sources, got {stored}"
-    assert all(r[1] is None for r in stored), (
-        "FIXTURE NOT REACHED: the documents now carry an `id`, so this test no "
-        f"longer exercises the id-less path it is named for: {stored}"
-    )
+    assert all(r[2] == "note" for r in stored), (
+        f"FIXTURE NOT REACHED: the documents carry no documentKind: {stored}")
+    assert [r[1] for r in stored] == [
+        deterministic_source_id(r[0]) for r in stored], (
+        "the stub mint did not stamp the DETERMINISTIC canonical id, so a replay "
+        f"cannot reproduce these nodes: {stored}")
 
     rows = run_structural_query(graph, "note", entity_type="document", limit=10,
                                 excluded_statuses=())

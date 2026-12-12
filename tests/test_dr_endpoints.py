@@ -962,18 +962,49 @@ class TestDrSweep:
 
     def test_sweep_resolves_a_platform_incident_filed_under_the_global_spelling(
             self, client, dr_env, mem_storage, monkeypatch):
-        """Cycle-3 review P2: the platform subject has two spellings in the store
-        (`_` and a literal `global`), so a matcher that accepts `global` MUST also
-        resolve `global` — passing "" would read `_.json` and clear nothing, which
-        is what the first version of this branch did."""
+        """A platform incident recorded under the legacy `global` spelling is
+        cleared by the sweep — through the PLATFORM subject (`""`), not through a
+        subject named `global`.
+
+        Cycle-3 review P2 established that the sweep must not pass `""` and read
+        only `_.json`; #2844 made `_keys("")` the whole alias set, so `""` now
+        clears `global.json` too. #3402 makes the spelling MUST NOT reach
+        `resolve_incident(kind, "global")`: that is a DIFFERENT incident (a real
+        subject named `global`), and a subject-scoped read skips the body-less
+        platform sentinel as not its own — so resolving the spelling would strand
+        it. Pinned end-to-end by
+        `test_resolve_deletes_the_driver_sentinel_alias` (real store).
+        """
         _seed_team("team_x", nodes=2)
         fake = _FakeAlerts(open_subjects={"ENUM_DELTA": {"global"}})
         monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
 
         r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
         assert r.status_code == 200, r.text
-        assert ("resolve", "ENUM_DELTA", "global") in fake.calls
-        assert r.json()["incidents_resolved"] == ["ENUM_DELTA/global"]
+        assert ("resolve", "ENUM_DELTA", "") in fake.calls
+        assert ("resolve", "ENUM_DELTA", "global") not in fake.calls
+        assert r.json()["incidents_resolved"] == ["ENUM_DELTA"]
+
+    def test_sweep_resolves_a_real_subject_named_global_through_its_escaped_key(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#3402 review P2: a team named `global` is resolvable through the listing.
+
+        Its incident is filed under `global#subject.json`, so the sweep's
+        candidate→open test — which compared the SUBJECT against the listing's
+        raw key segments — found nothing open and resolved nothing. That is alert
+        rot on the one surface that clears `P0_GUARD_FAIL`: the incident stays
+        open forever, and because it stays open every recurrence DEDUPs instead
+        of paging. The question is now asked of the store, which owns the
+        spelling table.
+        """
+        _seed_team("global", nodes=2)
+        fake = _FakeAlerts(open_subjects={"P0_GUARD_FAIL": {"global#subject"}})
+        monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
+
+        r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
+        assert r.status_code == 200, r.text
+        assert ("resolve", "P0_GUARD_FAIL", "global") in fake.calls
+        assert r.json()["incidents_resolved"] == ["P0_GUARD_FAIL/global"]
 
     def test_sweep_reports_a_listing_outage_instead_of_reading_clean(
             self, client, dr_env, mem_storage, monkeypatch):
@@ -2889,6 +2920,21 @@ class _FakeAlerts:
             raise RuntimeError("R2 listing outage")
         return set(self._open.get(kind, set()))
 
+    def is_open_in_listing(self, kind, org_id="", segments=frozenset()):
+        """Model of ``AlertStore.is_open_in_listing`` (#3402).
+
+        The declared ``open_subjects`` sets are the SPELLINGS the store writes,
+        so a reserved subject name occupies ``{name}#subject`` — the whole point
+        of asking the store instead of comparing the subject against segments.
+        """
+        if not org_id:
+            spellings = {"_", "global"}
+        elif org_id in ("global", "_"):
+            spellings = {f"{org_id}#subject", org_id}
+        else:
+            spellings = {org_id}
+        return bool(spellings & set(segments))
+
     def resolve_incident(self, kind, org_id=""):
         self.calls.append(("resolve", kind, org_id))
         if kind in self._fail_resolve:
@@ -4149,3 +4195,83 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
     message = str(excinfo.value)
     assert "INCONCLUSIVE [#5049]" in message
     assert "GET /backups answered" in message
+
+
+@pytest.fixture
+def _clean_alert_path():
+    """Isolate #3412's process-wide alert-path counters (they outlive a test)."""
+    from tortoise.alert_store import reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    yield
+    reset_alert_path_health_for_tests()
+
+
+def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
+                                              _clean_alert_path, dr_env):
+    """#3412: `/status` carries the app-side ALERT PATH's health, on BOTH returns.
+
+    This block is what the DR driver's `ALERTER_DOWN` arm decides on, and before
+    #3412 a deferred filing existed only as an ERROR log line — so the whole
+    app-side alert path could be deaf for days while every heartbeat stayed
+    healthy (the #3033 gap). `tests/test_alert_store.py` proves the STORE records
+    a deferral; this proves the ENDPOINT publishes it, on the normal return AND
+    on the storage-error early return (in-process state must not be hidden by an
+    unusable object store — the #3944/#4095 rule, applied to this block too).
+    """
+    body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+    assert "watcher" in body, "this test must exercise the NORMAL return"
+    assert body["alert_deferred"]["count"] == 0
+    assert body["alert_deferred"]["age_s"] is None, (
+        "no deferral yet is UNMEASURED, not fresh — the driver must leave an "
+        "open incident alone on this shape")
+    assert body["alert_deferred"]["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on (a deploy
+    # resets the per-process counters, so `age_s: null` can never age out).
+    # Without this the key could be renamed or dropped at the
+    # `_alert_deferred_block` seam with every suite green — restoring "stranded
+    # open for ever". The sibling `.analytics` block pins its own `uptime_s` the
+    # same way (#15957 review).
+    assert isinstance(body["alert_deferred"]["uptime_s"], (int, float)), (
+        "uptime_s must be published — it is what tells a fresh boot from a healthy process")
+    assert body["alert_deferred"]["uptime_s"] >= 0
+
+    # The PLUMBING, not just the derivation: the endpoint must pass the LIVE
+    # cadence down. If it published the module constant instead, the window would
+    # silently stay 30m however the operator set `BACKUP_WATCHER_POLL_SECONDS` —
+    # the same "documented knob the reader never receives" class as the workflow
+    # binding, and the fail-open direction here is closing a live incident
+    # (#15957 review P2).
+    monkeypatch.setenv("BACKUP_WATCHER_POLL_SECONDS", "1800")
+    slowed = client.get("/v1/internal/backups/status",
+                        headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert slowed["window_s"] == 5400.0, (
+        "window_s must follow the RUNNING watcher cadence (3 x 1800s), not a "
+        "second copy of it")
+    monkeypatch.delenv("BACKUP_WATCHER_POLL_SECONDS", raising=False)
+    assert client.get("/v1/internal/backups/status",
+                      headers=INTERNAL_HEADERS).json()["alert_deferred"]["window_s"] == 1800.0, (
+        "and it returns to the declared 30m bound when the knob is unset")
+
+    from tortoise.alert_store import record_deferred_filing
+
+    for _ in range(2):
+        record_deferred_filing("P0_GUARD_FAIL",
+                               error=RuntimeError("search: rate limit exceeded"))
+    block = client.get("/v1/internal/backups/status",
+                       headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert block["count"] == 2
+    assert block["kinds"] == {"P0_GUARD_FAIL": 2}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what triage needs; its text is never published")
+    assert block["age_s"] is not None and block["age_s"] >= 0
+
+    def _no_storage():
+        raise RuntimeError("no R2 credentials")
+
+    monkeypatch.setattr(ha_mod, "_backup_storage", _no_storage)
+    degraded = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+    assert degraded["storage_error"], "this must exercise the degraded return"
+    assert "watcher" not in degraded
+    assert degraded["alert_deferred"]["count"] == 2

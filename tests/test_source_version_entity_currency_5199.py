@@ -326,19 +326,20 @@ def test_a_legacy_event_addressed_by_eventId_is_found():
 
 
 def test_a_document_derivation_target_is_addressed_by_url():
-    """Input: two document-provenance ``:Source`` shapes, one url-only.
+    """Input: two document-provenance ``:Source`` shapes, both id-carrying.
 
     FAILS IF the read matches only ``id``/``eventId``. A ``:Source`` is
-    addressed by ``url`` (``projection/edges.py``: ``key_clause = "{url:$eid}"
-    if entity_label == "Source"``), and the two shapes a provenance writer
-    actually mints differ in whether an ``id`` exists:
+    addressed by its canonical ``id`` since ``#15735``, and ``url`` is its
+    LOOKUP property — so a read that asks only for the id would answer
+    ``unknown`` with no links for any caller naming the source by url.
 
-    * ``_upsert_document`` writes ``s.id=coalesce(s.id, $id)`` — id AND url;
-    * ``_mint_source_stub`` writes **no** ``id`` at all.
-
-    The url-only case is the one a ``id``-keyed read cannot answer: the note is
-    on the edge, the source moved, and the verdict would be ``unknown`` with no
-    links — a silent false negative rather than an honest 'no note'.
+    ⛔ THE TWO SHAPES USED TO DIFFER IN WHETHER AN ``id`` EXISTED (
+    ``_upsert_document`` wrote one, ``_mint_source_stub`` wrote none) and this
+    test pinned exactly that. ``#15702`` slice 2 gives the stub mint a
+    DETERMINISTIC canonical id, so BOTH now carry one — and the shape that still
+    needs the url arm is the same one, arrived at differently: the node is
+    keyed on `src_…` while every caller (and every pre-slice-2 journal) names it
+    by its url.
     """
     sdk = TortoiseSDK(_tmp("test.db"))
     try:
@@ -367,8 +368,11 @@ def test_a_document_derivation_target_is_addressed_by_url():
             "RETURN d.url, d.id IS NULL, r.sourceVersion ORDER BY d.url"
         ).result_set
         by_url = {r[0]: (r[1], r[2]) for r in rows}
-        assert by_url == {"doc.md": (False, "h1"), "stub.md": (True, "h1")}, (
-            f"expected the document to carry an id and the stub not to; "
+        # both writers mint an id; the doc keeps its own, the stub gets the
+        # derivation — asserted in the sibling arms, so here it is one claim:
+        # neither node is id-less, and both links are anchored.
+        assert by_url == {"doc.md": (False, "h1"), "stub.md": (False, "h1")}, (
+            f"expected BOTH document shapes to carry an id (#15735); "
             f"got {by_url!r}")
 
         _set_hash(proj, "h2")

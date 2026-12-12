@@ -416,8 +416,24 @@ case "$op" in
     # object only. A test that must exercise the create-once write
     # (`r2_put_once`) uses this so `file_alert`'s #2844 legacy-alias pre-read
     # (which consults `global.json`) does not adopt the object first.
+    # #3402: a DIFFERENT body for the legacy alias spelling, so a case can hold
+    # one incident's object on each of the two spellings (the cross-talk shape).
+    if [ -n "${STUB_GET_BODY_ALIAS:-}" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
+      printf '%s' "$STUB_GET_BODY_ALIAS"
+      exit 0
+    fi
     if [ "${STUB_GET_ONLY_CANONICAL:-0}" = "1" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
-      exit 1
+      # #3402: a key this fixture does not hold is either ABSENT (the CLI says
+      # NoSuchKey — the arm the driver must skip SILENTLY) or a FAILED read (a
+      # generic error — the arm it must keep and report). Default ABSENT, which
+      # is what a real bucket answers for an unheld key; STUB_GET_READ_FAIL
+      # models the outage.
+      if [ "${STUB_GET_READ_FAIL:-0}" = "1" ]; then
+        echo "An error occurred (InternalError) when calling the GetObject operation: service unavailable" >&2
+      else
+        echo "An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist." >&2
+      fi
+      exit 254
     fi
     printf '%s' "${STUB_GET_BODY:-}" ;;
   delete-object) exit 0 ;;
@@ -442,7 +458,7 @@ DATE_EOF
 # ── stub: curl ──────────────────────────────────────────────────────────────
 cat > "$BIN/curl" <<'CURL_EOF'
 #!/usr/bin/env bash
-out_file=""; write_fmt=""; url=""; data=""; method="GET"; fail=0
+out_file=""; write_fmt=""; url=""; data=""; urlenc=""; method="GET"; fail=0
 args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do
   a="${args[$i]}"
@@ -451,7 +467,8 @@ while [ $i -lt ${#args[@]} ]; do
     -w) write_fmt="${args[$((i+1))]:-}"; i=$((i+2)) ;;
     -X) method="${args[$((i+1))]:-GET}"; i=$((i+2)) ;;
     -d) data="${args[$((i+1))]:-}"; i=$((i+2)) ;;
-    -H|-m|--data-urlencode|--data|--header|--max-time|-u) i=$((i+2)) ;;
+    --data-urlencode) urlenc="${urlenc:+$urlenc&}${args[$((i+1))]:-}"; i=$((i+2)) ;;
+    -H|-m|--data|--header|--max-time|-u) i=$((i+2)) ;;
     -f|--fail) fail=1; i=$((i+1)) ;;
     -s|-sS|-S|-L|-k) i=$((i+1)) ;;
     *) url="$a"; i=$((i+1)) ;;
@@ -473,7 +490,12 @@ gh_log() { # line
 }
 
 case "$url" in
-  *api.telegram.org*) exit 0 ;;
+  # #15957 review P3: log the TELEGRAM leg too. It is the channel that actually
+  # pages a human for a DRIVER-filed kind (`file_alert`'s own `telegram` call),
+  # and it previously left no trace, so "the dual-channel contract" was asserted
+  # only on the app-side store test for a kind the app never opens. The prefix is
+  # distinct from `GH `/`AWS `, so no existing assertion is perturbed.
+  *api.telegram.org*) echo "TELEGRAM $url $urlenc" >> "$STUB_LOG"; exit 0 ;;
   *api.github.com*)
     gh_log
     case "$url" in
@@ -617,7 +639,7 @@ reset_case() {
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_SEARCH_FAIL STUB_GH_SEARCH_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
-        STUB_GET_ONLY_CANONICAL \
+        STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL STUB_GET_BODY_ALIAS \
         STUB_GH_CLOSE_CODE \
         STUB_LIST_FAIL STUB_LIST_FAIL_TEAM STUB_FLAT_FAIL STUB_INDEX_FAIL GH_ISSUE_STATE STUB_ISSUE_CODE \
         STUB_TOP_NOT_JSON \
@@ -630,7 +652,8 @@ reset_case() {
         GH_ISSUE_POOL_STALE \
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
-        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN || true
+        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN \
+        ALERT_DEFERRED_WINDOW_MIN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID || true
   export R2_FLAT_LIST="[]"
 }
 
@@ -656,6 +679,19 @@ status_body() { # enabled config storage [watcher_running] [watcher_age] [last_s
 analytics_status_body() { # enabled intended configured age uptime [threshold] [attempts]
   printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"analytics":{"configured":%s,"intended":%s,"canary_period_s":300,"silent_threshold_s":%s,"uptime_s":%s,"canary_attempts":%s,"last_delivered_at":null,"age_s":%s}}' \
     "$1" "$TS_RECENT" "$3" "$2" "${6:-900}" "$5" "${7:-40}" "$4"
+}
+
+# #3412: a /status body carrying the app-side ALERT-PATH block. `age` and
+# `window` accept `null` (the app's own "no deferral since boot" / "no window"
+# shapes), and `count`/`kinds` are the diagnostics a triager reads.
+# ⛔ `last_error` is `GithubApiError` — the ONE type `github_issue._request`
+# raises for every HTTP and transport failure. The fixture used to seed
+# `GitHubSearchQuotaError`, a name that occurs NOWHERE in the tree, which is how
+# the triage text kept promising a distinction the producer cannot make: the
+# discriminating datum is the numeric `last_error_status` (6th arg, default 403).
+alert_deferred_status_body() { # enabled age window [count] [uptime_s] [last_error_status]
+  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GithubApiError","last_error_status":%s,"window_s":%s,"uptime_s":%s}}' \
+    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "${6:-403}" "$3" "${5:-120}"
 }
 
 echo "registry-cron.test.sh — #2796 taxonomy"
@@ -985,6 +1021,78 @@ assert_eq "$RC" 1 "21. object-tracked incident is still RED (1)"
 assert_contains "$OUT" "already tracked by open issue #42" "21. the object is trusted over the search"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "21. no duplicate issue is filed"
 
+# ── 21b. an alias whose sentinel NAMES a subject is never adopted (#3402) ───
+# The sentinel BODY decides whose object it is: a real subject literally named
+# `global` lives at the platform spelling (pre-#3402 shape), so adopting it here
+# would silence that subject's filing under the platform incident and leave its
+# issue tracked by an incident it does not belong to. Mirrors
+# `AlertStore._alias_states`. An object naming no subject — the platform's own
+# shape, `team_id:""` since #3402 — is still adopted (case 21).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"global","issue_number":42}'
+export GH_ISSUE_STATE=open
+run_driver
+assert_eq "$RC" 1 "21b. the platform incident is still filed RED (1)"
+assert_not_contains "$OUT" "already tracked by open issue #42" \
+  "21b. a subject-scoped alias is not adopted as the platform incident"
+assert_contains "$OUT" "not adopting ops/alerts/SWEEP_CONFIG_ERROR/global.json" \
+  "21b. the skip is recorded (a silent skip is the #2796 swallow)"
+assert_match "$(cat "$LOG")" "GH POST .*/issues \{" \
+  "21b. the platform incident files its OWN issue"
+
+# ── 21c. a FOREIGN-body object on the create-once key is never adopted (#3402)
+# The mirror of 21b, on the create path: `_.json` is the platform incident's write
+# key, and a pre-#3402 sentinel for a real subject named `_` occupies it. Pre-fix
+# the 412 branch adopted that object, so the platform-wide DR incident was never
+# filed (and its recurrence comment landed on the team's issue) — the exact
+# silent-loss the body discrimination exists to stop. Refusing LOUDLY is the
+# correct outcome; a silent adopt is not.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
+export GH_ISSUE_STATE=open
+run_driver
+assert_eq "$RC" 1 "21c. the platform incident is still RED (1)"
+assert_not_contains "$OUT" "already tracked by open issue #42" \
+  "21c. a foreign-body sentinel is never adopted as the platform incident"
+assert_contains "$OUT" "occupied by ANOTHER incident's sentinel" \
+  "21c. the refusal is LOUD (a silent adopt is the defect)"
+assert_not_contains "$OUT" "recorded recurrence" \
+  "21c. the platform recurrence is not pinned onto the team's issue"
+assert_not_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" \
+  "21c. neither sentinel is OVERWRITTEN with an issue number (the team's object survives)"
+
+# ── 21d. a READ FAILURE is not diagnosed as a foreign writer (#3402 review) ──
+# `_.json` holds a readable foreign body while `global.json`'s GET fails. Both
+# spellings are unusable, but the reason differs — and telling an operator that
+# "another incident" holds the key when R2 simply did not answer sends them after
+# the wrong surface (and repeats hourly for the outage's duration).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
+export STUB_GET_ONLY_CANONICAL=1     # `global.json`'s GET fails…
+export STUB_GET_READ_FAIL=1          # …with a REAL failure, not NoSuchKey
+export GH_ISSUE_STATE=open
+run_driver
+assert_eq "$RC" 1 "21d. the platform incident is still RED (1)"
+assert_contains "$OUT" "its body could not be read" \
+  "21d. the unreadable spelling is named, not silently skipped"
+assert_contains "$OUT" "could not establish a dedup point" \
+  "21d. the refusal fires"
+assert_not_contains "$OUT" "occupied by ANOTHER incident's sentinel" \
+  "21d. a failed read is NOT diagnosed as a foreign writer"
+assert_not_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" \
+  "21d. nothing is overwritten on an unattributable spelling"
+
 # ── 22. 412 + R2 object with a CLOSED issue_number → re-files ───────────────
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -1090,6 +1198,59 @@ run_driver
 assert_eq "$RC" 0 "29. healthy run exits 0"
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" "29. the driver dedup object is deleted on resolve"
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" "29. the legacy spelling is deleted too (#2844)"
+# #3402 review: the guard must not cry wolf. The alias set names a spelling this
+# incident does not hold, and an ABSENT key is not a suspected foreign sentinel —
+# a false "could not be read" on every resolve makes the real warning worthless.
+assert_not_contains "$OUT" "could not be read" \
+  "29. an unheld spelling emits NO false foreign-sentinel warning"
+
+# ── 29d. an ABSENT spelling is skipped SILENTLY — the NoSuchKey arm (#3402) ──
+# The alias set names a spelling this incident does not hold; the CLI answers
+# NoSuchKey, and folding that into "unreadable" would keep every sentinel forever
+# (delete-to-resolve could never finish). Pinned against a REAL NoSuchKey answer,
+# so removing the classifier in `r2_get_state` reds this case.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_ONLY_CANONICAL=1     # everything but `_.json` answers NoSuchKey
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29d. the owned sentinel is deleted (delete-to-resolve completes)"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29d. the ABSENT spelling is not deleted (nothing there)"
+assert_not_contains "$OUT" "could not be read" \
+  "29d. absence is NOT reported as a failed read"
+assert_not_contains "$OUT" "keeping ops/alerts/APP_DOWN/global.json" \
+  "29d. …and no keep line either — absence is silent"
+
+# ── 29e. a DELETE never takes an object that NAMES another incident (#3402) ──
+# The two spellings hold TWO different incidents: the platform's on `_.json` (the
+# one being resolved) and a real subject `_`'s on `global.json`. The resolve must
+# clear its own object and LEAVE the other, or that subject's open issue is
+# stranded and its next recurrence files a duplicate — #2844 inverted, on the
+# delete side. This is the guard's only coverage anywhere: nothing else seeds two
+# different bodies (the Python window harness stubs `gh_close` out).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_BODY_ALIAS='{"kind":"APP_DOWN","team_id":"_","issue_number":41}'
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29e. the resolved incident's OWN sentinel is deleted"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29e. another incident's sentinel on the alias spelling is KEPT"
+assert_contains "$OUT" "keeping ops/alerts/APP_DOWN/global.json" \
+  "29e. …and the keep is recorded, naming why"
+assert_contains "$OUT" "names ANOTHER incident" \
+  "29e. the diagnosis is attribution, not a read failure"
 
 # ── 29b. a FAILED close keeps the dedup object (cycle-2 review P1) ─────────
 # The shell twin of the Python P0: deleting the object on a failed PATCH leaves
@@ -1107,6 +1268,35 @@ assert_eq "$RC" 1 "29b. a failed self-heal close exits RED (1), not a silent gre
 assert_match "$OUT" "closing issue #99 returned HTTP 500" "29b. the failed close is LOUD"
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" "29b. the driver dedup object is KEPT"
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" "29b. the server-side dedup object is KEPT"
+
+# ── 29c. a sentinel whose READ FAILED is never deleted (#3402 review) ──────
+# The delete guard's whole value is the body `r2_get` returned, and `r2_get`
+# collapses "absent" and "UNREADABLE" into "". A GET that fails on a platform
+# spelling holding a REAL subject's sentinel must not license the delete — that
+# would take another incident's only dedup point while the run reports a clean
+# resolve. `r2_get_state` separates the two, so only a READ that happened can
+# clear the guard.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+# The canonical sentinel is READABLE (and is the platform's, so it resolves);
+# every other spelling's GET fails. `_.json` matches the stub's canonical
+# filter, so STUB_GET_BODY is what it answers there.
+# ...and it carries the LAST healthy reading, so this run is the second of the
+# declared window and actually resolves (otherwise the run only counts, §3146).
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_ONLY_CANONICAL=1     # GET fails for every non-`_.json` key…
+export STUB_GET_READ_FAIL=1          # …with a REAL failure, not NoSuchKey
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29c. the readable, owned sentinel is still deleted (delete-to-resolve)"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29c. a sentinel whose read FAILED is kept — it is not proven ours"
+assert_contains "$OUT" "its body could not be read" \
+  "29c. the keep is recorded, never silent"
 
 # ── 30. missing .watcher block neither files nor self-heals WATCHER_DOWN ────
 reset_case
@@ -1887,6 +2077,18 @@ assert_eq "$(run_find STALE '' '[{"number":557,"title":"[DR] STALEISH — x"}]')
   "68. a longer KIND is not the subject-less incident"
 assert_eq "$(run_find POOL_STALE '' '[{"number":42,"title":"[DR] POOL_STALE — 3 team default archive(s) older than 90m"}]')" "42" \
   "68. the pooled incident is adopted by its own subject-less title shape"
+# #3402: a tail whose first segment is a PLATFORM SPELLING is a REAL subject's
+# title, so the subject-less read must not adopt it — it would close that
+# subject's issue. Mirrors `github_issue.incident_title_matches` (pinned by
+# tests/test_github_issue.py), and the subject-scoped read still matches it.
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — global"}]')" "" \
+  "68. a subject-less incident does NOT adopt a real subject named global"
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — _"}]')" "" \
+  "68. …nor one named _"
+assert_eq "$(run_find STALE '' '[{"number":558,"title":"[DR] STALE — global — last backup 3h"}]')" "" \
+  "68. …nor with a prose segment after it"
+assert_eq "$(run_find STALE global '[{"number":559,"title":"[DR] STALE — global"}]')" "559" \
+  "68. the SUBJECT-scoped read still matches that title exactly"
 rm -f "$FIND_EXT"
 
 # ── 69. #3032: unsupported IfNoneMatch + ambiguous HEAD → LOUD, never a blind put
@@ -2019,13 +2221,17 @@ assert_not_contains "$(run_resolve WATCHER_DOWN)" "refusing to close" "66. the d
 rm -f "$RESOLVE_EXT" "$RESOLVE_LOG"
 
 # ── 67. a REAL subject named `global` is not the platform (subject-less) alias
-# #2844 round-7 P2: `alert_key` canonicalized a NON-EMPTY subject literally
-# named `global` to `_.json`, while AlertStore._keys kept `global.json` for that
-# same subject — so a team actually named `global` got two create-once points
-# (two sentinels, two issues for one condition). Canonicalization is for the
-# EMPTY id only; the legacy `global` spelling stays a READ/DELETE alias of the
-# EMPTY id alone. Extracted from the SHIPPING script, never a copy, so
-# re-widening either function fails here.
+# #2844 round-7 P2, then #3402: `alert_key` must never canonicalize a NON-EMPTY
+# subject named `global` to `_.json`, and the two writers must agree on the KEY
+# or one condition gets two create-once points (two sentinels, two issues).
+# Canonicalization is for the EMPTY id only; `global.json` stays a READ/DELETE
+# alias of the EMPTY id. #3402 added the mirror the Python store already has:
+# a REAL subject whose name IS a platform spelling writes the ESCAPED key
+# (`{name}#subject.json`, `AlertStore.SUBJECT_ESCAPE`) and keeps the platform
+# spelling as its own legacy read alias — so `alert_key`/`alert_keys_all` here
+# and `_key`/`_keys` there return the SAME set for the same subject. Extracted
+# from the SHIPPING script, never a copy, so re-widening either function — or
+# letting either language drift — fails here.
 reset_case
 KEY_EXT="$(mktemp)"
 sed -n '/^alert_key()/,/^}/p; /^alert_keys_all()/,/^}/p' "$DRIVER" > "$KEY_EXT"
@@ -2038,8 +2244,10 @@ run_keys() { # fn id — the real alert_key/alert_keys_all from the shipping dri
 }
 assert_eq "$(run_keys alert_key "")" "ops/alerts/STALE/_.json" \
   "67. the EMPTY (platform) id canonicalizes to _.json"
-assert_eq "$(run_keys alert_key global)" "ops/alerts/STALE/global.json" \
-  "67. a REAL subject named global keeps its OWN key, not the platform alias"
+assert_eq "$(run_keys alert_key global)" "ops/alerts/STALE/global#subject.json" \
+  "67. a REAL subject named global writes the escaped key, not the platform one"
+assert_eq "$(run_keys alert_key _)" "ops/alerts/STALE/_#subject.json" \
+  "67. a REAL subject named _ writes the escaped key, not the platform one"
 _keys_empty="$(run_keys alert_keys_all "")"
 assert_contains "$_keys_empty" "ops/alerts/STALE/_.json" \
   "67. the platform id lists the canonical spelling"
@@ -2047,11 +2255,84 @@ assert_contains "$_keys_empty" "ops/alerts/STALE/global.json" \
   "67. the platform id still lists the legacy global.json alias (read/delete)"
 assert_eq "$(printf '%s\n' "$_keys_empty" | wc -l | tr -d ' ')" "2" \
   "67. the platform id has exactly two spellings"
-assert_eq "$(run_keys alert_keys_all global)" "ops/alerts/STALE/global.json" \
-  "67. a REAL subject named global is never an alias set"
-assert_eq "$(run_keys alert_keys_all _)" "ops/alerts/STALE/_.json" \
-  "67. a REAL subject named _ is never an alias set"
+for _reserved in global _; do
+  _keys_reserved="$(run_keys alert_keys_all "$_reserved")"
+  assert_contains "$_keys_reserved" "ops/alerts/STALE/${_reserved}#subject.json" \
+    "67. a real subject '${_reserved}' lists its OWN escaped key (write)"
+  assert_contains "$_keys_reserved" "ops/alerts/STALE/${_reserved}.json" \
+    "67. a real subject '${_reserved}' still READS the platform spelling (#3402)"
+  assert_eq "$(printf '%s\n' "$_keys_reserved" | wc -l | tr -d ' ')" "2" \
+    "67. a real subject '${_reserved}' has exactly two spellings, like AlertStore._keys"
+done
 rm -f "$KEY_EXT"
+
+# ── 67b. the BODY predicate is the SAME in both languages (#3402 review) ────
+# `object_owned_by` mirrors `AlertStore._owns_state`: which incident a sentinel
+# belongs to is decided by its body, and the two writers must agree or one of
+# them adopts/deletes the other's object. The case that bit: an EMPTY `team_id`
+# must fall through to `org_id` — Python's `or` is falsy-based, jq's `//` only
+# falls through on null/false, so the naive form reads `""` as an answer and the
+# same body belongs to the team in the store and to the PLATFORM here.
+reset_case
+BODY_EXT="$(mktemp)"
+sed -n '/^body_subject()/,/^}/p; /^object_owner_state()/,/^}/p' "$DRIVER" > "$BODY_EXT"
+run_owned() { # id body -> owned | foreign | unattributable
+  (
+    # shellcheck disable=SC1090
+    . "$BODY_EXT"
+    if object_owner_state "$1" "$2"; then
+      echo owned
+    else
+      st=$?
+      if [ "$st" = "1" ]; then echo foreign; else echo unattributable; fi
+    fi
+  )
+}
+assert_eq "$(run_owned '' '{"kind":"X"}')" "owned" \
+  "67b. the platform owns a body-less sentinel"
+assert_eq "$(run_owned '' '{"team_id":"","org_id":""}')" "owned" \
+  "67b. an EMPTY team_id still names no subject"
+assert_eq "$(run_owned '' '{"team_id":"","org_id":"eldato"}')" "foreign" \
+  "67b. an empty team_id FALLS THROUGH to org_id (the store does; jq's // does not)"
+assert_eq "$(run_owned '' '{"team_id":"_"}')" "foreign" \
+  "67b. the platform does not own a reserved subject's sentinel"
+assert_eq "$(run_owned global '{"team_id":"global"}')" "owned" \
+  "67b. a reserved subject owns the sentinel that names it"
+assert_eq "$(run_owned global '{"team_id":"","org_id":"global"}')" "owned" \
+  "67b. …including when the value rode org_id beside an empty team_id"
+assert_eq "$(run_owned global '{"kind":"X"}')" "foreign" \
+  "67b. a reserved subject does not own the platform's body-less sentinel"
+assert_eq "$(run_owned _ '{"team_id":"_"}')" "owned" \
+  "67b. the same for _"
+assert_eq "$(run_owned teamA '{"kind":"X"}')" "owned" \
+  "67b. an ordinary subject owns its own spelling outright"
+# A body names a subject ONLY when it carries a non-empty STRING (#3402 review):
+# a falsy non-null value and a truthy non-string name NOBODY, exactly as
+# `AlertStore._owns_state` answers. jq's `//` alone is not that rule — it falls
+# through only on null/false, so the naive form read `0`/`[]`/`{}` as an answer.
+for _nameless in '0' '[]' '{}' 'true' '["a"]'; do
+  _body="{\"team_id\":${_nameless}}"
+  assert_eq "$(run_owned '' "$_body")" "owned" \
+    "67b. a non-string team_id names nobody, so the platform owns it (${_nameless})"
+  assert_eq "$(run_owned global "$_body")" "foreign" \
+    "67b. …and a reserved subject does not (${_nameless})"
+  assert_eq "$(run_owned '' "{\"team_id\":${_nameless},\"org_id\":\"eldato\"}")" "foreign" \
+    "67b. a nameless team_id FALLS THROUGH to org_id, like the store (${_nameless})"
+done
+assert_eq "$(run_owned '' '')" "unattributable" \
+  "67b. an EMPTY body claims nothing — absence is the caller's case, never ownership"
+assert_eq "$(run_owned global '')" "unattributable" \
+  "67b. …including for a reserved name, so a failed read can never be read as ownership"
+# A body that does not PARSE into a JSON object is nobody's either — `_read_json`
+# yields `{}` for the same bytes and `_owns_state` answers False, so answering
+# "owned" here would let a DELETE take an object it could not attribute.
+for _junk in '{}' 'null' '[1,2]' 'not json' '{"kind":"X"'; do
+  assert_eq "$(run_owned '' "$_junk")" "unattributable" \
+    "67b. an unparseable body claims nothing, for the platform (${_junk})"
+  assert_eq "$(run_owned global "$_junk")" "unattributable" \
+    "67b. …and for a reserved subject (${_junk})"
+done
+rm -f "$BODY_EXT"
 
 # ── 68. a dedup no-op RECORDS the recurrence (#3907) ───────────────────────
 # The pre-#3907 dedup branches logged "already tracked … — no-op" and returned,
@@ -2389,6 +2670,17 @@ assert_contains "$WATCHER_ENV_BLOCK" "BACKUP_WATCHER_STALE_MIN: \${{ vars.BACKUP
 # The `^[[:space:]]+` anchor requires a real indented env key, and this second
 # assertion names the comment shape so the hole cannot reopen silently.
 assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*BACKUP_WATCHER_STALE_MIN:' "78d. … and that binding is NOT merely commented out (a '#' line satisfies a bare grep)"
+# #15957 review P2: the ALERT-PATH window the runbook now documents is the same
+# hazard a fourth time — an operator retuning it during an incident (the one
+# shape where the fallback is read at all, i.e. an older app publishing no
+# window) would set a variable the driver never receives and silently keep 30m.
+# Pinned three ways for the reasons the watcher bound above records: the
+# indented key (not a comment), and the JOB's env: block (not a step's, which the
+# driver does not inherit).
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+ALERT_DEFERRED_WINDOW_MIN: \$\{\{ vars\.ALERT_DEFERRED_WINDOW_MIN \}\}' "78d. the workflow BINDS the alert-path window knob (#15957)"
+assert_contains "$WATCHER_ENV_BLOCK" "ALERT_DEFERRED_WINDOW_MIN: \${{ vars.ALERT_DEFERRED_WINDOW_MIN }}" \
+  "78d. … and it sits in the driver JOB's env:, not a test step's"
+assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*ALERT_DEFERRED_WINDOW_MIN:' "78d. … and that binding is NOT merely commented out"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO
@@ -5199,6 +5491,433 @@ for bad_carried in '1' '"true"' '"yes"'; do
   assert_contains "$OUT" "departed orgs: CARRIED — 1 org(s)" \
     "140b. a malformed provenance flag ($bad_carried) is treated as CARRIED"
 done
+
+# ── 141. #3412: a DEFERRED filing inside the app's window files ALERTER_DOWN ──
+# The app publishes `.alert_deferred` when `_become_filer` defers (its GitHub
+# search failed, #3029). Before #3412 that event existed only as an ERROR log
+# line, so the whole app-side alert path could be deaf while every heartbeat
+# stayed healthy — the reason #3033 left ALERTER_DOWN writer-less.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# The Telegram leg needs a token to fire at all (`telegram` is a no-op otherwise),
+# and it is the HUMAN channel for this kind once the driver files it.
+export TELEGRAM_BOT_TOKEN=stub-token TELEGRAM_CHAT_ID=stub-chat
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 1800)"
+run_driver
+assert_eq "$RC" 1 "141. a deaf alert path reds the run"
+assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+  "141. a deferral inside the window files ALERTER_DOWN"
+assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
+  "141. the log names the age and the app's window"
+# ⛔ The filed BODY must carry REAL newlines. A double-quoted bash string does not
+# expand `\n`, so `"…\n\n**What this means…"` sent jq the two literal characters
+# `\` `n` and the issue rendered as ONE line with visible backslash-n — the triage
+# doc an operator reads mid-outage. The stub logs the JSON payload, where the two
+# cases are distinguishable: a literal backslash arrives JSON-escaped as `\\n`,
+# a real newline as `\n`. Assert the DOUBLED form is absent (#15957 review).
+assert_not_match "$(cat "$LOG")" '\\\\n' \
+  "141. the filed body carries REAL newlines, not literal backslash-n"
+# #15957 review P2: the triage paragraph must key on the NUMERIC status, because
+# `last_error` publishes one type for 401/403/429/transport alike. Default
+# fixture status is 403, and the 403 sentence must be the one that is filed.
+assert_contains "$(cat "$LOG")" 'HTTP 403 FORBIDDEN' \
+  "141. the filed triage keys on last_error_status, not the type name"
+assert_contains "$(cat "$LOG")" 'GithubApiError' \
+  "141. … and still names the exception TYPE beside it"
+# #15957 review P3: the leg that ACTUALLY pages a human for a driver-filed kind.
+# The app-side store test cannot cover it (the app never opens ALERTER_DOWN), so
+# without this the kind's only production notification path had no guard at all.
+assert_match "$(cat "$LOG")" 'TELEGRAM .*DR alert: ALERTER_DOWN' \
+  "141. the human leg (Telegram) fires for a driver-filed ALERTER_DOWN"
+
+# ── 142. #3412: a deferral OLDER than the window resolves it — on the SECOND ──
+# The recovery evidence is the app's OWN measurement: no deferred filing within
+# its published window. It rides the #3146 hysteresis, so the close needs
+# DR_RECOVERY_STREAK consecutive healthy readings.
+# ⛔ `STUB_GET_BODY` seeds the incident's own sentinel, and that is what makes the
+# window ENFORCEABLE: `alert_streak_set` writes nothing to an object with no
+# `issue_number`, and `resolve_global` then falls through its documented
+# "count could NOT be persisted" arm and closes on ONE reading. Without the seed
+# this case passed for a reason unrelated to the property it claims — it stayed
+# green under a deleted hysteresis (#15957 review).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
+run_driver
+assert_eq "$RC" 0 "142. a stale deferral stays green"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues .*ALERTER_DOWN" \
+  "142. a deferral older than the window files nothing"
+assert_contains "$OUT" "ALERTER_DOWN healthy reading 1/2" \
+  "142. the FIRST healthy reading does not clear the incident"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142. one healthy reading never resolves (no close)"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"healthy_streak":1' \
+  "142. the recovery count is persisted on the incident object"
+
+# …the SECOND consecutive healthy reading DOES clear it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
+run_driver
+assert_eq "$RC" 0 "142. the second consecutive healthy run stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "142. a stale deferral self-heals the open incident once the window is reached"
+
+# ── 142b. #3412: an OCTAL-leading window knob must not RESOLVE a live deferral ─
+# `$((08 * 60))` is a hard error, and under this driver's `set -euo pipefail` it
+# ABORTS the run before the sweep; `030` silently becomes 24 minutes. The first
+# is fail-closed, the second fail-OPEN on the one arm whose job is to page — so
+# the zeros are stripped either way (#15957 review: this comment previously
+# claimed "08" left the string in place and let a 120s deferral resolve, which
+# bash does not do).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export ALERT_DEFERRED_WINDOW_MIN=08
+# The app publishes NO usable window, so the driver's own knob is the fallback.
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 null)"
+run_driver
+# The seeded incident means `file_alert` ADOPTS it rather than POSTing a second
+# one, so the proof that the FILE arm (not resolve) was taken is the arm's own
+# log line — plus the absence of the close asserted below.
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "142b. a leading-zero knob still takes the FILE arm for a 120s-old deferral"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142b. a leading-zero knob never closes the incident"
+assert_contains "$OUT" "window 480s" \
+  "142b. \"08\" is read as 8 MINUTES (480s), never as a hard error that aborts the run"
+
+# ── 143. #3412: an ABSENT block / unmeasured age changes NOTHING ──────────────
+# `unknown` is not `fresh`. An older app during a rolling deploy carries no
+# block, and a freshly deployed process carries `age_s: null` (the counters are
+# per-process): filing on either would manufacture an outage, and resolving on
+# either would erase a real one. This is also the control for the whole rest of
+# the suite — no other case's status body carries the block, so no other case
+# gained a GitHub call from this arm.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+# Seed the incident AND a streak one short of the window, so a resolve reached
+# from here would close 321 on THIS poll — that PATCH is the discriminating
+# evidence. ⛔ Never assert a `GH … ALERTER_DOWN` pattern here: a resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — …"}` then `GH PATCH …/issues/N`,
+# and NEITHER names the kind, so the pattern cannot fail on the arm this case
+# claims to guard (measured — the same defect 143b documents, left one case
+# above it) (#15957 review).
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(status_body true null null)"
+run_driver
+assert_eq "$RC" 0 "143. an absent alert_deferred block stays healthy"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "143. an absent block must not RESOLVE an open incident"
+# ⛔ NOT `assert_not_match "GH POST .*/issues {"`: with the incident seeded above a
+# firing arm ADOPTS 321 and never reaches the create POST, so that assertion could
+# not fail on the arm it claimed to guard (#15957 review — the same vacuity the
+# comment above documents for 143b). The create-POST absence is already implied
+# by the file arm's own log line, which `assert_contains "NOT MEASURED"` below
+# catches in the positive direction.
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=absent" \
+  "143. an absent block is logged as ABSENT (distinct from a present-but-null age)"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800)"
+run_driver
+assert_eq "$RC" 0 "143b. a null age (no deferral since boot) stays healthy"
+# ⛔ Assert the CLOSE, never a `GH … ALERTER_DOWN` pattern. A resolve logs
+# `GH POST …/issues/N/comments {"body":"Resolved — no deferred filing …"}` and then
+# `GH PATCH …/issues/N`, and NEITHER line names the kind — so the original
+# `GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN` regex could not fail on the
+# one arm it claimed to guard (measured: it does not match a real resolve log),
+# leaving "a null age must not resolve" unguarded. What makes a resolve VISIBLE
+# from here is the absence of a dedup object: this case does NOT seed
+# `STUB_GET_BODY` (unlike 142/143/145b/146/147/148/150/151), so `alert_streak_set`
+# skips it, returns 1, and `resolve_global` falls through its documented
+# "recovery window could NOT be persisted" arm and CLOSES ON ONE READING — hence
+# the PATCH is the discriminating evidence (#15957 review: the earlier comment
+# credited a `healthy_streak` seed this case does not export).
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "143b. a null age must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
+  "143b. a null age is logged as NOT MEASURED, never as fresh"
+
+# ── 145. #3412: an UNUSABLE window must not read as "never degraded" ────────
+# The app owns the window (published beside the counters so the two cannot
+# drift), but a `window_s` of `null`/0 would mean "a deferral is never recent
+# enough" — a FAIL-OPEN reading of a channel that just told us it is deaf. The
+# driver falls back to its own bound (`ALERT_DEFERRED_WINDOW_MIN`, 30 min) and
+# says so in the incident body. A garbage `age_s` is UNMEASURABLE instead: it
+# must do neither (a non-numeric operand must never be read as `<= window`).
+for bad_window in null 0; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_SWEEP_BODY='{"status":"backed_up"}'
+  export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 "$bad_window")"
+  run_driver
+  assert_eq "$RC" 1 "145. an unusable window_s=$bad_window still files (fail toward alerting)"
+  assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+    "145. window_s=$bad_window falls back to the driver's own bound"
+  assert_contains "$(cat "$LOG")" "which is not a usable window" \
+    "145. window_s=$bad_window is disclosed in the filed body, not silently replaced"
+done
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# Same seeding as 143b: an open incident one healthy reading short of the close,
+# so "no file, no resolve" is decided by a PATCH that WOULD otherwise happen.
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800)"
+run_driver
+assert_eq "$RC" 0 "145b. a non-numeric age_s stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "145b. a non-numeric age_s must not resolve an open incident"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=unknown" \
+  "145b. a non-numeric age_s is logged as UNMEASURABLE (unknown), never as absent or fresh"
+
+# ── 146. #3412: a deferral the driver only SEES one run late still FILES ──────
+# The sweep files its own incidents AFTER this arm has read `/status`
+# (`POST /backups/sweep` is a later step of the same run), so a sweep-produced
+# deferral is first observed a full run interval later, at an age of roughly
+# `interval - sweep offset`. The workflow measures the server-side sweep at
+# ~19-34 min, which puts that age at ~26-41 min: it straddles the app's 30 min
+# window and, on a fast sweep, EXCEEDS it. Read against the window ALONE the arm
+# took the RESOLVE branch — which no-ops when nothing is open — so an
+# ALERTER_DOWN for a sweep-only kind could never be FILED at all. The bound is
+# therefore window + one observation cycle; a bound may delay a CLEAR, never the
+# alert (#15957 review P1).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+# One healthy reading short of the close, so a WRONG resolve is a visible PATCH.
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 2400 1800)"
+run_driver
+assert_eq "$RC" 1 "146. a deferral seen one run late still reds the run"
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "146. a 40-minute-old deferral against a 30-minute window still FILES"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "146. … and it never resolves on that shape"
+
+# ── 147. #3412: recovery needs a WHOLE observation cycle, then it does clear ──
+# The other half of 146: the bound must not become a one-way latch. Past window
+# + one full cycle nothing has been deferred for a complete observation, which is
+# this signal's only recovery measurement.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 6000 1800)"
+run_driver
+assert_eq "$RC" 0 "147. a deferral older than window + one cycle stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "147. … and it DOES resolve — the bound is not a one-way latch"
+
+# ── 148. #3412: the app's OWN window is load-bearing, not decorative ─────────
+# Every other case publishes 1800s, which is also the driver's fallback, so an
+# arm that IGNORED `/status.window_s` and always used its own 30m default stayed
+# green (measured by the reviewer: forcing the extraction to `null` left the
+# whole suite green). Here the app says still-degraded for 9999s while the
+# fallback would have said recovered, so the two readings DIVERGE — and the
+# divergence is the fail-open direction (a driver ignoring the app would CLOSE a
+# channel the app still calls deaf).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 9999)"
+run_driver
+assert_eq "$RC" 1 "148. the app's own (large) window still reds the run"
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "148. window_s=9999 FILES a 7200s-old deferral (the driver's own 1800s default would have resolved it)"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "148. … and it does not close the incident the app still calls degraded"
+assert_contains "$OUT" "window 9999s" \
+  "148. the app's window is the one the arm read, not a second copy of it"
+
+# ── 150. #3412: a process that BOOTED while the incident was open must CLEAR it ──
+# The counters are per-PROCESS (one uvicorn, no `--workers`) and the app redeploys
+# on every push that touches `tortoise/**`, so a deploy landing while ALERTER_DOWN
+# is open wipes them: `age_s` becomes null and there is no age to age out. Without
+# this arm the incident is stranded OPEN for ever (alert rot — the runbook's own
+# rule), and the NEXT genuine deafness is merely ADOPTED by `file_alert`, whose
+# adopt path sends no Telegram — so the human channel would be silent for that
+# episode. UPTIME is the discriminator the app publishes for exactly this.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200)"
+run_driver
+assert_eq "$RC" 0 "150. a long-lived process with no deferral stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "150. a healthy process (0 deferrals, uptime past the bound) DOES clear a stranded ALERTER_DOWN"
+
+# ── 151. …but a JUST-BOOTED process must clear nothing ──────────────────────
+# The other half: `age_s: null` on a process that has only been up for two
+# minutes is "no deferral YET", not "recovered" — clearing on it is the fresh-
+# deploy erasure this whole arm exists to prevent.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 120)"
+run_driver
+assert_eq "$RC" 0 "151. a freshly booted process stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "151. a young process must NOT clear the incident on a null age"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "151. … and the run says so instead of silently doing nothing"
+
+# ── 153. …and a DRIFTED rendering of `count: 0` must still clear ─────────────
+# `count` was the one numeric field compared as a raw STRING (`= "0"`), so a
+# `/status` rendering it `0.0` never matched and the uptime escape hatch — the
+# only clear available on a null-age shape — went permanently inert, which is the
+# alert-rot direction case 150 exists to close. Latent rather than live today
+# (the producer emits `0`), which is why it is pinned as a rendering.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0.0 7200)"
+run_driver
+assert_eq "$RC" 0 "153. a drifted count rendering stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "153. count=\"0.0\" is still read as ZERO deferrals, so the uptime clear fires"
+
+# ── 149. #3412: the observation cycle tracks the SCHEDULE, not a feeling ─────
+# `ALERT_DEFERRED_OBSERVATION_S` is one run interval, and the run interval is the
+# workflow's cron. If either moves alone the bound silently tightens back toward
+# the 146 shape, so the pair is pinned together.
+assert_file_match "$DRIVER" 'ALERT_DEFERRED_OBSERVATION_S=3600' \
+  "149. the observation cycle is one hour"
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" "cron: '17 \* \* \* \*'" \
+  "149. … and the schedule it tracks is hourly (moving the cron reds this pin, not the bound)"
+
+# ── 154. #3412: an UNMEASURABLE age must never enter the uptime fallback ────
+# The uptime arm exists for `age_s: null` — the app's own "no deferral since
+# boot". An `unknown` age (a PRESENT value this driver cannot parse: schema drift,
+# a rewritten block, a proxy's error body shaped as JSON) is a DIFFERENT state, and
+# admitting it closes a live incident on a shape that just proved the channel is
+# not reporting normally — and deletes its dedup sentinel, so the alert then flips
+# ✅/🚨 every run. The analytics arm above states the same rule: a
+# present-but-unmeasurable measurement is not an absent one. Measured before the
+# gate: `age_s:"abc"`, `count:0`, `uptime:7200` closed the incident.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800 0 7200)"
+run_driver
+assert_eq "$RC" 0 "154. an unmeasurable age with a long uptime stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "154. an UNKNOWN age must not resolve — even with count 0 and uptime past the bound"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "154. … and the run reports it as not measured"
+
+# ── 155. #3412: a block MISSING `age_s` is `unknown`, not the app's `null` ────
+# `.alert_deferred.age_s` is `null` BOTH when the key is explicitly null and when
+# it is ABSENT, so without `has("age_s")` a block whose key was dropped or renamed
+# (`age_seconds`) classified as the app's own "no deferral since boot" — the exact
+# `null` shape — and then CLOSED a live incident on a block that proves it is not
+# the app's (#15957 review). A missing key is unmeasurable, and unmeasurable
+# resolves nothing.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+# The app-shaped block with the `age_s` key REMOVED (every other field present).
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200 | jq -c 'del(.alert_deferred.age_s)')"
+run_driver
+assert_eq "$RC" 0 "155. a block with no age_s key stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "155. a MISSING age_s is unmeasurable — it must not close a live incident"
+assert_contains "$OUT" "age_s=unknown" \
+  "155. … and the log names it unknown, not a healthy-looking null"
+
+# ── 152. #3412: the triage text keys on the STATUS CODE, not the type name ───
+# `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
+# `last_error` publishes the SAME string for an expired PAT (401), a search quota
+# (403/429) and a transport fault (0). The filed body used to tell the operator to
+# choose between a quota and an auth branch — a choice that field cannot support,
+# steering an expired token toward "wait it out under a filing storm"
+# (#15957 review P2). Each status must select its OWN sentence, and no other.
+for pair in \
+  '401|HTTP 401 UNAUTHORIZED|HTTP 429' \
+  '429|HTTP 429|HTTP 401 UNAUTHORIZED' \
+  '0|transport failure (no HTTP status)|HTTP 403 FORBIDDEN' \
+  '"403"|no numeric status|HTTP 401 UNAUTHORIZED'; do
+  st="${pair%%|*}"; rest="${pair#*|}"
+  want="${rest%%|*}"; unwanted="${rest#*|}"
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_SWEEP_BODY='{"status":"backed_up"}'
+  # count=1 + uptime=120: the FILE arm fires, so the filed body is in $LOG.
+  export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 1800 1 120 "$st")"
+  run_driver
+  assert_eq "$RC" 1 "152. last_error_status=$st reds the run"
+  assert_contains "$(cat "$LOG")" "$want" \
+    "152. last_error_status=$st selects its own triage sentence"
+  assert_not_contains "$(cat "$LOG")" "$unwanted" \
+    "152. … and never the sentence belonging to another status"
+  assert_contains "$(cat "$LOG")" 'GithubApiError' \
+    "152. … with the exception TYPE still named beside it"
+done
+
+# ── 144. #3412 x #3820 D5a: the alert path fires with the sweep OFF ──────────
+# A deliberately paused sweep must not be able to hide a dead alert channel: a
+# paused deployment still wants to page when something else breaks.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(alert_deferred_status_body false 60 1800)"
+run_driver
+assert_eq "$RC" 1 "144. a deaf alert path reds a deliberately-paused sweep"
+assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
+  "144. the alert-path check is NOT gated on BACKUP_SWEEP_ENABLED (D5a)"
+
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

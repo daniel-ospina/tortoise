@@ -17,6 +17,7 @@ removed.
 """
 from __future__ import annotations
 
+import time
 import unicodedata
 from typing import Any, ClassVar
 
@@ -24,14 +25,14 @@ import pytest
 
 from tortoise import llm_choice
 from tortoise.connection_dispatch import (
-    _DASHES,
     NLI_CONSTRAINT,
     NLI_CONTRADICTION,
     NLI_ENTAILMENT,
     NLI_NEUTRAL,
     NLI_SUPERSEDE,
     TRIAGE_LABELS,
-    _content_symbols,
+    _is_dash,
+    _is_prose_punct,
     _ordered_identity,
     _same_source,
     dispatch_connections,
@@ -101,9 +102,9 @@ class TestTheIdentityGuardIsOrdered:
         assert out["operators"] == [], "an identical statement minted an operator"
 
     def test_every_DASH_PUNCTUATION_glyph_is_a_SIGN(self) -> None:
-        """⛔ `_DASHES` must hold the WHOLE `Pd` category, and this is the pin that keeps it
-        there — derived at TEST time, so it extends itself when Unicode adds a member and
-        reds when one is dropped.
+        """⛔ The guard must grade the WHOLE `Pd` category as SIGN, and this is the pin that
+        keeps it there — derived at TEST time, so it extends itself when Unicode adds a
+        member and reds when one is dropped.
 
         A seven-glyph literal outlived NINE review rounds: `－` (U+FF0D, fullwidth
         hyphen-minus) and `﹣` (U+FE63, small hyphen-minus) were missing while their
@@ -113,8 +114,8 @@ class TestTheIdentityGuardIsOrdered:
         module over.
 
         ⛔ PINNED AT THE OUTCOME (`<glyph>5` is not `5`), never at the constant, so a
-        different derivation keeps it green. Verified non-vacuous: deleting U+FF0D and
-        U+FE63 from `_DASHES` reds this row while the rest of the suite stays green
+        different derivation keeps it green. Verified non-vacuous: dropping U+FF0D and
+        U+FE63 from the dash family reds this row while the rest of the suite stays green
         (measured — before this row existed, that mutation left all 119 tests passing).
         """
         dashes = [chr(cp) for cp in range(0x110000)
@@ -126,6 +127,8 @@ class TestTheIdentityGuardIsOrdered:
         assert not folded, [
             f"U+{ord(glyph):04X} folded onto the bare value — a sign erased"
             for glyph in folded]
+        assert all(_is_dash(glyph) for glyph in dashes), (
+            "the dash predicate lost a `Pd` member")
 
     def test_a_double_spaced_sign_is_the_SAME_value_as_a_tight_one(self) -> None:
         """⛔ THE OTHER DIRECTION, and the half that no row pinned.
@@ -187,16 +190,16 @@ class TestTheIdentityGuardIsOrdered:
             ("The delta is \u22125 units.", "The delta is 5 units."),
             ("The delta is \u20145 units.", "The delta is 5 units."),
             ("The delta is - 5 units.", "The delta is 5 units."),
-            # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR `_DASHES`, and the one the rows
-            # above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION there
-            # is no space for `_number_pattern()`'s `\\s?` to consume, so the double-space artefact
-            # that masks the unicode rows is absent and losing the dash table really does
-            # restore `verdict="entailment", band="identity"` (measured: `($\u22125)` vs
-            # `($5)`). Without this row a tidy-up that deletes `_DASHES` keeps the whole
+            # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR THE DASH FAMILY, and the one the
+            # rows above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION
+            # the `-` is bridged through the opening bracket rather than reached across a
+            # space, so losing the dash family really does restore
+            # `verdict="entailment", band="identity"` (measured: `($\u22125)` vs `($5)`).
+            # Without this row a tidy-up that drops the `Pd` derivation keeps the whole
             # suite green over the guard's one SILENT wrong answer.
             ("The delta is ($\u22125).", "The delta is ($5)."),
-            # Two spaces is what a justified PDF or an OCR pass emits, and `\s?` kept only
-            # one — so the sign folded away and the pair read as agreement again.
+            # Two spaces is what a justified PDF or an OCR pass emits, and a fold that read
+            # only one of them lost the sign — so the pair read as agreement again.
             ("The delta is -  5 units.", "The delta is 5 units."),
             # The integer part is OPTIONAL before the point: `.5` rendered as `5` made these
             # the same statement, and `.5` is a spelling this repo's own corpus uses
@@ -324,32 +327,32 @@ class TestTheIdentityGuardIsOrdered:
     def test_every_CONTENT_SYMBOL_glyph_keeps_its_statement_apart(self) -> None:
         """⛔ Guard 1 folds PUNCTUATION and nothing else: a meaning-bearing SYMBOL is content.
 
-        `_ordered_identity` folds every `[^\\w\\s]` character to a separator, so `✓`/`✗`,
-        `✅`/`❌`, `↑`/`↓` and `★★★`/`★` folded to NOTHING and the pair was answered
-        `entailment` on the `identity` rung with ZERO model calls — this guard's one silent
-        answer, over the check/cross/direction family product text uses constantly.
+        The fold turns every non-prose glyph into a SEPARATOR, so `✓`/`✗`, `✅`/`❌`,
+        `↑`/`↓` and `★★★`/`★` folded to NOTHING and the pair was answered `entailment` on
+        the `identity` rung with ZERO model calls — this guard's one silent answer, over the
+        check/cross/direction family product text uses constantly.
 
         ⛔ DERIVED at TEST time from the general categories, so the row extends itself when
         Unicode adds a symbol and reds when the guard's family loses one — the same discipline
         `test_every_DASH_PUNCTUATION_glyph_is_a_SIGN` applies to `Pd`. The dash family is
-        excluded BY THE SAME DERIVATION the guard uses (`_DASHES` normalises it to `Pd` first),
-        because a sign is graded by its own rows.
+        excluded BY THE SAME DERIVATION the guard uses (`_is_dash`), because a sign is graded
+        by its own rows.
 
-        Both directions, because either one alone is passable by the wrong fix: a guard that
-        over-splits (every symbol differing) breaks nothing above, and a guard that under-
-        splits (this defect) breaks nothing either unless the same-glyph arm is present.
+        ⛔ ONE READ, BOTH AXES (`#15866`). This sweep covers the whole `S*` family, and the
+        sibling sweep below covers every `Po` glyph that is NOT prose punctuation — together
+        they are the closed denylist's other half. Before the fold was unified, the symbol axis
+        was a SECOND read (`_content_symbols`) that was blind to anything the numeric stash had
+        absorbed, so `✓ task A` == `task A ✓`. Both directions are asserted because either one
+        alone is passable by the wrong fix: a guard that over-splits breaks nothing here, and a
+        guard that under-splits breaks nothing either unless the same-glyph arm is present.
         """
         symbols = [chr(cp) for cp in range(0x110000)
                    if unicodedata.category(chr(cp))[0] == "S"
-                   and not _DASHES.fullmatch(chr(cp))]
+                   and not _is_dash(chr(cp))]
         assert len(symbols) > 2000, len(symbols)
         base = "the deploy status is"
-        # The guard's rule, spelled once: folded-identical AND the same symbols in the same
-        # order. Pinned through the same two functions the guard calls, so a glyph family that
-        # loses its meaning reds here whether the loss is in the fold or in the symbol read.
         same = [glyph for glyph in symbols
-                if (_ordered_identity(f"{base} {glyph}") == _ordered_identity(base)
-                    and _content_symbols(f"{base} {glyph}") == _content_symbols(base))]
+                if _ordered_identity(f"{base} {glyph}") == _ordered_identity(base)]
         assert not same, [
             f"U+{ord(glyph):04X} ({unicodedata.category(glyph)}) folded onto the bare "
             "statement — a meaning-bearing symbol erased into a silent claim of agreement"
@@ -358,11 +361,9 @@ class TestTheIdentityGuardIsOrdered:
         # still two times the same statement — the guard must not start charging a model call
         # for a restatement.
         for glyph in ("✓", "✗", "↑", "★", "€"):
-            assert (_ordered_identity(f"{base} {glyph}") == _ordered_identity(
-                        f"the  Deploy Status is {glyph} ")
-                    and _content_symbols(f"{base} {glyph}") == _content_symbols(
-                        f"the  Deploy Status is {glyph} "))
-        # …and the wiring, end to end: the guard must actually CONSULT the symbol read.
+            assert (_ordered_identity(f"{base} {glyph}")
+                    == _ordered_identity(f"the  Deploy Status is {glyph} "))
+        # …and the wiring, end to end: the guard must actually keep the symbol.
         for a, b in (("✓", "✗"), ("✅", "❌"), ("↑", "↓")):
             verdict = dispatch_connections(
                 batch(f"The build is {a}.", f"The build is {b}."),
@@ -371,9 +372,38 @@ class TestTheIdentityGuardIsOrdered:
                 f"{a}/{b} was answered on the identity rung — the symbol axis is still folded "
                 f"into silent agreement: {verdict}")
 
+    def test_every_NON_PROSE_Po_glyph_is_CONTENT(self) -> None:
+        """⛔ The closed denylist's other half, DERIVED so it cannot go stale.
+
+        `Po` is the largest punctuation category and it is NOT co-extensive with
+        punctuation-for-this-guard: it holds `%`, `‰`, `°`, `§`, `†`, `‽` and the Arabic
+        magnitude signs — glyphs that carry meaning — alongside `,`/`;`/`?`. The fold
+        therefore separates only the `Po` glyphs NAMED in `_PROSE_PUNCT_CHARS` and keeps
+        every other one as its own token, which is the safe direction: an unlisted glyph
+        keeps two statements DISTINCT and the pair reaches the rung, while a wrongly listed
+        one would erase a difference into a silent claim of agreement.
+
+        Swept over the NFC form, because the guard normalises before it classifies: `\u037e`
+        (GREEK QUESTION MARK) and `\u0387` (GREEK ANO TELEIA) are `Po` that NFC-maps onto
+        `;` and `·`, and they are prose punctuation only AFTER that mapping.
+        """
+        nonprose = []
+        for cp in range(0x110000):
+            nfc = unicodedata.normalize("NFC", chr(cp)).lower()
+            if (len(nfc) == 1 and unicodedata.category(nfc) == "Po"
+                    and not _is_prose_punct(nfc)):
+                nonprose.append(chr(cp))
+        assert len(nonprose) > 400, len(nonprose)
+        base = "the deploy status is"
+        same = [glyph for glyph in nonprose
+                if _ordered_identity(f"{base} {glyph}") == _ordered_identity(base)]
+        assert not same, [
+            f"U+{ord(glyph):04X} folded onto the bare statement — a meaning-bearing `Po` "
+            "glyph erased into a silent claim of agreement" for glyph in same]
+
     #: ⛔ EVERY declared modifier glyph, spelled LITERALLY — never derived from
-    #: `_QTY_MODIFIER`. A row computed from the constant cannot fail when the constant loses
-    #: a glyph, which is the deletion these rows exist to catch: measured, twelve of the
+    #: the module's own pattern. A row computed from the constant cannot fail when the constant
+    #: loses a glyph, which is the deletion these rows exist to catch: measured, twelve of the
     #: alternatives were unpinned and deleting them left the suite green.
     MODIFIER_GLYPHS: ClassVar[list[str]] = [
         "~", "\u00b1", "\u2213", "\u2248", "\u2245", "\u2243", "\u2252", "\u223c",
@@ -416,6 +446,202 @@ class TestTheIdentityGuardIsOrdered:
             batch("the share was %50", "the share was 50"),
             escalate=stub_label(NLI_ENTAILMENT, calls=[]))
         assert out["nand"][0]["rung"] != "identity", out["nand"][0]
+
+    @pytest.mark.parametrize(
+        "a, b",
+        [
+            # A justified PDF, a table column and an OCR pass all emit runs of spaces
+            # INSIDE a statement. They were the same statement before and must stay so —
+            # this is the direction that costs money (a restatement priced as a model call
+            # plus a confirm) rather than the direction that loses a conflict, and it is
+            # the one a whitespace-sensitive rewrite reds first.
+            ("the fee is 5   \u20ac", "the fee is 5\u20ac"),
+            ("growth was 50   %", "growth was 50%"),
+            ("the change is $   -   5", "the change is $-5"),
+            ("the quota is 5   +", "the quota is 5+"),
+            ("the budget is \u223c   60%", "the budget is \u223c60%"),
+        ],
+        ids=["currency-gap", "percent-gap", "unit-sign-gap", "postfix-gap",
+             "modifier-gap"],
+    )
+    def test_a_WIDE_interior_gap_does_not_change_the_statement(
+            self, a: str, b: str) -> None:
+        """⛔ Whitespace is a SEPARATOR everywhere, including inside a quantity.
+
+        The two statements are the same claim spelled with different spacing, so Guard 1
+        owns them and no model is paid for. Pinned at the OUTCOME (the same statement folds
+        to `identity`), never at the mechanism, so a different way of normalising the run
+        keeps it green.
+        """
+        assert _ordered_identity(a) == _ordered_identity(b)
+        out = dispatch_connections(
+            batch(a, b), escalate=stub_label(NLI_CONTRADICTION, calls=[]))
+        assert out["nand"][0]["rung"] == "identity", out["nand"][0]
+        assert out["operators"] == [], "a restatement minted an operator"
+
+    def test_a_positional_SYMBOL_swap_is_not_the_same_statement(self) -> None:
+        """⛔ The defect `#15866` closes, at the grain the product is defined in.
+
+        Every meaning-bearing symbol is kept as its OWN token IN ITS OWN POSITION, so a
+        statement that carries the same glyphs in a different place is a DIFFERENT
+        statement and reaches the rung. The head folded these equal twice over: first
+        because a symbol was punctuation, then because the symbol axis was read by a second
+        pass that could not see what the numeric stash had absorbed — so `✓ task A` and
+        `task A ✓` were one string and Guard 1 answered `entailment` with zero model calls.
+        """
+        for a, b in (
+            ("Task A \u2713, Task B", "Task A, Task B \u2713"),
+            ("the value is \u2713 task A", "the value is task A \u2713"),
+            ("cost is $\u22125", "cost is \u2212$5"),
+            ("the fee is 5% \u20ac", "the fee is \u20ac 5%"),
+        ):
+            assert _ordered_identity(a) != _ordered_identity(b), (
+                f"{a!r} and {b!r} folded to one statement — a symbol's position was lost")
+            verdict = dispatch_connections(
+                batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+            assert verdict["rung"] != "identity", verdict
+
+    def test_an_EXCLAMATION_before_a_MATH_glyph_is_part_of_the_operator(self) -> None:
+        """`!=` / `!<` / `!>` are INEQUALITIES whose meaning is the PAIR.
+
+        `!` is prose punctuation and folds to a separator — which turned `a != b` into the
+        same string as `a = b`, a positive claim of equality over a stated inequality. It
+        is preserved only when the NEXT glyph is a math symbol; everywhere else it must keep
+        folding, because `done!` and `done` are the same statement and paying a model call
+        for that is the wrong direction.
+        """
+        for a, b in (
+            ("a != b", "a = b"),
+            ("x !~ y", "x ~ y"),
+            ("x !< y", "x < y"),
+            ("x !> y", "x > y"),
+            ("the value is \uff01\uff1d 5", "the value is \uff1d 5"),
+        ):
+            assert _ordered_identity(a) != _ordered_identity(b), (a, b)
+        # …and through the product seam on a pair the scope builder keeps (the terse forms
+        # above are not candidate pairs — too few shared tokens to be one question).
+        for a, b in (
+            ("the latency is !=5ms", "the latency is 5ms"),
+            ("the latency is !<5ms", "the latency is <5ms"),
+        ):
+            verdict = dispatch_connections(
+                batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+            assert verdict["rung"] != "identity", verdict
+        # …and the other direction: a sentence-final exclamation is punctuation.
+        assert _ordered_identity("the build is done!") == _ordered_identity(
+            "the build is done")
+
+    @pytest.mark.parametrize(
+        "a, b, same",
+        [
+            # ⛔ A dash is a SIGN when an operand is reachable to its right, and the reach
+            # survives a SPACE but not a bracket gap. The attached `-(5)` is a negation;
+            # the spaced `- (5)` is a dash used as punctuation. Getting this backwards in
+            # either direction is a silent answer — a negation read as nothing, or ordinary
+            # prose read as a different quantity.
+            ("the delta is -(5) units", "the delta is (5) units", False),
+            ("the delta is -($5) units", "the delta is -( $ 5 ) units", True),
+            ("the delta is -(-5) units", "the delta is -5 units", False),
+            ("Section A - (5) items", "Section A (5) items", True),
+            ("the drop is \u2212(5)", "the drop is (5)", False),
+        ],
+        ids=["attached-paren", "attached-paren-spacing", "double-negation",
+             "spaced-paren-dash", "unicode-attached-paren"],
+    )
+    def test_a_dash_is_a_SIGN_only_when_an_OPERAND_follows(
+            self, a: str, b: str, same: bool) -> None:
+        """The contextual `-` rule, in both directions, through the product seam."""
+        assert (_ordered_identity(a) == _ordered_identity(b)) is same, (
+            _ordered_identity(a), _ordered_identity(b))
+        verdict = dispatch_connections(
+            batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+        assert (verdict["rung"] == "identity") is same, verdict
+
+    @pytest.mark.parametrize(
+        "kept, merged",
+        [
+            ("\uff0e5", "5"),        # FULLWIDTH FULL STOP
+            ("1\uff0e5", "15"),
+            ("\ufe525", "5"),       # SMALL FULL STOP, attached
+            ("1\ufe525", "15"),
+            ("\ufe505", "5"),        # SMALL COMMA
+            ("1\ufe505", "15"),
+            ("\u20245", "5"),        # ONE DOT LEADER — CONTENT, deliberately not a separator
+        ],
+        ids=["fullwidth-dot-lead", "fullwidth-dot-decimal", "small-dot",
+             "small-dot-decimal", "small-comma", "small-comma-decimal",
+             "one-dot-leader-is-content"],
+    )
+    def test_every_DECIMAL_SEPARATOR_spelling_stays_inside_the_number(
+            self, kept: str, merged: str) -> None:
+        """⛔ A separator that JOINS digits is part of the number; one that does not is prose.
+
+        The fullwidth (`．`), small (`﹒`, `﹐`) and CJK forms are what PDF/OCR extraction and
+        CJK model output emit, and they are decimal points there. If the fold narrows the
+        numeric core to the ASCII `.`, `1．5` collapses to `15` — the silent-agreement
+        direction this guard exists to stop (#15808).
+        """
+        assert _ordered_identity(f"the value is {kept}") != _ordered_identity(
+            f"the value is {merged}"), (kept, merged)
+
+    def test_FORMAT_and_CONTROL_characters_fold_to_SEPARATORS_not_into_forgeries(
+            self) -> None:
+        """⛔ `Cf`/`Cc` are separators — and `\x00`/`\x01` are this fold's OWN sentinels.
+
+        Two separate jobs, one pass. `Cf` (`\u00ad` soft hyphen, `\u200b` ZWSP) is invisible
+        text a PDF injects mid-word, and it must behave like the gap it renders as. `Cc`
+        containing `\x00`/`\x01` is the FORGERY axis: those two bytes delimit the stashed
+        numeric cores, so a content string carrying them could otherwise claim a marker that
+        the fold then expands into a token it never had. Neutralising them to a separator
+        BEFORE the stash is what makes the sentinel unforgeable.
+        """
+        assert _ordered_identity("the fee is 5\u200b\u20ac") == _ordered_identity(
+            "the fee is 5 \u20ac")
+        assert _ordered_identity("a\x00b") == _ordered_identity("a b")
+        assert _ordered_identity("v1\x001z") == _ordered_identity("v1 1z")
+        # The placeholder the previous cut restored from text (`zk<N>z`) was a string an
+        # attacker — or a corpus — could contain. It is not a marker any more.
+        assert _ordered_identity("a zk0z") != _ordered_identity("a zk1z")
+        assert _ordered_identity("a zk0z") != _ordered_identity("a")
+
+    @pytest.mark.parametrize(
+        "a, b, same",
+        [
+            ("caf\u00e9 is open", "cafe\u0301 is open", True),      # NFC vs NFD
+            ("don't close it", "don\u2019t close it", True),          # ASCII vs smart quote
+            ("don't close it", "dont close it", False),              # the apostrophe is real
+            ("\u00bfListo?", "Listo", True),                        # Spanish open question
+            ("\u00a1Hola!", "Hola", True),                          # Spanish open exclam
+            ("done\u3002", "done", True),                            # CJK full stop
+            ("done \u30fb next", "done next", True),                  # CJK middle dot
+        ],
+        ids=["nfc-nfd", "smart-quote", "apostrophe-kept", "spanish-question",
+             "spanish-exclam", "cjk-full-stop", "cjk-middle-dot"],
+    )
+    def test_NFC_and_prose_restatements_fold(self, a: str, b: str, same: bool) -> None:
+        """⛔ Normalise BEFORE classifying, and separate only real prose punctuation.
+
+        A fold that classifies first compares two different classifications of one
+        statement, so `café` (NFC) and `café` (NFD) are two statements and a restatement
+        costs a model call. The prose denylist is CLOSED and NFC-complete: `\u037e` and
+        `\u0387` are `Po` that NFC-maps onto `;` and `·`, so they are listed; and the
+        apostrophe is punctuation in `don't`/`don’t` but NOT a licence to merge `dont`.
+        """
+        assert (_ordered_identity(a) == _ordered_identity(b)) is same, (a, b)
+
+    def test_the_fold_is_LINEAR_in_the_statement_length(self) -> None:
+        """⛔ The contextual-sign read is ONE backward pass, not a rescan per dash.
+
+        Guard 1 runs on every captured pair, so its cost has to be bounded by the length of
+        the statement rather than by the number of dashes in it. A per-dash backward scan
+        is quadratic, and `- - - - …` is exactly the shape that makes it visible; it is
+        also the shape a malformed extraction produces. The bound is generous (a tenth of
+        the measured cost) because this pins the SHAPE of the algorithm, not a machine.
+        """
+        began = time.perf_counter()
+        _ordered_identity("- " * 10_000)
+        elapsed = time.perf_counter() - began
+        assert elapsed < 1.0, f"the fold took {elapsed:.2f}s on 20k characters — not linear"
 
     def test_an_opposite_comparative_REACHES_the_model(self) -> None:
         """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so
@@ -571,18 +797,16 @@ class TestTheUnifiedQuestion:
         assert [o["op_type"] for o in out["operators"] if o["op_type"] == "NAND"] == []
 
     def test_a_replacement_names_A_as_superseded_and_B_as_its_replacement(self) -> None:
-        """⛔ THE DIRECTION CONTRACT, and the one thing code cannot verify.
+        """⛔ THE DIRECTION CONTRACT for positional `replacement` writes.
 
         The question is asked ``A: … / B: …`` and the label's definition is "B updates
-        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Nothing
-        downstream can see a REVERSED answer: both points share one session window, so a
-        model that answers `replacement` for a pair whose update cue is on A marks the
-        FRESH value superseded and leaves the STALE one live. That residual is measured,
-        not hypothetical — ``report-021`` in ``evals/claim-relations`` ("The lease now
-        says the rent is 1200" / "The lease says the rent is 1000") comes back
-        `replacement` and is counted there as a false alarm. This pins the contract the
-        answer is interpreted under, so a future change to the A/B wiring reds here
-        instead of silently flipping which value the graph treats as current.
+        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Because
+        both points share one session window, nothing downstream of the judge can see a
+        reversed answer — which is why Stage 2 now gates `replacement` on an explicit
+        ``NEWER: B`` direction line (`#15835`, closing ``report-021``; pinned below in
+        :class:`TestTheReplacementDirectionGate`). This test pins the A/B wiring contract
+        the answer is interpreted under, so a future swap in `dispatch_connections` reds
+        here instead of silently flipping which value the graph treats as current.
         """
         calls: list[dict] = []
         out = dispatch_connections(
@@ -679,10 +903,15 @@ class TestTheTwoStageJudge:
         assert stats["calls"] == 1 and not stats.get("confirm_calls")
         assert model.calls[0]["max_tokens"] == llm_choice.ANSWER_MAX_TOKENS
 
-    @pytest.mark.parametrize("label", [NLI_CONTRADICTION, "replacement"])
-    def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(self, label: str) -> None:
+    @pytest.mark.parametrize("label, newer", [(NLI_CONTRADICTION, ""),
+                                               ("replacement", "NEWER: B\n")])
+    def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(
+            self, label: str, newer: str) -> None:
+        # ⛔ #15835: a `replacement` confirmation must also state its DIRECTION. The
+        # `contradiction` row deliberately has NO `NEWER:` line — a non-replacement
+        # label still needs none, which is the backwards-compatibility pin.
         answer, stats, model = self._ask(
-            [label, f"REASON: the second statement denies the first.\nLABEL: {label}"])
+            [label, f"REASON: the second statement denies the first.\n{newer}LABEL: {label}"])
         assert answer == label
         assert len(model.calls) == 2
         assert model.calls[1]["max_tokens"] == llm_choice.CONFIRM_MAX_TOKENS
@@ -690,25 +919,27 @@ class TestTheTwoStageJudge:
         assert stats["calls"] == 2 and stats["confirm_calls"] == 1
 
     @pytest.mark.parametrize(
-        "offered, answer",
+        "offered, answer, newer",
         [
             # The seam's own spelling of the fourth label: the module promises this
             # caller still gets the 2-stage judge, so the confirmation must be asked.
-            (("contradiction", "supersedes", "entailment", "neutral"), "supersedes"),
+            (("contradiction", "supersedes", "entailment", "neutral"), "supersedes",
+             "NEWER: B\n"),
             # A caller that capitalises its offered set: `is_nli_choice` FOLDS, so the
             # four-label fast prompt arms — and the mutating-label test must fold too, or
             # this caller's write is minted with no confirmation at all.
-            (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction"),
+            (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction",
+             ""),
             # The four-way question OFFERED WITH the escape label — `connection_dispatch`'s
             # own "[… candidates …] + [NONE]" convention. Without it the offer fell to the
             # generic prompt and a `contradiction` came back with 1 call, unconfirmed.
             (("contradiction", "replacement", "entailment", "neutral", "none"),
-             "contradiction"),
+             "contradiction", ""),
         ],
         ids=["seam-spelling", "capitalised", "with-escape-label"],
     )
     def test_a_MUTATING_write_is_confirmed_whatever_the_label_SPELLING(
-            self, offered: tuple[str, ...], answer: str) -> None:
+            self, offered: tuple[str, ...], answer: str, newer: str) -> None:
         """⛔ Fail-open regression pin (#15808 review P1).
 
         Two comparisons guard this direction and only one of them folded, so the pair
@@ -717,7 +948,7 @@ class TestTheTwoStageJudge:
         latent only because the seam happens to pass lowercase ``TRIAGE_LABELS`` — a
         future caller reading labels off a record is exactly the shape it protects.
         """
-        model = FakeModel([answer, f"REASON: the second denies the first.\nLABEL: {answer}"])
+        model = FakeModel([answer, f"REASON: the second denies the first.\n{newer}LABEL: {answer}"])
         stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
         got = llm_choice.ask(TestTheTwoStageJudge.TEXT, list(offered), model=model,
                              stats=stats, item_id="nli:points:0-points:1")
@@ -740,7 +971,7 @@ class TestTheTwoStageJudge:
         """⛔ The meter is a product instrument, not a debug counter:
         `connection_dispatch.stats.escalate` folds this dict into the capture receipt.
         `confirm_overrides` counted only the label CHANGES, so a model that never emits
-        the two-line format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
+        the confirmation format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
         nothing" for exactly the class where it stopped EVERY write. A HOLD is the
         strongest veto this arm can issue (it writes nothing), so it counts, and
         `confirm_held` names that subset so a broken format stays distinguishable from
@@ -764,6 +995,7 @@ class TestTheTwoStageJudge:
         "I think it is a contradiction.",      # prose, no LABEL line
         "REASON: a contradiction.\nLABEL: maybe",   # an invented label
         "LABEL:",                              # an empty label line
+        "REASON: a contradiction.\nLABEL:\ncontradiction",  # value on next line
     ])
     def test_an_unparseable_confirmation_FAILS_CLOSED(self, reply: str) -> None:
         answer, _stats, model = self._ask([NLI_CONTRADICTION, reply])
@@ -821,6 +1053,236 @@ class TestTheTwoStageJudge:
         assert not stats.get("confirm_calls"), "a failed confirm was counted as a call"
 
 
+# ── the replacement DIRECTION gate (#15835) ────────────────────────────────
+
+#: ``report-021``'s exact pair, from ``evals/claim-relations/cases.json``: the update
+#: cue (`now`) sits on the side the question calls **A**, so a bare `replacement` marks
+#: the FRESH value superseded and leaves the STALE one live. It is the measured case the
+#: direction slot exists for, so the end-to-end test below uses its sentences verbatim.
+LEASE_UPDATED = "The lease now says the rent is 1200."
+LEASE_PLAIN = "The lease says the rent is 1000."
+
+
+def two_stage(*replies: str):
+    """An ``escalate`` rung backed by the REAL 2-stage judge, scripted per reply.
+
+    Only ``nli:`` questions are answered — a non-NLI question returns ``None`` without
+    consuming a scripted reply, so the reply list addresses the judge and nothing else.
+    """
+    model = FakeModel(list(replies))
+    inner = llm_choice.as_escalate(model=model)
+
+    def escalate(item_id: str, text: str, offered):
+        if not str(item_id).startswith("nli:"):
+            return None
+        return inner(item_id, text, offered)
+
+    return escalate
+
+
+class TestTheReplacementDirectionGate:
+    """⛔ The `replacement` label is DIRECTIONAL, so Stage 2 must state the direction.
+
+    ``replacement`` means *"B updates A"*: the write marks A superseded and B its
+    replacement. Nothing downstream can see a reversed answer — both points share one
+    session window — so the direction used to be an inference nobody checked, and a
+    model answering `replacement` for an update that sits on A silently retired the
+    CURRENT value. Stage 2 now states it as a bare token (`NEWER: A|B|NONE`) and the
+    gate is enforced in CODE, because an answer cannot be audited for following a
+    prompt instruction (#14924): `NEWER: A` becomes the caller's `neutral`, and a
+    missing/ambiguous direction holds the pair and writes nothing.
+    """
+
+    @staticmethod
+    def _ask(confirm: str, *, stage_one: str = "replacement", offered=None):
+        model = FakeModel([stage_one, confirm])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        answer = llm_choice.ask(
+            f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}", list(offered or TRIAGE_LABELS),
+            model=model, stats=stats, item_id="nli:points:0-points:1")
+        return answer, stats
+
+    @pytest.mark.parametrize("newer_line", [
+        "NEWER: B",
+        "- **NEWER:** B",
+        "**NEWER**: b.",
+        "`NEWER`: B",
+        "NEWER: A\nNEWER: B",
+    ], ids=["plain", "markdown-bold", "bold-colon-stopped", "code-span",
+            "last-line-wins"])
+    def test_a_FORWARD_direction_keeps_the_replacement(self, newer_line: str) -> None:
+        """Markdown dressing and a restated line do not disturb the direction."""
+        answer, stats = self._ask(
+            "REASON: the second statement updates the first.\n"
+            f"{newer_line}\nLABEL: replacement")
+        assert answer == "replacement", f"a forward direction was vetoed ({newer_line!r})"
+        assert not stats.get("confirm_direction_vetoes")
+        assert not stats.get("confirm_overrides")
+
+    def test_a_FORWARD_direction_writes_A_superseded_by_B(self) -> None:
+        old, new = "The office is in Lisbon.", "We moved the office to Porto."
+        out = dispatch_connections(
+            batch(old, new, source_a="capture", source_b="capture", entity="office"),
+            escalate=two_stage(
+                "replacement",
+                "REASON: the second statement moves the office.\n"
+                "NEWER: B\nLABEL: replacement"))
+        pair = out["supersede_pairs"][0]
+        assert pair["superseded_content"] == old, pair
+        assert pair["supersedes_by_content"] == new, pair
+
+    @pytest.mark.parametrize("offered, stage_one, label_line", [
+        (TRIAGE_LABELS, "replacement", "replacement"),
+        (("Contradiction", "Supersedes", "Entailment", "Neutral"),
+         "Supersedes", "Supersedes"),
+        # A Stage-1 `contradiction` corrected to `replacement` at Stage 2 — the
+        # cross-label switch, judged by the same direction rule.
+        (TRIAGE_LABELS, NLI_CONTRADICTION, "replacement"),
+    ], ids=["triage-labels", "capitalised", "cross-label-switch"])
+    def test_a_REVERSED_direction_becomes_the_callers_NEUTRAL(
+            self, offered, stage_one: str, label_line: str) -> None:
+        answer, stats = self._ask(
+            f"REASON: the update cue sits on the first statement.\n"
+            f"NEWER: A\nLABEL: {label_line}",
+            stage_one=stage_one, offered=offered)
+        assert answer is not None, "a reversed direction was HELD instead of corrected"
+        assert answer in offered, (
+            f"returned {answer!r} outside caller's offered set {offered!r}")
+        assert llm_choice._canonical_label(answer) == "neutral", (
+            f"a reversed direction kept the write: {answer!r}")
+        assert stats["confirm_direction_vetoes"] == 1
+        assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_held"), (
+            "a direction correction was counted as a hold")
+
+    def test_report_021_END_TO_END_writes_nothing(self) -> None:
+        """⛔ THE MEASURED CASE, end to end against the real dispatch.
+
+        Before this gate the eval counted this pair as a `replacement` false alarm: the
+        fresh value was marked superseded and the stale one stayed live.
+        """
+        out = dispatch_connections(
+            batch(LEASE_UPDATED, LEASE_PLAIN, source_a="capture", source_b="capture",
+                  entity="lease"),
+            escalate=two_stage(
+                "replacement",
+                "REASON: the update cue sits on the first statement.\n"
+                "NEWER: A\nLABEL: replacement"))
+        assert out["nand"][0]["verdict"] == NLI_NEUTRAL, out["nand"][0]
+        assert out["supersede_pairs"] == [], out["supersede_pairs"]
+        assert out["operators"] == [], out["operators"]
+
+    @pytest.mark.parametrize("confirm", [
+        # No direction line at all — the pre-#15835 two-line format.
+        "REASON: the second statement updates the first.\nLABEL: replacement",
+        # Empty NEWER, with the intended value on the NEXT line: `\s*` around the
+        # colon would capture `B` here and pass the gate with the value off its line.
+        "REASON: the second statement updates the first.\nNEWER:\nB\nLABEL: replacement",
+        # A restated, trailing empty direction: the LAST line wins, and it is empty.
+        "REASON: the second statement updates the first.\nNEWER: B\nNEWER:\n"
+        "LABEL: replacement",
+        "REASON: neither statement updates the other.\nNEWER: NONE\nLABEL: replacement",
+        "REASON: both statements update.\nNEWER: both\nLABEL: replacement",
+        "REASON: both statements update.\nNEWER: A and B\nLABEL: replacement",
+        "REASON: the second statement updates the first.\nNEWER: Statement B\n"
+        "LABEL: replacement",
+        # A direction named inside the REASON prose is not on a NEWER: line.
+        "REASON: NEWER: B.\nLABEL: replacement",
+        # ⛔ Direction AFTER the label: the label is already committed, so the side
+        # reads as a rationalisation of it rather than an independent observation.
+        "REASON: the second statement updates the first.\nLABEL: replacement\nNEWER: B",
+    ], ids=["missing", "empty-then-value", "trailing-empty", "none", "both",
+            "both-words", "statement-b", "prose-embedded", "direction-after-label"])
+    def test_an_ABSENT_or_AMBIGUOUS_direction_FAILS_CLOSED(
+            self, confirm: str) -> None:
+        answer, stats = self._ask(confirm)
+        assert answer is None, f"an unverifiable direction was returned as {answer!r}"
+        assert stats["confirm_direction_vetoes"] == 1
+        assert stats["confirm_overrides"] == 1
+        assert stats["confirm_held"] == 1
+        out = dispatch_connections(
+            batch(LEASE_UPDATED, LEASE_PLAIN, source_a="capture", source_b="capture",
+                  entity="lease"),
+            escalate=two_stage("replacement", confirm))
+        assert out["nand"][0]["verdict"] == "held", out["nand"][0]
+        assert out["supersede_pairs"] == []
+        assert out["operators"] == []
+
+    def test_a_REVERSED_direction_with_NO_neutral_offered_FAILS_CLOSED(self) -> None:
+        """`NEWER: A` becomes `neutral` only when that label is actually on offer.
+
+        An offered set without a `neutral` has no spelling for "the update already
+        happened", so substituting one would return a label the caller never allowed.
+        The pair is held instead. ⚠️ This is a UNIT test on purpose: `ask()` only runs
+        Stage 2 for a set `_is_nli_question` recognises, and every such set contains a
+        `neutral`, so the branch is a defensive guard rather than a reachable path —
+        which is exactly why it needs a test that does not depend on a caller shape.
+        """
+        label, vetoed = llm_choice._parse_confirm(
+            "REASON: the update cue sits on the first statement.\n"
+            "NEWER: A\nLABEL: replacement",
+            ("contradiction", "replacement", "entailment", "none"))
+        assert label is None, f"a label outside the offered set was returned: {label!r}"
+        assert vetoed is True
+
+    @pytest.mark.parametrize("label_line, newer_line", [
+        (NLI_CONTRADICTION, "NEWER: NONE\n"),
+        (NLI_NEUTRAL, "NEWER: NONE\n"),
+        (NLI_ENTAILMENT, "NEWER: A\n"),
+        (NLI_NEUTRAL, ""),
+    ], ids=["contradiction-none", "neutral-none", "entailment-a", "neutral-no-newer"])
+    def test_a_NON_replacement_label_needs_no_direction(
+            self, label_line: str, newer_line: str) -> None:
+        """The direction question belongs to `replacement` alone: every other label is
+        accepted with a direction, without one, or with either side named."""
+        answer, stats = self._ask(f"REASON: the second corrects the first.\n"
+                                  f"{newer_line}LABEL: {label_line}",
+                                  stage_one=NLI_CONTRADICTION)
+        assert answer == label_line, answer
+        assert not stats.get("confirm_direction_vetoes")
+
+    def test_a_SELF_correction_is_not_a_direction_veto(self) -> None:
+        """A measured label CHANGE is counted as an override, never as a direction
+        veto — the two are different events and the receipt reports them apart."""
+        answer, stats = self._ask("REASON: both can hold.\nNEWER: A\nLABEL: neutral",
+                                  stage_one=NLI_CONTRADICTION)
+        assert answer == NLI_NEUTRAL
+        assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_direction_vetoes"), (
+            "a self-correction was counted as a direction veto")
+
+    def test_the_confirm_prompts_ASK_for_the_line_the_parser_REQUIRES(self) -> None:
+        """⛔ A PROMPT/PARSER CONTRACT, not wording: the parser requires a `NEWER:`
+        line before a `replacement` may be returned, so if either message stops asking
+        for it, EVERY confirmed replacement silently becomes a HOLD — a fail-closed
+        direction, but one that loses the whole supersession capability with no error.
+        ⛔ It also arms only where Stage 2 runs, so the trigger set must still match
+        (pinned separately above); this pins the other half of the same seam.
+        """
+        for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
+                        llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
+                                                 "replacement")):
+            # ⛔ THE CONTRACT THE PARSER ENFORCES, not the wording: presence alone is not
+            # enough. `_parse_confirm` HOLDS a `NEWER:` that starts AFTER the deciding
+            # `LABEL:`, so a re-cut that merely moved the slot below the label would keep a
+            # presence assertion green while every confirmed replacement silently became a
+            # hold — the exact failure this test exists to catch. Line-start PROSE that
+            # mentions `NEWER:` must not satisfy it either, so the side is read too.
+            # ⛔ LAST match of each, not first: the parser decides on `matches[-1]`, so a
+            # prompt that APPENDS a restatement of the slot after the label parses to a
+            # hold while a `.search()` pair still reads the first, harmless ones. The
+            # assertion has to be about the lines the parser actually consults.
+            newer = list(llm_choice._NEWER_LINE_RE.finditer(message))[-1]
+            label = list(llm_choice._LABEL_LINE_RE.finditer(message))[-1]
+            assert newer.start() < label.start(), (
+                "Stage 2 must elicit NEWER BEFORE the LABEL it decides: a direction "
+                "stated after the label is a hold, so no `replacement` could be confirmed")
+            assert "A" in newer.group("side") and "B" in newer.group("side"), (
+                "the NEWER slot must offer both sides, not merely mention the heading")
+
+    TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"
+
+
 # ── the guards compose: nothing but the guards decides before the model ─────
 
 
@@ -848,15 +1310,19 @@ class TestNothingElseInterceptsAPair:
 
 
 class TestTheCaptureBatchCarriesNoSourceIdentity:
-    """⛔ THE SHIPPED SENTENCE IS THE THIRD ARM, and Guard 5 cannot fire on it.
+    """⛔ `dispatch_connections`' DIRECT unlabelled-caller contract, pinned as such.
 
-    This is the one gap between the seam and the capture that a reader of the eval's
-    numbers cannot see: the eval LABELS each point with a `source_ref` carrying the case's
-    `author`, and `extractor_v2`'s `dispatch_connections(complete_list)` stamps nothing
-    (`connection_dispatch.nand_candidates` says so in its own comment, with the reason).
-    Measured at `#15808`: conflicts `15-16/17` labelled, `11/17` unlabelled, `report-005` back
-    in the false-alarm list. Filed as `#15892`; the assertions below pin the MECHANISM of
-    that gap so it cannot drift silently while the README still claims parity.
+    Since `#15892` the CAPTURE stamps a source identity onto every item before the batch
+    reaches the dispatch (`extractor_v2.stamp_batch_source_identity`), so the shipped path
+    grades real sides. This class pins what remains true for a caller that bypasses that
+    stamping — a hand-built batch, or a capture whose turns state nothing at all — which is
+    the ONLY shape `_same_source`'s both-unstated arm covers and the reason
+    `_provenance_line` still has a third sentence. The end-to-end threading is
+    `TestCaptureProvenanceThreading15892` below; this is the seam's own contract, asserted
+    THROUGH the seam rather than on a fixture.
+
+    Measured at `#15808` on the capture: conflicts `15-16/17` labelled, `11/17` unlabelled,
+    `report-005` back in the false-alarm list — the gap `#15892` closed.
     """
 
     def test_an_unlabelled_capture_takes_the_no_identity_arm_and_never_guard_five(self) -> None:
@@ -922,3 +1388,286 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
             f"answered — got {verdict['verdict']!r}")
         assert verdict.get("provenance_downgraded") is True, verdict
         assert not out["supersede_pairs"], out["supersede_pairs"]
+
+
+# ── provenance is THREADED onto the capture's batch, so the arms are live ────
+
+
+class TestCaptureProvenanceThreading15892:
+    """⛔ THE CAPTURE NOW STATES ITS SOURCE, so `_provenance_line` and Guard 5 are live.
+
+    `#15892`: both read each item's `doc_id` / `source_id` / `source_ref`, and the batch
+    `complete_list` (the OUTPUT_CONTRACT shape) states none of the three. Every production
+    pair therefore took `_same_source`'s both-unstated arm: Guard 5 could not fire, and a
+    replacement across two DOCUMENTS landed as if one source had said both — the write the
+    `#14924` owner ruling forbids. `extract_session_v2` now stamps the identity from the
+    TURN each point resolved to (`extractor_v2.stamp_batch_source_identity`),
+    deterministically at extraction time, before the dispatch reads the batch.
+
+    These arms are deliberately coarse and end-to-end: the claim is about what a CAPTURE
+    records, so they drive the real `extract_session_v2` with a scripted model and read the
+    result, rather than pinning the helper's internals. The unit-level matrix of the
+    helper's own rules is the third arm below.
+    """
+
+    #: Two statements about ONE entity that differ, so the seam must ask about the pair.
+    LEASE = ("The lease says 1000.", "The lease now says 1200.")
+
+    @classmethod
+    def _capture(cls, monkeypatch, *, document: bool = False):
+        """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
+
+        ``document=True`` gives each turn its own ``doc_id`` — two documents in one
+        conversation, which is the shape the ruling is about.
+        """
+        import json as _json
+
+        from tortoise import extractor_v2, llm_choice
+
+        def turn(i: int, text: str) -> dict:
+            row: dict[str, Any] = {"role": "user", "content": text}
+            if document:
+                row["doc_id"] = f"doc-{'ab'[i]}"
+            return row
+
+        turns = [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])]
+        embed = {
+            "entities": [{"name": "the lease", "kind": "core:workflow"}],
+            "events": [],
+            "points": [{"content": text, "pointKind": "statement",
+                        "about_entities": ["the lease"], "quote": text}
+                       for text in cls.LEASE],
+            "operators": [], "chain_notes": [], "link_before_create": [],
+            "relations": [],
+        }
+
+        class _Model:
+            route = "mock"
+
+            def complete(self, *, system: str, user: str, max_tokens=None) -> str:
+                if "STORY SUMMARIZER" in system:
+                    return " ".join(cls.LEASE)
+                if "ENTITY RESOLUTION" in system:
+                    return _json.dumps({"resolutions": [], "new": ["the lease"]})
+                return _json.dumps(embed)
+
+        asked: list[str] = []
+
+        def fake_as_escalate(model=None, *, model_id_override=None, stats=None):
+            def escalate(item_id: str, text: str, offered) -> str | None:
+                asked.append(text)
+                return "replacement" if "replacement" in offered else None
+            return escalate
+
+        monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+        # The shipped configuration: escalate UNSET (armed), the Jev decider OFF — the
+        # one rung a capture really constructs, and the one under test.
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+        out = extractor_v2.extract_session_v2(_Model(), turns, session_id="s-15892")
+        return out, asked
+
+    def test_one_session_stamps_its_session_and_its_replacement_lands(
+            self, monkeypatch) -> None:
+        out, asked = self._capture(monkeypatch)
+        assert not out["errors"], out["errors"]
+
+        assert {p["source_ref"] for p in out["embed_list"]["points"]} == {
+            "session:s-15892"}, out["embed_list"]["points"]
+        assert any("SAME standing source/conversation." in a for a in asked), (
+            "the seam was never told these two sides share a source — the identity did "
+            f"not reach the batch; asked: {[a[-80:] for a in asked]}")
+
+        verdict = out["connection_dispatch"]["nand"][0]
+        assert verdict["verdict"] == NLI_SUPERSEDE, verdict
+        assert verdict.get("provenance_downgraded") is not True, verdict
+        assert len(out["embed_list"].get("supersede_pairs") or ()) == 1, (
+            "a one-source replacement must still land — the arm exists to permit exactly "
+            f"this write; got {out['embed_list'].get('supersede_pairs')!r}")
+
+        assert all("source_ref" not in p for p in out["s2_embed"]["points"]), (
+            "the stamping MUTATED S2's own list: `s2_embed` is the pre-stage-4 record the "
+            "capture witness reads, so a stage-3 key written there reports the dispatch's "
+            f"work as S2's; got {out['s2_embed']['points']}")
+        assert {p["source_ref"] for p in out["payload"]["points"]} == {"session.md"}, (
+            "the Layer-1 write payload's own stamp is a SEPARATE mechanism (the document "
+            "link) and must not be re-pointed by the dispatch's episode identity; got "
+            f"{[p.get('source_ref') for p in out['payload']['points']]}")
+
+    def test_two_documents_never_replace_each_other(self, monkeypatch) -> None:
+        out, asked = self._capture(monkeypatch, document=True)
+        assert not out["errors"], out["errors"]
+
+        assert [p["source_ref"] for p in out["embed_list"]["points"]] == [
+            "doc-a", "doc-b"], out["embed_list"]["points"]
+        assert any("DIFFERENT authors/sources" in a for a in asked), (
+            "a two-document pair must be told the `#14924` ruling — this is the sentence "
+            f"an unlabelled batch never got; asked: {[a[-80:] for a in asked]}")
+
+        verdict = out["connection_dispatch"]["nand"][0]
+        assert verdict["verdict"] == NLI_CONTRADICTION, (
+            "one party cannot update another party's claim: a `replacement` across two "
+            f"documents must be recorded as a CONFLICT; got {verdict['verdict']!r}")
+        assert verdict.get("provenance_downgraded") is True, verdict
+        assert not (out["embed_list"].get("supersede_pairs") or ()), (
+            "a cross-document supersession was recorded — the write the ruling forbids; "
+            f"got {out['embed_list'].get('supersede_pairs')!r}")
+        assert any(o.get("op_type") == "NAND"
+                   for o in out["embed_list"]["operators"]), out["embed_list"]["operators"]
+        assert any(o.get("op_type") == "NAND"
+                   for o in out["payload"]["operators"]), (
+            "the downgraded pair must still reach the WRITE as a NAND, or the conflict is "
+            "decided and then discarded")
+
+    def test_the_stamping_rules(self) -> None:
+        """The helper's own contract, at the grain a caller can observe it.
+
+        Every rule below is a decision that changes a WRITE, so they are asserted together
+        on one batch rather than as a dozen micro-fixtures: precedence (what wins when a
+        row states more than one thing), the session fallback (so a single-session capture
+        has a source at all), index-not-position lookup (`_edus_from_conversation` drops
+        empty turns while keeping their indices), the multi-source fail-safe (an
+        unanchorable item is left unstated rather than stamped with a guess) and
+        copy-on-write (the batch and its items are never mutated).
+        """
+        from tortoise import extractor_v2 as v2
+
+        # ── `_edus_from_conversation`: a document turn carries its identity, a plain turn
+        # does not, and the plain turn's key set is unchanged (three keys, no `source_ref`).
+        edus = v2._edus_from_conversation([
+            {"role": "user", "content": "first", "doc_id": "doc-1"},
+            {"role": "user", "content": ""},                       # dropped, index kept
+            {"role": "user", "content": "second", "source_ref": "  doc-2  "},
+            {"role": "user", "content": "third"},
+        ])
+        assert [e["index"] for e in edus] == [0, 2, 3], edus
+        assert edus[0]["source_ref"] == "doc-1"
+        assert edus[1]["source_ref"] == "doc-2", "the identity must be STRIPPED"
+        assert set(edus[2]) == {"index", "role", "text"}, edus[2]
+
+        # ── precedence: `doc_id` > `source_id` > `source_ref`, and an unstated spelling is
+        # unstated (`None`, a bool and whitespace are not identities).
+        assert v2._extract_source_identity(
+            {"doc_id": "d", "source_id": "s", "source_ref": "r"}) == "d"
+        assert v2._extract_source_identity(
+            {"doc_id": True, "source_id": None, "source_ref": "  r  "}) == "r"
+        assert v2._extract_source_identity({"doc_id": True}) == ""
+        assert v2._extract_source_identity({"source_ref": "   "}) == ""
+
+        # ── one source in the whole batch: an item that anchors to no turn inherits it, so
+        # a single-session capture always has a standing to be same-as.
+        single = {
+            "points": [{"content": "first", "quote": "first"},
+                       {"content": "unanchored", "quote": "zzz"}],
+            "events": [{"content": "an event"}],
+        }
+        plain = v2._edus_from_conversation([{"role": "user", "content": "first"}])
+        out = v2.stamp_batch_source_identity(single, plain, session_id=None)
+        assert [p["source_ref"] for p in out["points"]] == ["session.md", "session.md"], (
+            "a blank/absent `session_id` must still yield the document the Layer-1 payload "
+            f"names, never an empty stamp; got {out['points']}")
+        assert out["events"][0]["source_ref"] == "session.md", (
+            "`events` must be stamped by the SAME rule as `points`")
+
+        # ── an explicit identity on the ITEM wins, and a turn's identity is found by
+        # `e["index"]` (the point quotes turn 2, which is `edus[1]` — a positional lookup
+        # would resolve it to turn 0's document, or to nothing at all).
+        kept = {"points": [{"content": "second", "quote": "second", "source_ref": "explicit"}],
+                "events": []}
+        assert v2.stamp_batch_source_identity(kept, edus)[
+            "points"][0]["source_ref"] == "explicit"
+        by_index = {"points": [{"content": "second", "quote": "second"}], "events": []}
+        assert v2.stamp_batch_source_identity(
+            by_index, edus)["points"][0]["source_ref"] == "doc-2", (
+            "the turn must be looked up by `e['index']`, not by list position")
+
+        # ── MULTI-SOURCE batch: a `[document, plain_turn]` mix names two sources, so an
+        # item that anchors to no turn is left UNSTATED. Stamping either one would assert a
+        # sameness the capture cannot prove — which is how a cross-source replacement lands.
+        mixed = v2._edus_from_conversation([
+            {"role": "user", "content": "first", "doc_id": "doc-1"},
+            {"role": "user", "content": "third"},
+        ])
+        batch = {"points": [{"content": "first", "quote": "first"},
+                            {"content": "third", "quote": "third"},
+                            {"content": "unanchored", "quote": "zzz"}],
+                 "events": [], "entities": [{"name": "the lease"}]}
+        out = v2.stamp_batch_source_identity(batch, mixed, session_id="sess")
+        assert [p.get("source_ref") for p in out["points"]] == [
+            "doc-1", "session:sess", None], (
+            "anchored items take their OWN turn's identity; the unanchorable one must stay "
+            f"unstated rather than be guessed; got {out['points']}")
+
+        # ── MULTI-SOURCE via explicit item identity: a single-session EDU batch plus one
+        # item carrying a distinct explicit `doc_id` also names two sources, so a second
+        # unanchorable item must stay unstated rather than inherit the session id.
+        item_mix = {
+            "points": [{"content": "from doc", "doc_id": "doc-x"},
+                       {"content": "unanchored", "quote": "zzz"}],
+            "events": [],
+        }
+        out_mix = v2.stamp_batch_source_identity(item_mix, plain, session_id="sess")
+        assert [p.get("source_ref") for p in out_mix["points"]] == [None, None]
+        assert out_mix["points"][0]["doc_id"] == "doc-x"
+
+        # ── CONSUMER SIDE (`connection_dispatch._assertion_rows`): a stamped item that
+        # ALSO carried a non-identity spelling (`doc_id: True`, `source_id: "   "`) must
+        # read the stamped `"doc-1"` — never `True` or `"   "` — so `_same_source` stays
+        # True on a single-document capture, and unstated rows yield `None`.
+        from tortoise.connection_dispatch import _assertion_rows
+        one_doc = v2._edus_from_conversation([
+            {"role": "user", "content": "alpha", "doc_id": "doc-1"},
+        ])
+        dirty = v2.stamp_batch_source_identity({
+            "points": [
+                {"content": "alpha one", "quote": "alpha",
+                 "about_entities": ["Acme"], "doc_id": True},
+                {"content": "alpha two", "quote": "alpha",
+                 "about_entities": ["Acme"], "source_id": "   "},
+            ],
+            "events": [],
+        }, one_doc, session_id="sess")
+        rows = _assertion_rows(dirty)
+        assert [r["source_ref"] for r in rows] == ["doc-1", "doc-1"], rows
+        assert _same_source(rows[0], rows[1], {}) is True
+        unstated_rows = _assertion_rows({
+            "points": [
+                {"content": "bare bool", "about_entities": ["Acme"], "doc_id": True},
+                {"content": "bare space", "about_entities": ["Acme"], "source_ref": "   "},
+            ],
+            "events": [],
+        })
+        assert [r["source_ref"] for r in unstated_rows] == [None, None], unstated_rows
+
+        # ── ⛔ A QUOTE IS THE ANCHOR, AND NOTHING ELSE IS: a quote-less item carries the
+        # model's ADVISORY `source_turn_id`, which resolves to `doc-1` here. Trusting it
+        # would stamp a doc-2 point with doc-1, grade the pair same-as and let a
+        # cross-document replacement LAND (the `#14924` write) — so it must stay unstated
+        # in a multi-source batch and take the sole source only where there is one.
+        advisory = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                    "events": []}
+        warned: list[str] = []
+        assert v2.stamp_batch_source_identity(
+            advisory, mixed, session_id="sess", warnings=warned
+        )["points"][0].get("source_ref") is None, (
+            "a quote-less item was anchored on the model's `source_turn_id`, which is "
+            "advisory — a self-report decided its source, and the multi-source fail-safe "
+            "stopped being one")
+        assert warned, "the un-anchored multi-source item must be recorded, not silent"
+        one_source = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                      "events": []}
+        assert v2.stamp_batch_source_identity(
+            one_source, plain, session_id="sess")["points"][0]["source_ref"] == (
+                "session:sess"), (
+            "with ONE source in the batch the quote-less item inherits it — the arm that "
+            "lets a single-capture replacement land at all")
+
+        # ── COPY-ON-WRITE: neither the outer batch nor any item is mutated, and the
+        # stamped items are new objects (an in-place write would edit `s2_embed`).
+        assert "source_ref" not in single["points"][0], (
+            "the caller's batch was MUTATED — `result['s2_embed']` is this same object")
+        assert "source_ref" not in batch["points"][0]
+        assert out["points"][0] is not batch["points"][0]
+        assert out["entities"] == [{"name": "the lease"}], (
+            "every OTHER key on the batch must survive the copy — the helper rebuilds only "
+            "`points` and `events`")
