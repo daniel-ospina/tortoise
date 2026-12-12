@@ -398,9 +398,18 @@ object_owner_state() { # id body -> 0 OWNED, 1 FOREIGN (names another), 2 UNATTR
   #                      count or delete it.
   #   * UNATTRIBUTABLE - not a JSON object, an empty object, or an empty string:
   #                      it claims nothing, so it is neither a foreign claimant
-  #                      nor proof of ownership. Each caller decides: an ADOPT
-  #                      takes it (the store does too - `_read_json` folds these
-  #                      to `{}` and treats that as nothing), a DELETE does NOT.
+  #                      nor proof of ownership. Each caller states its policy,
+  #                      and they differ on purpose:
+  #                        ADOPT   takes OWNED and UNATTRIBUTABLE (the store takes
+  #                                the unattributable case too - `_read_json`
+  #                                folds it to `{}` and the create path treats
+  #                                that as nothing), and never FOREIGN.
+  #                        DELETE  removes everything except FOREIGN and a body
+  #                                it could not READ: an object that names nobody
+  #                                is not another incident's dedup point, so
+  #                                clearing it lets the next occurrence file.
+  #                        STREAK  reads and writes only OWNED - a count on an
+  #                                object we cannot attribute is not ours to move.
   #
   # The caller owns the fourth case, ABSENT, which is not a body at all:
   # `r2_get_state` reports it (rc 1), so absence is never an occupancy claim.
@@ -889,7 +898,7 @@ gh_record_occurrence() { # number kind id
 }
 gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
   [ -n "$GH_TOKEN" ] || return 0
-  local kind="${3:-}" id="${4:-}" code=""
+  local kind="${3:-}" id="${4:-}" code="" _ost=0
   # #3907 review (P2) / #3029-#3031 class, cycle-2 review P1 — the shell twin of
   # the Python fix in alert_store.resolve_incident. The pre-fix close was
   # `curl … >/dev/null 2>&1 || true`, so a 403/5xx (or a transport failure) left
@@ -1121,7 +1130,7 @@ gh_create_issue() { # <title> <body> -> issue number on stdout, "" when UNFILED
   printf '%s' "$n"
 }
 file_alert() { # kind title body dedup_id
-  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0
+  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0 _ost=0
   LOUD=1
   # #12135: the dedup object is created with `aws s3api put-object`. Without the
   # CLI this used to reach r2_put_once, fail there, and report "conditional write
@@ -1158,13 +1167,19 @@ file_alert() { # kind title body dedup_id
     # An empty read cannot yield an issue number to adopt and nothing may be
     # assumed about it — skip rather than claim it (#3402).
     if [ -z "$_body" ]; then continue; fi
-    # #3402: the body decides WHOSE object it is. An alias whose sentinel NAMES
-    # a subject belongs to that subject (a real subject called `global`/`_` lives
-    # at the platform spelling) — adopting it here would silence a real team's
-    # filing under the platform incident. `object_owned_by` is the shared
-    # predicate (`AlertStore._owns_state` in Python).
-    if ! object_owned_by "${id:-}" "$_body"; then
-      log "dedup: ${kind} not adopting ${_k} — its sentinel is not this incident's (#3402)"
+    # #3402: the body decides WHOSE object it is, with the same three outcomes
+    # every other caller uses. FOREIGN is never adopted (a real subject called
+    # `global`/`_` lives at the platform spelling, and adopting it would silence
+    # that team's filing); UNATTRIBUTABLE claims nothing, so it is not adopted
+    # AND not reported as a claimant — naming a phantom second incident for a
+    # corrupt object sends triage after the wrong thing.
+    object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+    if [ "$_ost" = "1" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its sentinel names ANOTHER incident (#3402)"
+      continue
+    fi
+    if [ "$_ost" = "2" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its body could not be attributed to any incident (#3402)"
       continue
     fi
     alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"
@@ -1194,7 +1209,7 @@ file_alert() { # kind title body dedup_id
   #
   # #3402: take the create-once point on the first spelling this incident OWNS —
   # created here, or an existing object whose BODY is this incident's
-  # (`object_owned_by`). The canonical spelling can hold a DIFFERENT incident's
+  # (`object_owner_state`). The canonical spelling can hold a DIFFERENT incident's
   # sentinel (a real subject named `_`/`global` wrote the platform's own key
   # before the escape existed); adopting that would never file this incident, and
   # backfilling would overwrite the other one. The platform has two spellings, so

@@ -416,6 +416,12 @@ case "$op" in
     # object only. A test that must exercise the create-once write
     # (`r2_put_once`) uses this so `file_alert`'s #2844 legacy-alias pre-read
     # (which consults `global.json`) does not adopt the object first.
+    # #3402: a DIFFERENT body for the legacy alias spelling, so a case can hold
+    # one incident's object on each of the two spellings (the cross-talk shape).
+    if [ -n "${STUB_GET_BODY_ALIAS:-}" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
+      printf '%s' "$STUB_GET_BODY_ALIAS"
+      exit 0
+    fi
     if [ "${STUB_GET_ONLY_CANONICAL:-0}" = "1" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
       # #3402: a key this fixture does not hold is either ABSENT (the CLI says
       # NoSuchKey — the arm the driver must skip SILENTLY) or a FAILED read (a
@@ -627,7 +633,7 @@ reset_case() {
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_SEARCH_FAIL STUB_GH_SEARCH_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
-        STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL \
+        STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL STUB_GET_BODY_ALIAS \
         STUB_GH_CLOSE_CODE \
         STUB_LIST_FAIL STUB_LIST_FAIL_TEAM STUB_FLAT_FAIL STUB_INDEX_FAIL GH_ISSUE_STATE STUB_ISSUE_CODE \
         STUB_TOP_NOT_JSON \
@@ -1200,6 +1206,31 @@ assert_not_contains "$OUT" "could not be read" \
   "29d. absence is NOT reported as a failed read"
 assert_not_contains "$OUT" "keeping ops/alerts/APP_DOWN/global.json" \
   "29d. …and no keep line either — absence is silent"
+
+# ── 29e. a DELETE never takes an object that NAMES another incident (#3402) ──
+# The two spellings hold TWO different incidents: the platform's on `_.json` (the
+# one being resolved) and a real subject `_`'s on `global.json`. The resolve must
+# clear its own object and LEAVE the other, or that subject's open issue is
+# stranded and its next recurrence files a duplicate — #2844 inverted, on the
+# delete side. This is the guard's only coverage anywhere: nothing else seeds two
+# different bodies (the Python window harness stubs `gh_close` out).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_BODY_ALIAS='{"kind":"APP_DOWN","team_id":"_","issue_number":41}'
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29e. the resolved incident's OWN sentinel is deleted"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29e. another incident's sentinel on the alias spelling is KEPT"
+assert_contains "$OUT" "keeping ops/alerts/APP_DOWN/global.json" \
+  "29e. …and the keep is recorded, naming why"
+assert_contains "$OUT" "names ANOTHER incident" \
+  "29e. the diagnosis is attribution, not a read failure"
 
 # ── 29b. a FAILED close keeps the dedup object (cycle-2 review P1) ─────────
 # The shell twin of the Python P0: deleting the object on a failed PATCH leaves
