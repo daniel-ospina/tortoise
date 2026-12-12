@@ -74,6 +74,18 @@ A monitor that silently skips is worse than none: it converts "we do not know" i
 
 Public stdout carries metadata only — status, tier names, channel states. Never a
 balance figure, never an email address (see :func:`public_summary`).
+
+STATED RESIDUAL — a COMBINED R2 + DeepSeek outage
+-------------------------------------------------
+The monitor-error cooldown lives in the same R2 object as the ratchet, so when the
+state store is ALSO down there is nowhere to record it, and the blindness page
+repeats once per poll (every 30 minutes) for as long as both outages last. That is
+deliberate rather than overlooked: the alternative is a page that decides it has
+already said something it could not remember saying, which is the silent-skip class
+this module exists to remove. The EMAIL leg is still deduped for 24 h by Resend's
+idempotency cache (its key is day-scoped); the Telegram leg repeats. A page every
+half hour during a double outage is the cheap side of that trade, and the R2-
+degraded arm's day-scoped keys mean the TIER pages do not repeat.
 """
 from __future__ import annotations
 
