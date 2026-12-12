@@ -400,6 +400,13 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             '  "confidential": true\n}\n---\n',
         ),
         _write(repo, "docs/notes/flow-hash-key.md", '---\n{"a#b": 1, "confidential": true}\n---\n'),
+        # A `#` inside a QUOTED KEY is protected content, not a comment: the two-pass version
+        # unquoted first, lost that protection, and ate the comma before the declaration.
+        _write(
+            repo,
+            "docs/notes/flow-hash-in-key.md",
+            '---\n{"Note #1": "x", "confidential": true}\n---\n',
+        ),
         # An ANCHOR before the key is still the key.
         _write(repo, "docs/notes/flow-anchor-key.md", "---\n{&x confidential: true}\n---\n"),
         # A flow spelling of the PUBLIC declaration is still a form we cannot read: refused
@@ -453,6 +460,9 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
     # two escapes doing their documented job on an unknown form.
     published = [
         _write(repo, "docs/notes/flow-tags.md", "---\n{tags: [docs, public]}\n---\n"),
+        # …and the OVER-BLOCK direction: a quoted key that merely contains a guard key's
+        # spelling (`x, type`) declares nothing about privacy.
+        _write(repo, "docs/notes/flow-lookalike-key.md", '---\n{"x, type": "y"}\n---\n'),
         _write(
             repo,
             "docs/notes/flow-note.md",
@@ -499,7 +509,9 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # 2b runs before that arm), so its recipe must not be printed as a remedy.
         block = _refusal_for(out, path)
         assert guard.OVERRIDE_MARKER in block, path
-        assert "audience: public` to the YAML frontmatter" not in block, path
+        # The recipe's own first line, not its prose: the marker-only arm must not print
+        # an escape it cannot honour.
+        assert "        markdown -> add" not in block, path
 
     code, out, err = _run(capsys, "--root", str(repo), *published)
     assert code == 0, out + err

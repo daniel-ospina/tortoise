@@ -378,7 +378,7 @@ def _decode(raw: bytes) -> str | None:
 #: Frontmatter keys this guard reads. A value this parser cannot reduce to a flat scalar
 #: (a multi-line `>`/`|` block, a nested mapping, a sequence) is refused rather than
 #: silently ignored — the fail-closed direction, with `public-repo-ok` as the escape (see
-#: :func:`evaluate`'s step 6).
+#: :func:`evaluate`'s step 2c).
 GUARD_KEYS = frozenset({"audience", "confidential", "type"})
 #: A guard key named inside a FLOW collection (`{confidential: true}`, JSON frontmatter
 #: `{"confidential": true}`), where the value is in a form this parser does not read.
@@ -525,24 +525,50 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     (`{note: "see, audience: private above"}`) declares nothing (#15929 review).
     """
     text = "\n".join(flow)
-
-    def swap(match: re.Match[str]) -> str:
-        return _unescape(match.group(0)[1:-1]) if re.match(r"\s*:", text[match.end() :]) else '""'
-
-    # Blank the quoted spans, then the COMMENTS — a `#` runs to end of line in a flow too, and
-    # leaving it in broke the scan on its first-class YAML token: `{\n  # generated\n
-    #  "confidential": true\n}` published while the block spelling was refused (#15929
-    # review). `_flow_depth` already ends a line at `#`; this is the same rule for the scan.
-    # A `#` starts a comment only at the start of a line or after whitespace (YAML's rule).
-    # Stripping EVERY `#` ate the comma after a URL fragment (`…/page/#intro,`) and the scan
-    # then missed the declaration that followed it — a fail-open this PR introduced and a
-    # fresh review caught (#15929 review).
-    visible = re.sub(r"(?:^|(?<=\s))#[^\n]*", "", _QUOTED_SPAN.sub(swap, text))
+    # ONE quote-aware pass: quotes protect their content, and a `#` starts a comment only
+    # outside them and only at a line start or after whitespace (YAML's rule). Doing this in
+    # two regex passes cannot work — unquoting first LOSES the protection, and the comment
+    # strip then eats the `,` that separates keys: `{"Note #1": "x", "confidential": true}`
+    # published, and `{"x, type": "y"}` refused a document with no declaration at all
+    # (#15929 review, both directions).
+    visible: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in {'"', "'"}:
+            end = index + 1
+            while end < len(text):
+                if text[end] == "\\" and char == '"':
+                    end += 2
+                    continue
+                if text[end] == char:
+                    break
+                end += 1
+            body = text[index + 1 : end]
+            # A quoted span followed by `:` is a KEY (`{"confidential": true}`), so it is
+            # unquoted and unescaped; anywhere else it is a VALUE and is blanked, because a
+            # value that MENTIONS a guard key declares nothing (`{note: "audience: private"}`).
+            rest = text[end + 1 :]
+            # …and only a key this guard READS is emitted bare; every other quoted span
+            # becomes a placeholder, so a KEY that merely contains a guard key's spelling
+            # (`{"x, type": "y"}`) cannot be mistaken for one (#15929 review).
+            key = _unescape(body)
+            is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
+            visible.append(key if is_guard_key else '""')
+            index = end + 1
+            continue
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline
+            continue
+        visible.append(char)
+        index += 1
+    joined = "".join(visible)
     # A NODE PREFIX between the delimiter and the key (`{? confidential: true}`,
     # `{!!str confidential: true}`, `{&a confidential: true}`) names how the node is
     # written, not what it is — strip it and the key is where it was (#15929 review).
-    visible = re.sub(r"([{,\[])\s*(?:[?&!]\S*\s+)+", r"\1 ", visible)
-    return bool(_GUARD_KEY_IN_FLOW.search(visible))
+    joined = re.sub(r"([{,\[])\s*(?:[?&!]\S*\s+)+", r"\1 ", joined)
+    return bool(_GUARD_KEY_IN_FLOW.search(joined))
 
 
 def _block_value(lines: Sequence[str], index: int) -> str:
@@ -733,7 +759,9 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     3. `audience: public`                       → allow (same, in frontmatter)
     4. a private-only path                      → refuse (fixtures exempt, see FIXTURE_ROOTS)
     5. a commercial `type:`                     → refuse
-    6. a guard-key block we cannot reduce       → refuse (marker may lift it)
+    2c. a guard-key block we cannot reduce      → refuse, MARKER ONLY may lift it: same
+        (a multi-line `>`/`|`, a nested mapping)     UNKNOWN as 2b, and placed there for the
+                                                     same reason
     """
     raw = (read or _filesystem_reader(root))(path)
     text = _decode(raw) if raw is not None else None
@@ -1103,9 +1131,10 @@ def render(findings: Sequence[Finding]) -> str:
     """The refusal block: WHY, WHERE TO PUT IT INSTEAD, HOW TO OVERRIDE.
 
     Every refusal carries all three, because a gate that only says "no" is a gate
-    an agent works around: it renames the file or moves it one directory over. The
-    override is printed unconditionally (not "contact an admin") because the honest
-    statement is that the author knows something the guard does not."""
+    an agent works around: it renames the file or moves it one directory over. WHICH
+    override is printed is not unconditional — :func:`_remedy_lines` prints only the ones
+    that can actually lift that finding (`Finding.overrides`), because a recipe that cannot
+    work is how a gate teaches `--no-verify`."""
     lines: list[str] = [
         "",
         f"⛔ public-repo hygiene — {len(findings)} file(s) refused "
