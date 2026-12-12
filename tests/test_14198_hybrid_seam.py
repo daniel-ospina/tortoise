@@ -1177,6 +1177,29 @@ class TestCaptureProvenanceThreading15892:
         })
         assert [r["source_ref"] for r in unstated_rows] == [None, None], unstated_rows
 
+        # ── ⛔ A QUOTE IS THE ANCHOR, AND NOTHING ELSE IS: a quote-less item carries the
+        # model's ADVISORY `source_turn_id`, which resolves to `doc-1` here. Trusting it
+        # would stamp a doc-2 point with doc-1, grade the pair same-as and let a
+        # cross-document replacement LAND (the `#14924` write) — so it must stay unstated
+        # in a multi-source batch and take the sole source only where there is one.
+        advisory = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                    "events": []}
+        warned: list[str] = []
+        assert v2.stamp_batch_source_identity(
+            advisory, mixed, session_id="sess", warnings=warned
+        )["points"][0].get("source_ref") is None, (
+            "a quote-less item was anchored on the model's `source_turn_id`, which is "
+            "advisory — a self-report decided its source, and the multi-source fail-safe "
+            "stopped being one")
+        assert warned, "the un-anchored multi-source item must be recorded, not silent"
+        one_source = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                      "events": []}
+        assert v2.stamp_batch_source_identity(
+            one_source, plain, session_id="sess")["points"][0]["source_ref"] == (
+                "session:sess"), (
+            "with ONE source in the batch the quote-less item inherits it — the arm that "
+            "lets a single-capture replacement land at all")
+
         # ── COPY-ON-WRITE: neither the outer batch nor any item is mutated, and the
         # stamped items are new objects (an in-place write would edit `s2_embed`).
         assert "source_ref" not in single["points"][0], (
