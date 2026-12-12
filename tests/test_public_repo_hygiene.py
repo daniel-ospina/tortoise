@@ -83,6 +83,11 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]
     return code, captured.out, captured.err
 
 
+def _refusal_for(out: str, path: str) -> str:
+    """The refusal block for one path — its WHY, without the AX boilerplate every block shares."""
+    return out.split(f"── {path}\n", 1)[1].split("── ", 1)[0]
+
+
 # ── the two things a regex can know: location and a private declaration ──────
 
 
@@ -245,6 +250,106 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
     assert code_refused == 1, out_refused
     assert out_refused.count("── ") == len(refused)
     assert "confidential: true" in out_refused
+
+
+def test_a_value_on_the_following_indented_line_is_read(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A declaration written on the line BELOW its key is still a declaration.
+
+    `yaml.safe_load` reads `confidential:\n  true` as `True`, and the parser read every
+    indented line as "not a key" — so the value parsed to `""` and the
+    private-declaration arm never fired while the document published. The same applies to
+    the three other ways the value lands on that line: a comment-only inline value, a
+    comment line between, and a bare tag (`audience: !!str`).
+
+    Reading it makes it a REAL declaration, so the marker arm cannot lift it (#15929
+    review: `confidential:\n  true` plus a stale `public-repo-ok` published, while the
+    inline twin `confidential: true` plus the same marker was refused). What the parser
+    still cannot reduce — a nested mapping, a sequence, a multi-line folded block, a flow
+    collection — is refused as unreadable rather than read as "no declaration", and the
+    flow sentinel is not spoofable from the document's own key namespace."""
+    # Read as the declaration it is: refused, and named as a private declaration (so no
+    # marker lifts it — the `declared-private` sibling above pins that half).
+    declared = [
+        _write(repo, "docs/notes/indented-value.md", "---\naudience:\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-bool.md", "---\nconfidential:\n  true\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-trailing-comment.md",
+            "---\nconfidential:  # do not publish\n  true\n---\n",
+        ),
+        _write(
+            repo, "docs/notes/indented-comment-line.md", "---\naudience:\n# note\n  private\n---\n"
+        ),
+        _write(repo, "docs/notes/indented-tag.md", "---\naudience: !!str\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-block-scalar.md", "---\naudience: >\n  private\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-declared-private.md",
+            "---\nconfidential:\n  true\n---\n# public-repo-ok: stale template marker\n",
+        ),
+        # A declaration in a form the parser cannot read, beside an `audience: public` in the
+        # same file: PRECEDENCE says the private side wins, so this must not publish just
+        # because the readable half says public (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-private-with-public.md",
+            "---\naudience: public\n{confidential: true}\n---\n",
+        ),
+    ]
+    # A block the parser cannot reduce stays REFUSED — and a flow collection cannot be
+    # cleared by a key the document invents in the sentinel's old namespace.
+    unreadable = [
+        _write(repo, "docs/notes/indented-mapping.md", "---\naudience:\n  owner: x\n---\n"),
+        _write(repo, "docs/notes/indented-sequence.md", "---\ntype:\n  - strategy\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-multiline.md",
+            "---\naudience: >\n  a folded paragraph\n  of prose\n---\n",
+        ),
+        _write(
+            repo,
+            "docs/notes/flow-spoof.md",
+            "---\n{confidential: true}\n__flow_mapping__:\n---\n",
+        ),
+    ]
+    # Honest writing keeps publishing: the same declaration in its OTHER spelling, a
+    # nested mapping under a key this guard does not read, and a plain key that happens to
+    # be spelled like a former sentinel.
+    published = [
+        _write(repo, "docs/notes/indented-public.md", "---\naudience:\n  public\n---\n"),
+        _write(
+            repo,
+            "docs/notes/indented-nonguard.md",
+            "---\ntitle:\n  A wrapped title\nmetadata:\n  owner: x\naudience: public\n---\n",
+        ),
+        _write(repo, "docs/notes/former-sentinel.md", "---\n__flow_mapping__: x\n---\n"),
+        # A flow collection that names NONE of the keys this guard reads is not a privacy
+        # declaration, so refusing it would block honest work for nothing.
+        _write(
+            repo,
+            "docs/notes/innocent-flow.md",
+            "---\naudience: public\n{tags: [docs, public]}\n---\n",
+        ),
+    ]
+
+    code, out, _ = _run(capsys, "--root", str(repo), *declared)
+    assert code == 1, out
+    for path in declared:
+        assert f"── {path}" in out, path
+    # Named as the DECLARATION it is, not as an unreadable block: that is what makes the
+    # marker arm in the sibling test unable to lift it.
+    for path in declared:
+        assert "declares `" in _refusal_for(out, path), path
+
+    code, out, _ = _run(capsys, "--root", str(repo), *unreadable)
+    assert code == 1, out
+    for path in unreadable:
+        assert f"── {path}" in out, path
+
+    code, out, err = _run(capsys, "--root", str(repo), *published)
+    assert code == 0, out + err
 
 
 # ── Layer 1.5: the local semantic pass ───────────────────────────────────────
@@ -627,22 +732,47 @@ def test_a_missing_merge_base_is_announced_and_bounded(
     repo = tmp_path / "scratch"
     _git_repo(repo)
 
+    # A private document that main added and then deleted: absent at HEAD, so only the
+    # add-then-delete arm can see it — and only when the range is trustworthy.
+    _write(repo, "product/strategy/retired.md", "# Retired\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "add a private doc")
+    _git(repo, "rm", "-q", "product/strategy/retired.md")
+    _git(repo, "commit", "-qm", "remove it")
+    # …and one that main still carries at HEAD, so the degraded run has something real to
+    # grade: it differs from the unrelated history AND exists at the pushed commit.
+    _write(repo, "docs/gtm/current.md", "# Current motion\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "add a still-present private doc")
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
     # An UNRELATED history: `merge-base` between main and this tip cannot exist.
     _git(repo, "checkout", "-q", "--orphan", "orphan")
+    _git(repo, "rm", "-rq", "--cached", ".")
     _write(repo, "docs/orphan.md", "# Orphan\n")
-    _git(repo, "add", ".")
+    _git(repo, "add", "docs/orphan.md")
     _git(repo, "commit", "-qm", "orphan")
     unrelated = _git(repo, "rev-parse", "HEAD").strip()
-    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-q", "-f", "main")
+
+    # The premise: on a trustworthy range (`root` is an ancestor) BOTH documents are
+    # refused — the one the history added and deleted, and the one still in the tree.
+    # Without this the degraded run below proves nothing.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", root)
+    assert code == 1, out
+    assert "product/strategy/retired.md" in out
+    assert "docs/gtm/current.md" in out
 
     code, out, err = _run(capsys, "--root", str(repo), "--diff", unrelated)
-    assert code == 0, out + err
+    assert code == 1, out + err
     assert "cannot find a merge base" in err
     assert "unshallow" in err
-    # Bounded: the orphan tree's files are not part of what this checkout publishes, so the
-    # run is a handful of paths (the differing ones present at HEAD), not the whole history.
-    assert "checked" in out
-    assert int(out.split("OK — ")[1].split(" ")[0]) <= 3, out
+    # Bounded to what the push actually publishes: the document that main deleted is not
+    # refused (the old `base = ref` fallback refused it, and 21 like it on the real repo),
+    # while the private document that DOES differ and still exists is still graded — the
+    # bound is not a pass over nothing.
+    assert "product/strategy/retired.md" not in out
+    assert "docs/gtm/current.md" in out
 
 
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(

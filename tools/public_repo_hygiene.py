@@ -367,24 +367,29 @@ def _decode(raw: bytes) -> str | None:
     return raw.decode("utf-8-sig", errors="replace")
 
 
-def _head_text(path: Path) -> str | None:
-    """The first :data:`HEAD_BYTES` of a file as text, or None when it is not text."""
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(HEAD_BYTES)
-    except OSError:
-        return None
-    return _decode(head)
-
-
-#: Frontmatter keys this guard reads. A value written as a YAML BLOCK SCALAR
-#: (`type: >` then an indented value) is not read by the subset parser, so it is refused
-#: rather than silently ignored — the fail-closed direction, with `public-repo-ok` as the
-#: escape (see :func:`evaluate`'s step 6).
+#: Frontmatter keys this guard reads. A value this parser cannot reduce to a flat scalar
+#: (a multi-line `>`/`|` block, a nested mapping, a sequence) is refused rather than
+#: silently ignored — the fail-closed direction, with `public-repo-ok` as the escape (see
+#: :func:`evaluate`'s step 6).
 GUARD_KEYS = frozenset({"audience", "confidential", "type"})
+#: A guard key named inside a FLOW collection (`{confidential: true}`), where the value is
+#: in a form this parser does not read. A flow collection that names none of them
+#: (`{tags: [public, docs]}`) is not a privacy declaration and is ignored.
+_GUARD_KEY_IN_FLOW = re.compile(r"(?:^|[{,\s])(audience|confidential|type)\s*:", re.IGNORECASE)
 BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
-#: Sentinel for a frontmatter line this parser cannot read at all (a flow mapping).
-UNREADABLE_FLOW = "__flow_mapping__"
+
+
+class Frontmatter(dict[str, str]):
+    """Top-level `key: value` pairs, plus whether a FLOW collection was seen.
+
+    The flow flag is an ATTRIBUTE, not a dict key, because a dict key lives in the
+    namespace the guarded document writes: a `__flow_mapping__:` line both SPOOFED the
+    sentinel and **cleared** a detection that had already fired (`fields.get(...)` on the
+    empty value it wrote), re-publishing `{confidential: true}` (#15929 review).
+    `_key_name()` always returns a `str`, so nothing a document writes can reach this.
+    """
+
+    unreadable_flow: bool = False
 
 
 def _key_name(raw_key: str) -> str:
@@ -405,14 +410,22 @@ def _scalar(value: str) -> str:
     `#`. A QUOTED value keeps its content verbatim — `audience: "public # really"` is one
     string, and cutting inside it would invent an override the file does not have.
 
+    A value that is ONLY a comment, or only a TAG (`audience: !!str`, whose scalar is on
+    the next line), is EMPTY — the caller then reads the block below it. Returning the
+    comment or the tag as if it were the value is how `confidential:  # do not publish`
+    followed by `  true` published: the lookahead for an indented value was gated on the
+    scalar being empty, and a comment is not empty (#15929 review).
+
     Measured before this (#15921 review): `confidential: true  # do not publish, NDA terms`
     was ALLOWED while the same line without the comment was refused — a fail-open on the
     only check that catches a private document at a public path."""
     value = value.strip()
-    # `!!str private` / `!!bool true` — a tag names the type, not part of the value.
-    tagged = re.match(r"!!\w+\s+", value)
+    # `!!str private` / `!!bool true` / a bare `!!str` naming the type of the block below.
+    tagged = re.match(r"!!\S+\s*", value)
     if tagged:
         value = value[tagged.end() :].strip()
+    if not value or value.startswith("#"):
+        return ""
     if value[:1] in {'"', "'"}:
         quote = value[0]
         end = value.find(quote, 1)
@@ -420,15 +433,53 @@ def _scalar(value: str) -> str:
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 
-def frontmatter(text: str) -> dict[str, str]:
+#: One indented line that is a VALUE rather than the start of a nested structure:
+#: `owner: x` is a mapping, `- x` a sequence, `{…}`/`[…]` a flow collection.
+_NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
+
+
+def _block_value(lines: Sequence[str], index: int) -> str:
+    """The value a `key:` wrote on the FOLLOWING indented line(s).
+
+    `key:` with an empty (or tag-only, or comment-only) inline value is how YAML spells a
+    value on the next line — `audience:` then `  private`, and the explicit block-scalar
+    twin `audience: >` then `  private`. This parser has no grammar, so it reads exactly
+    ONE flat scalar line and refuses to guess otherwise.
+
+    Returns "" when there is no indented block at all (the key genuinely has no value),
+    the value when the block is one flat scalar, and `>` when a block EXISTS this parser
+    cannot reduce — a nested mapping, a sequence, a flow collection, or a multi-line block
+    whose folding is not implemented. The distinction matters: "no value" is the absent
+    answer, and returning it for a block that is there is the fail-open this closes.
+
+    ⛔ `yaml.safe_load` reads `confidential:\n  true` as `True`; skipping the indented line
+    read it as NO declaration and the document published (#15929 review)."""
+    content: list[str] = []
+    for look in lines[index + 1 :]:
+        stripped = look.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if look[:1] not in {" ", "\t"}:
+            break
+        content.append(stripped)
+    if not content:
+        return ""
+    if len(content) == 1 and not _NESTED_VALUE.match(content[0]):
+        return _scalar(content[0])
+    return ">"
+
+
+def frontmatter(text: str) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
     A deliberately small subset — no lists, no nesting, no anchors — because the
     three keys this guard reads are always written as flat scalars, and a
     dependency on a real YAML parser would put a C extension on the pre-commit hot
-    path. Lines that are indented, blank, `#` comments or `-` items are skipped, so
+    path. Lines that are indented, blank, `#` comments or `-` items are skipped as KEYS, so
     a nested `audience:` under some other key can never be misread as the
-    document's own. A trailing `#` comment on a scalar IS understood (:func:`_scalar`),
+    document's own — but a value written on the indented line BELOW its key
+    (`audience:` then `  private`) IS that key's value, and :func:`_block_value` reads it.
+    A trailing `#` comment on a scalar IS understood (:func:`_scalar`),
     because it is ordinary YAML and leaving it in silently disarmed the
     private-declaration arm.
 
@@ -441,8 +492,8 @@ def frontmatter(text: str) -> dict[str, str]:
     while start < len(lines) and not lines[start].strip():
         start += 1
     if start >= len(lines) or lines[start].strip() != "---":
-        return {}
-    fields: dict[str, str] = {}
+        return Frontmatter()
+    fields = Frontmatter()
     for index in range(start + 1, len(lines)):
         line = lines[index]
         if line.strip() in {"---", "..."}:
@@ -453,25 +504,26 @@ def frontmatter(text: str) -> dict[str, str]:
         # declaration inside it is invisible to this parser — recorded as unreadable rather
         # than skipped, because skipping it is the fail-open direction.
         if line[:1] in {"{", "["}:
-            fields[UNREADABLE_FLOW] = ">"
+            # A flow collection is not parsed here. It is a DECLARATION only if it names a
+            # key this guard reads: `{confidential: true}` is a declaration in a form we
+            # cannot verify (and, per precedence, is then treated as private), while
+            # `{tags: [public, docs]}` declares nothing about privacy and refusing it would
+            # block honest work for nothing.
+            if _GUARD_KEY_IN_FLOW.search(line):
+                fields.unreadable_flow = True
             continue
         key, sep, value = line.partition(":")
         if not sep:
             continue
         name = _key_name(key)
         scalar = _scalar(value)
-        if not scalar:
-            # An EMPTY inline value whose next non-blank line is INDENTED is a YAML block
-            # (`audience:` then `  private`), and the value lives on a line this parser
-            # skips. Recorded as unreadable, not as absent: `yaml.safe_load` reads
-            # `audience:\n  private` as `private`, and treating it as no declaration
-            # published the document (measured at #15921 review).
-            for look in lines[index + 1 :]:
-                if not look.strip():
-                    continue
-                if look[:1] in {" ", "\t"}:
-                    scalar = ">"
-                break
+        if not scalar or scalar in BLOCK_SCALAR_INDICATORS:
+            # The value, if any, is on the following INDENTED line(s) — `audience:` then
+            # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
+            # when the block cannot be reduced, so the unreadable arm still refuses it.
+            block = _block_value(lines, index)
+            if block:
+                scalar = block
         fields[name] = scalar
     return fields
 
@@ -508,6 +560,18 @@ def _hard_private_declaration(fields: dict[str, str]) -> str | None:
         return "the file's YAML frontmatter declares `audience: private`"
     if fields.get("confidential", "").strip().lower() in _TRUE_VALUES:
         return "the file's YAML frontmatter declares `confidential: true`"
+    # ⛔ An UNREADABLE declaration of a key this guard reads is treated as PRIVATE, not as
+    # unknown. Precedence is the reason: the documented rule is that an explicit private
+    # declaration wins over any override, so a value we cannot read must not be outbidden by
+    # an `audience: public` or a `public-repo-ok` line in the same file — that combination
+    # published `---\naudience: public\n{confidential: true}\n---` at #15929 review, while
+    # its inline twin was refused. The remedy is to state the value inline.
+    if fields.unreadable_flow:
+        return (
+            "the file's YAML frontmatter declares `audience` / `confidential` / `type` "
+            "inside a flow mapping (`{…}` / `[…]`), a form this parser cannot read — state "
+            "that value inline"
+        )
     return None
 
 
@@ -543,7 +607,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
         if text is not None
         else (raw.decode("utf-8-sig", errors="replace") if raw is not None else None)
     )
-    fields = frontmatter(text) if text is not None else {}
+    fields = frontmatter(text) if text is not None else Frontmatter()
 
     declared = _hard_private_declaration(fields)
     if declared is not None:
@@ -591,7 +655,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     unreadable = sorted(
         key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
     )
-    if fields.get(UNREADABLE_FLOW, ""):
+    if fields.unreadable_flow:
         unreadable.append("a flow mapping (`{…}` / `[…]`)")
     if unreadable:
         return Finding(
@@ -603,9 +667,10 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
                 + ", ".join(
                     part if part.startswith("a flow") else f"`{part}:`" for part in unreadable
                 )
-                + " as a block scalar (`>`/`|`, or an indented value), or as a flow mapping, "
-                "which this parser does not read — state the value inline and flat, or "
-                "declare the file publishable with a `public-repo-ok` marker"
+                + " as a value this parser does not read — a `>`/`|` block with more than "
+                "one line, a nested mapping or sequence, or a flow mapping. State the "
+                "value inline and flat, or declare the file publishable with a "
+                "`public-repo-ok` marker"
             ),
         )
     return None
@@ -752,8 +817,12 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
     that does not resolve is a :class:`UsageError` rather than an empty set — an
     unresolvable base that silently checked nothing is the false pass this guard
     exists to prevent. A repository where `ref` is not an ancestor (a force-push,
-    an orphan base) makes `merge-base` fail; that degrades to `ref` itself, which
-    is a wider population, never a narrower one.
+    an orphan base, a SHALLOW clone) makes `merge-base` fail; that is ANNOUNCED on
+    stderr with its remedy, the population is bounded to the paths that DIFFER and
+    still exist at `at`, and the add-then-delete arm is then NOT measured rather than
+    answered from a range that spans the whole visible history — which on a shallow
+    clone meant 5,608 targets, 69 s, and refusals for documents deleted long before the
+    push, each advising an override on a file absent from the tree (#15929 review).
 
     `at` is the commit being published — `HEAD` for an ordinary run, and the ref git
     hands the pre-push hook for `git push origin other-branch` (#15921 review). The
