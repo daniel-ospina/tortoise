@@ -872,7 +872,7 @@ class TestResolutionNarrativeInPipeline:
 
         return _M(), prompts
 
-    def _run(self, monkeypatch, story: str):
+    def _run(self, monkeypatch, story: str, conv_text: str | None = None):
         def fake_search(sdk, embed_list, story_arg, **kw):
             return {"mode": "real", "degraded": False, "reason": None,
                     "entities": [{"id": "obj_michael", "name": "Michael",
@@ -880,7 +880,12 @@ class TestResolutionNarrativeInPipeline:
                     "points": [], "events": [], "queries_run": 1}
         monkeypatch.setattr(v2, "search_graph", fake_search)
         model, prompts = self._model(story)
-        conv = [{"role": "user", "content": story}]
+        # `conv_text` is the TRANSCRIPT the claim has to be grounded in, and it is a
+        # separate input from `story` (the S1 narrative) on purpose: the admission
+        # gate demotes a point whose `quote` is not in the source, so a fixture that
+        # sends only the narrative silently loses the claim before any resolution
+        # logic runs.
+        conv = [{"role": "user", "content": conv_text or story}]
         out = v2.extract_session_v2(model, conv, session_id="s-11654",
                                     session_date="2026-06-16")
         return out, prompts
@@ -898,9 +903,27 @@ class TestResolutionNarrativeInPipeline:
     def test_without_the_disambiguating_narrative_the_names_stay_two(
             self, monkeypatch):
         """Same run, a narrative that establishes no alias → no fold, and
-        crucially no error: the resolver simply declines."""
-        out, prompts = self._run(monkeypatch, self.FLAT_STORY)
+        crucially no error: the resolver simply declines.
+
+        ⚠️ The transcript CARRIES the claim's quote and the narrative still
+        establishes no alias. Both halves are load-bearing: without the grounded
+        quote the admission gate demotes the claim as `ungrounded_quote` before
+        resolution runs, `payload.points` comes back empty, and the hold
+        invariant below is never exercised (that is how this test was red on
+        `main` — a stale fixture, not a regression: measured, the run reported
+        `ungrounded_quote: 1 / points_demoted: 1`).
+        """
+        out, prompts = self._run(
+            monkeypatch, self.FLAT_STORY,
+            conv_text=(f"{self.FLAT_STORY} "
+                       "Mike said the contract lands in March"))
         assert prompts and "Kaironis" not in prompts[0]
+        # The premise: the claim SURVIVED admission, so the assertions below are
+        # about the hold and not about a demoted point.
+        assert out["payload"]["points"], (
+            "the claim was demoted before resolution — the fixture's quote is not "
+            "grounded in the transcript, so this test proves nothing about the "
+            "hold (see `out['admission']['stats']['ungrounded_quote']`)")
         # no evidence → NO fold, and the unresolved name is HELD (#11653/#11693),
         # never asserted new: it is absent from `entities[]` and recorded in
         # `resolution_held` with its reason. ⚠️ Until this was re-pointed the
@@ -920,7 +943,6 @@ class TestResolutionNarrativeInPipeline:
             f"{out['payload']['points'][0]['about_entities']!r}")
         l1, _ = commit_schema.validate_payload_dict(out["payload"])
         assert l1.ok, f"the held name breaks Layer-1: {l1.errors}"
-        assert out["payload"]["points"], "capture is never blocked"
 
 
 class TestResolutionOrchestration:
