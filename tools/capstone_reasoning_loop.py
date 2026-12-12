@@ -83,6 +83,7 @@ import hashlib
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -544,6 +545,1061 @@ def check_verdict_log(log_path: Path, *, require_green: bool = False) -> list[st
     return findings
 
 
+
+# ── the live probes (L1–L7) ────────────────────────────────────────────────
+#
+# Everything below imports `tortoise.*` LAZILY, inside the probe that needs it.
+# The contract half above is imported by a DB-free tier-1 test, so a module-level
+# graph import here would drag the whole engine into that job.
+
+#: The derived properties a rebuilt `:Point` must reproduce byte for byte
+#: (`ep_alpha`/`ep_beta`/`baseline_set`/`baseline_source` are the #11935 L6
+#: hydration's whole subject).
+_POINT_PARITY_PROPS = (
+    "judgementState", "judgementReason", "judgementStrength",
+    "comparator", "threshold", "dwell", "goalId", "indicatorId", "targetId",
+    "readingId", "readingValue", "readingAsOf", "claimClass", "status",
+    "validTo", "confidence", "posterior_alpha", "posterior_beta",
+    "ep_alpha", "ep_beta", "baseline_set", "baseline_source",
+)
+_GOAL_PARITY_PROPS = ("goalState", "confidence", "posterior_alpha",
+                      "posterior_beta")
+
+_READING_AT_1 = "2026-11-11T10:00:00Z"
+_READING_AT_2 = "2026-11-11T11:00:00Z"
+
+
+def _new_sdk(work_dir: Path, name: str, db_uri: str | None = None):
+    """A fresh throwaway graph + its own JSONL journal. Zero network keys."""
+    from tortoise.sdk import TortoiseSDK
+
+    d = Path(work_dir) / name
+    d.mkdir(parents=True, exist_ok=True)
+    target = db_uri or str(d / "graph.db")
+    return TortoiseSDK(target, event_log_path=str(d / "events.jsonl")), d
+
+
+def _world(sdk, *, tag: str, comparator: str = "<=", threshold: float = 10.0,
+           dwell: int = 1, goal_text: str = "CI is fast"):
+    """A measured thing, a target and a goal — the core kinds that exist today."""
+    suffix = f" [{tag}]" if tag else ""
+    indicator = sdk._create_object(f"CI pipeline duration{suffix}",
+                                  objectKind="workflow")
+    target_node = sdk._create_object(
+        f"CI {comparator} {threshold:g}m{suffix}", objectKind="target",
+        comparator=comparator, threshold=threshold, dwell=dwell,
+    )
+    goal = sdk._create_object(f"{goal_text}{suffix}", objectKind="goal",
+                             goalState="active")
+    return indicator, target_node, goal
+
+
+def _reading(sdk, indicator, value, *, at: str, unit: str = "minutes"):
+    return sdk._create_event(
+        f"CI run at {at}", "measurement", value=value, unit=unit,
+        startedAt=at, aboutObject=indicator["id"],
+    )
+
+
+def _mean(confidence: dict, node_id: str) -> float:
+    """A node's posterior mean, or the graph's neutral 0.5 when absent.
+
+    An unwired node (a goal no judgement reaches yet) is not IN the EP result at
+    all — it has no factor to compute — and 0.5 is exactly what every read
+    surface reports for it. Reading it as a KeyError instead would turn "not
+    computed" into "the measurement failed".
+    """
+    row = (confidence.get("confidences") or {}).get(node_id) or {}
+    value = row.get("mean")
+    return 0.5 if value is None else float(value)
+
+
+def _result_rows(payload) -> list[dict]:
+    """The rows out of a read door's reply, whichever container it used.
+
+    `search_knowledge`/`list_knowledge` answer `{results, total, hasMore}` on
+    their paged arms and a bare list on others, and a leg that assumed one shape
+    would crash on the other — a BLOCKED row where the read actually worked.
+    """
+    if isinstance(payload, dict):
+        payload = payload.get("results") or []
+    if not isinstance(payload, (list, tuple)):
+        return []
+    return [row for row in payload if isinstance(row, dict)]
+
+
+def _row(criterion: str, *, passed: int, total: int, metric: str,
+         threshold: object, comparator: str, details: dict,
+         failures: list[str]) -> dict:
+    """One verdict row. A failure list is a RED row that NAMES its cause."""
+    return {
+        "criterion": criterion,
+        "verdict": "GREEN" if not failures else "RED",
+        "evidence_kind": "measurement",
+        "numerator": int(passed),
+        "denominator": int(total),
+        "metric": metric,
+        "threshold": threshold,
+        "comparator": comparator,
+        "blocked_by": "; ".join(failures) if failures else None,
+        "details": details,
+    }
+
+
+def _blocked_row(criterion: str, total: int, metric: str, error: Exception) -> dict:
+    return {
+        "criterion": criterion,
+        "verdict": "BLOCKED",
+        "evidence_kind": "measurement",
+        "numerator": 0,
+        "denominator": int(total),
+        "metric": metric,
+        "threshold": None,
+        "comparator": None,
+        "blocked_by": f"{type(error).__name__}: {error}",
+        "details": {"error": f"{type(error).__name__}: {error}"},
+    }
+
+
+# ── L1: a reading moves the goal posterior, in BOTH directions ─────────────
+
+
+def run_l1(work_dir: Path, db_uri: str | None = None) -> dict:
+    """`IMPL` raises the goal by >= 0.10; `NAND` lowers a competing goal by >= 0.10.
+
+    Both legs are measured on a FRESH graph, so neither can borrow the other's
+    belief. The judgement's prior is the support it lends (`prior_for`), not a
+    symmetric credence — the trap #11822 measured, where a symmetric prior moved
+    the goal by exactly 0.0.
+    """
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    sdk, _ = _new_sdk(work_dir, "l1-impl", db_uri)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l1-impl")
+        _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+        judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                         target=Target.from_node(target_node))
+        post = _mean(sdk._compute_confidence(), goal["id"])
+        impl_delta = post - 0.5
+        details["impl"] = {"pre": 0.5, "post": round(post, 6),
+                           "delta": round(impl_delta, 6)}
+        if impl_delta >= 0.10:
+            passed += 1
+        else:
+            failures.append(
+                f"IMPL moved the goal {post:.4f} (delta {impl_delta:+.4f}, "
+                "needs >= +0.10)")
+    finally:
+        sdk.close()
+
+    sdk, _ = _new_sdk(work_dir, "l1-nand", db_uri)
+    try:
+        # ⛔ The blocker target must be `>= 90`, so a 95 % reading makes the
+        # blocker's judgement `met` (belief 0.9). A `<=` target here would make
+        # it `unmet` (belief 0.1), and a NAND from a disbelieved source barely
+        # moves its target — measured 0.500→0.4495, which is the sign trap this
+        # leg exists to catch, not a passing measurement.
+        blocker_ind, blocker_target, blocker_goal = _world(
+            sdk, tag="l1-nand-blocker", comparator=">=", threshold=90.0,
+            goal_text="On-call is quiet")
+        _world(sdk, tag="l1-nand-subject")
+        # The goal the NAND lands ON: a separate goal, so the drop is its own.
+        nand_goal = sdk._create_object("Deploys are safe [l1-nand]",
+                                       objectKind="goal", goalState="active")
+        pre = _mean(sdk._compute_confidence(), nand_goal["id"])
+        _reading(sdk, blocker_ind, 95.0, at=_READING_AT_1, unit="percent")
+        made = judge_and_record(
+            sdk, goal_id=blocker_goal["id"], indicator_id=blocker_ind["id"],
+            target=Target.from_node(blocker_target))
+        sdk._create_operator("NAND", made["point_id"], [nand_goal["id"]],
+                             direction="->")
+        post = _mean(sdk._compute_confidence(), nand_goal["id"])
+        nand_drop = pre - post
+        details["nand"] = {"pre": round(pre, 6), "post": round(post, 6),
+                           "drop": round(nand_drop, 6)}
+        if nand_drop >= 0.10:
+            passed += 1
+        else:
+            failures.append(
+                f"NAND moved the contradicted goal {post:.4f} (drop "
+                f"{nand_drop:.4f}, needs >= 0.10)")
+    finally:
+        sdk.close()
+
+    return _row("L1", passed=passed, total=2, metric="impl_up_and_nand_down_delta",
+                threshold=0.10, comparator=">=", details=details,
+                failures=failures)
+
+
+# ── L2: the decision table is TOTAL over its input space ───────────────────
+
+
+#: The reading-vs-threshold relations, including the malformed values `_num` must
+#: normalise to `unknown` rather than crash on (a boolean is a number in Python,
+#: which is exactly the trap the guard exists for).
+_L2_RELATIONS = (
+    ("below", 9.0),
+    ("equal", 10.0),
+    ("above", 11.0),
+    ("none", None),
+    ("nan", float("nan")),
+    ("pos-inf", float("inf")),
+    ("bool-true", True),
+    ("bool-false", False),
+    ("not-a-number", "n/a"),
+)
+
+
+def run_l2() -> dict:
+    """576/576 cells answered by exactly ONE `DECISION_TABLE` row.
+
+    Each LIVE cell drives the production `compare()` — the same function the
+    graph read calls — and a cell where the table is not total raises there
+    (`AssertionError`), so a gap cannot pass silently. The 36 abstract cells walk
+    the `_Inputs` product directly and assert exactly one row applies with a
+    valid state, which is the table's own completeness property independent of
+    how a reading reaches it.
+    """
+    from tortoise.goal_judgement import (
+        COMPARATORS,
+        DECISION_TABLE,
+        JUDGEMENT_STATES,
+        Reading,
+        Target,
+        _Inputs,
+        compare,
+    )
+
+    failures: list[str] = []
+    details: dict = {"live_cells": 0, "abstract_cells": 0, "unhandled": 0,
+                     "ambiguous": 0}
+    passed = 0
+
+    for spelling in COMPARATORS:
+        for relation, value in _L2_RELATIONS:
+            for previous in JUDGEMENT_STATES:
+                for dwell in (1, 2):
+                    readings = (
+                        []
+                        if relation == "none"
+                        else [Reading(value=value, raw_value=value,
+                                      reading_id=f"r-{relation}-{dwell}",
+                                      started_at=_READING_AT_1)
+                              for _ in range(dwell)]
+                    )
+                    target = Target(comparator=spelling, threshold=10.0,
+                                    dwell=dwell, target_id="t-l2")
+                    details["live_cells"] += 1
+                    try:
+                        judgement = compare(readings, target,
+                                            previous_state=previous)
+                    except AssertionError as exc:  # table not total
+                        details["unhandled"] += 1
+                        failures.append(
+                            f"{spelling}/{relation}/{previous}/dwell={dwell}: "
+                            f"{exc}")
+                        continue
+                    except Exception as exc:
+                        details["unhandled"] += 1
+                        failures.append(
+                            f"{spelling}/{relation}/{previous}/dwell={dwell}: "
+                            f"{type(exc).__name__}: {exc}")
+                        continue
+                    if judgement.state not in JUDGEMENT_STATES:
+                        failures.append(
+                            f"{spelling}/{relation}/{previous}: state "
+                            f"{judgement.state!r} is not a judgement state")
+                        continue
+                    if not isinstance(judgement.flipped, bool):
+                        failures.append(
+                            f"{spelling}/{relation}/{previous}: flipped is not a "
+                            f"bool ({judgement.flipped!r})")
+                        continue
+                    passed += 1
+
+    for comparable in (True, False):
+        for candidate in (None, "met", "unmet"):
+            for previous in JUDGEMENT_STATES:
+                for dwell_satisfied in (True, False):
+                    inputs = _Inputs(comparable=comparable, candidate=candidate,
+                                     previous=previous,
+                                     dwell_satisfied=dwell_satisfied)
+                    details["abstract_cells"] += 1
+                    matches = [row for row in DECISION_TABLE if row.applies(inputs)]
+                    if len(matches) != 1:
+                        details["ambiguous"] += 1
+                        failures.append(
+                            f"_Inputs{inputs!r}: {len(matches)} rows matched "
+                            "(expected exactly 1)")
+                        continue
+                    state, flipped = matches[0].outcome(inputs)
+                    if state not in JUDGEMENT_STATES or not isinstance(flipped, bool):
+                        failures.append(
+                            f"_Inputs{inputs!r}: outcome ({state!r}, {flipped!r}) "
+                            "is not a (state, bool) pair")
+                        continue
+                    passed += 1
+
+    total = len(COMPARATORS) * len(_L2_RELATIONS) * len(JUDGEMENT_STATES) * 2
+    total += 2 * 3 * len(JUDGEMENT_STATES) * 2
+    return _row("L2", passed=passed, total=total,
+                metric="decision_table_total_cells", threshold=total,
+                comparator="==", details=details, failures=failures)
+
+
+# ── L3: a flip retires the previous state, and EVERY read leg excludes it ──
+
+
+def run_l3(work_dir: Path, db_uri: str | None = None) -> dict:
+    """Five read legs, one retired judgement, zero sightings.
+
+    The retired claim keeps its text, so a leg that forgot the status filter
+    would still match it — and the ranking leg additionally proves the scenario
+    arm refuses to price an ended claim rather than inventing a number for it.
+    """
+    from tortoise.goal_judgement import (
+        Target,
+        judge_and_record,
+        latest_judgement,
+        live_judgements,
+    )
+
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    sdk, _ = _new_sdk(work_dir, "l3", db_uri)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l3")
+        _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+        old = judge_and_record(sdk, goal_id=goal["id"],
+                               indicator_id=indicator["id"],
+                               target=Target.from_node(target_node))
+        _reading(sdk, indicator, 12.0, at=_READING_AT_2)
+        new = judge_and_record(sdk, goal_id=goal["id"],
+                               indicator_id=indicator["id"],
+                               target=Target.from_node(target_node))
+        old_id, new_id = old["point_id"], new["point_id"]
+        old_node = sdk.get_entity(old_id, cache_only=True)
+        details["old"] = {"id": old_id, "status": old_node.get("status"),
+                          "validTo": old_node.get("validTo"),
+                          "goalState": sdk.get_entity(goal["id"],
+                                                      cache_only=True).get("goalState")}
+        # The retirement RECORD is the gate for the five read legs below: if the
+        # previous claim was not actually retired, "the legs exclude it" is
+        # either vacuous or a measurement of something else. It is NOT one of the
+        # five legs (the pre-registered denominator is 5), so a break here fails
+        # the row without inflating the numerator.
+        retirement_ok = True
+        if old_node.get("status") != "superseded":
+            failures.append(f"old judgement status is {old_node.get('status')!r}, "
+                            "expected 'superseded'")
+            retirement_ok = False
+        if not old_node.get("validTo"):
+            failures.append("old judgement has no `validTo` window end")
+            retirement_ok = False
+
+        # 1. search
+        hits = sdk.search_knowledge("CI pipeline duration [l3]", limit=50)
+        ids = {row.get("id") for row in _result_rows(hits)}
+        if old_id in ids:
+            failures.append("search returned the retired judgement")
+        elif new_id not in ids:
+            failures.append("search did not return the LIVE successor — the leg "
+                            "is vacuous without it")
+        else:
+            passed += 1
+        details["search"] = {"returned": len(ids), "live_successor": new_id in ids}
+
+        # 2. retrieval
+        listed = sdk.list_knowledge(kind="claim", limit=200)
+        listed_ids = {row.get("id") for row in _result_rows(listed)}
+        live_now = live_judgements(sdk, goal_id=goal["id"])
+        latest = latest_judgement(sdk, goal_id=goal["id"],
+                                  indicator_id=indicator["id"],
+                                  target_id=target_node["id"])
+        problems = []
+        if old_id in listed_ids:
+            problems.append("list_knowledge returned it")
+        if old_id in {row.get("id") for row in live_now}:
+            problems.append("live_judgements returned it")
+        if (latest or {}).get("id") == old_id:
+            problems.append("latest_judgement returned it")
+        if (latest or {}).get("id") != new_id:
+            problems.append("latest_judgement does not name the live successor")
+        if problems:
+            failures.append("retrieval: " + "; ".join(problems))
+        else:
+            passed += 1
+        details["retrieval"] = {"listed": len(listed_ids),
+                                "live": len(live_now),
+                                "latest": (latest or {}).get("id")}
+
+        # 3. EP factors
+        ep = sdk._get_ep()
+        factors = ep._affected_claims([goal["id"], new_id], max_hops=None)
+        if old_id in factors:
+            failures.append("EP factors admitted the retired judgement")
+        elif new_id not in factors:
+            failures.append("EP factors did not admit the live successor")
+        else:
+            passed += 1
+        details["ep_factors"] = {"size": len(factors),
+                                 "contains_live": new_id in factors}
+
+        # 4. ranking — a decision whose menu NAMES the retired claim
+        decision = sdk._create_event("Choose CI strategy [l3]", "decision")
+        sdk._create_edge("consideredIn", old_id, decision["id"])
+        sdk._create_edge("consideredIn", new_id, decision["id"])
+        ranked = sdk._rank_options(decision["id"])
+        rows_by_id = {row["option_id"]: row for row in ranked["options"]}
+        old_row = rows_by_id.get(old_id) or {}
+        new_row = rows_by_id.get(new_id) or {}
+        non_participating = {r for r in (ranked.get("non_participating") or [])}
+        problems = []
+        if old_row.get("confidence") is not None or old_row.get("rank") is not None:
+            problems.append(
+                f"the retired option was priced (confidence="
+                f"{old_row.get('confidence')!r}, rank={old_row.get('rank')!r})")
+        if old_id not in non_participating:
+            problems.append("the retired option is not reported in "
+                            "`non_participating`")
+        if new_row.get("confidence") is None:
+            problems.append("the live successor was not priced — the leg is "
+                            "vacuous without it")
+        if problems:
+            failures.append("ranking: " + "; ".join(problems))
+        else:
+            passed += 1
+        details["ranking"] = {"old_rank": old_row.get("rank"),
+                              "old_confidence": old_row.get("confidence"),
+                              "new_rank": new_row.get("rank"),
+                              "non_participating": sorted(non_participating)}
+
+        # 5. audit
+        from tortoise.audit import audit_graph
+        audit = audit_graph(sdk._get_proj())
+        named = [issue for issue in audit.issues if issue.node_id == old_id]
+        if named:
+            failures.append("audit_graph reported the retired judgement: "
+                            + ", ".join(i.issue_type for i in named))
+        else:
+            passed += 1
+        details["audit"] = {"issues": len(audit.issues),
+                            "naming_retired": len(named)}
+        if not retirement_ok:
+            # The claim under test was not retired, so no leg below can be
+            # credited with excluding it.
+            passed = 0
+    finally:
+        sdk.close()
+
+    return _row("L3", passed=passed, total=5,
+                metric="read_legs_excluding_retired", threshold=5,
+                comparator="==", details=details, failures=failures)
+
+
+# ── L4: eventual, not capped — and an HONEST denominator ───────────────────
+
+
+def run_l4(work_dir: Path, db_uri: str | None = None) -> dict:
+    """Three invariants: the 4-level cascade, the 6-level census, the exclusion."""
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    # (a) the 4-level goal cascade in ONE write + ONE pass, both directions.
+    sdk, _ = _new_sdk(work_dir, "l4-cascade", db_uri)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l4-cascade")
+        g2 = sdk._create_object("g2 [l4]", objectKind="goal", goalState="active")
+        g3 = sdk._create_object("g3 [l4]", objectKind="goal", goalState="active")
+        g4 = sdk._create_object("g4 [l4]", objectKind="goal", goalState="active")
+        sdk._create_operator("IMPL", goal["id"], [g2["id"]], direction="->")
+        sdk._create_operator("IMPL", g2["id"], [g3["id"]], direction="->")
+        sdk._create_operator("IMPL", g3["id"], [g4["id"]], direction="->")
+        _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+        judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                         target=Target.from_node(target_node))
+        met_pass = sdk._compute_confidence()
+        g4_met = _mean(met_pass, g4["id"])
+        _reading(sdk, indicator, 12.0, at=_READING_AT_2)
+        judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                         target=Target.from_node(target_node))
+        unmet_pass = sdk._compute_confidence()
+        g4_unmet = _mean(unmet_pass, g4["id"])
+        details["cascade_4"] = {"met": round(g4_met, 6),
+                               "unmet": round(g4_unmet, 6)}
+        if g4_met > 0.5 and g4_unmet < 0.5:
+            passed += 1
+        else:
+            failures.append(
+                f"4-level cascade did not reach g4 in one pass: met={g4_met:.4f} "
+                f"(needs > 0.5), unmet={g4_unmet:.4f} (needs < 0.5)")
+    finally:
+        sdk.close()
+
+    # (b) the 6-level chain under a BOUNDED pass reports the GRAPH's reach.
+    sdk, _ = _new_sdk(work_dir, "l4-census", db_uri)
+    try:
+        chain = [sdk._create_point("statement", f"p{i} [l4]",
+                                   dedup=False, status="live")["id"]
+                 for i in range(7)]
+        for i in range(1, 7):
+            sdk._create_operator("IMPL", chain[i], [chain[i - 1]],
+                                 direction="->")
+        # ⛔ NO baseline on this chain, deliberately: a chain that carries a prior
+        # has every member's belief written by the pass, and `no_belief` would be
+        # 0 — the invariant this leg pins is that a BOUNDED pass still reports the
+        # GRAPH's reach as its denominator, and the gap it reports must be real.
+        # With no prior nothing can supply a belief, so `no_belief > 0` is a fact
+        # about the graph rather than about the pass's radius.
+        # `budget=1` is the BOUND: the pass consumes one operator inside its
+        # window, so the chain's far end is genuinely uncovered while the graph's
+        # EP-reachable population stays 7. Without a bound EP walks the whole
+        # connected component and `no_belief` is 0 — a fact about the component,
+        # not about the denominator this leg pins.
+        sdk._dream(mode="local", max_hops=2, budget=1,
+                   require_calibration=False)
+        prop = sdk._dream_health_check()["propagation"]
+        last = prop.get("last_pass") or {}
+        details["census_6"] = {
+            "ep_reachable_claims": prop.get("ep_reachable_claims"),
+            "graph_live_claims": prop.get("graph_live_claims"),
+            "no_belief": prop.get("no_belief"),
+            "max_hops": last.get("max_hops"),
+            "graph_ep_reachable": last.get("graph_ep_reachable"),
+        }
+        problems = []
+        if prop.get("ep_reachable_claims") != 7:
+            problems.append(
+                f"ep_reachable_claims is {prop.get('ep_reachable_claims')!r}, "
+                "expected the graph's 7 (pass radius, not graph scope)")
+        if last.get("max_hops") != 2:
+            problems.append(f"the pass ran max_hops={last.get('max_hops')!r}, "
+                            "expected the bounded 2")
+        if last.get("graph_ep_reachable") != 7:
+            problems.append(
+                f"last_pass.graph_ep_reachable is "
+                f"{last.get('graph_ep_reachable')!r}, expected 7")
+        if not (prop.get("no_belief") or 0) > 0:
+            problems.append("no_belief is not > 0 — a bounded pass over a 7-deep "
+                            "chain must leave claims uncovered")
+        if problems:
+            failures.append("6-level census: " + "; ".join(problems))
+        else:
+            passed += 1
+    finally:
+        sdk.close()
+
+    # (c) a retired claim does NOT inflate either population.
+    sdk, _ = _new_sdk(work_dir, "l4-retired", db_uri)
+    try:
+        live = sdk._create_point("statement", "live [l4-retired]",
+                                 dedup=False, status="live")["id"]
+        partner = sdk._create_point("statement", "partner [l4-retired]",
+                                    dedup=False, status="live")["id"]
+        goal = sdk._create_object("retired goal [l4]", objectKind="goal",
+                                  goalState="active")
+        sdk._create_operator("IMPL", live, [partner], direction="->")
+        before = sdk._dream_health_check()["propagation"]
+        retired = sdk._create_point("statement", "retired [l4-retired]",
+                                    dedup=False, status="live")["id"]
+        sdk._set_point_baseline(retired, 9.0, 1.0, source="system-default")
+        sdk._create_operator("IMPL", retired, [goal["id"]], direction="->")
+        sdk._retract_point(retired)
+        after = sdk._dream_health_check()["propagation"]
+        details["retired_exclusion"] = {
+            "live_before": before.get("graph_live_claims"),
+            "live_after": after.get("graph_live_claims"),
+            "reachable_before": before.get("ep_reachable_claims"),
+            "reachable_after": after.get("ep_reachable_claims"),
+        }
+        if (after.get("graph_live_claims") == before.get("graph_live_claims")
+                and after.get("ep_reachable_claims")
+                == before.get("ep_reachable_claims")):
+            passed += 1
+        else:
+            failures.append(
+                "a retired claim moved the census: graph_live "
+                f"{before.get('graph_live_claims')}->"
+                f"{after.get('graph_live_claims')}, ep_reachable "
+                f"{before.get('ep_reachable_claims')}->"
+                f"{after.get('ep_reachable_claims')}")
+    finally:
+        sdk.close()
+
+    return _row("L4", passed=passed, total=3,
+                metric="cascade_and_honest_denominator_invariants", threshold=3,
+                comparator="==", details=details, failures=failures)
+
+
+# ── L5: a revised target invalidates the derived state and re-derives it ───
+
+
+def run_l5(work_dir: Path, db_uri: str | None = None) -> dict:
+    """Retire under `target-revised`, then derive the OPPOSITE state under the new bar."""
+    from tortoise.derived_invalidation import invalidate_stale
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    sdk, _ = _new_sdk(work_dir, "l5", db_uri)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l5")
+        _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+        first = judge_and_record(sdk, goal_id=goal["id"],
+                                 indicator_id=indicator["id"],
+                                 target=Target.from_node(target_node))
+
+        # Revise the bar: 9.0 minutes now FAILS a `<= 8.0` target.
+        sdk.update_knowledge(target_node["id"], threshold=8.0)
+        report = invalidate_stale(sdk, goal_id=goal["id"])
+        retired = sdk.get_entity(first["point_id"], cache_only=True)
+        details["invalidate"] = {
+            "retired": report["counts"].get("retired"),
+            "reason": (report.get("stale") or [{}])[0].get("reason"),
+            "status": retired.get("status"),
+            "validTo": retired.get("validTo"),
+            "goalState": sdk.get_entity(goal["id"],
+                                        cache_only=True).get("goalState"),
+        }
+        problems = []
+        if report["counts"].get("retired") != 1:
+            problems.append(f"retired {report['counts'].get('retired')} claims, "
+                            "expected 1")
+        if (report.get("stale") or [{}])[0].get("reason") != "target-revised":
+            problems.append(
+                f"reason is {(report.get('stale') or [{}])[0].get('reason')!r}, "
+                "expected 'target-revised'")
+        if retired.get("status") != "retracted":
+            problems.append(f"claim status is {retired.get('status')!r}, "
+                            "expected 'retracted'")
+        if not retired.get("validTo"):
+            problems.append("the retracted claim carries no `validTo`")
+        if sdk.get_entity(goal["id"], cache_only=True).get("goalState") is not None:
+            problems.append("the goal still caches a judgement state after its "
+                            "only judgment was retracted")
+        if problems:
+            failures.append("invalidation: " + "; ".join(problems))
+        else:
+            passed += 1
+
+        # Derive the NEW state under the revised bar.
+        revised = Target.from_node(sdk.get_entity(target_node["id"]))
+        second = judge_and_record(sdk, goal_id=goal["id"],
+                                  indicator_id=indicator["id"], target=revised)
+        state = (second.get("judged") or {}).get("state")
+        goal_state = sdk.get_entity(goal["id"], cache_only=True).get("goalState")
+        details["rederive"] = {"state": state, "threshold": revised.threshold,
+                               "goalState": goal_state}
+        if state != "unmet" or revised.threshold != 8.0 or goal_state != "unmet":
+            failures.append(
+                f"re-derivation gave state={state!r} threshold="
+                f"{revised.threshold!r} goalState={goal_state!r}; expected "
+                "('unmet', 8.0, 'unmet')")
+        else:
+            passed += 1
+
+        # The posterior follows into the NEW direction.
+        after = sdk._compute_confidence()
+        mean = _mean(after, goal["id"])
+        details["posterior"] = round(mean, 6)
+        if mean < 0.40:
+            passed += 1
+        else:
+            failures.append(f"goal posterior is {mean:.4f} after the revision "
+                            "(needs < 0.40 — the derived direction did not move "
+                            "the belief)")
+    finally:
+        sdk.close()
+
+    return _row("L5", passed=passed, total=3,
+                metric="target_revision_invalidation_and_rederivation",
+                threshold=3, comparator="==", details=details,
+                failures=failures)
+
+
+
+# ── L6: `rebuild_all` parity on every derived property ────────────────────
+
+
+def _derived_snapshot(proj) -> str:
+    """Every derived property of every judgement Point and goal Object.
+
+    Serialised with `sort_keys=True` so the comparison is byte-for-byte: a
+    replay that produced `Beta(9,1)` where the live graph held `Beta(8,2)`, or
+    dropped `baseline_set`, reds on the value and names the property in the
+    detail the caller builds from the two snapshots.
+    """
+    points = proj.g.ro_query(
+        "MATCH (n:Point) WHERE n.claimClass = 'derived' "
+        "RETURN n.id, properties(n) ORDER BY n.id").result_set
+    goals = proj.g.ro_query(
+        "MATCH (n:Object) RETURN n.id, properties(n) ORDER BY n.id").result_set
+    snapshot = {"points": {}, "objects": {}}
+    for node_id, props in points or ():
+        snapshot["points"][node_id] = {k: props.get(k)
+                                       for k in _POINT_PARITY_PROPS}
+    for node_id, props in goals or ():
+        snapshot["objects"][node_id] = {k: props.get(k)
+                                        for k in _GOAL_PARITY_PROPS}
+    return json.dumps(snapshot, sort_keys=True, default=str)
+
+
+def _mutate_l1(sdk) -> dict:
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    indicator, target_node, goal = _world(sdk, tag="l6-l1")
+    _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+    made = judge_and_record(sdk, goal_id=goal["id"],
+                            indicator_id=indicator["id"],
+                            target=Target.from_node(target_node),
+                            strength=0.8)
+    sdk._compute_confidence()
+    return {"goal_id": goal["id"], "judgement_id": made["point_id"]}
+
+
+def _mutate_l3(sdk) -> dict:
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    indicator, target_node, goal = _world(sdk, tag="l6-l3")
+    _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+    judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                     target=Target.from_node(target_node))
+    _reading(sdk, indicator, 12.0, at=_READING_AT_2)
+    second = judge_and_record(sdk, goal_id=goal["id"],
+                              indicator_id=indicator["id"],
+                              target=Target.from_node(target_node))
+    sdk._compute_confidence()
+    return {"goal_id": goal["id"], "judgement_id": second["point_id"]}
+
+
+def _mutate_l4(sdk) -> dict:
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    indicator, target_node, goal = _world(sdk, tag="l6-l4")
+    g2 = sdk._create_object("g2 [l6-l4]", objectKind="goal", goalState="active")
+    g3 = sdk._create_object("g3 [l6-l4]", objectKind="goal", goalState="active")
+    sdk._create_operator("IMPL", goal["id"], [g2["id"]], direction="->")
+    sdk._create_operator("IMPL", g2["id"], [g3["id"]], direction="->")
+    _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+    made = judge_and_record(sdk, goal_id=goal["id"],
+                            indicator_id=indicator["id"],
+                            target=Target.from_node(target_node))
+    sdk._compute_confidence()
+    sdk._dream(mode="local", max_hops=2, require_calibration=False)
+    return {"goal_id": goal["id"], "judgement_id": made["point_id"]}
+
+
+def _mutate_l5(sdk) -> dict:
+    from tortoise.derived_invalidation import invalidate_stale
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    indicator, target_node, goal = _world(sdk, tag="l6-l5")
+    _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+    judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                     target=Target.from_node(target_node))
+    sdk.update_knowledge(target_node["id"], threshold=8.0)
+    invalidate_stale(sdk, goal_id=goal["id"])
+    second = judge_and_record(
+        sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+        target=Target.from_node(sdk.get_entity(target_node["id"])))
+    sdk._compute_confidence()
+    return {"goal_id": goal["id"], "judgement_id": second["point_id"]}
+
+
+#: The mutating rows L6 replays, one fresh graph each — so a parity break is
+#: attributable to the shape that produced it rather than to the last one.
+_L6_MUTATIONS = (
+    ("L1", _mutate_l1),
+    ("L3", _mutate_l3),
+    ("L4", _mutate_l4),
+    ("L5", _mutate_l5),
+)
+
+
+def _verify_rebuild_parity(sdk, work_dir: Path, ctx: dict) -> tuple[list[str], dict]:
+    """Rebuild from the journal and compare every derived property byte for byte.
+
+    Returns ``(problems, notes)``: ``problems`` are parity/calibration failures,
+    ``notes`` are measurements the row reports without failing on them (a
+    PRE-EXISTING live divergence, which the rebuild neither caused nor can
+    repair — `#15985`).
+    """
+    from tortoise.consistency import check_consistency
+
+    problems: list[str] = []
+    notes: dict = {}
+    proj = sdk._get_proj()
+    log_path = str(Path(work_dir) / "events.jsonl")
+    before = _derived_snapshot(proj)
+    # ⛔ MEASURED BEFORE THE REBUILD, because the property L6 exists for is
+    # "the rebuild reproduces the journal", not "the journal is complete". A
+    # PRE-EXISTING live divergence (`#15985`: EP state on a superseded claim,
+    # which the live write resets without a fold that reproduces it) is
+    # reported, never counted as a parity failure — counting it would red L6 for
+    # a defect the rebuild did not introduce and cannot repair.
+    pre_consistency = check_consistency(log_path, proj)
+    report = proj.rebuild_all(str(work_dir), confirm_destructive=True)
+    after = _derived_snapshot(proj)
+    if before != after:
+        pre, post = json.loads(before), json.loads(after)
+        diffs = []
+        for kind in ("points", "objects"):
+            for node_id in sorted(set(pre[kind]) | set(post[kind])):
+                a, b = pre[kind].get(node_id), post[kind].get(node_id)
+                if a == b:
+                    continue
+                if a is None or b is None:
+                    diffs.append(f"{kind}[{node_id}] present-before={a is not None} "
+                                 f"present-after={b is not None}")
+                    continue
+                for key in sorted(set(a) | set(b)):
+                    if a.get(key) != b.get(key):
+                        diffs.append(f"{kind}[{node_id}].{key}: "
+                                     f"live={a.get(key)!r} rebuilt={b.get(key)!r}")
+        problems.append("rebuild_all diverged: " + "; ".join(diffs[:8]))
+    hydrated = report.get("baselines_hydrated") or {}
+    if not hydrated.get("derived_judgement"):
+        problems.append(
+            "rebuild_all reported no `derived_judgement` hydration "
+            f"({hydrated!r}) — the L6 arm did not run")
+
+    consistency = check_consistency(log_path, proj)
+    pre_div = pre_consistency.get("divergence")
+    post_div = consistency.get("divergence")
+    if post_div != pre_div or (
+            post_div is not None
+            and consistency.get("divergent_points")
+            != pre_consistency.get("divergent_points")):
+        problems.append(
+            "check_consistency reports a NEW divergence after the rebuild: "
+            f"before={pre_div!r} after={post_div!r} "
+            f"(points before={pre_consistency.get('divergent_points')!r}, "
+            f"after={consistency.get('divergent_points')!r})")
+
+    # A FRESH sdk against the rebuilt graph must hydrate its baseline and pass
+    # fail-closed calibration — the failure #11935 found was a CalibrationError
+    # on a post-rebuild run, with the goal posterior collapsed to 0.500.
+    from tortoise.sdk import TortoiseSDK
+
+    fresh = TortoiseSDK(str(Path(work_dir) / "graph.db"), event_log_path=log_path)
+    try:
+        fresh._mark_dirty([ctx["judgement_id"]])
+        try:
+            calibrated = fresh._compute_confidence(require_calibration=True)
+        except Exception as exc:
+            problems.append(f"post-rebuild require_calibration=True raised "
+                            f"{type(exc).__name__}: {exc}")
+        else:
+            mean = _mean(calibrated, ctx["goal_id"])
+            if mean == 0.5:
+                problems.append(
+                    "post-rebuild goal posterior collapsed to 0.500 — the derived "
+                    "judgement's prior did not survive the replay")
+    finally:
+        fresh.close()
+    if pre_div is not None:
+        notes["pre_existing_divergence"] = {
+            "divergence": pre_div,
+            "divergent_points": pre_consistency.get("divergent_points"),
+            "note": "reported, not introduced by this rebuild (#15985)",
+        }
+    return problems, notes
+
+
+def run_l6(work_dir: Path, db_uri: str | None = None) -> dict:
+    """Four mutating rows, each replayed and compared byte for byte."""
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    for name, mutate in _L6_MUTATIONS:
+        sdk, d = _new_sdk(work_dir, f"l6-{name.lower()}", db_uri)
+        try:
+            ctx = mutate(sdk)
+            problems, notes = _verify_rebuild_parity(sdk, d, ctx)
+        finally:
+            sdk.close()
+        row_detail = {"parity": "exact", **notes}
+        if problems:
+            row_detail["problems"] = problems
+        details[name] = row_detail
+        if problems:
+            failures.extend(f"{name}: {p}" for p in problems)
+        else:
+            passed += 1
+
+    return _row("L6", passed=passed, total=len(_L6_MUTATIONS),
+                metric="rebuild_all_derived_prop_parity_rows",
+                threshold=len(_L6_MUTATIONS), comparator="==", details=details,
+                failures=failures)
+
+
+# ── L7: the explain surface names reading, target and comparison ───────────
+
+
+_EXPLAIN_ASSESSMENT_KEYS = {
+    "judgement_id", "state", "reason", "comparator", "threshold", "dwell",
+    "indicator_id", "reading", "target", "evaluated_at",
+}
+
+
+def _check_explain(proj, goal_id: str, *, expect_state: str,
+                   expect_threshold: float) -> list[str]:
+    from tortoise.why import assemble_why_blocks
+
+    problems: list[str] = []
+    block = (assemble_why_blocks(proj, [goal_id]) or {}).get(goal_id)
+    if not block:
+        return [f"no why-block for the goal {goal_id}"]
+    assessments = block.get("assessment") or []
+    if len(assessments) != 1:
+        return [f"expected exactly one live assessment, got {len(assessments)}"]
+    assessment = assessments[0]
+    missing = _EXPLAIN_ASSESSMENT_KEYS - set(assessment)
+    if missing:
+        problems.append(f"the assessment omits {sorted(missing)}")
+        return problems
+    if assessment["state"] != expect_state:
+        problems.append(f"state is {assessment['state']!r}, expected "
+                        f"{expect_state!r}")
+    if assessment["threshold"] != expect_threshold:
+        problems.append(f"threshold is {assessment['threshold']!r}, expected "
+                        f"{expect_threshold!r}")
+    reading = assessment["reading"] or {}
+    for key in ("point_id", "content_snippet", "value", "unit", "as_of"):
+        if reading.get(key) in (None, ""):
+            problems.append(f"the reading does not name {key!r} ({reading!r})")
+    target = assessment["target"] or {}
+    for key in ("point_id", "content_snippet"):
+        if target.get(key) in (None, ""):
+            problems.append(f"the target does not name {key!r} ({target!r})")
+    return problems
+
+
+def run_l7(work_dir: Path, db_uri: str | None = None) -> dict:
+    """Four phases of the same goal: green, flipped, re-derived, rebuilt."""
+    from tortoise.derived_invalidation import invalidate_stale
+    from tortoise.goal_judgement import Target, judge_and_record
+
+    failures: list[str] = []
+    details: dict = {}
+    passed = 0
+
+    sdk, d = _new_sdk(work_dir, "l7", db_uri)
+    try:
+        indicator, target_node, goal = _world(sdk, tag="l7")
+        _reading(sdk, indicator, 9.0, at=_READING_AT_1)
+        judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                         target=Target.from_node(target_node))
+        sdk._compute_confidence()
+
+        def _phase(name: str, *, expect_state: str,
+                   expect_threshold: float) -> None:
+            """Score ONE explain phase against the graph as it stands now."""
+            nonlocal passed
+            problems = _check_explain(sdk._get_proj(), goal["id"],
+                                     expect_state=expect_state,
+                                     expect_threshold=expect_threshold)
+            details[name] = {"problems": problems} if problems else {"ok": True}
+            if problems:
+                failures.extend(f"{name}: {p}" for p in problems)
+            else:
+                passed += 1
+
+        _phase("l1-green", expect_state="met", expect_threshold=10.0)
+
+        _reading(sdk, indicator, 12.0, at=_READING_AT_2)
+        judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+                         target=Target.from_node(target_node))
+        sdk._compute_confidence()
+        _phase("l3-flipped", expect_state="unmet", expect_threshold=10.0)
+
+        sdk.update_knowledge(target_node["id"], threshold=8.0)
+        invalidate_stale(sdk, goal_id=goal["id"])
+        judge_and_record(
+            sdk, goal_id=goal["id"], indicator_id=indicator["id"],
+            target=Target.from_node(sdk.get_entity(target_node["id"])))
+        sdk._compute_confidence()
+        _phase("l5-rederived", expect_state="unmet", expect_threshold=8.0)
+
+        sdk._get_proj().rebuild_all(str(d), confirm_destructive=True)
+        _phase("l6-rebuilt", expect_state="unmet", expect_threshold=8.0)
+    finally:
+        sdk.close()
+
+    return _row("L7", passed=passed, total=4,
+                metric="explain_surface_names_reading_target_comparison",
+                threshold=4, comparator="==", details=details,
+                failures=failures)
+
+
+# ── the runner ─────────────────────────────────────────────────────────────
+
+
+def run_capstone(work_dir: Path | None = None,
+                 db_uri: str | None = None) -> dict:
+    """Execute L1–L7 on throwaway graphs and return the verdict rows.
+
+    Every criterion runs on its OWN fresh graph (and L6 on four), so a failure is
+    attributable to one criterion instead of to whatever the previous one left
+    behind. A criterion that RAISES becomes a `BLOCKED` row naming the exception
+    — "we could not measure" is never folded into "we measured badly".
+
+    ``db_uri`` overrides the backend (a URI-backed test lane); the default is a
+    file-backed embedded graph per criterion. No network key is read.
+    """
+    import tempfile
+
+    base = Path(work_dir) if work_dir is not None else Path(
+        tempfile.mkdtemp(prefix="capstone-11935-"))
+    base.mkdir(parents=True, exist_ok=True)
+
+    runners = (
+        ("L1", 2, "impl_up_and_nand_down_delta",
+         lambda: run_l1(base, db_uri)),
+        ("L2", 576, "decision_table_total_cells", lambda: run_l2()),
+        ("L3", 6, "read_legs_excluding_retired",
+         lambda: run_l3(base, db_uri)),
+        ("L4", 3, "cascade_and_honest_denominator_invariants",
+         lambda: run_l4(base, db_uri)),
+        ("L5", 3, "target_revision_invalidation_and_rederivation",
+         lambda: run_l5(base, db_uri)),
+        ("L6", 4, "rebuild_all_derived_prop_parity_rows",
+         lambda: run_l6(base, db_uri)),
+        ("L7", 4, "explain_surface_names_reading_target_comparison",
+         lambda: run_l7(base, db_uri)),
+    )
+    rows: list[dict] = []
+    for criterion, total, metric, runner in runners:
+        try:
+            rows.append(runner())
+        except Exception as exc:
+            rows.append(_blocked_row(criterion, total, metric, exc))
+    header = {
+        "work_dir": str(base),
+        "backend": db_uri or "embedded",
+        "generated_at": _utc_now(),
+        "network_keys_used": False,
+    }
+    return {"rows": rows, "header": header}
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────
 
 
@@ -586,7 +1642,41 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    raise SystemExit("capstone run is not implemented yet")
+    """Execute L1–L7 and emit the verdict log (+ its JSON sibling)."""
+    result = run_capstone(work_dir=args.work_dir, db_uri=args.db_uri)
+    rows = result["rows"]
+    prereg_doc_sha = ""
+    try:
+        bundle = json.loads(
+            (Path(args.repo_root) / DEFAULT_PREREG_JSON).read_text(encoding="utf-8"))
+        prereg_doc_sha = str(bundle.get("document_sha256") or "")
+    except (OSError, ValueError):
+        prereg_doc_sha = ""
+    run_sha = _git(Path(args.repo_root), "rev-parse", "HEAD")
+    log_text = render_verdict_log(
+        rows=rows,
+        prereg_sha=args.prereg,
+        run_sha=(run_sha.stdout.strip() if run_sha.returncode == 0 else "0" * 40),
+        prereg_doc_sha=prereg_doc_sha or "0" * 64,
+        header=result["header"],
+    )
+    print(log_text)
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(log_text, encoding="utf-8")
+        payload = parse_verdict_log(out)
+        out.with_suffix(".json").write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8")
+        findings = check_verdict_log(out, require_green=True)
+        print(f"VERDICT TABLE: {'FAIL' if findings else 'OK'} ({out})")
+        for finding in findings:
+            print(f"  - {finding}")
+        return 1 if findings else 0
+    green = sum(1 for row in rows if row.get("verdict") == "GREEN")
+    print(f"VERDICT TABLE: {green}/{len(REQUIRED_CRITERIA)} GREEN")
+    return 0 if green == len(REQUIRED_CRITERIA) else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -617,6 +1707,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="verdict log destination (default: stdout only)")
     run.add_argument("--work-dir", default=None,
                      help="scratch directory (default: a temp dir)")
+    run.add_argument("--db-uri", default=None,
+                     help="backend override (default: one embedded file graph "
+                          "per criterion)")
     run.set_defaults(func=cmd_run)
     return parser
 
