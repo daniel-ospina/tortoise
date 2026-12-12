@@ -3230,10 +3230,11 @@ def _main(argv: list[str] | None = None) -> int:
         # `receipt valid: False (<clause>)` and fell through to `EXIT_OK`, so
         # `run … && publish` read an unpublishable artifact as a pass.  R12's
         # failure shape — a number published on an identity that cannot back
-        # it — arriving through the one channel nothing tested: every sibling
-        # assertion in `tests/eval/write_path/test_write_path_runner.py` calls
-        # `_main()` in-process and never reads the return code, so the gate was
-        # fully exercised and still did not fail.
+        # it — arriving through the one channel nothing tested: no sibling
+        # assertion in `tests/eval/write_path/test_write_path_runner.py` read
+        # the exit code of a COMPLETED run whose receipt was invalid (the
+        # exit-code reads that file does make are on the `bless` arm and on
+        # failed runs), so the gate was fully exercised and still did not fail.
         #
         # Deliberately AFTER the `--out` write and the `--json` dump (the
         # `#10773` write-then-fail rule, which the `bless` and

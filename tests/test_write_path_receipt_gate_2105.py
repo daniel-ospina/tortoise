@@ -16,10 +16,12 @@ arm                                   behaviour before this pin
 
 So ``runner run … && publish`` read an UNPUBLISHABLE receipt as a pass. That
 is R12's failure shape — a number published on an identity that cannot back
-it — arriving through the one channel nothing tested: every sibling assertion
-in ``tests/eval/write_path/test_write_path_runner.py`` calls ``_main()``
-in-process and never reads its return code, so the gate was fully exercised
-and still did not fail. The same root was already fixed once on this issue, in
+it — arriving through the one channel nothing tested: no sibling assertion
+in ``tests/eval/write_path/test_write_path_runner.py`` read the exit code of
+a COMPLETED run whose receipt was invalid (the exit-code reads that file
+does make are on the ``bless`` arm and on failed runs), so the gate was
+fully exercised and still did not fail. The same root was already fixed once
+on this issue, in
 ``tools/longmem_eval/w7_publish.py`` (**#10773** — "the receipt gate fails the
 process, not just the print"); the 2026-11-03 comment on #2105 recorded this
 second call site and deferred it because open PR #10226 was editing the file.
@@ -37,9 +39,12 @@ What this module pins, and what each assertion kills:
   ``validate_receipt`` over, so refusing before writing destroys the finding.
 * ``test_a_valid_receipt_still_exits_ok`` — the positive control. Without it
   the pin is satisfied by a runner that returns non-zero for everything.
-* ``test_every_receipt_arm_refuses_an_invalid_receipt`` — the CLASS, not the
-  site: all three arms must agree, so a later arm cannot be added by copying
-  the print-only shape this module removes.
+* ``test_every_receipt_arm_refuses_an_invalid_receipt`` — the three arms that
+  validate a receipt TODAY must agree, so a later arm cannot be added by
+  copying the print-only shape this module removes. ⚠️ It pins those three by
+  name; it cannot see a FOURTH arm a later PR adds (a literal mapping does not
+  enumerate the parser's receipt-reading subcommands), so that arm owes its own
+  case here.
 
 ⛔ THIS FILE LIVES AT `tests/`, NOT THE `tests/eval/write_path/` SUBTREE
 (#10194, owner decision A 2026-10-27). That subtree is subtracted from every
@@ -170,11 +175,13 @@ def test_a_valid_receipt_still_exits_ok(stub_run):
 
 
 def test_every_receipt_arm_refuses_an_invalid_receipt(stub_run, tmp_path):
-    """The CLASS, not the site: all three arms must agree on the same receipt.
+    """The three arms that validate a receipt today agree on the same receipt.
 
     `run` gated nothing while its two siblings (`bless`, `validate-receipt`)
-    already refused. Pinning them together is what stops a fourth arm from
-    being added by copying the print-only shape this module removes.
+    already refused. Pinning those three together keeps them from drifting
+    apart. ⚠️ This mapping is LITERAL: a FOURTH arm added later is invisible
+    here, so it owes its own case rather than inheriting coverage from this
+    one.
     """
     stub_run(_report(judge_pin=None))
     receipt_path = tmp_path / "invalid-receipt.json"
