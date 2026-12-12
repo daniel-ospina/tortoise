@@ -513,7 +513,12 @@ def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
     * ABSENT pair — nothing to mint, so `_mitigation_target_warning` returns the
       drop for `not (t_src and t_dst)` and the pass `continue`s before the payload
       append: the whole operator goes, its own edge included.
-    * RESOLVED self-pair — dropped too, same clause, so nothing it names wires.
+    * TWO SIDES THAT NAME ONE NODE — a resolved self-pair, or ONE repeated spelling
+      the emission never produced (it mints one node, then finds `t_src == t_dst`).
+      Dropped too, so nothing it names wires. The repeated spelling is decidable on
+      the RAW text only: both sides resolve to nothing.
+    * A SIDE NAMING AN EMITTED ENTITY that resolves to no claim — it cannot be
+      minted, so the pair never materialises and the whole operator goes.
     * PRESENT but UNRESOLVABLE pair — ⛔ NOT a drop: the #2552 mint pre-pass
       (`extractor_v2.py:14124-14147`) materializes the target_edge endpoints as
       statement Points BEFORE that check, so the operator and its own `src`→`dst`
@@ -533,8 +538,18 @@ def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
         # a target pair that resolves to ONE node on both sides — dropped
         {**base, "target_edge": {"src": "retention is ninety days",
                                  "dst": "retention is ninety days", "op_type": "IMPL"}},
+        # ONE repeated spelling the emission never produced: it mints ONE node, so
+        # the writer finds t_src == t_dst and drops the operator. Decidable on the
+        # RAW text only — both sides resolve to nothing.
+        {**base, "target_edge": {"src": "ghost one", "dst": "Ghost  One",
+                                 "op_type": "IMPL"}},
+        # a side naming an emitted ENTITY that resolves to no claim cannot be
+        # minted, so the pair never materialises and the whole operator goes
+        {**base, "target_edge": {"src": "Retention", "dst": "ghost two",
+                                 "op_type": "IMPL"}},
     ):
-        item = probe.score(rows, {"points": points, "operators": [operator]},
+        item = probe.score(rows, {"points": points, "operators": [operator],
+                                  "entities": [{"name": "Retention", "kind": "core:other"}]},
                            0.45, menu=MENU)["items"][0]
         assert item["matched"], (operator, item)
         assert item["linked"] is False, (operator, item)

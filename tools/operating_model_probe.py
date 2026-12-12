@@ -291,9 +291,10 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     * a `MITIGATES` whose target pair is ABSENT is skipped ENTIRELY — with nothing
       to mint, the writer drops the whole operator, its own edge included
       (`_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`,
-      then `continue`s before the payload append); a target pair that is PRESENT but
-      does not resolve is not dropped (see the mint arm below), and a resolved
-      self-pair is dropped;
+      then `continue`s before the payload append). A pair that is PRESENT and
+      resolves is wired; a pair that is PRESENT but does not resolve is MINTED (see
+      the under-count arm below); and two sides that name ONE node — a resolved
+      self-pair, or ONE repeated spelling, which mints one node — are dropped;
     * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
       mint-before-wire, including a `MITIGATES` `target_edge`'s src/dst), so an
       operator naming one emitted claim and one never-emitted claim IS kept by the
@@ -303,7 +304,12 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
       cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
       and deciding that needs the whole `emitted_edges` set — so such an operator's
-      endpoints are credited here.
+      endpoints are credited here;
+    * ⛔ NOT MODELLED AT ALL: a `target`/`target_edge` that is not a mapping makes
+      the writer RAISE (its `target.get` is unguarded) and the S5 wrapper then
+      discards the WHOLE emission rather than one operator. Skipping that operator
+      is a safe local default, not a model of that path — an emission in that shape
+      is a `s5_failed` capture, and this instrument still scores the rest of it.
     """
     atoms = (_as_dicts(embed_list.get("points") or [])
              + _as_dicts(embed_list.get("events") or []))
@@ -340,6 +346,16 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
             if not raw_src or not raw_dst:
                 continue
             t_src, t_dst = resolve(raw_src), resolve(raw_dst)
+            # the entity refusal keys on the UNRESOLVED side, exactly as for the
+            # operator's own endpoints: a resolved name never reaches the mint.
+            if ((t_src is None and _fold(raw_src) in entities)
+                    or (t_dst is None and _fold(raw_dst) in entities)):
+                continue
+            # ONE repeated spelling mints ONE node, and the writer then finds
+            # `t_src == t_dst` and drops the operator. Decided on the RAW text
+            # because both sides resolve to nothing, so the test below cannot see it.
+            if t_src is None and t_dst is None and _fold(raw_src) == _fold(raw_dst):
+                continue
             if t_src is not None and t_src == t_dst:
                 continue
             out |= {_fold(n) for n in (t_src, t_dst) if n}
