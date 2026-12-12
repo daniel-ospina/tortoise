@@ -493,16 +493,8 @@ async def session_context(
     import asyncio as _asyncio
 
     if intent == "auto" and not _selfhost_auto_inject_enabled():
-        return {
-            "no_prior_sessions": True,
-            "diary_entries": [],
-            "recent_points": [],
-            "recent_events": [],
-            "confidence_changes": [],
-            "degraded_reason": None,
-            "policy_disabled": True,
-            "policy_scope": "selfhost",
-        }
+        from tortoise.recall_neighborhood import empty_session_context
+        return empty_session_context(policy_disabled=True, policy_scope="selfhost")
     sdk = _sdk()
     try:
         return await _asyncio.to_thread(sdk._session_context)

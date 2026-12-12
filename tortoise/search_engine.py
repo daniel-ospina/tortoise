@@ -2985,8 +2985,21 @@ def require_hybrid_read(leg_trace: list[dict] | None,
     raise HybridReadUnavailableError(marker, lane=lane)
 
 
+def _id_expr(alias: str, entity_type: str, id_field: str) -> str:
+    """Canonical Cypher identity projection for retrieval legs (#15947).
+
+    `:Event` nodes may carry `eventId`, `id`, or both (`write_question` vs
+    session indexer). Returning `coalesce(alias.eventId, alias.id)` ensures
+    `id`-only decision Events are never returned as NULL while preserving
+    `eventId` as the primary key whenever present.
+    """
+    if entity_type == "event":
+        return f"coalesce({alias}.eventId, {alias}.id)"
+    return f"{alias}.{id_field}"
+
+
 # ── #10121: the tie-break every ranking leg shares ─────────────────
-def recency_tie_clause(alias: str, id_field: str) -> str:
+def recency_tie_clause(alias: str, id_field: str, *, entity_type: str | None = None) -> str:
     """The secondary sort every ranking leg appends after its own primary key.
 
     Three keys, three jobs: the leg's score orders, **recency** breaks the tie
@@ -3079,9 +3092,14 @@ def recency_tie_clause(alias: str, id_field: str) -> str:
     # ``['obj-aaa', None, None]``. This is also what makes the cypher half and
     # the Python half (:func:`recency_tie_key`) agree — both send an absent
     # identity to the TAIL.
+    id_col = (
+        f"coalesce({alias}.eventId, {alias}.id, '')"
+        if entity_type == "event"
+        else f"coalesce({alias}.{id_field}, '')"
+    )
     return (
         f"{recency_key_expr(alias)} DESC, "
-        f"coalesce({alias}.{id_field}, '') DESC"
+        f"{id_col} DESC"
     )
 
 
@@ -3475,11 +3493,11 @@ def run_fts_query(
             f"CALL db.idx.fulltext.queryNodes('{label}', $query) "
             "YIELD node, score "
             + status_filter +
-            f"RETURN node.{id_field}, score "
+            f"RETURN {_id_expr('node', entity_type, id_field)}, score "
             # #3019: rank alone does not order a tie, and RRF is rank-based — see
             # the operator path above. #10121: shared recency tie (the newest
             # match keeps its slot instead of being truncated oldest-last).
-            f"ORDER BY score DESC, {recency_tie_clause('node', id_field)} "
+            f"ORDER BY score DESC, {recency_tie_clause('node', id_field, entity_type=entity_type)} "
             "LIMIT $limit"
         )
         rows = graph.query(
@@ -4664,7 +4682,7 @@ def run_vector_query(
                         "WITH _nodes[_i] AS node, _scores[_i] AS score, _window "
                     )
                     tail = (
-                        f"RETURN node.{id_field}, score, "
+                        f"RETURN {_id_expr('node', entity_type, id_field)}, score, "
                         f"{recency_key_expr('node')} AS recency, _window "
                     )
                     return head + vec_status_filter + tail + "LIMIT $limit"
@@ -4690,7 +4708,7 @@ def run_vector_query(
                     "WITH _nodes[_i] AS node, _window "
                 )
                 tail = (
-                    f"RETURN node.{id_field}, "
+                    f"RETURN {_id_expr('node', entity_type, id_field)}, "
                     "vec.cosineDistance(node.embedding, vecf32($query_vec)) AS score, "
                     f"{recency_key_expr('node')} AS recency, _window "
                 )
@@ -4756,10 +4774,10 @@ def run_vector_query(
                 probes = {
                     "A": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $query_vec, $limit) YIELD node "
-                          f"RETURN node.{id_field} LIMIT 1"),
+                          f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                     "B": (f"CALL db.idx.vector.queryNodes('{label}', "
                           "'embedding', $limit, vecf32($query_vec)) YIELD node "
-                          f"RETURN node.{id_field} LIMIT 1"),
+                          f"RETURN {_id_expr('node', entity_type, id_field)} LIMIT 1"),
                 }
                 # ⛔ BOUNDED BY WHAT IS LEFT OF THE READ (#11691 / round-2 review):
                 # this probe runs AFTER the index attempt, so a full `timeout_ms`
@@ -5166,10 +5184,10 @@ def run_vector_query(
             " WITH vecf32($query_vec) AS _qv, n "
             f"WITH n, vec.euclideanDistance({stored_embedding_vector_expr('n', query_dim=len(query_vec))}, _qv) AS distance "
             "WHERE distance IS NOT NULL "
-            f"RETURN n.{id_field}, 1.0 / (1.0 + distance) AS score "
+            f"RETURN {_id_expr('n', entity_type, id_field)}, 1.0 / (1.0 + distance) AS score "
             # #3019: a distance tie (equal values, or repeated rows) must not fall
             # through to DB row order. #10121: shared recency tie.
-            f"ORDER BY score DESC, {recency_tie_clause('n', id_field)} "
+            f"ORDER BY score DESC, {recency_tie_clause('n', id_field, entity_type=entity_type)} "
             "LIMIT $limit"
         )
         rows = graph.query(
@@ -5431,7 +5449,7 @@ def run_structural_query(
         cypher = (
             f"MATCH (n:{label_str}) "
             f"WHERE {where_clause} "
-            f"RETURN n.{id_field} "
+            f"RETURN {_id_expr('n', entity_type, id_field)} "
             # #3019: this leg scores every row a CONSTANT (1.0 / 0.5, below), so
             # with no secondary key the WHOLE leg is an unordered tie and the
             # caller's rank — hence the fused top-k — is DB row order.
@@ -5441,7 +5459,7 @@ def run_structural_query(
             # recency_tie_clause's per-writer table): a session/connector
             # `:Event` carries none and its `eventId` is not a clock, so there
             # the whole ranking is that id direction.
-            f"ORDER BY {recency_tie_clause('n', id_field)} "
+            f"ORDER BY {recency_tie_clause('n', id_field, entity_type=entity_type)} "
             f"LIMIT $limit"
         )
         params["limit"] = limit

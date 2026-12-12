@@ -15572,7 +15572,8 @@ class TortoiseSDK:
 
     def __init__(self, db_path: str | None = None, *, namespace: str | None = None,
                  event_log_path: str | None = None,
-                 graph_name: str | None = None):
+                 graph_name: str | None = None,
+                 _skip_embed_warmup: bool = False):
         import os, re  # noqa: E401, I001
         db_uri = os.environ.get("TORTOISE_DB_URI")
         if db_uri and db_path is None:
@@ -15624,6 +15625,7 @@ class TortoiseSDK:
             )
         self._graph_name = graph_name
         self._event_log_path = event_log_path
+        self._skip_embed_warmup = bool(_skip_embed_warmup)
         # #15195: the last delete's choice-set cascade receipt, or None.
         self.last_choice_set_receipt: str | None = None
         self._event_log = None  # lazy-init EventLog (#548)
@@ -16962,7 +16964,8 @@ class TortoiseSDK:
             # building a graph.
             try:
                 from .embeddings import EmbeddingModel
-                if _embedder_engine_kick_allowed():
+                if (not getattr(self, "_skip_embed_warmup", False)
+                        and _embedder_engine_kick_allowed()):
                     EmbeddingModel.start_warm_up()
             except Exception:  # noqa: BLE001, RUF100 — warm-up is never fatal
                 pass
@@ -49634,57 +49637,192 @@ class TortoiseSDK:
     # ── Session Context (#6989) ──────────────────────────────
 
     def _session_context(self) -> dict:
-        """Return 'what happened last session' — diary entries, Points, Events, confidence changes.
+        """Return 'what happened last session' — goals, decisions, disputes, diary, points.
         Returns structured dict with explicit 'no_prior_sessions' when graph is empty.
 
-        #2207: recent_points / confidence_changes are digest surfaces — rule/config
-        noise and markdown fragments ('---', '*Gate: filed as child issue…', table
-        rows, 'Label: value' lines) are excluded so the session-start digest lists
-        actual decisions/claims only.
+        #15947: excludes terminal & draft rows via `live._live_only`, surfaces active
+        `:Object` commitments (`commitments.enumerate_live_commitments`, fail-open),
+        settled `:Event` decisions, active `challenged` disputes, flat `surfaced_ids`,
+        and pre-rendered `digest_block` via `recall_neighborhood.render_session_digest`.
         """
+        from . import commitments as _commitments
+        from . import live as _live
+        from .recall_neighborhood import (
+            render_session_digest as _render_session_digest,
+        )
+        from .recall_neighborhood import (
+            session_context_has_items as _session_context_has_items,
+        )
+        from .search_engine import belief_mirror as _belief_mirror
+
         proj = self._get_proj()
-        diary_entries = [r[0] for r in proj.g.query(
+        _g_query = proj.g.query
+        live_n = _live._live_only("n.status", include_draft=False)
+        live_e = _live._live_only("e.status", include_draft=False)
+
+        diary_entries = [r[0] for r in _g_query(
             "MATCH (n:Point {pointKind:'diary'}) "
-            "WHERE n.is_operator = false "
+            f"WHERE n.is_operator = false AND {live_n} "
             "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 10"
         ).result_set]
-        recent_points = [r[0] for r in proj.g.query(
+        recent_points = [r[0] for r in _g_query(
             "MATCH (n:Point) "
-            "WHERE n.is_operator = false "
+            f"WHERE n.is_operator = false AND {live_n} "
             "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 20"
         ).result_set]
-        recent_events = [r[0] for r in proj.g.query(
-            "MATCH (e:Event) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT 20"
+        recent_events = [r[0] for r in _g_query(
+            f"MATCH (e:Event) WHERE {live_e} "
+            "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT 20"
         ).result_set]
-        # #11702 cycle 24: the digest reports a belief, so the mirror is read
-        # through the band (`belief_mirror`) like every other surface — a legacy
-        # `"0x1p4"` / `2.5` mirror was served here as a confidence while
-        # `annotate`, `why` and all three rankers called the claim absent, and a
-        # raw string in a digest is a serialisation hazard besides.
-        from .search_engine import belief_mirror as _belief_mirror
         confidence_changes = [
             {"id": r[0], "content": r[1], "pointKind": r[2],
              "confidence": _belief_mirror(r[3]), "updatedAt": r[4]}
-            for r in proj.g.query(
+            for r in _g_query(
                 "MATCH (n:Point) WHERE n.confidence IS NOT NULL "
-                "AND n.is_operator = false "
+                f"AND n.is_operator = false AND {live_n} "
                 "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
                 "ORDER BY n.updatedAt DESC LIMIT 20"
             ).result_set
         ]
+
+        # Active :Object commitments (goals/targets/strategies/plans) — fail-open
+        # 800ms bound; FalkorDB-hot-resident until #13989 adds Postgres enumeration.
+        active_goals: list[dict] = []
+        try:
+            _expanded_goal_kinds: list[str] = []
+            for _ck in _commitments.COMMITMENT_OBJECT_KINDS:
+                for _sp in self._read_filter_kinds(_ck):
+                    if _sp not in _expanded_goal_kinds:
+                        _expanded_goal_kinds.append(_sp)
+            if _expanded_goal_kinds:
+                _raw_goals = _commitments.enumerate_live_commitments(
+                    proj.g, kinds=_expanded_goal_kinds, limit=25, timeout_ms=800,
+                )
+                _raw_goals.sort(
+                    key=lambda r: (
+                        r.get("objectKind") or "",
+                        r.get("name") or "",
+                        r.get("id") or "",
+                    )
+                )
+                active_goals = [
+                    {
+                        "id": r.get("id") or "",
+                        "name": r.get("name") or "",
+                        "objectKind": r.get("objectKind") or "goal",
+                        "status": r.get("status") or "live",
+                    }
+                    for r in _raw_goals[:5]
+                    if r.get("id") and r.get("name")
+                ]
+        except Exception as _ge:  # noqa: BLE001, RUF100 — fail-open
+            _logger.warning("session_context active_goals read failed: %s", _ge)
+            active_goals = []
+
+        # Recent live :Event decisions (concluded endedAt is live, never terminal).
+        recent_decisions: list[dict] = []
+        try:
+            _decision_kinds = list(self._read_filter_kinds("decision")) or ["decision"]
+            _dec_rows = _g_query(
+                f"MATCH (e:Event) WHERE e.eventKind IN $kinds AND {live_e} "
+                "RETURN coalesce(e.id, e.eventId), coalesce(e.name, e.subject, ''), "
+                "e.eventKind, e.status, e.endedAt, e.startedAt "
+                "ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC, "
+                "coalesce(e.id, e.eventId, '') ASC LIMIT 5",
+                params={"kinds": _decision_kinds},
+            ).result_set
+            for r in _dec_rows:
+                eid, ename = r[0] or "", r[1] or ""
+                if eid and ename:
+                    recent_decisions.append({
+                        "id": eid,
+                        "name": ename,
+                        "eventKind": r[2] or "decision",
+                        "status": _live.status_as_reported(r[3]),
+                    })
+        except Exception as _de:  # noqa: BLE001, RUF100 — fail-open
+            _logger.warning("session_context recent_decisions read failed: %s", _de)
+            recent_decisions = []
+
+        # Top 3 live :Point active disputes (mirrors why._CONFLICTS_CYPHER self-peer
+        # and live-source guard so superseded re-pointed operator NANDs never surface).
+        active_disputes: list[dict] = []
+        try:
+            live_c = _live._live_only("c.status", include_draft=False)
+            live_src = _live._live_only("src.status", include_draft=False)
+            _disp_rows = _g_query(
+                "MATCH (c)-[r:NAND]->(n:Point) "
+                "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+                "WITH n, c, r, src, ri "
+                f"WHERE n.is_operator = false AND {live_n} "
+                f"AND id(c) <> id(n) AND {live_c} "
+                f"AND (id(src) IS NULL OR id(src) <> id(n)) "
+                f"AND (src IS NULL OR {live_src}) "
+                "AND ((c.is_operator = true AND r.idx > 0 AND ri.idx = 0) "
+                "OR (c.is_operator = false OR c.is_operator IS NULL)) "
+                "RETURN n.id, n.content, count(DISTINCT coalesce(id(src), id(c))) AS nand_count, n.confidence "
+                "ORDER BY nand_count DESC, n.id ASC LIMIT 3"
+            ).result_set
+            for r in _disp_rows:
+                did, dcontent = r[0] or "", r[1] or ""
+                if did and dcontent and not _is_digest_noise(dcontent):
+                    active_disputes.append({
+                        "id": did,
+                        "content": dcontent,
+                        "nand_count": int(r[2] or 1),
+                        "confidence": _belief_mirror(r[3]),
+                    })
+        except Exception as _ne:  # noqa: BLE001, RUF100 — fail-open
+            _logger.warning("session_context active_disputes read failed: %s", _ne)
+            active_disputes = []
+
         # #2207: rule/config noise must not reach the digest as 'recent decisions'.
         recent_points = [p for p in recent_points
                          if not _is_digest_noise(p.get("content"))]
         confidence_changes = [c for c in confidence_changes
                               if not _is_digest_noise(c.get("content"))]
-        no_prior = not diary_entries and not recent_points and not recent_events
-        return {
-            "no_prior_sessions": no_prior,
+
+        surfaced_ids: list[str] = []
+        _seen_refs: set[str] = set()
+
+        def _add_ref(ref: str) -> None:
+            if ref and ref not in _seen_refs:
+                _seen_refs.add(ref)
+                surfaced_ids.append(ref)
+
+        for g in active_goals[:5]:
+            if g.get("id"):
+                _add_ref(f"object/{g['id']}")
+        for ev in recent_decisions[:5]:
+            if ev.get("id"):
+                _add_ref(f"event/{ev['id']}")
+        for d in active_disputes[:3]:
+            if d.get("id"):
+                _add_ref(f"point/{d['id']}")
+        for p in diary_entries[:5]:
+            if isinstance(p, dict) and p.get("id"):
+                _add_ref(f"point/{p['id']}")
+        for p in recent_points[:8]:
+            if isinstance(p, dict) and p.get("id"):
+                _add_ref(f"point/{p['id']}")
+        for c in confidence_changes[:5]:
+            if isinstance(c, dict) and c.get("id"):
+                _add_ref(f"point/{c['id']}")
+
+        payload = {
+            "no_prior_sessions": False,
             "diary_entries": diary_entries,
             "recent_points": recent_points,
             "recent_events": recent_events,
             "confidence_changes": confidence_changes,
+            "active_goals": active_goals,
+            "recent_decisions": recent_decisions,
+            "active_disputes": active_disputes,
+            "surfaced_ids": surfaced_ids,
         }
+        payload["no_prior_sessions"] = not _session_context_has_items(payload)
+        payload["digest_block"] = _render_session_digest(payload)
+        return payload
 
     # ── Issue Insight (#1196) ────────────────────────────────────
     # Review c70: the semantic stage must not report unrelated hits as
@@ -50436,6 +50574,15 @@ class TortoiseSDK:
         # opting out of the valid-time selection. One flag for both would force
         # that departure to choose.
         _rerank_candidates: bool = True,
+        # #15947: PRIVATE volunteer-reflex internals (outside public surface &
+        # `_retrieval_knobs()`): lexical-only mode (disables vector+structural
+        # without marking degraded), multi-kind pre-truncation filter, internal
+        # non-Point metadata attachment (keeps SearchResult.to_dict() untouched),
+        # and cold local-CLI warmup skip.
+        _lexical_only: bool = False,
+        _kinds: tuple[str, ...] | list[str] | None = None,
+        _include_internal_meta: bool = False,
+        _skip_cold_embed_warmup: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
         # B6 (#3892): the read-path status sink — one of the four recorded terms
@@ -51548,12 +51695,24 @@ class TortoiseSDK:
 
         # 1. Classify query → determine active strategies
         strategies = classify_query(query, kind)
+        if _lexical_only:
+            strategies["vector"] = False
+            strategies["structural"] = False
         is_full_scan = (query is None and kind is not None)
 
         # Expand kind early for pack-aware structural query + kind filter.
         # #11679: the KIND FILTER below feeds `n.{kind_field} IN [...]`, so it
         # takes the read-filter set (descendants, never ancestors).
-        expanded_kinds = self._read_filter_kinds(kind) if kind else None
+        expanded_kinds: list[str] | None = None
+        if kind:
+            expanded_kinds = list(self._read_filter_kinds(kind))
+        if _kinds:
+            _merged: list[str] = list(expanded_kinds or [])
+            for _ck in _kinds:
+                for _sp in self._read_filter_kinds(_ck):
+                    if _sp not in _merged:
+                        _merged.append(_sp)
+            expanded_kinds = _merged or None
 
         # ── #13302: the ENDED SCOPE is served HERE ────────────────────────────
         # Placed after the projection is obtained and its reachability proven
@@ -51841,8 +52000,12 @@ class TortoiseSDK:
             # the cold window is keyword-only, exactly as it is on a host with no
             # embeddings extra, and the dense leg returns on the next read after
             # the load lands.
-            _read_decline = EmbeddingModel.await_read_ready_reason(
-                READ_EMBED_BUDGET_S)
+            if (_skip_cold_embed_warmup or getattr(self, "_skip_embed_warmup", False)) \
+                    and not EmbeddingModel.loaded():
+                _read_decline = EmbeddingModel.absent_reason()
+            else:
+                _read_decline = EmbeddingModel.await_read_ready_reason(
+                    READ_EMBED_BUDGET_S)
             if _read_decline is not None:
                 # Not warm and the read declined to wait. It still goes through
                 # the ONE absent exit, so ``TORTOISE_EMBEDDING_MODEL_REQUIRED``
@@ -52678,11 +52841,18 @@ class TortoiseSDK:
         _recency_applied = False
         if recency_field and recency_boost > 0 and result_ids:
             try:
-                rows = graph.query(
-                    f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
-                    f"RETURN n.{id_field}, n.{recency_field}",
-                    params={"ids": result_ids},
-                ).result_set
+                if graph_label == "Event":
+                    rows = graph.query(
+                        f"MATCH (n:Event) WHERE (n.eventId IN $ids OR n.id IN $ids) "
+                        f"RETURN coalesce(n.eventId, n.id), n.{recency_field}",
+                        params={"ids": result_ids},
+                    ).result_set
+                else:
+                    rows = graph.query(
+                        f"MATCH (n:{graph_label}) WHERE n.{id_field} IN $ids "
+                        f"RETURN n.{id_field}, n.{recency_field}",
+                        params={"ids": result_ids},
+                    ).result_set
                 weights = _recency_factors([(row[0], row[1]) for row in rows])
                 fused = {pid: s * (1.0 + recency_boost * weights.get(pid, 0.0))
                          for pid, s in fused.items()}
@@ -52728,14 +52898,24 @@ class TortoiseSDK:
             except Exception as e:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
-        if kind and query is not None and result_ids:
+        if (kind or _kinds) and expanded_kinds and query is not None and result_ids:
             expanded = expanded_kinds
             kind_ids = set()
             extra_clause = "AND n.is_operator = true" if entity_type == "operator" else ""
+            id_match = (
+                "(n.eventId IN $ids OR n.id IN $ids)"
+                if graph_label == "Event"
+                else f"n.{id_field} IN $ids"
+            )
+            id_ret = (
+                "coalesce(n.eventId, n.id)"
+                if graph_label == "Event"
+                else f"n.{id_field}"
+            )
             try:
                 if len(expanded) == 1:
                     kind_rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} = $kind {extra_clause} AND n.{id_field} IN $ids RETURN n.{id_field}",
+                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} = $kind {extra_clause} AND {id_match} RETURN {id_ret}",
                         params={"kind": expanded[0], "ids": result_ids},
                     ).result_set
                 else:
@@ -52744,7 +52924,7 @@ class TortoiseSDK:
                     for i, k in enumerate(expanded):
                         params_dict[f"kind_{i}"] = k
                     kind_rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} IN [{', '.join(placeholders)}] {extra_clause} AND n.{id_field} IN $ids RETURN n.{id_field}",
+                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} IN [{', '.join(placeholders)}] {extra_clause} AND {id_match} RETURN {id_ret}",
                         params=params_dict,
                     ).result_set
                 kind_ids = {row[0] for row in kind_rows}
@@ -52789,14 +52969,22 @@ class TortoiseSDK:
         #     limit cut would silently shrink results when superseded/deprecated
         #     points dominate the pool. Points with no status are kept; only
         #     Point-label entities have status (operators are Points too).
-        if exclude_status and result_ids and graph_label == "Point":
+        from .live import STATUS_CARRYING_EPISTEMIC_LABELS as _STATUS_CARRYING_LABELS
+        if exclude_status and result_ids and graph_label in _STATUS_CARRYING_LABELS:
             try:
                 excluded = set(exclude_status)
-                status_rows = graph.query(
-                    "MATCH (n:Point) WHERE n.id IN $ids AND n.status IN $statuses "
-                    "RETURN n.id",
-                    params={"ids": result_ids, "statuses": sorted(excluded)},
-                ).result_set
+                if graph_label == "Event":
+                    status_rows = graph.query(
+                        "MATCH (n:Event) WHERE (n.eventId IN $ids OR n.id IN $ids) "
+                        "AND n.status IN $statuses RETURN coalesce(n.eventId, n.id)",
+                        params={"ids": result_ids, "statuses": sorted(excluded)},
+                    ).result_set
+                else:
+                    status_rows = graph.query(
+                        f"MATCH (n:{graph_label}) WHERE n.id IN $ids AND n.status IN $statuses "
+                        "RETURN n.id",
+                        params={"ids": result_ids, "statuses": sorted(excluded)},
+                    ).result_set
                 status_excluded_ids = {row[0] for row in status_rows}
                 if status_excluded_ids:
                     result_ids = [pid for pid in result_ids if pid not in status_excluded_ids]
@@ -53478,6 +53666,7 @@ class TortoiseSDK:
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
         _graph_fetch_failed = False
         try:
+            _gq = graph.query
             if entity_type == "point":
                 # D3 session identity: the point fetch carries the session
                 # identity so ``SearchResult.session_id`` / the wire
@@ -53553,7 +53742,7 @@ class TortoiseSDK:
                 # byte-identical. Placed AFTER ``_prov_cols`` so the #3837
                 # provenance indices above never shift.
                 _prov_q = 9 if _prov else 7   # first #8658 column index
-                rows = graph.query(
+                rows = _gq(
                     "MATCH (n:Point) WHERE n.id IN $ids "
                     "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
                     "RETURN n.id, n.content, n.pointKind, "
@@ -53678,18 +53867,38 @@ class TortoiseSDK:
                                   (edge_sids.get(pid) or [])) if s]
                         entry["sessionId"] = min(cands) if cands else ""
             elif entity_type == "event":
-                rows = graph.query(
-                    "MATCH (n:Event) WHERE n.eventId IN $ids RETURN n.eventId, n.subject, n.eventKind",
+                rows = _gq(
+                    "MATCH (n:Event) WHERE (n.eventId IN $ids OR n.id IN $ids) "
+                    "RETURN n.eventId, n.id, coalesce(n.name, n.subject, ''), "
+                    "n.eventKind, n.status, n.endedAt, n.isClosed, n.pipelineSlot, n.outdated",
                     params={"ids": result_ids},
                 ).result_set
+                _rid_set = set(result_ids)
                 for row in rows:
-                    eid = row[0]
+                    ev_id, node_id = row[0], row[1]
+                    # Key by the exact matched pid in result_ids so rows where
+                    # n.id != n.eventId are never dropped or falsely faulted in.
+                    if ev_id in _rid_set:
+                        eid = ev_id
+                    elif node_id in _rid_set:
+                        eid = node_id
+                    else:
+                        eid = ev_id or node_id
+                    if not eid:
+                        continue
                     entity_data[eid] = {
-                        "content": row[1] or "",
-                        "kind": row[2] or "",
+                        "content": row[2] or "",
+                        "kind": row[3] or "",
+                        "status": status_as_reported(row[4]),
+                        "_anchor_id": node_id or "",
+                        "_has_anchor_id": node_id is not None,
+                        "_ended_at": row[5] or "",
+                        "_is_closed": row[6],
+                        "_pipeline_slot": row[7],
+                        "_outdated": row[8],
                     }
             elif entity_type == "subject":
-                rows = graph.query(
+                rows = _gq(
                     "MATCH (n:Subject) WHERE n.id IN $ids RETURN n.id, n.name, "
                     "n.subjectKind, n.status, n.supersededBy, n.aliases",
                     params={"ids": result_ids},
@@ -53723,7 +53932,7 @@ class TortoiseSDK:
                         "superseded_by": row[4] or "",
                     }
             elif entity_type == "document":
-                rows = graph.query(
+                rows = _gq(
                     "MATCH (n:Source) WHERE n.url IN $ids "
                     "AND n.documentKind IS NOT NULL "
                     "RETURN n.id, n.title, n.documentKind, n.topics, n.summary, "
@@ -53751,7 +53960,7 @@ class TortoiseSDK:
                 rows = graph.query(
                     "MATCH (n:Object) WHERE n.id IN $ids "
                     "RETURN n.id, n.name, n.objectKind, n.status, n.supersededBy, "
-                    "n.aliases",
+                    "n.aliases, n.isClosed, n.pipelineSlot, n.outdated",
                     params={"ids": result_ids},
                 ).result_set
                 for row in rows:
@@ -53760,16 +53969,12 @@ class TortoiseSDK:
                         "content": row[1] or "",
                         "kind": row[2] or "",
                         # #15708: the Subject arm's alias decoration, verbatim.
-                        **self._aliases_decoration(row),
-                        # #1350: projection-owned status + successor (Object
-                        # status fold). #9974 R1: the field is a LIVENESS
-                        # decoration, so an absent stored status renders live
-                        # (the same `live.status_as_reported` the three other
-                        # read surfaces use) rather than `""`/omitted — a
-                        # consumer comparing `== "live"` must keep matching a
-                        # live Object whose birth stored nothing.
+                        **self._aliases_decoration(row[:6]),
                         "status": status_as_reported(row[3]),
                         "superseded_by": row[4] or "",
+                        "_is_closed": row[6] if len(row) > 6 else None,
+                        "_pipeline_slot": row[7] if len(row) > 7 else None,
+                        "_outdated": row[8] if len(row) > 8 else None,
                     }
             elif entity_type == "operator":
                 rows = graph.query(
@@ -54203,6 +54408,14 @@ class TortoiseSDK:
         # it. The hits carry an `ep` block either way, so the distinction has
         # to be stated — see `annotate_belief_order`.
         out = [r.to_dict() for r in results[:limit]]
+        if _include_internal_meta:
+            for _row in out:
+                _row["_entity_type"] = entity_type
+                _pt = entity_data.get(_row.get("id")) or {}
+                for _mk in ("_anchor_id", "_has_anchor_id", "_ended_at",
+                            "_is_closed", "_pipeline_slot", "_outdated"):
+                    if _mk in _pt:
+                        _row[_mk] = _pt[_mk]
         # W4 (#2101): additive why-layer enrichment (flag-gated) — see the
         # order_by=graph branch above for the contract.
         if entity_type == "point" and w4_enrich \
@@ -55707,7 +55920,10 @@ class TortoiseSDK:
             # Passed as a kwargs SEAM rather than at a call site, which is why
             # the AST census over ``.tortoise_fts_query(`` calls cannot see it.
             _search_fn=self._tortoise_fts_query,
-            _search_kwargs={"_rerank_candidates": False},
+            _search_kwargs={
+                "_rerank_candidates": False,
+                "_skip_cold_embed_warmup": getattr(self, "_skip_embed_warmup", False),
+            },
         )
 
     def _state_counter_evidence(self, point_ids: list[str]) -> dict[str, list[dict]]:
