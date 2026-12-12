@@ -54128,15 +54128,23 @@ async def backups_sweep(request: Request):
                     )
                 # A platform subject has two spellings in the store: `_` (what
                 # `_key()` writes for an empty subject) and a literal `global`
-                # (the restore-drill path files that one). They are DIFFERENT
-                # objects, so match whichever is open and resolve BOTH when both
-                # are (resolving only the matched one left the other open forever
-                # — cycle-3/4 review).
-                spellings = [subject] if subject else ["", "global"]
-                targets = [
-                    t for t in spellings
-                    if (t or "_") in open_cache[kind]
-                ]
+                # (the driver's legacy alias). Resolve the PLATFORM incident
+                # (`org_id=""`) when EITHER is open: its alias set is both keys,
+                # so one call clears both — a subject-scoped read of the
+                # spelling `global` is body-discriminated (#3402) and would skip
+                # a body-less platform sentinel as not its own, stranding it.
+                #
+                # The match itself is asked of the STORE (#3402 review): the
+                # listing reports raw key segments, and which spellings an
+                # incident can occupy is `_keys()`'s table — a real subject
+                # named `global` files `global#subject.json`, so comparing this
+                # candidate's own subject against the segments would never see
+                # its open incident and the sweep would silently stop clearing
+                # it.
+                if alerts.is_open_in_listing(kind, subject, open_cache[kind]):
+                    targets = [subject]
+                else:
+                    targets = []
                 if not targets:
                     continue
                 for target in targets:

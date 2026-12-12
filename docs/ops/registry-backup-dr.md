@@ -905,7 +905,35 @@ silent-outage defect #3127 exists to fix — prefer the failure that pages. A st
 read is used rather than a search result because GH *search* is rate limited
 (~30/min) and matches titles heuristically, so "absent from the results" is not
 proof of closure. Subject-scoped incidents have exactly one key and are never
-crossed with another subject (#2375). Resolution is delete-to-resolve — the
+crossed with another subject (#2375). **A subject literally named `global` or
+`_` is a real subject, not the platform incident (#3402):** its key would be a
+platform spelling, so `AlertStore` WRITES it to `ops/alerts/{kind}/{name}#subject.json`
+and still READS the platform spelling — that is where a pre-#3402 sentinel for
+the same real subject lives. The two incidents are told apart by the sentinel
+BODY (`team_id`/`org_id`; the platform object carries it empty, and a pre-#2844
+object has no body subject at all), and each side skips the other on read AND
+delete — so clearing the real subject never closes or deletes the platform
+incident. A manual close of such an incident targets the `#subject` key. The
+driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
+for a reserved name (case 67 pins the cross-language agreement), it stamps
+`team_id` with the subject each object is written FOR (empty for the platform,
+which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body belongs to another incident —
+an alias is never adopted, overwritten, deleted or counted for an incident it
+does not belong to. A DELETE additionally requires a body it could actually READ
+or a key the HEAD-check cannot find: `r2_get` collapses "absent" and
+"unreadable" into "", and taking another incident's sentinel on a failed read is
+unrecoverable cross-talk while keeping a stale object only delays a re-file. The
+body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
+because they disagreed on one input — an empty `team_id` beside a set `org_id`,
+where Python's falsy `or` falls through and jq's `//` does not. When every
+spelling of an incident is occupied by someone else's object, both writers refuse
+LOUDLY (the store raises, the driver files nothing and reds the run) rather than
+adopt one: a missing incident that pages is worth more than a silent false
+"tracked". Nothing in the driver files a subject-scoped
+incident today (every `file_alert` call site passes `""`), so those keys exist
+for the contract, not for a live write path.
+Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue
 state: an open issue is a no-op, a closed **or deleted (404)** issue re-files,

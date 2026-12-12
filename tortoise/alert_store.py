@@ -22,6 +22,17 @@ with the R2 create-once object as the dedup LINEARIZATION POINT:
   a stale sentinel carrying a closed issue's number. Every read and delete path
   therefore consults ``PLATFORM_ALIASES``. Subject-scoped incidents keep exactly
   one key — never a sibling subject's (#2375).
+- **Reserved subject names (#3402):** `global` and `_` are also legal SUBJECT
+  names, so a real subject spelled that way shares a key with the platform
+  incident. The two are told apart by the sentinel BODY (``team_id``/``org_id``,
+  written by this store and by ``migrate_incident_subject``; the driver's
+  platform object carries the field EMPTY), and a reserved subject is WRITTEN
+  under ``SUBJECT_ESCAPE`` so the open path has an object the platform sentinel
+  does not occupy. Both directions skip the foreign sentinel on read AND delete
+  (``_owns_state`` is the one predicate), and the CREATE path skips it too: a
+  spelling occupied by another incident's object is never adopted or
+  overwritten - the incident moves to its next spelling, and if every spelling is
+  foreign the call raises rather than silently claiming DEDUP.
 - ``resolve_incident`` closes the issue, pushes a "resolved" Telegram message,
   then deletes the dedup object (delete-to-resolve).
   ``resolve_incident_state`` is the same operation reporting WHICH fact it
@@ -85,6 +96,20 @@ DEDUP_PREFIX = "ops/alerts/"
 # writer. The store writes the canonical first entry; the DR driver writes
 # `global`. Both are read and both are deleted — see the module docstring.
 PLATFORM_ALIASES = ("_", "global")
+
+#: The suffix that re-keys a REAL subject whose name is a platform spelling
+#: (#3402). `global` and `_` are legal subject names (`_validate_org_id` accepts
+#: ``[A-Za-z0-9_-]``, and the reconcile path files `RESTORE_DRILL_FAILED` under
+#: the literal subject `global`), but each one's subject key IS a platform
+#: spelling — one object for two different incidents. ``_alias_states`` keeps
+#: them from ADOPTING each other by reading the sentinel BODY; the open path
+#: additionally needs an object the platform sentinel does not occupy, and this
+#: is it. `#` is outside the id grammar (`_validate_org_id` /
+#: `_validate_graph_id`) and outside the `{org}:{graph}` composition, so no
+#: subject the product can produce spells this key. Nothing already in R2 is
+#: orphaned: a pre-#3402 sentinel at the platform spelling is still READ for this
+#: subject whenever its body names it (see ``_keys``).
+SUBJECT_ESCAPE = "#subject"
 _PENDING_PREFIX = "ops/pending-push/"
 _SUPPRESSION_KEY = "ops/suppression.json"
 
@@ -372,34 +397,79 @@ class AlertStore:
         Subject-scoped: exactly one key — never a sibling subject's, and never
         the platform-scoped sentinel (the #2375 subject-scoping invariant).
         Platform-scoped: one per writer spelling.
+
+        The one subject that needs MORE than one key is a real subject whose
+        NAME is a platform spelling (#3402): its own spelling belongs to the
+        platform incident, so it is written under ``SUBJECT_ESCAPE`` and the
+        platform spelling is read as well, for a sentinel this same real subject
+        wrote before the escape existed.
         """
         if org_id:
-            return (f"{DEDUP_PREFIX}{kind}/{org_id}.json",)
+            own = f"{DEDUP_PREFIX}{kind}/{org_id}.json"
+            if org_id in PLATFORM_ALIASES:
+                # #3402: this subject's OWN spelling is also the PLATFORM's, so
+                # the store writes the escaped spelling and reads the platform
+                # one too — that is where a pre-#3402 sentinel for this same
+                # real subject lives, and orphaning it would file a duplicate.
+                return (f"{DEDUP_PREFIX}{kind}/{org_id}{SUBJECT_ESCAPE}.json", own)
+            return (own,)
         return tuple(f"{DEDUP_PREFIX}{kind}/{alias}.json" for alias in PLATFORM_ALIASES)
 
     def _key(self, kind: str, org_id: str) -> str:
         """The canonical key this store WRITES (the first alias)."""
         # NOTE: the subject is used verbatim (only an EMPTY one becomes "_"), so
-        # the literal subject "global" is a DIFFERENT object from the platform
+        # the literal subject "global" is a DIFFERENT incident from the platform
         # "_" — the restore-drill path files exactly that, and a resolver asked to
         # clear a `global` object must pass "global", not "" (cycle-3 review P2).
+        # Since #3402 that incident's WRITE key is the escaped spelling, because
+        # the platform `global.json` spelling is the driver's legacy alias.
         return self._keys(kind, org_id)[0]
 
+    @staticmethod
+    def _owns_state(org_id: str, state: dict[str, Any]) -> bool:
+        """Does this sentinel BODY belong to ``org_id``'s incident? (#3402)
+
+        ONE authority for the body predicate. `_alias_states` (read/delete) and
+        the create-once path (`open_incident_state`) must give the SAME answer —
+        an object one of them skips and the other adopts is how the incident
+        being fixed gets inverted: the create path would take (and then
+        overwrite) another incident's sentinel, which on the platform side means
+        never filing the platform incident at all.
+
+        The rule:
+
+        * the PLATFORM incident owns a sentinel that names NO subject — the field
+          is absent (pre-#2844) or empty (`""`, what every writer stamps since
+          #3402);
+        * a RESERVED subject name (`global`/`_`) owns only a sentinel that names
+          IT, because its spelling is also the platform's;
+        * any other subject owns its own spelling outright — no other incident can
+          spell it, so a sentinel there that predates the field is still its own.
+        """
+        body_subject = state.get("team_id") or state.get("org_id") or ""
+        if org_id == "":
+            return not body_subject
+        if org_id in PLATFORM_ALIASES:
+            return body_subject == org_id
+        return True
+
     def _alias_states(self, kind: str, org_id: str) -> list[tuple[str, dict[str, Any]]]:
-        """Every sentinel that currently exists for this incident."""
+        """Every sentinel that currently exists for this incident.
+
+        The KEY alone cannot tell two incidents apart when a real subject is
+        named a platform spelling, so the sentinel BODY decides (#3402) —
+        `_owns_state` is that predicate, and this method is its only reader.
+        Each direction SKIPS a foreign sentinel instead of adopting it — adoption
+        is not the harmless half: `resolve_incident` deletes what this returns,
+        so pre-fix a real subject named `global` closed the unrelated platform
+        issue and deleted its sentinel.
+        """
         out: list[tuple[str, dict[str, Any]]] = []
         for k in self._keys(kind, org_id):
             state = _read_json(self._storage, k)
             if not state:
                 continue
-            # A PLATFORM spelling must not adopt a sentinel belonging to a real
-            # subject literally named "global"/"_" — `hosted_api` opens
-            # RESTORE_DRILL_FAILED with that subject. A subject-scoped sentinel
-            # carries its subject in the body; the driver's platform sentinel
-            # does not (it predates the field). `org_id` is that same field
-            # under the name main's deployed writers used, so a sentinel from
-            # either version is recognised.
-            if org_id == "" and (state.get("team_id") or state.get("org_id")):
+            if not self._owns_state(org_id, state):
                 continue
             out.append((k, state))
         return out
@@ -527,14 +597,23 @@ class AlertStore:
         — a duplicate issue is visible, a silently stranded sentinel is not.
         """
         try:
-            legacy_key = self._key(kind, legacy_subject)
             new_key = self._key(kind, new_subject)
+            # Read the legacy sentinel through the SAME body-discriminated alias
+            # set the caller located it with (`incident_record`), never through
+            # `_key()` alone (#3402 review): for a legacy subject whose NAME is a
+            # platform spelling, the pre-#3402 object lives at the platform
+            # spelling, which `_key()` no longer names — so a `_key()` read would
+            # report "nothing to move" and the caller would file a duplicate.
+            legacy_states = [
+                (k, s) for k, s in self._alias_states(kind, legacy_subject)
+                if s.get("issue_number")
+            ]
+            if not legacy_states:
+                return False
+            legacy_key, legacy = legacy_states[0]
             if new_key == legacy_key:
                 return False
-            legacy = _read_json(self._storage, legacy_key)
             number = legacy.get("issue_number")
-            if not number:
-                return False
             if _read_json(self._storage, new_key):
                 return False
             state = dict(legacy)
@@ -731,7 +810,43 @@ class AlertStore:
             "issue_number": None,
             "telegram_pushed": False,
         }
-        created = self._storage.create_if_not_exists(key, json.dumps(placeholder).encode())
+        # #3402: the canonical spelling can be occupied by a DIFFERENT incident's
+        # sentinel — a real subject named `_`/`global` wrote the PLATFORM's own
+        # key before the escape existed (`_key("_")` used to be `_.json`, which
+        # is `_key("")`). Adopting that object swallows one incident, and
+        # backfilling it (`_become_filer` → `_write_json`) OVERWRITES the other's
+        # sentinel; the create-once path must therefore apply the same body test
+        # `_alias_states` does (`_owns_state`) and, when a spelling is someone
+        # else's, use this incident's next one — the platform has two, and a
+        # reserved subject's second is the platform's.
+        created = False
+        adopted: dict[str, Any] = {}
+        for candidate in self._keys(kind, org_id):
+            if self._storage.create_if_not_exists(
+                    candidate, json.dumps(placeholder).encode()):
+                key = candidate
+                created = True
+                break
+            existing = _read_json(self._storage, candidate)
+            if not existing or self._owns_state(org_id, existing):
+                key = candidate
+                adopted = existing
+                break
+            logger.error(
+                "dedup: %s spelling %s holds ANOTHER incident's sentinel "
+                "(#3402) — leaving it untouched and trying the next spelling",
+                kind, candidate,
+            )
+        else:
+            # Every spelling is occupied by a DIFFERENT incident's object. There
+            # is no honest create-once point left, and overwriting one (or
+            # silently claiming DEDUP on it) is exactly the corruption this
+            # guard exists to prevent — so refuse LOUDLY instead.
+            raise RuntimeError(
+                f"dedup: every spelling of {kind}/{org_id or '_'} is occupied by "
+                "another incident's sentinel (#3402) — refusing to adopt or "
+                "overwrite it"
+            )
         if created:
             # Re-check: the other writer may have won the race while we were
             # creating. If its sentinel recorded a LIVE issue it IS the filer —
@@ -750,8 +865,9 @@ class AlertStore:
                     return OpenOutcome.DEDUP
             self._become_filer(kind, org_id, detail, key, placeholder, writer)
             return OpenOutcome.FILED
-        # 412 — adopt the winner's object; never double-file.
-        existing = _read_json(self._storage, key)
+        # 412 — adopt the winner's object; never double-file. It is THIS
+        # incident's: `_owns_state` rejected every foreign occupant above.
+        existing = adopted
         number = existing.get("issue_number")
         if number and self._issue_is_live(kind, org_id, number):
             # already filed and still live — nothing to do beyond the #3146
@@ -765,7 +881,8 @@ class AlertStore:
         # becomes the CANONICAL key's holder, so the incident keeps ONE
         # linearization point. Backfilling into an adopted legacy spelling would
         # leave the canonical key free for the other writer's `r2_put_once` to
-        # succeed on — two create-once points again.
+        # succeed on — two create-once points again. (`key` here is the spelling
+        # this incident OWNS that the create-once point lives on.)
         self._become_filer(kind, org_id, detail, key, existing, writer)
         return OpenOutcome.FILED
 
@@ -1095,13 +1212,13 @@ class AlertStore:
         that reports what it cleared should not call these "incidents closed" —
         only the live shape closes an issue.
 
-        Key-shape caveat: a platform subject is stored as ``"_"`` by ``_key()``,
-        but a caller that passes the literal subject ``"global"`` gets a
-        ``global.json`` object — the restore-drill path files exactly that. Both
-        spellings can therefore appear here, and a matcher must accept either for
-        a platform subject (and then RESOLVE THE SPELLING IT MATCHED: the two are
-        different objects). The sweep's four kinds are only ever filed with
-        ``org_id=""`` (→ ``"_"``), so this does not affect them today.
+        Key-shape caveat: the segments are the SPELLINGS this store writes, and
+        which spellings an incident can occupy is ``_keys``'s table, not the
+        caller's (#3402). A platform subject occupies ``_`` and the driver's
+        legacy ``global``; a REAL subject named ``global``/``_`` occupies
+        ``{name}#subject`` (and reads the platform spelling as a legacy alias).
+        So a caller must never compare its own SUBJECT against these segments —
+        ask :meth:`is_open_in_listing` instead, which consults ``_keys``.
 
         Fails SAFE: a listing error returns the empty set, so nothing is resolved
         on a read the caller could not perform. With ``strict=True`` it re-raises
@@ -1124,6 +1241,27 @@ class AlertStore:
             for k in keys
             if k.startswith(prefix) and k.endswith(".json")
         }
+
+    def is_open_in_listing(self, kind: str, org_id: str = "",
+                           segments: set[str] | frozenset[str] = frozenset()) -> bool:
+        """Does THIS incident hold an open object among an ``open_subjects`` listing?
+
+        The matching question belongs here, not to the caller (#3402): the
+        listing reports raw key SEGMENTS, and the spelling table that decides
+        which segments an incident can occupy is ``_keys()``'s. A caller that
+        compares its own SUBJECT against those segments gets the identity wrong
+        for exactly the reserved names — a real subject named ``global`` files
+        ``global#subject.json``, so ``"global" in segments`` is ``False`` and
+        the incident is unreachable through the listing forever (alert rot: it
+        never clears, and because it stays open every recurrence DEDUPs, so a
+        recurring fault never re-pages). ``_keys()`` is the one authority for
+        both sides of the comparison.
+        """
+        prefix = f"{DEDUP_PREFIX}{kind}/"
+        return any(
+            k[len(prefix):-len(".json")] in segments
+            for k in self._keys(kind, org_id)
+        )
 
     def resolve_incident_state(self, kind: str, org_id: str = "",
                                *, before: datetime | None = None,
