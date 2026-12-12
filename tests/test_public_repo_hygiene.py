@@ -383,6 +383,15 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         _write(repo, "docs/notes/flow-tagged.md", "---\n!!map {confidential: true}\n---\n"),
         _write(repo, "docs/notes/flow-escaped.md", '---\n{"\\u0063onfidential": true}\n---\n'),
         _write(repo, "docs/notes/flow-indented.md", "---\n  {confidential: true}\n---\n"),
+        # A COMMENT inside the collection is ordinary YAML, and `_flow_depth` already ends a
+        # line at `#`; the key scan must do the same (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-comment.md",
+            '---\n{\n  # generated: do not edit\n  "confidential": true\n}\n---\n',
+        ),
+        # An ANCHOR before the key is still the key.
+        _write(repo, "docs/notes/flow-anchor-key.md", "---\n{&x confidential: true}\n---\n"),
         # A flow spelling of the PUBLIC declaration is still a form we cannot read: refused
         # with the escape that works, rather than silently trusted on a form we do not parse.
         _write(
@@ -429,8 +438,13 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
     assert code == 1, out
     for path in unreadable:
         assert f"── {path}" in out, path
-        # The escape this finding CAN honour is offered, and it is the one that works.
-        assert guard.OVERRIDE_MARKER in _refusal_for(out, path), path
+        # The escape this finding CAN honour is offered, and it is the one that works: a
+        # readable `audience: public` cannot answer a form this parser does not read (step
+        # 2b runs before that arm), so its recipe must not be printed as a remedy.
+        block = _refusal_for(out, path)
+        assert guard.OVERRIDE_MARKER in block, path
+        assert "audience: public` to the YAML frontmatter" not in block, path
+        assert "does NOT lift this one" in block, path
 
     code, out, err = _run(capsys, "--root", str(repo), *published)
     assert code == 0, out + err
@@ -698,6 +712,8 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     _git(stale, "checkout", "-q", "feature")
     code, out, _ = _run(capsys, "--root", str(stale), "--diff", "main")
     assert code == 0, out
+    # An EMPTY population, not a clean non-empty one: the branch publishes nothing.
+    assert "0 file(s)" in out, out
 
 
 def test_the_git_modes_grade_the_bytes_git_will_ship(
@@ -869,6 +885,15 @@ def test_a_missing_merge_base_is_announced_and_bounded(
     assert "product/strategy/retired.md" not in out
     assert "docs/gtm/current.md" in out
 
+    # …and with NOTHING refused, a degraded range is the THIRD state, not a pass: the arm
+    # that could not be measured is not claimed clean (`--at` an earlier commit that does
+    # not carry the still-present private document).
+    earlier = _git(repo, "rev-parse", "HEAD~1").strip()
+    code, out, err = _run(capsys, "--root", str(repo), "--diff", unrelated, "--at", earlier)
+    assert code == 3, out + err
+    assert "PARTIAL" in out
+    assert "NOT measured" in out + err
+
 
 def test_a_file_that_cannot_be_read_is_not_a_pass(
     repo: Path, capsys: pytest.CaptureFixture[str]
@@ -925,7 +950,7 @@ def test_a_byte_order_mark_cannot_disarm_the_frontmatter_or_the_marker(
 
     Every encoding in `_TEXT_BOMS` is graded for the same reason, and UTF-16/32 are the ones
     that bite twice: they are MOSTLY NUL bytes, so the binary heuristic classified them as
-    unreadable and skipped every content arm — `_head_text` returned None. Measured before
+    unreadable and skipped every content arm — the then-file-head reader returned None. Measured before
     the BOM table: `\\ufeff---\\nconfidential: true\\n---` as `utf-16-le` and `utf-16-be`
     both passed `--all`/`--staged`/`--diff`, while the UTF-8-BOM twin was refused.
     `Out-File`/`>` in PowerShell 5.1 and Notepad's "Unicode" write exactly those bytes."""

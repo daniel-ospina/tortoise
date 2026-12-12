@@ -236,12 +236,12 @@ class Finding:
     layer: str
     rule: str
     reason: str
-    #: Whether the two documented escapes (`audience: public`, a `public-repo-ok` marker)
-    #: can lift this finding. FALSE for an explicit private declaration, because the rule the
-    #: module docstring states is that a private declaration is NEVER overridden — printing
-    #: those two recipes there offered an author remedies that cannot work, which is how a
-    #: gate teaches `--no-verify` (#15929 review).
-    escapes: bool = True
+    #: WHICH escape can lift this finding: "both" (the two documented recipes), "marker"
+    #: (a `public-repo-ok` line only — a readable `audience: public` cannot answer a form
+    #: this parser does not read, because step 2b runs BEFORE that arm), or "none" (an
+    #: explicit private declaration: the module docstring states it is never overridden).
+    #: Printing a recipe that cannot work is what teaches `--no-verify` (#15929 review).
+    overrides: str = "both"
 
     @property
     def destination(self) -> str:
@@ -385,7 +385,7 @@ GUARD_KEYS = frozenset({"audience", "confidential", "type"})
 #: A flow collection that names none of them (`{tags: [public, docs]}`) is not a privacy
 #: declaration and is ignored.
 _GUARD_KEY_IN_FLOW = re.compile(
-    r"(?:^|[{,\[])\s*(?:" + "|".join(sorted(GUARD_KEYS)) + r")\s*:",
+    r"(?:^|[{,\[])\s*(?:&\S+\s+)?(?:" + "|".join(sorted(GUARD_KEYS)) + r")\s*:",
     re.IGNORECASE,
 )
 #: One double- or single-quoted span — the unit a flow scan has to tell a KEY from a VALUE by.
@@ -505,7 +505,12 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     def swap(match: re.Match[str]) -> str:
         return _unescape(match.group(0)[1:-1]) if re.match(r"\s*:", text[match.end() :]) else '""'
 
-    return bool(_GUARD_KEY_IN_FLOW.search(_QUOTED_SPAN.sub(swap, text)))
+    # Blank the quoted spans, then the COMMENTS — a `#` runs to end of line in a flow too, and
+    # leaving it in broke the scan on its first-class YAML token: `{\n  # generated\n
+    #  "confidential": true\n}` published while the block spelling was refused (#15929
+    # review). `_flow_depth` already ends a line at `#`; this is the same rule for the scan.
+    visible = re.sub(r"#[^\n]*", "", _QUOTED_SPAN.sub(swap, text))
+    return bool(_GUARD_KEY_IN_FLOW.search(visible))
 
 
 def _block_value(lines: Sequence[str], index: int) -> str:
@@ -676,14 +681,20 @@ def _declares_public(fields: dict[str, str]) -> bool:
 def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Finding | None:
     """Layer 1 for one repo-relative path: a Finding when it must not publish.
 
-    The order of the checks IS the policy, and it is written out here so a
-    reordering is a visible decision rather than a refactor:
+    THE ORDER OF THESE CHECKS IS THE POLICY, and it is written out here so a reordering is
+    a visible decision rather than a refactor:
 
-    1. an explicit private declaration  → refuse (beats every override)
-    2. a `public-repo-ok` marker        → allow (the author declared it, in the file)
-    3. `audience: public`               → allow (same, in frontmatter)
-    4. a private-only path              → refuse (fixtures exempt, see FIXTURE_ROOTS)
-    5. a commercial `type:`             → refuse
+    0. an unreadable source                     → UsageError (exit 2, never a pass)
+    1. an explicit private declaration          → refuse (beats every override)
+    2. a `public-repo-ok` marker                → allow (the author declared it, in the file)
+    2b. a declaration in a form we cannot READ  → refuse, MARKER ONLY may lift it: it is an
+       (a flow collection, i.e. JSON frontmatter)   unknown, not a violation, and it must sit
+                                                    before 3 so `audience: public` cannot
+                                                    outbid an unreadable private declaration
+    3. `audience: public`                       → allow (same, in frontmatter)
+    4. a private-only path                      → refuse (fixtures exempt, see FIXTURE_ROOTS)
+    5. a commercial `type:`                     → refuse
+    6. a guard-key block we cannot reduce       → refuse (marker may lift it)
     """
     raw = (read or _filesystem_reader(root))(path)
     text = _decode(raw) if raw is not None else None
@@ -707,7 +718,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             layer="path/frontmatter",
             rule="private-frontmatter",
             reason=declared,
-            escapes=False,
+            overrides="none",
         )
 
     if lenient is not None and override_reason(lenient) is not None:
@@ -724,11 +735,11 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             path=path,
             layer="path/frontmatter",
             rule="unparsed-frontmatter-form",
+            overrides="marker",
             reason=(
-                "the frontmatter declares `audience` / `confidential` / `type` in a form "
-                "this parser does not read — a flow collection (`{…}` / `[…]`, including "
-                "JSON frontmatter), or a nested or wholly-indented block. State that value "
-                "inline at the top level"
+                "the frontmatter declares `audience` / `confidential` / `type` in a flow "
+                "collection (`{…}` / `[…]`, including JSON frontmatter), a form this "
+                "parser does not read. State that value inline at the top level"
             ),
         )
 
@@ -765,8 +776,8 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     #    A `public-repo-ok` marker still lifts it, because it is not a known-private
     #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
     #    (`unreadable_flow` is NOT here: a flow collection that names a guard key is refused
-    #    as a PRIVATE DECLARATION in step 1, which is the precedence the module docstring
-    #    states, so appending it here again would be dead code behind an earlier return.)
+    #    at step 2b, as an UNKNOWN whose marker still lifts it — earlier than this arm, so
+    #    appending it here again would be dead code behind that return.)
     unreadable = sorted(
         key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
     )
@@ -924,7 +935,7 @@ def paths_staged(root: Path = ROOT) -> list[str]:
     return [line for line in out.split("\0") if line]
 
 
-def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
+def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> tuple[list[str], bool]:
     """Files this PUSH publishes: the branch's divergence from `ref`, plus history.
 
     Two properties, and the second is the one that matters:
@@ -940,9 +951,13 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
       still in the history of the public repo forever (`CONTRIBUTING.md`). A
       tree-shaped population cannot see it, so `--diff` would report clean over the
       one failure that cannot be undone — measured: add `product/strategy/evil.md`
-      then delete it, and a tree diff reports "0 file(s) checked". Paths that no
-      longer exist are graded by the path rules alone (there is no text to read),
-      which is enough: the location IS the disclosure.
+      then delete it, and a tree diff reports "0 file(s) checked". Those paths are
+      graded by the PATH rules alone (there is no text left to read), which is enough:
+      the location IS the disclosure.
+
+    A degraded range (no merge base) returns only the paths that DIFFER, and says so on
+    stderr AND in the verdict: `main()` reports exit 3 for that run, because an arm it
+    could not measure is not a clean result (#15929 review).
 
     ⚠️ STATED RESIDUAL: for a file that was added and deleted inside the range, the
     content-only signals (private frontmatter, a private `type:`) cannot be read — the
@@ -978,16 +993,6 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
         base = ref
     out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, at)
     changed = [line for line in out.split("\0") if line]
-    # ⛔ Only files PRESENT at `at` are graded, plus — when the range is TRUSTWORTHY — every
-    # path ADDED inside it. A path that exists at `base` and not at `at` was deleted by this
-    # push: its content is already in the base's public history, so the push publishes
-    # nothing new about it, and refusing it sends an author to edit a file that is not in
-    # the tree. The add-then-delete case — the one this population exists for — is carried
-    # by `added`.
-    present = {
-        line for line in _git(root, "ls-tree", "-r", "--name-only", "-z", at).split("\0") if line
-    }
-    published = set(changed) & present
     if degraded:
         # ⛔ A DEGRADED BASE IS ANNOUNCED AND BOUNDED, never absorbed. `merge-base` also
         # fails on a SHALLOW clone, and then `base = ref` makes the range the whole visible
@@ -1000,21 +1005,62 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
         # is not run and that is said out loud rather than counted as clean.
         _warn(
             f"cannot find a merge base between {ref} and {at} (a shallow clone, or a "
-            "force-pushed base): grading only the paths that DIFFER and still exist at the "
-            "pushed commit. The add-then-delete arm is NOT measured here — run "
-            "`git fetch --unshallow` (or fetch the base branch) for the precise population"
+            "force-pushed base): grading only the paths that DIFFER at the pushed commit. "
+            "The add-then-delete arm is NOT measured here — run `git fetch --unshallow` "
+            "(or fetch the base branch) for the precise population"
         )
-        return sorted(published)
+        return sorted(changed), True
     # `--pretty=format:` keeps the sha/date noise out; every path here was ADDED in
-    # `base..at`, so a file removed later in the same range is still listed.
+    # `base..at`, so a file removed later in the same range is still listed. It is graded by
+    # the PATH rules only (there is no text at `at` to read), which is enough: the location
+    # IS the disclosure.
     added_out = _git(
         root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..{at}"
     )
     added = [line for line in added_out.split("\0") if line.strip()]
-    return sorted(published | set(added))
+    return sorted(set(changed) | set(added)), False
 
 
 # ── the refusal (AX) ───────────────────────────────────────────────────────
+
+
+def _remedy_lines(finding: Finding) -> list[str]:
+    """The HOW-TO half of a refusal, limited to the escapes that can ACTUALLY lift it.
+
+    Printing a recipe that cannot work is how a gate teaches `--no-verify`, and each arm
+    still loses to a private declaration stated in a form this parser understands."""
+    marker = [
+        "        any file -> add a line among the first 20, naming WHY it is public:",
+        f"            # {OVERRIDE_MARKER} <one-line reason this is safe to publish>",
+        "",
+    ]
+    if finding.overrides == "none":
+        return [
+            "   HOW TO FIX (this one is not overridable):",
+            "        a private declaration cannot be overridden by a marker or by an",
+            "        `audience: public` line — the destination above is where the",
+            "        content belongs.",
+            "",
+        ]
+    if finding.overrides == "marker":
+        return [
+            "   HOW TO OVERRIDE (only if this file really is safe to publish):",
+            *marker,
+            "        `audience: public` does NOT lift this one — the value is in a form this",
+            "        parser cannot read, so restate it inline (or use the marker above).",
+            "",
+        ]
+    return [
+        "   HOW TO OVERRIDE (only if this file really is safe to publish):",
+        "        markdown -> add `audience: public` to the YAML frontmatter, e.g.",
+        "            ---",
+        "            audience: public",
+        "            ---",
+        *marker,
+        "        An `audience: private` / `confidential: true` in the same file wins over",
+        "        both: an explicit private declaration is never overridden.",
+        "",
+    ]
 
 
 def render(findings: Sequence[Finding]) -> str:
@@ -1046,28 +1092,7 @@ def render(findings: Sequence[Finding]) -> str:
                 f"        (in a sibling checkout of the private repo: ../{finding.destination})",
             ]
         )
-        lines.extend(
-            [
-                "   HOW TO OVERRIDE (only if this file really is safe to publish):",
-                "        markdown -> add `audience: public` to the YAML frontmatter, e.g.",
-                "            ---",
-                "            audience: public",
-                "            ---",
-                "        any file -> add a line among the first 20, naming WHY it is public:",
-                f"            # {OVERRIDE_MARKER} <one-line reason this is safe to publish>",
-                "        An `audience: private` / `confidential: true` in the same file wins over",
-                "        both: an explicit private declaration is never overridden.",
-                "",
-            ]
-            if finding.escapes
-            else [
-                "   HOW TO FIX (this one is not overridable):",
-                "        a private declaration cannot be overridden by a marker or by an",
-                "        `audience: public` line — the destination above is where the",
-                "        content belongs.",
-                "",
-            ]
-        )
+        lines.extend(_remedy_lines(finding))
     return "\n".join(lines)
 
 
@@ -1413,6 +1438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "either --diff/--at, or the paths"
         )
 
+    degraded = False
     try:
         if args.paths:
             targets = [_repo_relative(path, root) for path in args.paths]
@@ -1429,7 +1455,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             targets = paths_all(root)
             reader = _filesystem_reader(root)
         elif args.diff:
-            targets = paths_diff(args.diff, root, args.at)
+            targets, degraded = paths_diff(args.diff, root, args.at)
             # `at` — the commit a push publishes (`HEAD` for an ordinary run, the pushed
             # ref for `git push origin other-branch`). NOT the working tree: pre-push runs
             # after the commit, so an unstaged edit is not what leaves the machine.
@@ -1471,6 +1497,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     scope = f"explicit paths ({len(targets)})" if args.paths else f"{len(targets)} file(s)"
+    if degraded:
+        # ⛔ A refusal above still wins (1): a known-bad path blocks the push whatever else
+        # could not be measured. But with NOTHING refused, a degraded range is not a clean
+        # result — one arm was not run — so the verdict is the third state, and the OK line
+        # does not claim "nothing private-looking" about a population it could not derive.
+        print(
+            f"public-repo hygiene: PARTIAL — {scope} checked in the paths that differ; "
+            "the add-then-delete arm was NOT measured (no merge base — "
+            "`git fetch --unshallow`)"
+        )
+        return 3
     print(f"public-repo hygiene: OK — {scope} checked, nothing private-looking")
     return 0
 

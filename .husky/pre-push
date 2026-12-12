@@ -89,7 +89,25 @@ fi
 # 1 is a refusal (from either layer — the semantic arm only returns 1 on
 # `private_strategy_or_commercial`, because every failure inside it prints a warning and
 # returns 0), 2 is "the check could not be run at all" (a bad `--diff`/`--at` ref, git
-# absent). Neither may be swallowed: a hook that exits 0 on a refusal is decoration.
+# absent), 3 is "PARTIAL: measured, but one arm could not be derived on a shallow clone".
+# 1 and 2 may not be swallowed: a hook that exits 0 on a refusal is decoration. 3 is
+# downgraded to a warning by `_hook_exit` — the hook cannot fix the clone, and blocking
+# every push on a shallow checkout is how the local layer gets `--no-verify`d.
+# 3 is the tool's "PARTIAL" verdict: no merge base (a shallow clone), so the
+# add-then-delete arm could not be run. It is NOT a refusal (a refused path still exits 1
+# and blocks), and this hook cannot fix the clone — blocking here would turn every push on a
+# shallow checkout into `--no-verify`, which is the failure the local layer exists to
+# prevent. The remedy is printed by the tool and repeated here.
+_hook_exit() {
+  if [ "$1" -eq 3 ]; then
+    echo "[public-repo-hygiene] PARTIAL: this clone is SHALLOW, so the check could not" >&2
+    echo "   measure the commits the push publishes. Run \`git fetch --unshallow\`" >&2
+    echo "   (or fetch the base branch) to grade the full population. Not blocking." >&2
+    return 0
+  fi
+  exit "$1"
+}
+
 GRADED=0
 if [ ! -t 0 ]; then
   while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA; do
@@ -97,11 +115,11 @@ if [ ! -t 0 ]; then
     case "$LOCAL_SHA" in *[!0]*) ;; *) continue ;; esac   # an all-zero sha is a deletion
     GRADED=1
     # shellcheck disable=SC2086  # $PY is a two-word command on purpose (see above)
-    $PY "$TOOL" --diff "$BASE" --at "$LOCAL_SHA" --semantic || exit $?
+    $PY "$TOOL" --diff "$BASE" --at "$LOCAL_SHA" --semantic || _hook_exit $?
   done
 fi
 if [ "$GRADED" -eq 0 ]; then
   # No refs on stdin (a manual run, or a deletion-only push): grade this checkout.
   # shellcheck disable=SC2086  # $PY is a two-word command on purpose (see above)
-  $PY "$TOOL" --diff "$BASE" --semantic || exit $?
+  $PY "$TOOL" --diff "$BASE" --semantic || _hook_exit $?
 fi
