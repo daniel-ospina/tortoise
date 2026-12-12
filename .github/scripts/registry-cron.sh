@@ -2222,11 +2222,10 @@ fi
 # channel — a paused deployment still wants to page when something else breaks.
 #
 # ⛔ An ABSENT block or an UNMEASURED age (`age_s: null` — no deferral since boot,
-# which includes every freshly deployed process) leaves the incident UNCHANGED.
-# Neither is evidence that the path recovered: the app publishes a last-DEFERRAL
-# stamp, so "no deferrals" cannot be distinguished from "no filing was
-# attempted", and resolving on it would erase a real incident on every deploy
-# that has not yet tried to file.
+# which includes every freshly deployed process) never FILES. Neither is evidence
+# that the path recovered, so neither can manufacture an incident: the app
+# publishes a last-DEFERRAL stamp, so "no deferrals" cannot be distinguished from
+# "no filing was attempted".
 #
 # ⚠️ An UNUSABLE window is deliberately NOT in that set, and reading the three
 # shapes as one invariant is how the fallback below gets deleted as dead code:
@@ -2235,8 +2234,10 @@ fi
 # age (a window of 0 must not read as "never degraded"), disclosing the
 # substitution in the body. Only an absent block or an unmeasurable AGE is inert.
 #
-# The RESOLVE arm below is the ONE place a deferral's ABSENCE is read as recovery,
-# and it is deliberately not extended to those two shapes. `age_s` is
+# The RESOLVE arm has exactly TWO extensions, and they are the only two: a measured
+# age older than window + one observation cycle, and a process that has been up
+# longer than that bound having deferred NOTHING (`count: 0`, `age_s: null`).
+# `absent` and `unknown` resolve nothing, ever.
 # `now - last DEFERRAL`, so `age_s > bound` says "nothing has been deferred for
 # three watcher polls AND one full driver run" — which is this signal's only
 # recovery measurement, not a claim that a search succeeded.
@@ -2264,22 +2265,24 @@ fi
 # same state as an ABSENT age* — and collapsing them here made a drifted
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
 # while the log read exactly like a healthy fresh deploy: the silent-inertness
-# class #3033 exists to end. The MESSAGE distinguishes them; the DECISION does
-# not (all three change nothing — see the arm) EXCEPT for the `null` one, which
-# is the single shape the uptime fallback may RESOLVE on — so `null` must be the
-# app's OWN null and nothing else.
+# class #3033 exists to end. The MESSAGE distinguishes them, and so does the
+# DECISION: `absent` and `unknown` never resolve; `null` resolves only in the
+# `count: 0` + uptime-past-the-bound shape (see the arm).
+# ⛔ `has("age_s")` is load-bearing: `.alert_deferred.age_s` is `null` BOTH when
+# the key is explicitly null and when it is MISSING, so without it a block whose
+# key was dropped or renamed (`age_seconds`) classified as the app's own "no
+# deferral since boot" — and then closed a live incident on the shape that proves
+# the block is not the app's (#15957 review). A missing key is `unknown`.
 #
-# ⛔ A PRESENT block that OMITS `age_s` is `unknown`, never `null` (review P1 on
-# this PR). jq's `== null` is TRUE for a missing key, so the bare comparison
-# labelled a renamed/omitted field `null` — the one label the resolve arm acts on
-# — and a block of `{count:0, uptime_s:7200}` with no `age_s` key CLOSED a live
-# incident and deleted its dedup sentinel. Measured against the unmodified gate:
-# `{"alert_deferred":{"count":0,"uptime_s":7200,"window_s":1800}}` → `GH PATCH
-# …/issues/321 {"state":"closed"}`. That is the same fail-open class this arm's
-# `age_s: null` gate exists to close, reached through the drift variant instead
-# of the `"abc"` variant — so the presence of the KEY, not jq's null coalescing,
-# is what admits a shape into the fallback.
-ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred|has("age_s")) and (.alert_deferred.age_s == null) then "null" else "unknown" end' 2>/dev/null || echo absent)"
+# ⛔ `isnan` is load-bearing for the same reason one branch over: the NUMBER branch
+# runs before the null branch, and `nan|tostring` is the literal string `null`, so
+# a present-but-non-comparable age arrived at the label the resolve arm acts on.
+# jq ACCEPTS the non-standard `NaN` token (and Python's `json.dumps` emits it for
+# a float nan by default), so `age_s: NaN`, `count: 0`, `uptime_s: 7200` closed the
+# live incident — with no log line distinguishing it from a genuine recovery.
+# `isnan` maps it to `unknown`, which resolves nothing. `Infinity` was already
+# inert (its tostring carries an `e`, which the digit path below rejects).
+ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred|has("age_s")|not) then "unknown" elif (.alert_deferred.age_s|type) == "number" then (if (.alert_deferred.age_s|isnan) then "unknown" else (.alert_deferred.age_s|tostring) end) elif (.alert_deferred.age_s) == null then "null" else "unknown" end' 2>/dev/null || echo absent)"
 ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
 ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 # `uptime_s` disambiguates `age_s: null` — see the resolve arm at the end of §1d.
@@ -2424,10 +2427,24 @@ else
   # and this escape hatch — the ONLY clear available on a null-age shape — went
   # permanently inert, which is the alert-rot direction the arm exists to close.
   # An unparseable count normalises to EMPTY, which cannot resolve: fail-closed.
+  # ⛔ A fractional count follows the SAME rule, in the opposite direction from the
+  # AGE path: truncating an age never rounds UP into a false stale reading, but
+  # truncating a COUNT rounds DOWN into "deferred nothing" — so `0.5` became `0`
+  # and closed a live incident (measured: `count:0.5`, `age_s:null`,
+  # `uptime_s:7200` → `GH PATCH …/issues/321`). A non-zero fraction is therefore
+  # UNMEASURABLE. A ZERO fraction is not: `0.0` is a proven zero and keeps
+  # resolving (case 153) — making it inert again would re-strand a deploy-opened
+  # incident, the alert-rot direction this arm exists to close.
   ALERT_DEFERRED_COUNT_INT=""
   case "$ALERT_DEFERRED_COUNT" in
-    ''|*[!0-9.]*|*.*.*) ;;
-    *) ALERT_DEFERRED_COUNT_INT="${ALERT_DEFERRED_COUNT%%.*}"
+    ''|*[!0-9.]*|.|.*|*.|*.*.*) ;;
+    *.*)
+       case "${ALERT_DEFERRED_COUNT#*.}" in
+         *[!0]*) ;;
+         *) ALERT_DEFERRED_COUNT_INT="${ALERT_DEFERRED_COUNT%%.*}"
+            [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
+       esac ;;
+    *) ALERT_DEFERRED_COUNT_INT="$ALERT_DEFERRED_COUNT"
        [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
   esac
   # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since

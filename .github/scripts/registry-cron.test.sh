@@ -5593,27 +5593,74 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
 assert_contains "$OUT" "alert path NOT MEASURED" \
   "154. … and the run reports it as not measured"
 
-# ── 154b. …and a block that OMITS `age_s` entirely is UNKNOWN, not `null` ───
-# jq's `== null` is TRUE for a MISSING key, so the age classification must test
-# for the KEY's presence, not jq's null coalescing. A renamed or omitted field is
-# the drift shape, and admitting it into the uptime fallback reproduced the same
-# fail-open one label over: measured against the gate WITHOUT that check,
-# `{"alert_deferred":{"count":0,"uptime_s":7200,"window_s":1800}}` closed the
-# live incident (`GH PATCH …/issues/321 {"state":"closed"}`) and deleted its
-# sentinel. Same fixtures as 154, minus the key — the DELTA is the whole point.
+# ── 155. #3412: a block MISSING `age_s` is `unknown`, not the app's `null` ────
+# `.alert_deferred.age_s` is `null` BOTH when the key is explicitly null and when
+# it is ABSENT, so without `has("age_s")` a block whose key was dropped or renamed
+# (`age_seconds`) classified as the app's own "no deferral since boot" — the exact
+# `null` shape — and then CLOSED a live incident on a block that proves it is not
+# the app's (#15957 review). A missing key is unmeasurable, and unmeasurable
+# resolves nothing.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
 export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
 export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+# The app-shaped block with the `age_s` key REMOVED (every other field present).
 export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200 | jq -c 'del(.alert_deferred.age_s)')"
 run_driver
-assert_eq "$RC" 0 "154b. a block with NO age_s key and a long uptime stays green"
+assert_eq "$RC" 0 "155. a block with no age_s key stays green"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
-  "154b. an OMITTED age_s must not resolve — a missing key is unmeasured, not null"
-assert_contains "$OUT" "alert path NOT MEASURED" \
-  "154b. … and the run reports it as not measured, not as usable evidence"
+  "155. a MISSING age_s is unmeasurable — it must not close a live incident"
+assert_contains "$OUT" "age_s=unknown" \
+  "155. … and the log names it unknown, not a healthy-looking null"
+
+# ── 156. #3412: a NaN age and a fractional count are BOTH unmeasurable ───────
+# Two remaining ways into the same resolve arm, both MEASURED on the driver with
+# an open #321 seeded (each closed it and deleted its dedup sentinel):
+#
+#   age_s: NaN — jq accepts the non-standard `NaN` token (Python's json.dumps
+#   emits it for a float nan by default, so a proxy error body is a one-line
+#   source) and its NUMBER branch runs first, where `nan|tostring` is the literal
+#   string `null` — the one label the resolve arm acts on. `isnan` maps it to
+#   `unknown`; `Infinity` was already inert (it tostrings with an `e`).
+#
+#   count: 0.5 — the count takes a TRUNCATION path, and truncation runs the
+#   opposite way here from `age_s`: rounding an age down never fabricates
+#   staleness, but rounding a count down fabricates ZERO deferrals. A non-zero
+#   fraction is unmeasurable; a ZERO fraction (`0.0`) is a proven zero and is
+#   pinned by case 153, so this direction must keep resolving or the guard trades
+#   a fail-open for alert rot.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+# `jq` cannot EMIT the NaN token (it prints NaN as `null`), so the fixture is the
+# app-shaped block with its `age_s:null` TEXT replaced — the bytes a proxy sends.
+_nan_body="$(alert_deferred_status_body true null 1800 0 7200)"
+export STUB_STATUS_BODY="${_nan_body/\"age_s\":null/\"age_s\":NaN}"
+run_driver
+assert_eq "$RC" 0 "156. a NaN age stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "156. a NaN age (jq tostrings it to \"null\") must not close a live incident"
+assert_contains "$OUT" "age_s=unknown" "156. … and the log names it unknown"
+
+# A fresh case boundary: the stub LOG is the assertion haystack, so a PATCH left
+# by the run above would red this one for the WRONG reason (measured: with the
+# `isnan` guard removed, 156b reported a match that the NaN run had emitted).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0.5 7200)"
+run_driver
+assert_eq "$RC" 0 "156b. a fractional count stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "156b. count=0.5 must not truncate into \"deferred nothing\" and resolve"
 
 # ── 152. #3412: the triage text keys on the STATUS CODE, not the type name ───
 # `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
