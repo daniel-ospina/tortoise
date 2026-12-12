@@ -600,6 +600,16 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
                       0.45, menu=MENU)
     assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is False, \
         res["items"][0]
+    # …and an EVENT slot naming NO emitted entity is DISCLOSED like a Point's, because
+    # `_resolve_slot_refs` filters event slots too
+    res = probe.score([row], {**far_entity,
+                              "events": [{"content": "retention is ninety days",
+                                          "eventKind": "core:decision",
+                                          "slots": {"object": [{"name": "Ghost gate",
+                                                                "kind": "core:target",
+                                                                "confidence": 0.9}]}}]},
+                      0.45, menu=MENU)
+    assert res["unbound_refs"] and "Ghost gate" in res["unbound_refs"][0], res
 
     # ── a refused SESSION blocks every other route on that row ──────────────────
     # The row is not "one route short": Layer 1 refuses the session, so the operator
@@ -629,6 +639,88 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     lost_report = probe.render("narrative", lost, "synthetic")
     assert "buy no edge but refuse" in lost_report, lost_report
     assert "SESSION failure" not in lost_report, lost_report
+
+
+def test_a_refused_slot_does_not_block_the_other_routes():
+    """A refused slot costs connectivity ONLY — the row can still be wired (#15960).
+
+    `_resolve_slot_refs` drops an unresolvable slot and `bind_point_subjects` journals
+    the ones its kind/confidence gate refuses; neither refuses Layer 1, so a row that
+    ALSO carries a kept operator IS connected through it. A reader that sank every
+    route on a refused slot would under-count real edges — and this is the arm that
+    separates the two refusal MODES the probe reports.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Retention", "kind": "core:target"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement",
+                    "slots": {"object": [{"name": "Ghost gate", "kind": "core:target",
+                                          "confidence": 0.9}]}}],
+        "operators": [{"src": "retention is ninety days",
+                       "dst": "a claim the model never emitted", "op_type": "IMPL"}],
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["items"][0]["linked"] is True, res["items"][0]
+    assert res["dangling_entity_refs"] == [], res
+    assert res["unbound_refs"], res
+
+
+def test_a_case_variant_reference_does_not_credit_the_entity_either():
+    """The ENTITY route compares raw too — folding there is a false PASS (#15960).
+
+    A `about_entities` entry that differs only in case refuses Layer 1 session-wide, so
+    the Object it names is not connected either. Folding on both sides of
+    `exact & ref_names` scored the Object `linked=True` from a session nothing writes,
+    which is the over-count that matters most: it is the epic's headline.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release Gate", "kind": "core:target"}],
+        # case variant: refused by Layer 1, which compares the emitted spelling
+        "points": [{"content": "a second approval is needed", "pointKind": "statement",
+                    "about_entities": ["release gate"]}],
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["items"][0]["bucket"] == "entity", res["items"][0]
+    assert res["items"][0]["linked"] is False, res["items"][0]
+    assert res["dangling_entity_refs"] == ["release gate"], res
+
+
+def test_the_slot_confidence_is_read_after_the_writers_coercion():
+    """`_clean_slots` coerces confidence BEFORE the gate — `"0.9"`, `1.5`, `True` bind.
+
+    The binder's `decide_binding` is fail-closed on a non-numeric value, so handing it
+    the RAW emission value scored a slot the writer binds as unbound: a false zero in
+    `linked` (round-3 review). The probe now reads the writer's own cleaning pass.
+    """
+    row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
+    entity = {"name": "Retention", "kind": "core:team"}
+
+    for confidence in ("0.9", 1.5, True, 0.9):
+        embed = {"entities": [entity],
+                 "points": [{"content": "retention is ninety days",
+                             "pointKind": "statement",
+                             "slots": {"subject": [{"name": "Retention",
+                                                    "kind": "core:team",
+                                                    "confidence": confidence}]}}]}
+        res = probe.score([row], embed, 0.45, menu=MENU)
+        assert res["items"][0]["linked"] is True, (confidence, res["items"][0])
+        assert res["unbound_refs"] == [], (confidence, res)
+
+    # …and an emitted entity with NO kind defaults to `core:other` before the key set,
+    # so a slot naming `core:other` resolves against it
+    embed = {"entities": [{"name": "Retention"}],
+             "points": [{"content": "retention is ninety days", "pointKind": "statement",
+                         "slots": {"object": [{"name": "Retention",
+                                               "kind": "core:other",
+                                               "confidence": 0.9}]}}]}
+    res = probe.score([row], embed, 0.45, menu=MENU)
+    assert res["items"][0]["linked"] is True, res["items"][0]
+    assert res["unbound_refs"] == [], res
 
 
 def test_the_operator_identity_is_the_writers_own_fold():

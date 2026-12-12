@@ -256,7 +256,9 @@ def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
     return names, ignored
 
 
-def _bound_slot_keys(item: dict, bucket: str) -> tuple[set[tuple[str, str]], list[str]]:
+def _bound_slot_keys(item: dict, bucket: str,
+                     entity_keys: set[tuple[str, str]] | None = None
+                     ) -> tuple[set[tuple[str, str]], list[str]]:
     """The slot references that become an EDGE — `bind_point_subjects`' own gates.
 
     Four narrowing rules, each the writer's own, all decidable on the emission:
@@ -283,37 +285,70 @@ def _bound_slot_keys(item: dict, bucket: str) -> tuple[set[tuple[str, str]], lis
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
-    if bucket != "point":
-        return keys, unbound
-    slots = item.get("slots")
-    if not isinstance(slots, dict):
-        return keys, unbound
+    slots = _cleaned_slots(item)
     for role in ("subject", "object"):
-        for ref in _as_dicts(slots.get(role) or []):
-            name, kind = ref.get("name"), ref.get("kind")
-            if not (isinstance(name, str) and name.strip()
-                    and isinstance(kind, str) and kind.strip()):
-                unbound.append(f"{repr(ref)[:40]} (no name/kind)")
-                continue
-            tag = f"{name.strip()} [{kind.strip()}]"
+        refs = slots.get(role) or []
+        if bucket != "point":
+            # ⛔ An EVENT's slots are cleaned and `_resolve_slot_refs`-filtered like
+            # a Point's, and then NOTHING binds them (`bind_point_subjects` is the
+            # only binder and it is point-only) — so each one buys no edge. Only the
+            # ones naming no emitted entity are reported, because those are the ones
+            # the write path takes something away from; a resolvable event slot is a
+            # reference the model got right and the graph simply does not carry.
+            unbound.extend(f"{r['name']} [{r['kind']}] (event slots bind nothing)"
+                           for r in refs
+                           if (r["name"], _bare_kind(r["kind"])) not in (entity_keys or set()))
+            continue
+        for ref in refs:
+            name, kind = ref["name"], ref["kind"]
+            tag = f"{name} [{kind}]"
             if role == "subject" and not is_subject_kind(kind):
                 unbound.append(f"{tag} (kind is not a Subject kind)")
                 continue
             if decide_binding(ref.get("confidence")) != BOUND:
                 unbound.append(f"{tag} (confidence does not bind)")
                 continue
-            keys.add((name.strip(), _bare_kind(kind)))
+            keys.add((name, _bare_kind(kind)))
     return keys, unbound
+
+
+def _cleaned_slots(item: dict) -> dict:
+    """The item's ``slots`` as the write path FIRST sees them — ASKED, not copied.
+
+    `_clean_slots` is the writer's own deterministic pre-Layer-1 pass: it drops a
+    non-list role, a non-dict ref and a blank name/kind, repairs a minted kind (not
+    modelled here — it needs the master vocabulary), and coerces ``confidence``
+    with ``float()`` and a [0,1] clamp. ⛔ Copying that coercion is how ``"0.9"``,
+    ``1.5`` and ``True`` came to be scored UNBOUND while the writer binds them
+    (round-3 review): the gate read a string where the writer had already produced
+    a float.
+    """
+    from tortoise.extractor_v2 import _clean_slots
+
+    raw = item.get("slots")
+    if not isinstance(raw, dict):
+        return {}
+    return _clean_slots(raw, [], "") or {}
 
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
     """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
     name = item.get("name")
     kind = item.get("objectKind") or item.get("subjectKind") or item.get("kind")
+    if not str(kind or "").strip():
+        # ⛔ the writer DEFAULTS a missing entity kind before the key set
+        # (`execute_embed`: `kind = str(e.get("kind", "")).strip() or "core:other"`),
+        # so a slot naming `core:other` resolves against it. Reading the raw absent
+        # kind instead scored that slot unbound (round-3 review).
+        from tortoise.extractor_v2 import _ENTITY_FALLBACK
+
+        kind = _ENTITY_FALLBACK["kind"]
     return (str(name or "").strip(), _bare_kind(kind))
 
 
-def _entity_ref_keys(embed_list: dict) -> tuple[set[str], set[tuple[str, str]]]:
+def _entity_ref_keys(embed_list: dict,
+                     entity_keys: set[tuple[str, str]] | None = None
+                     ) -> tuple[set[str], set[tuple[str, str]]]:
     """What the emission's claims REFERENCE, in the entity's two key spaces.
 
     An Object is connected when a Point/Event is ABOUT it — the product's most
@@ -328,7 +363,7 @@ def _entity_ref_keys(embed_list: dict) -> tuple[set[str], set[tuple[str, str]]]:
         for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
             about, _ignored = _about_entity_names(item)
             names |= about
-            slot_keys, _unbound = _bound_slot_keys(item, label)
+            slot_keys, _unbound = _bound_slot_keys(item, label, entity_keys)
             keys |= slot_keys
     return names, keys
 
@@ -369,7 +404,7 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]]) -> l
             _about, ignored = _about_entity_names(item)
             out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
                     for x in ignored}
-            slot_keys, unbound = _bound_slot_keys(item, label)
+            slot_keys, unbound = _bound_slot_keys(item, label, entity_keys)
             out |= set(unbound)
             out |= {f"{n} [{k}] (slot names no emitted entity)"
                     for n, k in slot_keys if (n, k) not in entity_keys}
@@ -833,7 +868,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     # reference the write path refuses.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
-    referenced = _entity_ref_keys(embed_list)
+    referenced = _entity_ref_keys(embed_list, emitted_slot_keys)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
     unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys)
     kept_relations = _kept_relations(embed_list, entity_names)
@@ -970,11 +1005,13 @@ def render(arm: str, res: dict, label: str) -> str:
           if res.get("dangling_entity_refs") else []),
         *([f"- **{len(res['unbound_refs'])}** reference(s) buy no edge but refuse "
            f"nothing ({', '.join(repr(x) for x in res['unbound_refs'][:5])}"
-           f"{'…' if len(res['unbound_refs']) > 5 else ''}) — a slot the binder does "
-           f"not bind (kind, confidence, or no emitted entity) is DROPPED by "
-           f"`_resolve_slot_refs`, and a non-string `about_entities` entry is "
-           f"filtered by the extractor. The session commits; the graph does not get "
-           f"this edge."]
+           f"{'…' if len(res['unbound_refs']) > 5 else ''}) — a slot naming no emitted "
+           f"entity is DROPPED by `_resolve_slot_refs`; a slot past that gate but "
+           f"refused by `bind_point_subjects` (its kind or confidence band — the "
+           f"refusal is JOURNALED, not silent) creates no edge; an EVENT's slot binds "
+           f"nothing; and a non-string `about_entities` entry is filtered by the "
+           f"extractor before the payload. The session commits — the graph just does "
+           f"not get this edge."]
           if res.get("unbound_refs") else []),
         f"- kind populations (all rows): **{a['choosable']}** choosable · "
         f"{a['unrated']} unrated · {a['oov']} out-of-vocabulary · {a['ambiguous']} ambiguous "
