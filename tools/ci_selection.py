@@ -1937,6 +1937,20 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # lanes and the `S1`/`S2`/`S3` scoping ran no test at all. Same class as
              # the two entries above, found by the same argument applied once more.
              "tools/s1_survival.py",
+             # #15960: the operating-model probe. Same silent-drop class, and the same
+             # measurement: `--changed-files tools/operating_model_probe.py` ->
+             # `surfaces: []`, `full: false`, so the PR that repairs the instrument ran
+             # NONE of its own pins — the kind resolution, the three-bucket scan and the
+             # relation/operator connectivity predicate, whose whole point is that a
+             # correct graph must be able to score above zero. (That is the failure mode
+             # it was filed for: `kind_match` was `0` by construction and nothing ran the
+             # case that would have said so.) With the entry: `surfaces=['core']` and
+             # `tests/test_14936_operating_model_probe.py` is selected. `core` (not `eval`)
+             # because the vocabulary it resolves against is
+             # `tortoise/extractor_v2.py::build_master_list()`, a `core` SOURCE_PATTERN —
+             # which is where the pin is registered in `config/ci-surfaces.yml`. Pinned by
+             # tests/test_14936_operating_model_probe.py::test_a_tool_only_diff_selects_its_own_pins.
+             "tools/operating_model_probe.py",
              # #15007 / #14948: the SELECTION MANIFEST is itself the subject of the
              # `ci_tooling` surface — `tests/test_ci_manifest.py` validates it and
              # `tests/test_ci_selection.py` re-derives every rule in it. Two rows
