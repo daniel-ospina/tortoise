@@ -16640,7 +16640,7 @@ durations:
   # stubbed, so the four cases are argparse + `build_receipt` + a JSON round-trip
   # over `tmp_path`, with no corpus replay, no DB, no embedder, no judge, no
   # network. Refresh from the first post-merge sweep that collects it.
-  test_write_path_receipt_gate_2105.py: 2.0  # # unmeasured — new in #2105: flat default until a push-to-main sweep collects it
+  test_write_path_receipt_gate_2105.py: 2.0  # unmeasured — new in #2105: flat default until a push-to-main sweep collects it
   eval/write_path/test_write_path_operator_receipt.py: 20.0  # #9077: 62 pure-dict tests (13.6 s warm, 19.5 s cold, `-p no:cacheprovider`, carve-out env); errs high deliberately — ci-timing junit-census+top-15 2026-10-26 (run 40259128208): no declared testcase count for this file (UNKNOWN), so the reading cannot prove it saw the whole file; the reading (0.4s) is a LOWER bound; kept 20.0
   longmem_eval/test_temporal_admission_trace.py: 0.1
   test_2884_ep_state_journaled.py: 11.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 5.9

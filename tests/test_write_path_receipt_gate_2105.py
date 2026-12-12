@@ -124,10 +124,13 @@ def test_the_run_command_refuses_an_invalid_receipt(stub_run, capsys):
     stub_run(_report(judge_pin=None))
     exit_code = runner._main(["run"])
     out = capsys.readouterr().out
-    # The clause is still NAMED on stdout (the operator's diagnosis) …
+    # The verdict is still NAMED on stdout (the operator's diagnosis) …
     assert "receipt valid: False" in out, out
-    assert "judge_pin" in out, out
-    # … and the PROCESS now agrees with it.
+    # … and the PROCESS now agrees with it. The CLAUSE itself is not asserted
+    # here: its wording belongs to `validate_receipt`, and
+    # `test_the_invalid_artifact_still_survives_the_refusal` already re-runs the
+    # validator over the written artifact, which is the behavioural check.
+    # Pinning the clause fragment here would red on a legitimate reword.
     assert exit_code == runner.EXIT_RUNNER_ERROR, (
         "the run arm printed an invalid receipt and returned "
         f"{exit_code} — a false PASS is what #2105 indicator 3 exists to stop")
