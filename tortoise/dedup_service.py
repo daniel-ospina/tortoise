@@ -197,7 +197,14 @@ AUTHORED_POLICY = DedupPolicy(
 EXTRACTION_POLICY = DedupPolicy(
     mode=CallerMode.EXTRACTION,
     claim_budget=10,
-    adjudicator_timeout_s=None,
+    # ⛔ NOT None. `None` means "this mode has no adjudication budget" and makes
+    # `_run_adjudicator` return no verdict at all, so an injected batch
+    # adjudicator would be silently ignored on the extraction lane. A capture is
+    # not on a caller's latency clock, but it still ends: the bound is generous
+    # (a batch adjudicator answers several candidates in one call) and it is a
+    # bound, so an unreachable model degrades to NEW + `possible_duplicate`
+    # instead of hanging the capture.
+    adjudicator_timeout_s=10.0,
     allow_supersede=True,
 )
 

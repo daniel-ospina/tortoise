@@ -1,0 +1,430 @@
+"""#15700 — the unified write-time deduplication SERVICE, at a behavioural grain.
+
+⛔ WHAT THIS FILE IS FOR, and what it deliberately does not do. One test per
+FUNCTIONALITY, at the coarsest grain that can still fail:
+
+* the never-across guard, driven against the WHOLE committed #5080 corpus
+  (imported, not re-listed — a copy would be a second source of truth) and under
+  a hostile adjudicator that answers "same claim" to everything;
+* exact re-ingest across a NEW location, including the SDK-minted (non-``pt_``)
+  prior whose fold-and-attach the baseline instrument measured as LOST;
+* a paraphrase fold: no new Point, canonical text UNCHANGED (D12/O4), the new
+  Source attached;
+* the authored door's default fold, its ``folded_into`` receipt, the
+  ``dedup=False`` bypass, and the value-revision advisory;
+* the Rung 0 document fingerprint: identical bytes skip re-extraction, a new
+  extractor version does not, a new URL attaches.
+
+It pins no private helper's shape and no number the baseline receipt carries —
+those are properties in ``tests/test_15700_baseline_script.py``. A test here
+that would red on a legitimate re-implementation of the same behaviour is a
+shape-pin and does not belong (agent-infra PR #4318).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+
+import pytest
+
+from tortoise import dedup_service as svc
+from tortoise.dedup_service import (
+    CallerMode,
+    DedupOutcome,
+    resolve_claim,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _never_across_corpus() -> list[tuple[str, str, str]]:
+    """The committed #5080 corpus, imported rather than copied.
+
+    ⛔ Imported on purpose. A copy here would drift from the file the repo's own
+    boundary suite grades, and the drift would look like extra coverage.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_never_across_5080_for_15700",
+        REPO_ROOT / "tests" / "test_never_across_fold_5080.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [(a, b, d) for a, b, d in module.NEVER_ACROSS]
+
+
+def _prior(content: str, pid: str = "pt_prior", **extra) -> dict:
+    return {"id": pid, "content": content, "kind": "statement", **extra}
+
+
+# ── the guard: the property that may never be spent ────────────────────────
+
+def test_the_guard_refuses_every_committed_never_across_pair_even_hostile():
+    """Every pair the repo's boundary corpus calls distinguishing stays NEW.
+
+    ⛔ TWO legs, and the second is the one that matters: a hostile adjudicator
+    (`merge_flagged=True`) stands in for a degraded, injected or prompt-injected
+    arbiter that answers "same claim" to everything. The deterministic guard runs
+    FIRST, so a fold is impossible whichever way the arbiter answers — the flag
+    is necessary and never sufficient (D12/O4).
+
+    ⛔ And the corpus is adversarial by construction: each pair differs in a
+    dimension `fold_allowed` refuses, so a guard that stopped asking the question
+    would fold something here rather than pass vacuously.
+    """
+    corpus = _never_across_corpus()
+    assert len(corpus) >= 70, "the committed corpus went missing or shrank"
+
+    folded: list[tuple[str, str]] = []
+    hostile: list[tuple[str, str]] = []
+    for a, b, _dimension in corpus:
+        for flagged, sink in ((False, folded), (True, hostile)):
+            decision = resolve_claim(
+                {"content": b}, [_prior(a)],
+                mode=CallerMode.EXTRACTION, merge_flagged=flagged)
+            if decision.outcome in svc.FOLD_OUTCOMES:
+                sink.append((a, b))
+
+    assert folded == [], f"the guard folded a distinguishing pair: {folded[:3]}"
+    assert hostile == [], (
+        "a hostile adjudicator defeated the guard: " + repr(hostile[:3]))
+
+
+def test_a_free_form_adjudicator_verdict_is_discarded_not_obeyed():
+    """Only a closed-choice boolean verdict can fold; prose cannot.
+
+    A verdict that can return a sentence is a verdict that can rewrite a
+    canonical claim, so the contract is enforced at the seam: a callable that
+    answers ``{"same_claim": "YES", "content": "merged text"}`` is not an answer
+    and the claim is stored as NEW (with ``possible_duplicate``, never silently).
+    """
+    a = "the quarterly report was filed on the ninth of May"
+    b = "we filed the quarterly report on the ninth of May, as required"
+    decision = resolve_claim(
+        {"content": b}, [_prior(a)],
+        mode=CallerMode.AUTHORED,
+        adjudicator=lambda _c, _p: {"same_claim": "YES", "content": "merged"})
+    assert decision.outcome is DedupOutcome.NEW
+    assert any(note["code"] == "possible_duplicate"
+               for note in decision.advisories)
+
+
+def test_a_closed_choice_same_claim_verdict_folds_and_unions_attachments():
+    """A real boolean verdict folds — and a candidate naming MORE entities than
+    the prior produces the UNION, never a silent drop.
+
+    This is the #5006 half of D12/O4 on the adjudicated rung: the fold emits no
+    payload point, so any entity only the candidate names would vanish unless the
+    outcome is `MERGE_ATTACHMENTS` carrying the union.
+    """
+    prior = _prior("the ingest queue is missing backpressure control",
+                   about_entities=["ingest queue"])
+    candidate = {"content": "the ingest queue lacks backpressure control entirely",
+                 "about_entities": ["ingest queue", "backpressure"]}
+    decision = resolve_claim(
+        candidate, [prior], mode=CallerMode.EXTRACTION,
+        adjudicator=lambda _c, _p: {"same_claim": True,
+                                    "prior_id": "pt_prior"})
+    assert decision.outcome is DedupOutcome.MERGE_ATTACHMENTS
+    assert "backpressure" in decision.union_entities
+    assert decision.prior_id == "pt_prior"
+
+
+# ── Rung 1: exact identity, including the id shape that lost the witness ───
+
+def test_an_exact_re_ingest_from_a_new_location_attaches_its_source():
+    """Identical bytes at a NEW source: +0 Points, +1 source link.
+
+    ⛔ The `minted_id` leg is the WU 0 baseline's measured defect: the shipped
+    capture handler gated its fold on the surviving Point's `pt_` prefix, so an
+    SDK-minted claim folded the DECISION and dropped the new document's
+    provenance. Both id shapes must behave identically now — the id spelling is
+    not an input to the decision.
+    """
+    content = "ColdPath Logistics offers a 9pm cutoff and a validated certificate."
+    for prior_id in ("pt_9f2c1a", "01J8ZK4MINTEDID"):
+        decision = resolve_claim(
+            {"content": content},
+            [_prior(content, pid=prior_id)],
+            mode=CallerMode.EXTRACTION,
+            prior_sources={prior_id: ("session:doc-03",)},
+            source="session:doc-06",
+        )
+        assert decision.outcome is DedupOutcome.ATTACH_SOURCE, prior_id
+        assert decision.prior_id == prior_id
+        # …and re-reading the SAME document is idempotent: nothing is linked.
+        again = resolve_claim(
+            {"content": content}, [_prior(content, pid=prior_id)],
+            mode=CallerMode.EXTRACTION,
+            prior_sources={prior_id: ("session:doc-06",)},
+            source="session:doc-06")
+        assert again.outcome is DedupOutcome.NOOP
+
+
+def test_a_user_forced_alias_folds_deterministically():
+    """A wording the user merged into a Point (#15794) must not be re-minted.
+
+    The user already decided those two sentences are one claim, so the fold is
+    an IDENTITY, not a paraphrase to be adjudicated — and it must not depend on
+    either sentence's token overlap with the other.
+    """
+    prior = _prior("we ship the client on the legacy path")
+    decision = resolve_claim(
+        {"content": "client shipping follows the legacy route"},
+        [prior], mode=CallerMode.AUTHORED,
+        prior_aliases={"pt_prior": ["client shipping follows the legacy route"]})
+    assert decision.outcome in svc.FOLD_OUTCOMES
+    assert decision.match_method == "user_merged_alias"
+
+
+def test_the_entity_identity_is_parent_scoped_and_never_mints():
+    """Rung 1's entity leg: `(kind, folded_name)` through the ONE resolver.
+
+    Only a single LIVE holder resolves; two holders is ambiguous and NOT a fold,
+    and no holder never mints (a fold-time mint cannot be journaled, so replay
+    would create a different id — `entity_identity`'s recorded rule).
+    """
+    key_a = svc.entity_identity_key("Object", "Acme Ltd.")
+    key_b = svc.entity_identity_key("object", "  acme ltd. ")
+    assert key_a == key_b, "a folded name must be kind-bounded and case-folded"
+    assert svc.entity_identity_key("Subject", "Acme Ltd.") != key_a
+    # A different name is a different identity — the alias table, never a
+    # similarity score, is what collapses two spellings.
+    assert svc.entity_identity_key("Object", "Acme") != key_a
+
+
+# ── Rung 3: the paraphrase fold, and D12/O4's two halves ───────────────────
+
+@pytest.mark.parametrize(("a", "b"), [
+    ("Our goal is to reach 40 restaurant accounts by December.",
+     "We are still chasing the same number as at the start of the year, "
+     "forty restaurant accounts by the end of December."),
+    ("We currently hold 18 restaurant accounts, so we need 22 more.",
+     "We hold eighteen today, so twenty-two are outstanding."),
+    ("ColdPath Logistics offers a 9pm cutoff and a validated cold-chain "
+     "certificate.",
+     "ColdPath Logistics offers a 9pm cutoff that meets the cold-chain "
+     "certificate requirement."),
+])
+def test_a_paraphrase_folds_and_attaches_without_touching_the_canonical(a, b):
+    """The same fact re-worded: fold + attach, canonical text UNCHANGED.
+
+    ⛔ The canonical text assertion is the D12/O4 "never fuse the claim" half —
+    the service decides and the caller writes, and nothing in either is allowed
+    to synthesize a blended third sentence.
+    """
+    canon = _prior(a)
+    before = canon["content"]
+    decision = resolve_claim(
+        {"content": b}, [canon], mode=CallerMode.EXTRACTION,
+        prior_sources={"pt_prior": ("session:doc-03",)},
+        source="session:doc-06")
+    assert decision.outcome is DedupOutcome.ATTACH_SOURCE
+    assert decision.folded_into == "pt_prior"
+    assert canon["content"] == before
+
+
+def test_an_unrelated_claim_and_a_value_change_are_not_folds():
+    """The control: a claim sharing nothing must mint, and a changed VALUE is a
+    revision (SUPERSEDE) — never a fold, never a silent retirement of a rival."""
+    prior = _prior("We currently hold 18 restaurant accounts, so we need 22 more.")
+    unrelated = resolve_claim(
+        {"content": "Priya Nair owns account onboarding."}, [prior],
+        mode=CallerMode.EXTRACTION)
+    assert unrelated.outcome is DedupOutcome.NEW
+
+    revised = resolve_claim(
+        {"content": "We now hold 40 restaurant accounts, so we need 0 more."},
+        [prior], mode=CallerMode.EXTRACTION)
+    assert revised.outcome is not DedupOutcome.NOOP
+    assert revised.outcome is not DedupOutcome.ATTACH_SOURCE
+
+
+# ── authoured door: default dedup, bypass, and the revision advisory ───────
+
+CLAIM = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+PARAPHRASE = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+
+def test_the_authored_door_dedups_by_default_and_says_so(sdk_factory):
+    """`create_entity(type="point")` folds a paraphrase by DEFAULT, mints on
+    `dedup=False`, and reports `folded_into` so the caller can opt out.
+
+    One test, four behaviours — they are one contract: a caller must be able to
+    tell what happened to their write and how to get the other outcome. Splitting
+    them would produce four tests describing one API promise.
+    """
+    sdk = sdk_factory()
+    try:
+        first = sdk.create_entity(type="point", name=CLAIM)
+        first_id = first["node"]["id"]
+        assert first.get("folded_into") is None, first
+
+        repeat = sdk.create_entity(type="point", name=CLAIM)
+        assert repeat["node"]["id"] == first_id, (
+            "an exact repeat must fold onto the first write: " + repr(repeat))
+        assert repeat["identity"]["outcome"] == "merged"
+
+        folded = sdk.create_entity(type="point", name=PARAPHRASE)
+        assert folded["node"]["id"] == first_id, (
+            "a high-confidence paraphrase must fold by default: " + repr(folded))
+        assert folded.get("folded_into") == first_id
+        # I1 (#15144): a folded write is never reported as `minted`.
+        assert folded["identity"]["outcome"] == "merged"
+        fields = {k: folded.get(k) for k in ("dedup_outcome", "dedup_match")}
+        assert all(fields.values()), fields
+        # …and the canonical text is NOT rewritten (D12/O4).
+        assert sdk._get_point(first_id)["content"] == CLAIM
+        # …and the caller is told how to get a separate claim.
+        assert any(n.get("code") == "dedup_folded"
+                   for n in folded.get("advisories") or []), folded
+
+        bypass = sdk.create_entity(
+            type="point", name=PARAPHRASE, props={"dedup": False})
+        assert bypass["node"]["id"] != first_id, (
+            "dedup=False must mint a distinct claim: " + repr(bypass))
+    finally:
+        sdk.close()
+
+
+def test_an_authored_value_revision_is_stored_new_with_a_possible_update(sdk_factory):
+    """An authored value change never retires the live belief on a dedup guess.
+
+    The extraction lane may SUPERSEDE (that is what UPDATE is for); the authored
+    door stores the revision as a NEW claim and points at the supersede remedy,
+    because an 800 ms adjudicator guess must not silently retire an authored
+    belief.
+    """
+    sdk = sdk_factory()
+    try:
+        first = sdk.create_entity(type="point", name=CLAIM)
+        revision = sdk.create_entity(
+            type="point", name="Our cash buffer is 75,000 pounds and is "
+                               "committed to the March payments.")
+        assert revision["node"]["id"] != first["node"]["id"], (
+            "a changed number must not fold: " + repr(revision))
+        assert any(n.get("code") == "possible_update"
+                   for n in revision.get("advisories") or []), revision
+    finally:
+        sdk.close()
+
+
+def test_an_authored_point_claim_parity_is_the_service_answer():
+    """The authored and extraction modes agree on the DECISION, and differ only
+    where a ruling says they must.
+
+    ⛔ This is the "single engine, no divergent rules" indicator in one
+    assertion: the same pair, resolved in both modes, must reach the same fold
+    verdict for a paraphrase and the same non-fold for a rival. The ONE
+    designed difference is the value revision (SUPERSEDE vs NEW+advisory),
+    asserted in its own test above.
+    """
+    a = "We currently hold 18 restaurant accounts, so we need 22 more."
+    b = "We hold eighteen today, so twenty-two are outstanding."
+    for mode in (CallerMode.EXTRACTION, CallerMode.AUTHORED):
+        d = resolve_claim({"content": b}, [_prior(a)], mode=mode)
+        assert d.outcome in svc.FOLD_OUTCOMES, mode
+
+    rival_a = "ColdPath Logistics supplies NordicFreight."
+    rival_b = "NordicFreight supplies ColdPath Logistics."
+    for mode in (CallerMode.EXTRACTION, CallerMode.AUTHORED):
+        d = resolve_claim({"content": rival_b}, [_prior(rival_a)], mode=mode)
+        assert d.outcome is DedupOutcome.NEW, mode
+
+
+# ── Rung 0: the document fingerprint fast-path ─────────────────────────────
+
+def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(
+        sdk_factory):
+    """Identical bytes skip re-extraction and attach a NEW location's Source;
+    a different extractor version or pack set does NOT match.
+
+    ⛔ The negative half is the point of "version-aware": a fingerprint over the
+    bytes alone would short-circuit a re-extraction a changed extractor or pack
+    set makes necessary — the stale-cache failure the design warns about.
+    """
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        first = svc.compute_extraction_fingerprint(
+            "doc bytes", extractor_version="v2", packs_hash="p1")
+        assert first != svc.compute_extraction_fingerprint(
+            "doc bytes", extractor_version="v3", packs_hash="p1")
+        assert first != svc.compute_extraction_fingerprint(
+            "doc bytes", extractor_version="v2", packs_hash="p2")
+
+        assert svc.check_document_fingerprint(g, first) is None
+
+        point = sdk.create_entity(type="point", name=CLAIM)
+        point_id = point["node"]["id"]
+        # Materialise the source the capture lane would have written, then stamp
+        # the fingerprint on it and link it to the claim it produced.
+        g.query("MERGE (s:Source {url:$url})",
+                params={"url": "session:doc-03"})
+        g.query("MATCH (s:Source {url:$url}), (p:Point {id:$pid}) "
+                "MERGE (p)-[:extractedFrom]->(s)",
+                params={"url": "session:doc-03", "pid": point_id})
+        svc.record_document_fingerprint(g, "session:doc-03", first)
+
+        hit = svc.check_document_fingerprint(g, first)
+        assert hit is not None and point_id in hit["point_ids"], hit
+
+        applied = svc.apply_document_fingerprint_hit(
+            hit, new_source_key="session:doc-06",
+            link_source=lambda pid, src: g.query(
+                "MATCH (s:Source {url:$url}) MERGE (s0:Source {url:$url}) "
+                "WITH s0 MATCH (p:Point {id:$pid}) "
+                "MERGE (p)-[:extractedFrom]->(s0)",
+                params={"url": src, "pid": pid}))
+        assert applied["outcome"] == DedupOutcome.ATTACH_SOURCE.value
+        assert applied["sources_attached"] == [point_id]
+        assert svc.check_document_fingerprint(g, first)["fingerprint"] == first
+    finally:
+        sdk.close()
+
+
+# ── Rung 1 concurrency: the check-then-create window is serialized ─────────
+
+def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():
+    """#9879: two writers on one claim must not both create.
+
+    The lock is process-local and striped; what is pinned here is that the SAME
+    identity serializes and DIFFERENT identities do not, which is the property
+    the write door relies on (a global lock would serialize the whole capture).
+    """
+    import threading
+
+    order: list[str] = []
+    entered = threading.Event()
+
+    def hold_same() -> None:
+        with svc.claim_write_lock("g", "statement", "h1"):
+            order.append("first-in")
+            entered.set()
+            threading.Event().wait(0.15)
+            order.append("first-out")
+
+    worker = threading.Thread(target=hold_same)
+    worker.start()
+    assert entered.wait(2.0)
+    with svc.claim_write_lock("g", "statement", "h1"):
+        order.append("second-in")
+    worker.join(2.0)
+
+    assert order == ["first-in", "first-out", "second-in"], order
+
+    # A DIFFERENT identity is never blocked by a held stripe: acquire many while
+    # one is held, which would deadlock or time out under a single global lock.
+    acquired: list[str] = []
+
+    def other(key: str) -> None:
+        with svc.claim_write_lock("g", "statement", key):
+            acquired.append(key)
+
+    with svc.claim_write_lock("g", "statement", "held"):
+        threads = [threading.Thread(target=other, args=(f"k{i}",))
+                   for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(2.0)
+    assert len(acquired) == 8, acquired

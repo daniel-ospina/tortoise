@@ -19183,6 +19183,11 @@ class TortoiseSDK:
         explicit_id = props.pop("id", None)
         # Idempotency guard: dedup by content hash when requested
         dedup = props.pop("dedup", True)
+        #: #15700: service advisories a MINT must still carry (`possible_update`
+        #: on an authored value revision, `possible_duplicate` when the
+        #: adjudicator was unavailable). Declared here so the create path's
+        #: receipt can forward them whichever branch ran.
+        _dedup_advisory: dict = {}
         # #1088 / #6107: LIVE is the default for everything added to the
         # graph; an agent that deliberately asks for draft gets draft, and it
         # is honoured. "Was status given?" is decided BEFORE the pop so an
@@ -19308,19 +19313,36 @@ class TortoiseSDK:
             # one. A second write path here would be the sixth divergent dedup
             # site this issue exists to remove.
             _dedup_fields: dict = {}
+            #: True only when the SERVICE resolved this fold (a paraphrase), so
+            #: the AX `dedup_folded` note is not added to every exact repeat.
+            _service_fold = False
             if not existing_id:
                 _paraphrase = self._resolve_authored_paraphrase(
                     content, kind, exclude_id=explicit_id)
                 if _paraphrase is not None:
-                    existing_id = _paraphrase.prior_id
-                    _dedup_fields = {
-                        "dedup_outcome": _paraphrase.outcome.value,
-                        "dedup_match": _paraphrase.match_method,
-                    }
+                    if _paraphrase.is_fold:
+                        existing_id = _paraphrase.prior_id
+                        _service_fold = True
+                        _dedup_fields = {
+                            "dedup_outcome": _paraphrase.outcome.value,
+                            "dedup_match": _paraphrase.match_method,
+                        }
+                    elif _paraphrase.advisories:
+                        _dedup_advisory = {"advisories": [
+                            dict(note) for note in _paraphrase.advisories]}
             if existing_id:
                 pid = existing_id
-                if _dedup_fields:
-                    _dedup_fields["folded_into"] = pid
+                if not _dedup_fields:
+                    # A Rung 1 exact/key fold: reported on the same receipt keys
+                    # so a caller has ONE shape to read whichever rung resolved
+                    # it. No `dedup_folded` advisory — a byte-identical or
+                    # same-key re-write is not a surprise the caller must be
+                    # warned about.
+                    _dedup_fields = {
+                        "dedup_outcome": "NOOP",
+                        "dedup_match": "key" if _key_hits else "content_hash",
+                    }
+                _dedup_fields["folded_into"] = pid
                 # ── #7819 + #10368: a dedup hit must not WRITE onto a dead claim
                 # The check sits at the TOP of this branch because the fold has
                 # two write legs and only one of them is `update_point`: the
@@ -19890,7 +19912,8 @@ class TortoiseSDK:
                          _kind_layer_advisory(_layer_note, pid),
                          (self._terminal_fold_refused_advisory(pid)
                           if _terminal_fold_refused else {}),
-                         _dedup_folded_advisory(_dedup_fields, pid))},
+                         (_dedup_folded_advisory(_dedup_fields, pid)
+                          if _service_fold else {}))},
                     _end_receipt)
 
         # #13035 (review P1, PR #13065): THIS door can be an UPDATE in disguise
@@ -20658,12 +20681,18 @@ class TortoiseSDK:
             _provenance_notes = self._no_source_advisory(
                 pid, hint=_point_sid_hint)
         _layer_advice = _kind_layer_advisory(_layer_note, pid)
-        if _source_change_notices or _provenance_notes or _layer_advice:
+        # #15700: a mint can still carry a service advisory (`possible_update` on
+        # an authored value revision, `possible_duplicate` when the adjudicator
+        # was unavailable). Done AFTER the journaled snapshot is built, so the
+        # note is transient exactly like the other three.
+        if _source_change_notices or _provenance_notes or _layer_advice \
+                or _dedup_advisory:
             # #5516 / #8171 / #9964: all three are TRANSIENT — they ride the
             # write result the writer sees, on a COPY, so the journaled snapshot
             # above and every later `get_point` stay free of them. A write that
             # carries none returns byte-identical to before these features.
-            _extra = dict(_merge_advisories(_provenance_notes, _layer_advice))
+            _extra = dict(_merge_advisories(
+                _provenance_notes, _layer_advice, _dedup_advisory))
             if _source_change_notices:
                 _extra["source_change_notices"] = _source_change_notices
             return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
@@ -48097,7 +48126,14 @@ class TortoiseSDK:
                 "create_point: paraphrase dedup lookup failed — minting",
                 exc_info=True)
             return None
-        return decision if decision.is_fold else None
+        # ⛔ A NON-FOLD answer still counts when it carries an advisory: an
+        # authored value revision is deliberately stored as a NEW claim
+        # (`_supersede_decision`), and its `possible_update` note is the only
+        # thing that tells the caller a supersede remedy exists. Returning None
+        # there threw the note away.
+        if decision.is_fold or decision.advisories:
+            return decision
+        return None
 
     def _find_points_by_key(self, key: str,
                             pointKind: str | None = None,
@@ -64533,6 +64569,26 @@ class TortoiseSDK:
                 )
         point = self._create_point(
             point_kind, name, is_episodic=is_episodic, **props)
+        # ── #15700 WU 4: the PARAPHRASE fold outranks the pre-write probe ────
+        # The probe above asks `_resolve_dedup_hit` — the EXACT identity — and
+        # that misses a paraphrase by construction, so without this the reply
+        # would ASSERT `minted` for a write that folded, which is exactly what
+        # #15144's I1 forbids ("a resolved identity is never reported as new").
+        # Read from the writer's own answer, not from a second derivation.
+        if point.get("folded_into"):
+            _point_identity = {
+                "outcome": "merged",
+                "id": point["folded_into"],
+                "node": "Point",
+                "basis": (
+                    "a live Point already carries this claim "
+                    f"({point.get('dedup_match') or 'dedup'} — "
+                    f"{point.get('dedup_outcome') or 'fold'}), so the write "
+                    "folded onto it instead of minting a second (D12/O4: the "
+                    "canonical text is preserved and the new Source is "
+                    "attached). Re-submit with dedup=False for a distinct "
+                    "claim."),
+            }
         # `_point_identity` is filled by the dedup branch; absent means the write
         # minted. Either way the reply SAYS which (I1: an unresolved identity is
         # never asserted new — and a resolved one is never reported as new).
@@ -64551,13 +64607,22 @@ class TortoiseSDK:
             provenance=self._wire_inline_source(
                 point, t, inline_source,
                 envelope_applied=source_envelope_applied),
-            provenance_gaps=[source_gap] if source_gap else None)
+            provenance_gaps=[source_gap] if source_gap else None,
+            # #15700: the fold's own receipt rides the CONTAINER reply too. The
+            # transient keys are moved, never copied (`_absorbed_point_result`'s
+            # rule), so they are passed here rather than left in `node`.
+            folded_into=point.get("folded_into"),
+            dedup_outcome=point.get("dedup_outcome"),
+            dedup_match=point.get("dedup_match"))
 
     def _absorbed_point_result(self, point: dict, text: str,
                                guard: object | None = None,
                                identity: dict | None = None,
                                provenance: dict | None = None,
-                               provenance_gaps: list[dict] | None = None) -> dict:
+                               provenance_gaps: list[dict] | None = None,
+                               folded_into: str | None = None,
+                               dedup_outcome: str | None = None,
+                               dedup_match: str | None = None) -> dict:
         """The container's reply for a POINT-shaped arm (#11609).
 
         The two arms that relay to `create_point` (`type="point"` and
@@ -64601,6 +64666,14 @@ class TortoiseSDK:
             **({"provenance_gaps": provenance_gaps} if provenance_gaps else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
+            # #15700: `folded_into` is the AX contract the owner ruling names for
+            # an authored fold — a caller must be able to read WHICH claim now
+            # holds their knowledge without parsing `identity`. Additive: absent
+            # on a minting write, so every existing reply is unchanged.
+            **({"folded_into": folded_into} if folded_into else {}),
+            **({"dedup_outcome": dedup_outcome,
+                "dedup_match": dedup_match} if folded_into and dedup_outcome
+               else {}),
             **({"advisories": advisories} if advisories else {}),
         }
 
