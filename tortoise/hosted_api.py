@@ -24177,6 +24177,12 @@ class VolunteerContextRequest(BaseModel):
     # (fail-closed) so older hooks/clients omitting the field still obey the
     # Organization -> Graph server ceiling.
     intent: Literal["auto", "manual"] = "auto"
+    # #15948: stateless typed continuity & Turn-2+ AX decay inputs (optional,
+    # additive, backward-compatible — older clients omit them cleanly).
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
 
 
 class ContextSubscriptionRequest(BaseModel):
@@ -34699,22 +34705,26 @@ async def _apply_graph_auto_inject_override(
             lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
             op="set_graph_auto_inject")
     else:
-        sdk = _make_sdk(namespace="registry")
-        try:
-            rows = sdk._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
-                "coalesce(g.status, 'active')",
-                params={"tid": org_id},
-            ).result_set
-            if graph_id == "default":
-                found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
-            else:
-                found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
-            if not found:
-                raise HTTPException(status_code=404, detail="Unknown graph")
-            written = sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
-        finally:
-            sdk.close()
+        def _apply_registry_auto_inject():
+            sdk = _make_sdk(namespace="registry")
+            try:
+                rows = sdk._get_registry().query(
+                    "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+                    "coalesce(g.status, 'active')",
+                    params={"tid": org_id},
+                ).result_set
+                if graph_id == "default":
+                    found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
+                else:
+                    found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
+                if not found:
+                    return False
+                return sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
+            finally:
+                sdk.close()
+
+        written = await _graph_offload(
+            _apply_registry_auto_inject, op="set_graph_auto_inject")
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "auto_inject": auto_inject}
@@ -44964,6 +44974,10 @@ async def volunteer_context(
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
@@ -45007,6 +45021,8 @@ async def volunteer_context(
                 window,
                 body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )

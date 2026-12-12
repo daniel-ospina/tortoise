@@ -482,3 +482,74 @@ class TestSelfhostContextCeiling:
         assert r_mpost.status_code == 200
         assert r_mpost.json()["pointers"][0]["point_id"] == "sh-1"
         assert fake_sdk.close.call_count == 2
+
+
+def test_apply_graph_auto_inject_override_offloads_registry_io(monkeypatch):
+    """#15922 — Registry branch of `_apply_graph_auto_inject_override` must run off the loop."""
+    from fastapi import HTTPException
+
+    async def _fake_org_node(_oid):
+        return {"org_id": "org-15922", "suspended_at": None}
+
+    monkeypatch.setattr(hosted_api, "_org_node", _fake_org_node)
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: False)
+
+    seen_on_loop: list[tuple[str, bool]] = []
+    written_calls: list[tuple[str, str, bool | None]] = []
+    closed = {"n": 0}
+
+    def _on_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    rows = [["g-1", "custom", "active"]]
+
+    class _FakeReg:
+        def query(self, _cypher, params=None):
+            seen_on_loop.append(("query", _on_loop()))
+            return MagicMock(result_set=rows)
+
+    class _FakeSDK:
+        def _get_registry(self):
+            return _FakeReg()
+
+        def _set_graph_auto_inject(self, oid, gid, val):
+            seen_on_loop.append(("write", _on_loop()))
+            written_calls.append((oid, gid, val))
+            # Mirror the real contract (sdk.py: `if node is None: return False`),
+            # so the 404 below does not depend on the handler's redundant pre-read.
+            return any(r[0] == gid and r[2] != "deleted" for r in rows)
+
+        def close(self):
+            closed["n"] += 1
+
+    def _fake_make_sdk(*, namespace=None):
+        seen_on_loop.append(("make_sdk", _on_loop()))
+        return _FakeSDK()
+
+    monkeypatch.setattr(hosted_api, "_make_sdk", _fake_make_sdk)
+
+    key_ctx = _make_org(org_id="org-15922", graph_id=None)
+    res = asyncio.run(
+        hosted_api._apply_graph_auto_inject_override("g-1", False, "org-15922", key_ctx)
+    )
+    assert res == {"graph_id": "g-1", "auto_inject": False}
+    assert written_calls == [("org-15922", "g-1", False)]
+    assert closed["n"] == 1
+    # The FUNCTIONALITY: every graph-seam call the handler made ran off the loop.
+    # Deliberately not "which calls, in what order" — a better implementation of the
+    # same behaviour (e.g. dropping the redundant pre-read, since
+    # `_set_graph_auto_inject` re-runs the same registry query and already returns
+    # False for an absent graph) must not redden this test.
+    assert seen_on_loop, "expected the registry graph seam to be exercised"
+    assert not any(on_loop for _, on_loop in seen_on_loop), seen_on_loop
+
+    with pytest.raises(HTTPException) as exc_404:
+        asyncio.run(
+            hosted_api._apply_graph_auto_inject_override("missing", False, "org-15922", key_ctx)
+        )
+    assert exc_404.value.status_code == 404
+    assert closed["n"] == 2

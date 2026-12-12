@@ -688,7 +688,9 @@ def add(stmt):
 
 add(os.environ["TORTOISE_SEED_CLAIM"])
 if len(sys.argv) > 1:
-    add(sys.argv[1])
+    # Seed Turn-2 extra item as a live :Event decision (guardrail-eligible under
+    # OpenClaw's Turn-2+ `guardrail_only` prependContext protection, #15948).
+    sdk._create_event(sys.argv[1], "decision", status="live")
 sdk.close()
 """
 
@@ -745,10 +747,10 @@ await first.handlers.llm_output(
   { sessionKey: "sess-real", agentId: "agent-1" },
 );
 
-// A FRESH instance starts with NO continuity: the re-mention must re-fire.
+// A FRESH session starts with NO continuity: the re-mention must re-fire.
 const second = harness();
 plugin(second.api);
-const fresh = await turn(second.handlers, process.env.TORTOISE_RE_MENTION, "sess-real");
+const fresh = await turn(second.handlers, process.env.TORTOISE_RE_MENTION, "sess-fresh");
 
 console.log(JSON.stringify({
   first: injected?.prependContext ?? null,

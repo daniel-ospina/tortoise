@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 13
+# tortoise-hook-version: 14
 # Tortoise memory injection for Claude Code — SessionStart hook.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -294,7 +294,13 @@ import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 import json
 try:
-    print(json.load(sys.stdin).get("session_id") or "")
+    d = json.load(sys.stdin)
+    sid = d.get("session_id") if isinstance(d, dict) else ""
+    if isinstance(sid, str):
+        sid = sid.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+    else:
+        sid = ""
+    print(sid)
 except Exception:
     print("")
 ' 2>/dev/null || true)"
@@ -728,16 +734,20 @@ _run_digest() {
   if _tortoise_inject_disabled; then
     return 0
   fi
+  local _ctx_args=("context" "--auto" "--harness" "claude")
+  if [ -n "${LIVE_SESSION_ID:-}" ]; then
+    _ctx_args+=("--session-id=${LIVE_SESSION_ID}")
+  fi
   if [ -n "$TORTOISE_BIN" ]; then
-    "$TORTOISE_BIN" context --auto --harness claude 2>/dev/null || true
+    "$TORTOISE_BIN" "${_ctx_args[@]}" 2>/dev/null || true
   elif [ -n "$PYTHON_BIN" ] && [ -d "${TORTOISE_MODULE:-}/tortoise" ]; then
     "$PYTHON_BIN" -c '
 import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 sys.path.insert(0, sys.argv[1])
 from tortoise.__main__ import main
-raise SystemExit(main(["context", "--auto", "--harness", "claude"]))
-' "$TORTOISE_MODULE" 2>/dev/null || true
+raise SystemExit(main(sys.argv[2:]))
+' "$TORTOISE_MODULE" "${_ctx_args[@]}" 2>/dev/null || true
   fi
   # ALWAYS 0.  The digest is a best-effort CONTRIBUTOR to a session start, so
   # neither of its failure modes may reach the caller's exit status.
