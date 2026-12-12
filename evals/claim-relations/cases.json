@@ -507,7 +507,7 @@
    "constraint": "none",
    "a": "The lease now says the rent is 1200.",
    "b": "The lease says the rent is 1000.",
-   "why": "#14198: the update cue sits on A (`the lease NOW says`) while the shipped question reads the direction as B updating A — so a replacement here marks the FRESH value superseded. Retained as `nothing` because that is a reversed-order update. ⛔ CLOSED by `#15835`: Stage 2 now asks for the direction as its own bare token (`NEWER: A|B|NONE`) and `llm_choice._parse_confirm` enforces it in code — `NEWER: A` becomes `neutral`, and an absent or ambiguous direction holds the pair — so the reversed write can no longer be minted. Measured absent in 3/3 `labelled` and 3/3 `production` runs at that head, against 2/3 labelled and 3/3 production with the previous wording"
+   "why": "#14198: the update cue sits on A (`the lease NOW says`) while the shipped question reads the direction as B updating A — so a replacement here marks the FRESH value superseded. Retained as `nothing` because that is a reversed-order update. ⛔ CLOSED FOR A DECLARED REVERSAL by `#15835`: Stage 2 now asks for the direction as its own bare token (`NEWER: A|B|NONE`) and `llm_choice._parse_confirm` enforces label↔declaration consistency in code — `NEWER: A` becomes `neutral`, and an absent or ambiguous direction holds the pair. ⛔ The gate does NOT read the two statements, so a model that DECLARES `NEWER: B` on this pair still mints the reversed write; the prompt's reading of the direction remains prompt credit, and this case is the measurement of it — absent in 3/3 `labelled` and 3/3 `production` runs at that head, against 2/3 labelled and 3/3 production with the previous wording, which is evidence and not a guarantee"
   },
   {
    "id": "report-022",

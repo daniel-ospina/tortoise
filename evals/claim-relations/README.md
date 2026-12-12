@@ -145,6 +145,15 @@ none           4/17      0/11       0/55      78      0          -      free  0.
 llm-escalate  15-16/17   11/11      3-5/55      0   116-120  0.0083-0.0087  priced  85-116 s
 ```
 
+⛔ **THE `llm-escalate` ROW ABOVE IS A PRE-`#15835` HEAD** — it is the `before` column of the
+before/after block below, kept because it is the approval's own comparison point. The shipped
+prompt now carries the `NEWER:` direction slot and measures **`17/17` conflicts, `11/11`
+replaced, `3/55` false alarms, `0` held** (3/3 runs at the measured head, re-confirmed at the
+head this doc was last rebased on). ⛔ **Do not read `15-16/17` as the shipped conflict cell of a
+head after `#15835`** — that is the one cell the gate moved, and the block below is where the two
+heads are separated on purpose. The `3-5/55` FALSE-ALARM range is unchanged by the gate (the
+post-gate runs sat at its floor, `3`).
+
 ⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
 IT.** The paragraph under this table enumerates the runs the range is built from (`4-5`
 authoring, `3` later, `5` at `b0145ec`), so the aggregate min is **3** and the max is **5**;
@@ -294,7 +303,13 @@ false-alarm residual is NOT one cause, and this paragraph does not pretend other
 provider snapshot, a re-cut prompt, or the approval's with/without protocol would each move
 it — so it is NAMED rather than explained away. `#15835` is no longer among it: the reversed-
 order update is closed by a CODE gate, not by prompt credit, and `report-021` is absent from
-all six post-change runs. `#15834` (the jev rung's missing Stage-2 confirm) is untouched here
+all six post-change runs. ⛔ **Read that narrowly, because the gate's scope is exactly this:**
+`_parse_confirm` enforces *label↔declared-direction consistency* — a direction the model
+STATES as reversed is demoted to `neutral` or held. It never reads the statements, so whether
+the model states the RIGHT direction is still prompt credit, and THAT is what the eval
+measures (absent 6/6). A lane that reads "closed by a CODE gate" as "the class cannot recur"
+would retire the measurement and lose the early warning. `#15834` (the jev rung's missing
+Stage-2 confirm) is untouched here
 and none of these alarms comes from that rung.
 
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
@@ -318,8 +333,12 @@ doing.
 - `report-021` — ⛔ **NOT a residual any more (#15835).** The mechanism could express direction
   only as *"B replaces A"* and nothing downstream could see a REVERSED answer (both points
   share one session window); the confirm leg now asks for the direction as its own bare token
-  and the CODE gate enforces it, so the write is either correct, demoted to `neutral`, or
-  held. The row stays in this table as the closed measurement, not as a warning.
+  and the CODE gate enforces it, so a DECLARED reversal is demoted to `neutral` or held, and an
+  absent or ambiguous declaration holds the pair. ⛔ **What the gate does not do:** it never
+  reads the two statements, so a model that declares `NEWER: B` on a reversed pair still mints
+  the reversed write — that residual is the prompt's `NEWER:` reading, and it is what the
+  eval's 6-of-6 absence measures rather than proves. The row stays in this table as the
+  measured closure and the early warning, not as a guarantee.
 - `polarity-001`: the `was believed to be X` cue is a KEEP rule in the confirm prompt
   (`llm_choice._SYSTEM_NLI_CONFIRM_REASONED` rule 5) written for *"an outdated assumption
   ruled out by concrete current reality"*. Both sides here are true under different
@@ -363,7 +382,8 @@ read the table above for the current seam: `TORTOISE_S3_DISPATCH_ESCALATE` resol
 explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
 `llm-escalate` row in the CURRENT table (`15-16/17`, `11/11`, `3-5/55`, `116-120` calls,
 `$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
-before you use it for shipped recall. ⛔ **The PRE-`#15892` capture handed over an unlabelled
+before you use it for shipped recall. ⛔ **EXCEPT ITS CONFLICT CELL, WHICH IS PRE-`#15835`** —
+take that one from the before/after block above (`17/17` after the `NEWER:` gate). ⛔ **The PRE-`#15892` capture handed over an unlabelled
 batch, which measured `11/17`; `#15999` threads the identity at extraction time, so a
 `production` row re-measured with a credential is what the shipped number is** — NOT the
 24-call figure in this historical paragraph — an earlier cut of
