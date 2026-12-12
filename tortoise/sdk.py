@@ -13115,7 +13115,7 @@ _INDEX_DB_RETRY_BUDGET = 3
 # instances) — an in-process lock suffices; the bolt:// subprocess leg's stats
 # are honest (and the __runId marker backstops cross-process ambiguity).
 _source_merge_lock_guard = threading.Lock()
-_source_merge_locks: dict[str, threading.Lock] = {}
+_source_merge_locks: dict[str, threading.RLock] = {}
 
 # T6 (issue #1042): eventKind → Source sourceKind mapping for the legacy
 # backfill reconciliation (CYCLE-25 v3.6 #6 spelling: agentSession).
@@ -13267,12 +13267,14 @@ def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
     }
 
 
-def _source_merge_lock_for(url: str) -> threading.Lock:
+def _source_merge_lock_for(url: str) -> threading.RLock:
+    from tortoise.source_identity import normalize_source_url
+    key = normalize_source_url(url) or url
     with _source_merge_lock_guard:
-        lock = _source_merge_locks.get(url)
+        lock = _source_merge_locks.get(key)
         if lock is None:
-            lock = threading.Lock()
-            _source_merge_locks[url] = lock
+            lock = threading.RLock()
+            _source_merge_locks[key] = lock
         return lock
 
 
@@ -67546,6 +67548,20 @@ class TortoiseSDK:
         #   * a FOLD never mints this (#3590 D9): see
         #     `source_identity.deterministic_source_id`, which is what an
         #     id-less legacy journal line and a fold-time stub get instead.
+        # ⛔ #15735 (review, P2): serialize first-write resolve → mint → MERGE →
+        # journal per canonical URL. Without this lock, two concurrent
+        # first-writes for one URL both resolve `exists=False`, mint distinct
+        # `src_<ulid>`s, and create duplicate `:Source` nodes + `public.source`
+        # rows. `RLock` lets `_index_source_merge` hold the same lock around its
+        # call here without deadlocking.
+        with _source_merge_lock_for(url):
+            result = self._create_source_locked(url, ev)
+        # Write events invalidate the inheritance gate + reliability cache
+        self._invalidate_inheritance_gate_for_source(url)
+        self._clear_reliability_cache(url)
+        return result
+
+    def _create_source_locked(self, url: str, ev: dict) -> dict:
         from tortoise.source_identity import mint_source_id, resolve_source
         _resolved_src = resolve_source(self._get_proj().g, url)
         source_id = _resolved_src.id if _resolved_src.exists else mint_source_id()
@@ -67659,9 +67675,6 @@ class TortoiseSDK:
                 self._emit_event("SourceCreated", **payload)
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning("source journal emission failed for %s — continuing", url)
-        # Write events invalidate the inheritance gate + reliability cache
-        self._invalidate_inheritance_gate_for_source(url)
-        self._clear_reliability_cache(url)
         return result
 
     # #5024 (T6): payload keys the node stores under another spelling. A key

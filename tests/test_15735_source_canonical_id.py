@@ -215,46 +215,150 @@ def test_the_document_and_its_corpus_source_stay_two_nodes_with_two_ids(sdk):
 
 
 def test_an_id_less_legacy_journal_replays_to_the_deterministic_id(tmp_path):
-    """`live == replay` for the one shape that has no recorded id.
+    """`derived == replay` across FalkorDB and Postgres for id-less journals.
 
-    A `:Source` reached only by a Point's `extractedFrom` reference — with no
-    `SourceCreated` for it, which is what a pre-#15735 journal held — is minted
-    by the FOLD. The id it lands is a pure function of the canonical url, so the
-    live mint and the replay mint agree, and two replays of one journal agree
-    with each other. A random mint here would make both of those false, which is
-    the divergence `#3590 D9` forbids.
+    Exercises BOTH id-less legacy paths end to end through `rebuild_all` AND
+    `record_projection.replay_plan`:
+
+    1. an id-less `SourceCreated` journal line (`url` only, no `id` field),
+    2. an unregistered `:Source` reached only by a `PointAdded`'s
+       `extractedFrom` reference (fold stub path).
+
+    Both must derive `deterministic_source_id(url)`, replay identically across
+    repeated rebuilds (no random ULID minted on replay — `#3590 D9`), and plan
+    the exact same key for `public.node_identity` / `public.source`.
     """
-    url = "https://legacy.example/only-a-url"
+    from tortoise import record_projection as rp
+
+    registered_url = "https://legacy.example/registered-no-id"
+    stub_url = "https://legacy.example/stub-only"
     events = tmp_path / "events"
     events.mkdir()
-    sdk = TortoiseSDK(str(tmp_path / "live.db"),
+    seed_events = tmp_path / "seed_events"
+    seed_events.mkdir()
+
+    # Build a valid journal using TortoiseSDK, then strip `id` from `SourceCreated`
+    # and drop the unregistered stub's creation line to model a pre-#15735 id-less log.
+    seed = TortoiseSDK(str(tmp_path / "seed.db"),
+                       event_log_path=str(seed_events / "events.jsonl"))
+    try:
+        seed.register_source(registered_url, "document", title="legacy",
+                             contentHash="h-legacy-1")
+        point_id = seed._create_point(
+            "statement", "legacy claim",
+            extractedFrom=[registered_url, stub_url],
+        )["id"]
+    finally:
+        seed.close()
+
+    stripped_lines = []
+    legacy_source_record = None
+    for raw_line in (seed_events / "events.jsonl").read_text().splitlines():
+        if not raw_line.strip():
+            continue
+        rec = json.loads(raw_line)
+        if rec.get("type") == "SourceCreated":
+            rec.pop("id", None)
+            legacy_source_record = dict(rec)
+        stripped_lines.append(json.dumps(rec))
+    assert legacy_source_record is not None
+    (events / "events.jsonl").write_text("\n".join(stripped_lines) + "\n")
+
+    expected_reg = deterministic_source_id(registered_url)
+    expected_stub = deterministic_source_id(stub_url)
+
+    sdk = TortoiseSDK(str(tmp_path / "replay.db"),
                       event_log_path=str(events / "events.jsonl"))
     try:
-        _q(
-            sdk,
-            "MERGE (p:Point {id:$id}) SET p.content='legacy', p.pointKind='statement'",
-            id="p-legacy-1",
-        )
-        # The FOLD's own mint, driven directly: this is what a pre-#15735 replay
-        # does when it reaches a Point whose source was never registered.
-        from tortoise.projection.edges import _mint_source_stub
-        _mint_source_stub(sdk._get_proj().g, url)
-        live_rows = _q(sdk, "MATCH (s:Source) RETURN s.id, s.url")
-        assert live_rows, "the stub mint materialised no :Source"
-        live_id, live_url = live_rows[0]
-        assert live_url == url, live_url
-        assert live_id == deterministic_source_id(url), (
-            f"the fold minted {live_id!r} rather than the deterministic "
-            "derivation — a fold must never mint a random identity (#3590 D9)")
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        reg_rows = _q(sdk, "MATCH (s:Source {url:$u}) RETURN s.id, s.url",
+                      u=registered_url)
+        stub_rows = _q(sdk, "MATCH (s:Source {url:$u}) RETURN s.id, s.url",
+                       u=stub_url)
+        assert [tuple(r) for r in reg_rows] == [(expected_reg, registered_url)], reg_rows
+        assert [tuple(r) for r in stub_rows] == [(expected_stub, stub_url)], stub_rows
+        assert _edges_from(sdk, point_id) == {
+            ("extractedFrom", expected_reg),
+            ("extractedFrom", expected_stub),
+        }
 
-        # A second mint of the SAME identity lands the SAME node, not a second.
-        _mint_source_stub(sdk._get_proj().g, url)
-        rows = _q(sdk, "MATCH (s:Source) RETURN s.id")
-        assert [r[0] for r in rows] == [live_id], (
-            "re-minting one identity produced a second :Source — the "
-            "derivation is what makes the fold idempotent")
+        # Second rebuild reproduces identical ids and edges (idempotent fold).
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        assert [tuple(r) for r in _q(
+            sdk, "MATCH (s:Source {url:$u}) RETURN s.id", u=registered_url
+        )] == [(expected_reg,)]
+        assert _edges_from(sdk, point_id) == {
+            ("extractedFrom", expected_reg),
+            ("extractedFrom", expected_stub),
+        }
     finally:
         sdk.close()
+
+    # Postgres plan half agrees on the exact deterministic key for id-less SourceCreated.
+    plan = rp.replay_plan([legacy_source_record], org_id="o", graph_id="g")
+    # `_source_key_resolution` wraps `COALESCE(<lookup>, %s)` where the trailing `%s` is the fallback `node_key`.
+    ident_fallbacks = [
+        stmt.params[-1] for stmt in plan
+        if "public.node_identity" in stmt.sql and stmt.params[2] == "Source"
+    ]
+    source_rows = [
+        stmt for stmt in plan if "INSERT INTO public.source" in stmt.sql
+    ]
+    assert ident_fallbacks == [expected_reg], ident_fallbacks
+    assert len(source_rows) == 1
+    node_key_params = [
+        v for col, v in zip(
+            source_rows[0].param_columns, source_rows[0].params, strict=True
+        )
+        if col == "node_key"
+    ]
+    assert node_key_params[-1] == expected_reg, node_key_params
+
+
+def test_concurrent_first_writes_for_one_url_converge_to_one_source_id(tmp_path):
+    """Concurrent first-writes of a URL (and variant) mint ONE id, not two."""
+    import threading
+
+    events = tmp_path / "events"
+    events.mkdir()
+    s = TortoiseSDK(str(tmp_path / "race.db"),
+                    event_log_path=str(events / "events.jsonl"))
+    try:
+        urls = [
+            "https://race.example/doc/alpha",
+            "HTTPS://Race.Example/doc/alpha/?utm_source=x#frag",
+            "https://race.example/doc/alpha/",
+            "https://race.example/doc/alpha?fbclid=y",
+        ]
+        barrier = threading.Barrier(len(urls))
+        results: list[dict] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def _worker(u: str) -> None:
+            try:
+                barrier.wait(timeout=10)
+                out = s.register_source(u, "document", title="concurrent")
+                with lock:
+                    results.append(out)
+            except BaseException as exc:
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(u,)) for u in urls]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+
+        assert not errors, errors
+        assert len(results) == len(urls)
+        ids = {r["id"] for r in results}
+        assert len(ids) == 1, f"concurrent first-writes minted multiple ids: {results}"
+        graph_ids = _q(s, "MATCH (src:Source) RETURN src.id")
+        assert len(graph_ids) == 1 and graph_ids[0][0] in ids, graph_ids
+    finally:
+        s.close()
 
 
 # ── 4. the record's contract, and its registration ─────────────────────────

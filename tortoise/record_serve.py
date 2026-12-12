@@ -1401,12 +1401,11 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     anchors on the record's ``node_key`` column, which the schema pins to that
     property by CHECK. So the bare value is handed to each label exactly as the
     cache resolver's branch WHOSE PROPERTY IS THAT CONTRACT KEY is handed it —
-    ``{id:$v}`` for Point/Subject/Object/Event/Source. ⛔ `Source` used to be the
-    exception — the record keyed it on `url` while the cache also had an
-    `{id:$v}` branch it could not reproduce, which is what
-    :data:`ENTITY_UNION_ADDRESS_RESIDUALS` kept honest. #15735 closed that from
-    the other side: the record's `node_key` IS the `id` now, so `{id:$v}` is
-    exactly what it reproduces and the residual no longer names a gap.
+    ``{id:$v}`` for Point/Subject/Object/Event/Source. ⛔ `Source` still carries
+    a mismatch in the OTHER direction (see :data:`ENTITY_UNION_ADDRESS_RESIDUALS`):
+    the cache resolves a Source by ``id`` and by ``url``, whereas the record's
+    ``node_key`` is ``id`` now — so a bare value that is a Source *url* misses
+    the record read.
 
     ⛔ THE PREVIOUS SPELLING SKIPPED ANY LABEL WHOSE KEY WAS NOT THE LITERAL
     ``"id"``, AND THAT WAS TWO DEFECTS IN ONE LINE (#13322 review, F2): it threw
@@ -1417,10 +1416,10 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     "served" and "readable" were two different questions. A label with no
     declared key now RAISES instead of being skipped, because a declaration this
     reader cannot honour is a broken declaration, not a quiet exclusion.
-    ⚠️ The residual that remains is ``Source``: its contract key is ``url``, so a
-    bare value that is a Source *id* is addressed to the wrong column — named in
-    :data:`ENTITY_UNION_ADDRESS_RESIDUALS`, which is what keeps the absence
-    verdict conservative, not a skip in here.
+    ⚠️ The residual that remains is ``Source`` in :data:`ENTITY_UNION_ADDRESS_RESIDUALS`
+    (bare URL values are unaddressed on the record until ``#13351`` adds a
+    Source-by-URL probe), which is what keeps the absence verdict conservative,
+    not a skip in here.
 
     ``None`` is an ANSWER about THESE labels only, and it is reachable only
     after the record was successfully read; a failure to read raises. What that

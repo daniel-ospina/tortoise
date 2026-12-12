@@ -1511,8 +1511,9 @@ SUPERSEDE_TRANSFERRED_RELS = frozenset({
 #:
 #: ⛔ WHY THIS IS A SEPARATE FAMILY, and not two more rows in
 #: :data:`STRUCTURAL_REL_LABELS`. That map is `rel -> ONE label` and
-#: :func:`stub_key` reads the label's natural key off the target's properties
-#: (`name` for Subject/Object/Event/Point, `url` for Source). Both facts hold for
+#: :func:`stub_key` reads the label's key off the target's properties
+#: (`name` for Subject/Object/Event/Point; `id` for Source since #15735, with
+#: a `url` fallback only for pre-#15735 id-less nodes). Both facts hold for
 #: the snapshot-derivable family and hold for NEITHER of these two:
 #:
 #:   * `aboutAction` is `Point -> Point` (ONTOLOGY §3.2, the legacy pre-v3.0

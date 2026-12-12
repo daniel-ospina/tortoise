@@ -447,10 +447,10 @@ class _StrictGraph:
 
     A key resolves ONLY when the statement names the node's real label AND the
     property the record keys that label on. That is what makes the defects
-    observable: with a lowercased label, or a hardcoded ``n.id`` on an
-    ``:Event`` (``eventId`` is its contract key), nothing resolves, the pass
-    deletes nothing, and `make_room` reports "still over target" — a silent
-    no-op rather than an error.
+    observable: with a lowercased label, or a mismatched property such as
+    ``n.eventId`` on an ``:Event`` (``id`` is its contract key since ``#15734``),
+    nothing resolves, the pass deletes nothing, and `make_room` reports
+    "still over target" — a silent no-op rather than an error.
     """
 
     graph_name = "org_test_g_live"

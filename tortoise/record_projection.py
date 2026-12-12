@@ -5658,12 +5658,11 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         # (`_ENTITY_MATCH_COLUMNS`) — and that is exactly what this call produces,
         # from the record's own rows, without minting.
         #
-        # ⛔ A `:Source` target is matched on `node_key` ALONE (`#9836` review P1):
-        # a Source's identity IS its `url` and `node_key` IS that url, while the
-        # Source's default match ALSO carries an `id` disjunct (`_ENTITY_MATCH_
-        # COLUMNS`) — a descriptor whose key is a url must not be allowed to
-        # resolve onto some Source's `id`. The graph's twin arm
-        # (`resolve_structural_target(by_url=True)`) is the same exact match, so one
+        # ⛔ A `:Source` target is matched on `node_key` (`id` since #15735)
+        # via the `by_id` arm or labelled pre-#15735 `url` fallback in
+        # `_endpoint_resolution` — never letting an unbound `url` string
+        # match an arbitrary Source `id` column. The graph's twin arm
+        # (`resolve_structural_target(by_url=...)`) resolves identically, so one
         # descriptor cannot land two different rows.
         #
         # ⛔ THE GRAPH RESOLVES IT THE SAME WAY and that is the whole point: pass-2b
