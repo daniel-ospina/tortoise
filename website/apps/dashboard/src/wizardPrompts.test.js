@@ -251,6 +251,14 @@ test('#16038: Antigravity included mode creates the entry WITH the key in one st
   assert.equal(urlLines.length, 1, 'the MCP url must be named exactly once')
   assert.match(urlLines[0], /tortoise install antigravity --api-key .* --scope global/,
     'the url line must BE the one-step installer, never a separate add-the-entry step')
+  // #16038 review (cycle 11): the two assertions above still passed a single-line
+  // "Add Tortoise MCP at <url> first, then run the installer" (measured) — which
+  // is the same silent no-op. One step is a one-step instruction, so no ordering
+  // conjunction may appear in this arm at all; if a future edit genuinely needs
+  // one, that red is the review it should get.
+  assert.doesNotMatch(urlLines[0], /\bthen\b/i,
+    'the url line is ONE step: no "add it first, then install" sequencing on that line, ' +
+    'which would create the entry first and let the installer drop the key')
   assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
     'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
   assert.doesNotMatch(prompt, /--uninstall --scope global/,
