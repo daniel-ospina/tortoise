@@ -5538,6 +5538,27 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
 assert_contains "$OUT" "alert path NOT MEASURED" \
   "151. … and the run says so instead of silently doing nothing"
 
+# ── 153. #3412: an UNMEASURABLE age must never enter the uptime fallback ────
+# The uptime arm exists for `age_s: null` — the app's own "no deferral since
+# boot". An `unknown` age (a PRESENT value this driver cannot parse: schema drift,
+# a rewritten block, a proxy's error body shaped as JSON) is a DIFFERENT state, and
+# admitting it into that arm closes a live incident and deletes its dedup sentinel
+# — the alert then flips ✅/🚨 every run. The analytics arm above states the same
+# rule: a present-but-unmeasurable measurement is not an absent one.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800 0 7200)"
+run_driver
+assert_eq "$RC" 0 "153. an unmeasurable age with a long uptime stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "153. an UNKNOWN age must not resolve — even with count 0 and uptime past the bound"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "153. … and the run reports it as not measured"
+
 # ── 149. #3412: the observation cycle tracks the SCHEDULE, not a feeling ─────
 # `ALERT_DEFERRED_OBSERVATION_S` is one run interval, and the run interval is the
 # workflow's cron. If either moves alone the bound silently tightens back toward

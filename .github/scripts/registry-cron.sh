@@ -2376,7 +2376,7 @@ if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
     # reads mid-outage (#15957 review). The other bodies in this driver either
     # avoid newlines or go through `printf`, which does expand them.
     file_alert ALERTER_DOWN "[DR] ALERTER_DOWN — the app's alert path deferred filing" \
-      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window, or within the ${ALERT_DEFERRED_OBSERVATION_S}s this driver needs to observe the block again — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\"), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** read \`last_error_status\` on \`/status.alert_deferred\`: ${ALERT_DEFERRED_TRIAGE} The exception TYPE is \`${ALERT_DEFERRED_LAST_ERROR}\`. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
+      "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window, or within the ${ALERT_DEFERRED_OBSERVATION_S}s this driver needs to observe the block again — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\") **or when the CREATE it needs is refused** (a search can succeed while every write 403s), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** read \`last_error_status\` on \`/status.alert_deferred\`: ${ALERT_DEFERRED_TRIAGE} The exception TYPE is \`${ALERT_DEFERRED_LAST_ERROR}\`. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
   elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
     resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
   else
@@ -2403,7 +2403,16 @@ else
   # filed nothing. A crash-looping process never reaches the bound, so it never
   # clears anything (which is why the app publishes `uptime_s` rather than the
   # driver guessing from wall-clock age).
-  if [ "$ALERT_DEFERRED_COUNT" = "0" ] && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
+  #
+  # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
+  # boot". `unknown` (a PRESENT age this driver cannot measure) must not enter
+  # it: a drift or rewrite of the block would otherwise CLOSE a live incident and
+  # delete its dedup sentinel, flipping the alert ✅/🚨 on every run. That is the
+  # rule the analytics arm above states — a present-but-unmeasurable age is not
+  # an absent one. Measured by review before this gate existed: `age_s:"abc"`,
+  # `count:0`, `uptime_s:7200` closed the incident (#15957 review).
+  if [ "$ALERT_DEFERRED_AGE_S" = "null" ] && [ "$ALERT_DEFERRED_COUNT" = "0" ] \
+     && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
      && [ "$ALERT_DEFERRED_UPTIME_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
     resolve_global ALERTER_DOWN "Resolved — the app has deferred nothing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so its alert path has been filing normally since it started."
   else

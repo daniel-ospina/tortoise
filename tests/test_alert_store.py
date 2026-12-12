@@ -290,6 +290,16 @@ def test_the_deferred_filing_publishes_the_http_status_not_only_the_type():
     assert "Bad credentials" not in json.dumps(block), (
         "the exception TEXT stays out of the block published into a public issue")
 
+    # ⛔ THE PAIR MOVE TOGETHER. Setting the status only when the exception
+    # carries one leaves a STALE number behind — `ValueError` with a `403` reads
+    # as a scope refusal that never happened, and the runbook tells the operator
+    # to triage on exactly that field (#15957 review).
+    record_deferred_filing("STALE", error=ValueError("not an http fault"))
+    after = alert_path_health()
+    assert after["last_error"] == "ValueError"
+    assert after["last_error_status"] is None, (
+        "a non-HTTP fault must CLEAR the previous status, not inherit it")
+
     # A non-int status is UNMEASURED, not coerced: a string "401" from a proxy
     # or a rolling-deploy revision must not read as a number the driver trusts.
     class _Odd(RuntimeError):
@@ -557,6 +567,33 @@ def test_a_deferred_filing_is_recorded_as_alert_path_health():
     # across a deploy would stay open for ever. It must also track the caller's
     # clock, or a long-lived process cannot be simulated (#15957 review).
     assert block["uptime_s"] >= 0, "uptime_s must be published and non-negative"
+    # ⛔ The property the driver's resolve arm depends on is "time since BOOT,
+    # INDEPENDENT of deferrals" — a mutant that reports the AGE as the uptime
+    # (0 exactly when age is null) makes that arm unreachable and silently
+    # restores "stranded OPEN for ever", and every suite stays green because the
+    # harness stubs `uptime_s`. So age the BOOT STAMP with no deferral recorded
+    # and require the uptime to show it, exactly as the `.analytics` pin does
+    # (#15957 review).
+    from tortoise import alert_store as _alert_store
+
+    booted = datetime.now(UTC) - timedelta(seconds=1000)
+    # Set the fields under the lock, then RELEASE it before the read —
+    # `alert_path_health` takes the same non-reentrant lock itself.
+    with _alert_store._ALERT_PATH_LOCK:
+        saved_last = _alert_store._alert_deferred["last_at"]
+        _alert_store._alert_deferred["last_at"] = None
+        original_boot = _alert_store._ALERT_PATH_BOOT_AT
+        _alert_store._ALERT_PATH_BOOT_AT = booted
+    try:
+        aged = _alert_store.alert_path_health()
+    finally:
+        with _alert_store._ALERT_PATH_LOCK:
+            _alert_store._ALERT_PATH_BOOT_AT = original_boot
+            _alert_store._alert_deferred["last_at"] = saved_last
+    assert aged["age_s"] is None, "control: this shape must carry NO deferral age"
+    assert aged["uptime_s"] >= 995, (
+        "uptime_s must be time since boot even with no deferral — that is the "
+        "only datum that lets a deployed process clear a stranded incident")
     # The AGE is the measurement, so it must move with the clock.
     later = alert_path_health(now=datetime.now(UTC) + timedelta(seconds=600))
     assert later["age_s"] >= 600

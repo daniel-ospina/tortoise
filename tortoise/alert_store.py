@@ -406,9 +406,17 @@ def record_deferred_filing(
         # carry a URL or a credential fragment.
         if error is not None:
             _alert_deferred["last_error"] = type(error).__name__
+            # ⛔ BOTH fields move together, ALWAYS. Assigning the status only when
+            # the exception carries one leaves a STALE number behind: a
+            # `ValueError` after a 403 would publish `last_error=ValueError` with
+            # `last_error_status=403` — a pair describing a fault that never
+            # existed — and the runbook tells the operator to triage on the
+            # status, so they would chase a lost scope or a quota instead of the
+            # real fault (#15957 review).
             status = getattr(error, "status", None)
-            if isinstance(status, int) and not isinstance(status, bool):
-                _alert_deferred["last_error_status"] = status
+            _alert_deferred["last_error_status"] = (
+                status if isinstance(status, int) and not isinstance(status, bool) else None
+            )
 
 
 def alert_path_health(
