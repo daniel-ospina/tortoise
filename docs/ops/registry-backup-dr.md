@@ -1339,7 +1339,7 @@ is that the driver is entitled to act on it.
   | `kinds` | deferral count per incident kind, bounded (`+other` folds the overflow) |
   | `last_error` | the EXCEPTION TYPE name only (`GithubApiError`) — never its text, which can carry the request URL or a credential fragment. ⛔ It is NOT a discriminator: every GitHub HTTP and transport failure raises that same type, so read `last_error_status` |
   | `last_error_status` | the HTTP status as an **INT** (`401`/`403`/`429`, `0` for a transport failure, `null` when the fault was not HTTP) — **this** is what the triage keys on, and it is an int precisely so the "never publish the text" rule still holds |
-  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = a present age it cannot measure). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
+  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = an age it cannot measure — a present value it cannot parse, OR a missing `age_s` key). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
   | `window_s` | the app's own "still degraded" window — `3 × BACKUP_WATCHER_POLL_SECONDS`, derived at the one place the cadence lives (default 600 s → 30 min), with `alert_store.ALERT_DEFERRED_WINDOW_S` as the fallback when the config cannot be read — published so the driver cannot drift from it |
   | `uptime_s` | how long THIS process has been up — what tells the driver "no deferral YET" (a fresh deploy, change nothing) from "nothing has needed filing for a whole observation cycle" (healthy, clear the incident). Needed because the counters are per-process and a deploy lands on every push touching `tortoise/**` |
 
@@ -1385,8 +1385,10 @@ is that the driver is entitled to act on it.
   whose failure this signal must not depend on, and a per-poll write would put a
   write path inside the channel being measured. Multi-process would miss a deaf
   peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
-  over a single-attach volume), and a rolling deploy reports `age_s: null`,
-  which is exactly the "unmeasured, change nothing" case above.
+  over a single-attach volume), and a rolling deploy reports `age_s: null`.
+  That is the null-age case above, and it clears nothing until THAT process has
+  been up past the bound (`window_s` plus one observation cycle) having deferred
+  nothing, so a deploy does not resolve a live incident on its own.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
@@ -1709,8 +1711,8 @@ Two residuals are known and tracked, not silently absorbed:
 here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
 reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
 tracking existed, so the driver had nothing to read. It now HAS a real app-side
-signal (`.alert_deferred`, the deferred-filing counter the #3029 fail-closed
-branch writes) and a driver writer, so it left this list on its own evidence
+signal (`.alert_deferred`, the deferred-filing counter BOTH deferral branches
+write — the failed search (#3029) and the refused CREATE) and a driver writer, so it left this list on its own evidence
 rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |

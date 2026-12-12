@@ -2258,8 +2258,9 @@ fi
 # in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
 # an inert enforcer in place of a bounded measurement (#15957 review).
 # ⛔ THREE shapes, deliberately distinguished (#15957 review): `absent` (no
-# block), `null` (the app's own "no deferral since boot") and `unknown` (a
-# PRESENT age this driver cannot measure — schema drift). The sibling analytics
+# block), `null` (the app's own "no deferral since boot") and `unknown` (an age
+# this driver cannot measure — a PRESENT value it cannot parse, OR a MISSING
+# `age_s` key; schema drift of either kind). The sibling analytics
 # arm above states the rule explicitly — *a shape we cannot compare is NOT the
 # same state as an ABSENT age* — and collapsing them here made a drifted
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
@@ -2424,8 +2425,9 @@ else
        [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
   esac
   # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
-  # boot". `unknown` (a PRESENT age this driver cannot measure: schema drift, a
-  # rewritten block, a proxy error body shaped as JSON) must NOT enter it. Doing
+  # boot". `unknown` (an age this driver cannot measure: a PRESENT value it cannot
+  # parse — schema drift, a rewritten block, a proxy error body shaped as JSON —
+  # OR a MISSING key) must NOT enter it. Doing
   # so CLOSES a live incident and deletes its dedup sentinel on a shape that just
   # proved the channel is not reporting normally, and the alert then flips ✅/🚨
   # every run. It is the rule the analytics arm above states: a
