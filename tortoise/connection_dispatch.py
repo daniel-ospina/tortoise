@@ -1903,11 +1903,37 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
                 "tokens": tokens, "names": names,
                 # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
                 # `source_ref`) — the standing a replacement must have. Graded by
-                # `_same_source`; an unstated side is not treated as sameness.
-                "source_ref": (item.get("doc_id") or item.get("source_id")
-                               or item.get("source_ref")),
+                # `_same_source`; an unstated side is not treated as sameness. Read
+                # through ONE reader so a `None` / boolean / whitespace-only spelling
+                # is UNSTATED here rather than becoming the string `"None"` — which
+                # would make a single-source capture look cross-source.
+                "source_ref": _clean_source_ref(item),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
+
+
+def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
+    """An assertion's source identity, or ``None`` when it states none (#15892).
+
+    ⛔ THE CONSUMER'S READER, so *unstated* has one meaning. ``None`` / a boolean /
+    a whitespace-only string is not an identity: `str(True)` is ``"True"`` and
+    `str(None)` is ``"None"``, either of which would reach `_same_source` as a
+    STATED source and make two sides of one capture look like two documents. `""`
+    and `None` collapse to the same answer here because both mean "this row says
+    nothing" — the arm `_same_source` documents as an assumption.
+
+    The keys are the same three `extractor_v2._PROVENANCE_KEYS` names, in the same
+    precedence order: the capture stamps a turn's identity onto every item it emits,
+    and the reader that grades it must not prefer a different key than the writer did.
+    """
+    for key in ("doc_id", "source_id", "source_ref"):
+        value = item.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
 
 
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
@@ -2225,26 +2251,28 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
-            # identity that proves it. The one production caller (`extractor_v2`'s
-            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
-            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
-            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
-            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
-            # live on the WRITE payload entries those points become — built later and
-            # separately — and never reach this batch. An earlier version of this comment
-            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
-            # P3; asserting reachability the caller does not have is exactly what item 3
-            # of this PR is about).
+            # ⛔ ONE CAPTURE IS ONE SOURCE — and since `#15892` the batch carries the
+            # identity that PROVES it. `extractor_v2`'s `extract_session_v2` stamps every
+            # item through `stamp_batch_source_identity` (the turn or document the point
+            # resolved to, else `session:<id>` / `session.md` for a single-session
+            # capture) BEFORE this batch is handed over, so `_same_source` now grades real
+            # sides on the shipped path and Guard 5 can fire there. An earlier version of
+            # this comment said the OUTPUT_CONTRACT shape states no `doc_id` / `source_id`
+            # / `source_ref` — true of the batch as it was WRITTEN, and exactly the defect
+            # that left the production write path on the `#15808` measurement's unlabelled
+            # shape. The `source_ref: "session.md"` stamps on the WRITE payload entries are
+            # a SEPARATE, later and still-true mechanism (the Layer-1 document link); a
+            # caller that reaches this function directly with an unlabelled batch still
+            # takes the both-unstated arm, and `tests/test_14198_hybrid_seam.py` pins that
+            # contract.
             # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
             # grades the two SIDES, refusing a replacement when they differ and refusing
             # one stated on only ONE side — that is what keeps "two different sources
             # disagreeing is a conflict, never a replacement" true for a multi-document
             # batch, rather than only for a single-document capture. ⚠️ The corollary is
-            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # still named rather than hidden: a caller that labels NONE of its items is
             # indistinguishable from a single capture and still replaces across documents.
-            # Threading an episode identity into this batch's items is the fix for that, and
-            # it is not done here.
+            # The capture no longer is one (`#15892`); a hand-built batch can be.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -2440,13 +2468,14 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
 
     ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
     batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
-    capture, because nothing on the row says otherwise. It is the arm the one production
-    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
-    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
-    what lets a single-capture replacement land at all. The corollary is named rather than
-    hidden: a multi-document caller that labels NONE of its items is indistinguishable
-    from a single capture and still replaces across documents; threading an episode
-    identity into the batch is what closes that, and it is not done here.
+    capture, because nothing on the row says otherwise. It is what lets a single-capture
+    replacement land at all, and it is the arm a caller that bypasses the capture's
+    stamping still takes — `extractor_v2.stamp_batch_source_identity` puts an identity on
+    every item `extract_session_v2` hands over (`#15892`), so the SHIPPED path grades real
+    sides here rather than this assumption. The corollary is named rather than hidden: a
+    caller that labels NONE of its items is indistinguishable from a single capture and
+    still replaces across documents — the capture no longer is one, a hand-built batch can
+    be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
     """
     if scope.get("same_author") is False:
         return False

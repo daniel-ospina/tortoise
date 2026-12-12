@@ -10,18 +10,18 @@ for every case — the same function, in the same order (Guard 1 exact ordered i
 Guard 2 the arithmetic leg → ``decider`` → ``escalate`` → ``held``), with the mechanism
 as a PARAMETER.
 
-⛔ **EXCEPT ONE FIELD, WHICH IS LARGE ENOUGH TO CHANGE THE ANSWER (#15808 review, P1).**
-:func:`batch_for` stamps each point with a ``source_ref`` carrying the case's ``author``,
-because without it the provenance dimension is inert — all 25 ``author: different`` cases
-would take ``_same_source``'s both-unstated arm. The CAPTURE stamps nothing: its batch
-carries no ``doc_id`` / ``source_id`` / ``source_ref`` (see ``nand_candidates`` in
-``connection_dispatch``). So the two do not ask the model the same question, and the
-divergence is MEASURED rather than asserted: ``--shape labelled`` answers ``15-16/17``
-conflicts, ``--shape production`` answers ``11/17``, and Guard 5 (the cross-source
-downgrade) is unreachable in the second. ⛔ **``--shape production`` is the shipped
-measurement; the default is the seam measured GIVEN source identity.** Threading an
-episode identity onto the capture's items closes it, changes what the write path records,
-and is therefore an owner decision (#15892), not an eval fix.
+⛔ **THE ONE FIELD THAT CHANGED THE ANSWER IS NOW THREADED ON THE CAPTURE PATH (#15892).**
+:func:`batch_for` stamps each point with a source identity because without one the provenance
+dimension is inert — all 25 ``author: different`` cases would take ``_same_source``'s
+both-unstated arm. The capture used to stamp nothing, so the eval and the product did not ask
+the model the same question: ``--shape labelled`` answered ``15-16/17`` conflicts while
+``--shape production`` answered ``11/17`` and Guard 5 (the cross-source downgrade) was
+unreachable in the second (``#15808``). ``extract_session_v2`` now threads the identity at
+extraction time (``extractor_v2.stamp_batch_source_identity``), and ``--shape production``
+drives THAT code — real turns, the capture's own EDU builder, the capture's own stamper — so a
+``production`` row is a measurement of the shipped path rather than of a lookalike. The two
+shapes still SPELL the identity differently (``capture-a`` vs ``eval-<id>-a``), so quote a row
+with its shape.
 
 That parameter is the owner's requirement (``#15629``): *"we can run the eval with
 the production path and also can run it with alternative paths for quick tests"*.
@@ -82,7 +82,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
 
-from tortoise import connection_dispatch  # noqa: E402
+from tortoise import (  # noqa: E402
+    connection_dispatch,
+    extractor_v2,
+)
 from tortoise.declared_constraints import ConstraintSpec  # noqa: E402
 
 CASES = json.loads((HERE / "cases.json").read_text())
@@ -102,12 +105,18 @@ MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
 #: Which batch shape :func:`batch_for` builds, set once by ``--shape`` before any case runs.
 #:
-#: ``labelled`` (the DEFAULT, and the shape every published row was measured on) stamps each
-#: point with a ``source_ref`` carrying the case's ``author``. ``production`` stamps NOTHING —
-#: the shape the one production caller really hands over. ⛔ THE TWO ARE NOT THE SAME
-#: QUESTION: with no identity on either side ``_provenance_line`` emits the
-#: *"No source identity distinguishes the two sides"* sentence and Guard 5 cannot fire, so
-#: a row measured in one shape is not evidence about the other. See :func:`batch_for`.
+#: ``labelled`` stamps each point with a ``source_ref`` carrying the case's ``author`` — the
+#: hand-written form of the identity. ``production`` builds the batch the way the CAPTURE
+#: builds it: real conversation turns (``doc_id`` on each documented turn, plain
+#: ``{"role", "content"}`` turns when both sides are one author) → the capture's own
+#: ``_edus_from_conversation`` → the capture's own ``stamp_batch_source_identity``. ⛔ THE
+#: TWO SHAPES ARE NOW TWO WAYS OF SAYING THE SAME THING about provenance, which is what
+#: ``#15892`` fixed: before it, ``production`` stamped NOTHING, so ``_provenance_line``
+#: took its no-identity arm and Guard 5 was unreachable there. A row measured in one
+#: shape is now evidence about the other ON THE PROVENANCE DIMENSION — but the two still
+#: differ in the SPELLING of the identity (``capture-a``/``capture-b`` vs
+#: ``eval-<id>-a``/``-b``, or ``session:eval-<id>``), so quote either row with its shape.
+#: See :func:`batch_for`.
 SHAPE = "labelled"
 
 #: The declared rules a case may name. ⛔ The eval supplies these as DATA — never
@@ -274,35 +283,33 @@ def entity_for(case: dict) -> dict:
 def batch_for(case: dict) -> dict:
     """ONE case as the capture batch the dispatch reads (two assertions).
 
-    ⛔ ``source_ref`` CARRIES THE CASE'S ``author`` FIELD, and without it that
-    dimension is inert: ``_triage_one``'s provenance guard asks ``_same_source`` whether
-    the two sides have the standing a replacement needs, and an unlabelled pair takes
-    that function's BOTH-UNSTATED arm (True — an assumption, in its own words), so
-    all 25 ``author: different`` cases could be replaced as if one source had said
-    both. Labelling them is what makes the three replacements demonstrate the
-    same-source ARM instead of the assumption.
+    ⛔ THE SOURCE IDENTITY IS THE WHOLE POINT OF THE TWO SHAPES, AND SINCE ``#15892``
+    THEY AGREE ABOUT IT. ``_provenance_line`` and Guard 5 read each item's ``doc_id`` /
+    ``source_id`` / ``source_ref``: without one, ``_same_source`` takes its BOTH-UNSTATED
+    arm (an assumption, in its own words) and a ``replacement`` across two documents lands
+    as if one source had said both. This harness makes that dimension real the two ways
+    it can be made real:
 
-    ⛔ BUT THE LABEL IS THE EVAL'S, NOT THE CAPTURE'S — MEASURED, AND IT CHANGES WHAT THE
-    ROW MEANS (#15808 review, P1). ``_assertion_rows`` folds ``doc_id`` / ``source_id`` /
-    ``source_ref`` into each row's ``source_ref``, and the ONE production caller
-    (``extractor_v2``'s ``dispatch_connections(complete_list)``) carries the
-    OUTPUT_CONTRACT shape, which states NONE of the three. So on the capture path every
-    pair takes ``_provenance_line``'s THIRD arm — *"No source identity distinguishes the
-    two sides (treat them as one conversation; …)"* — a sentence this eval never emits:
-    it emits "SAME standing source/conversation." for the 58 ``author: same`` cases and
-    ``_CROSS_SOURCE_PROVENANCE`` for the 25 ``author: different`` ones.
+    * ``labelled`` — stamps ``source_ref`` directly (``capture`` for one author,
+      ``capture-a``/``capture-b`` for two). The hand-written spelling.
+    * ``production`` — builds what the CAPTURE builds and lets the capture's own code do
+      the stamping: real conversation turns (``doc_id`` on each documented turn; plain
+      ``{"role", "content"}`` turns when both sides are one author), then
+      ``extractor_v2._edus_from_conversation``, then
+      ``extractor_v2.stamp_batch_source_identity(..., session_id=f"eval-{id}")``. Each
+      point carries the ``quote`` / ``source_turn_id`` the OUTPUT_CONTRACT shape carries,
+      so ``_resolve_source_turn`` anchors it to its turn the way a real point is anchored.
 
-    Consequences a reader of the numbers must be told, both pinned by measurement rather
-    than argued: (1) the ``llm-escalate`` row describes THIS batch shape, so it is the
-    seam's precision WITH source identity, not the capture's; (2) Guard 5 — the
-    provenance invariant enforced in code — needs ``_same_source(...) is False``, which
-    the both-unstated arm cannot return, so it is exercisable HERE and not on the
-    capture path. ``--shape production`` builds the unlabelled batch the capture really
-    hands over, and that is the row to quote for shipped write precision.
+    ⛔ BEFORE ``#15892`` THE ``production`` SHAPE STAMPED NOTHING, and that was a
+    MEASUREMENT of the shipped path, not a modelling choice: the capture handed
+    ``dispatch_connections`` a batch whose items stated no source at all. It is why
+    ``--shape labelled`` answered ``15-16/17`` conflicts while ``--shape production``
+    answered ``11/17`` with Guard 5 unreachable (``#15808``). The capture now threads the
+    identity at extraction time, so this shape drives that code rather than a lookalike.
 
-    Threading an episode/document identity onto the capture's items is what closes the
-    gap; ``_same_source``'s own docstring names it as deferred and it is NOT done here —
-    it changes what the write path records, which is an owner decision, not this lane's.
+    ⛔ AND THE SPELLING STILL DIFFERS, which is why a row is quoted WITH its shape: the
+    ids here are ``capture-a``/``capture-b`` vs ``eval-<id>-a``/``-b``, and
+    ``session:eval-<id>`` for a single-author case. Same question, different strings.
     """
     entity = entity_for(case)
     same_author = str(case.get("author") or "same") != "different"
@@ -326,17 +333,45 @@ def batch_for(case: dict) -> dict:
     # declaration that changes the state must be present when the state is built, so the
     # eval grades what ships.
     resolved = [str(v) for v in (case.get("values") or ())]
-    points = [
-        {"content": case["a"], "about_entities": [entity["name"], *resolved]},
-        {"content": case["b"], "about_entities": [entity["name"], *resolved]},
-    ]
     if SHAPE != "production":
+        points = [
+            {"content": case["a"], "about_entities": [entity["name"], *resolved]},
+            {"content": case["b"], "about_entities": [entity["name"], *resolved]},
+        ]
         points[0]["source_ref"] = "capture" if same_author else "capture-a"
         points[1]["source_ref"] = "capture" if same_author else "capture-b"
-    return {
-        "points": points,
+        return {
+            "points": points,
+            "events": [], "entities": [entity], "operators": [], "relations": [],
+        }
+
+    # ── the CAPTURE's shape: turns → EDUs → the capture's own stamping (#15892) ────
+    # ⛔ The two sides of a two-author case are two DOCUMENTS (a distinct `doc_id` on each
+    # turn); a one-author case is one plain conversation, so its turns state no document
+    # and the session id is the source — which is exactly what
+    # `stamp_batch_source_identity` derives (`session:eval-<id>`).
+    _doc = (lambda side: f"eval-{case['id']}-{side}") if not same_author else None
+    turns = [
+        {"role": "user", "content": case["a"],
+         **(({"doc_id": _doc("a")}) if _doc else {})},
+        {"role": "user", "content": case["b"],
+         **(({"doc_id": _doc("b")}) if _doc else {})},
+    ]
+    # ⛔ The OUTPUT_CONTRACT fields a real point carries (§`quote` is the anchor E3
+    # resolves against; `source_turn_id` is the model's ADVISORY index), so the stamping is
+    # exercised through `_resolve_source_turn` rather than handed an already-labelled item.
+    raw_batch = {
+        "points": [
+            {"content": case["a"], "about_entities": [entity["name"], *resolved],
+             "quote": case["a"], "source_turn_id": 0},
+            {"content": case["b"], "about_entities": [entity["name"], *resolved],
+             "quote": case["b"], "source_turn_id": 1},
+        ],
         "events": [], "entities": [entity], "operators": [], "relations": [],
     }
+    edus = extractor_v2._edus_from_conversation(turns)
+    return extractor_v2.stamp_batch_source_identity(
+        raw_batch, edus, session_id=f"eval-{case['id']}")
 
 
 def scopes_for(case: dict) -> list[dict]:
@@ -579,12 +614,15 @@ def predict_ok(row: dict) -> bool:
 
 
 def _print_table(reports: list[dict]) -> None:
-    # ⛔ THE SHAPE IS IN THE CAPTION, not only in `--json`. `labelled` and `production` ask
-    # the model DIFFERENT QUESTIONS (`15-16/17` vs `11/17` conflicts, measured), so a table that
-    # prints a row without saying which batch it came from is the same false PASS in a
+    # ⛔ THE SHAPE IS IN THE CAPTION, not only in `--json`. `labelled` and `production`
+    # spell the source identity differently and build it by different code paths, so a table
+    # that prints a row without saying which batch it came from is the same false PASS in a
     # prettier font — the reader has no way to tell what they are looking at (#15892).
     shapes = {report.get("shape") for report in reports}
-    print(f"shape: {'labelled (source identity supplied by the eval)' if shapes == {'labelled'} else '/'.join(sorted(s or '?' for s in shapes))}")
+    print(f"shape: {'/'.join(sorted(s or '?' for s in shapes))}"
+          + (" (source identity supplied by the eval)" if shapes == {"labelled"}
+             else " (built by the capture's own turn → EDU → stamp path)"
+             if shapes == {"production"} else ""))
     print(f"{'mechanism':<10}{'caught':>10}{'replaced':>11}{'false alarm':>14}"
           f"{'held':>7}{'calls':>7}{'cost USD':>11}{'cost src':>11}{'wall':>9}")
     for report in reports:
@@ -642,12 +680,13 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="machine-readable summary")
     parser.add_argument("--shape", choices=("labelled", "production"), default="labelled",
                         help="which capture batch to build. `labelled` (default) stamps each "
-                             "point with a `source_ref` carrying the case's `author`, so the "
-                             "provenance sentence and Guard 5 are both exercised; `production` "
-                             "stamps NOTHING, which is the shape the one production caller "
-                             "(`extractor_v2`'s `dispatch_connections`) really hands over - the "
-                             "two shapes do not ask the model the same question, so a row from "
-                             "one is not evidence about the other (see `batch_for`).")
+                             "point with a `source_ref` carrying the case's `author`; "
+                             "`production` builds the batch the way the CAPTURE does - real "
+                             "conversation turns (`doc_id` per document, plain turns for one "
+                             "author) through `_edus_from_conversation` and "
+                             "`stamp_batch_source_identity`, so it drives the shipped "
+                             "stamping (see `batch_for`). Both now answer the same "
+                             "provenance question; they spell the identity differently.")
     args = parser.parse_args()
     global SHAPE
     SHAPE = args.shape
