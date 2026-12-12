@@ -67,8 +67,10 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     call, so the requirement this gate enforces is **every declared writer of the label
     asks the gate** — not "the fold does". The gate therefore refused all four entity
     labels until `#13854` closed them, and it refused `:Point` on TWO INDEPENDENT arms until
-    `#14552` closed the WRITER one (the COVERAGE arm still refuses — see below): the coverage
-    verdict (which measured a shortfall when this paragraph was written, and is measured
+    `#14552` (PR `#14567`) closed the WRITER one (the COVERAGE arm refused too, and since
+    `#14560` its verdict is a MEASUREMENT rather than an impossibility — ⛔ do not read it as a
+    standing refusal; the coverage-prong note below states the mechanism and its pins):
+    the coverage verdict (which measured a shortfall when this paragraph was written, and is measured
     afresh on every run: `#14560` has since made the `operator` conjunct satisfiable, and
     `point`'s own count is whatever that run measures) and the writer census, which named two
     of its four declared writers that had to keep the copy —
@@ -80,8 +82,8 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     label's coverage verdict and was reverted on review: that verdict is
     `record_vectors >= graph_vectors` over a LABEL, so blanking on it wrote those turns'
     vectors to NEITHER store. ⛔ `#14552` CLOSED THE WRITER ARM WITHOUT REVERSING THAT
-    FINDING, and left the COVERAGE arm open: the label aggregate is still never the whole
-    answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
+    FINDING: each writer asks per ROW instead of only per LABEL, because the aggregate is
+    still never the whole answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
     (`record_read.point_vector_keys`, one bounded read) and asks the label predicate
     (`mirror_required("point")`) only about an id the record ANSWERS, while the capture asks
     the label predicate per row on the lane where the record is
@@ -105,8 +107,11 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     TO THE `operator` CONJUNCT, and stated that way on purpose: `label_write_gate('Point')`
     ANDs every entity type addressing the label (`point` and `operator`), so this change
     removes ONE of the two reasons the coverage arm could refuse — what still refuses
-    `:Point` is whatever the OTHER conjunct and the writer census answer on the run in front
-    of you, measured per run and never assumed from this paragraph. The writer half is
+    `:Point` is whatever those conjuncts MEASURE on the run in front of you. The writer census
+    does not refuse this label at all any more (it is EMPTY, `#14552`), and NEITHER conjunct
+    refuses STRUCTURALLY: `operator` refuses only where the run measures the record short of
+    the operator slice (or the count unmeasurable), `point` only where it measures short of
+    the whole label. Measured per run, never assumed from this paragraph. The writer half is
     `#14552`'s subject: two declared `:Point` writers must keep the copy on the lanes where it
     is the sole carrier (`tortoise.sdk::_write_capture_turns`,
     `tortoise.projection::_rebuild_all_replay`).
@@ -177,10 +182,11 @@ not mistake it for the others:
 
 1. **Structural impossibility (⭐, NOT implemented here).** One seam that refuses `embedding`
    for a retired label, being the only path that can put a property on a node — the gate would
-then have nothing to prove. `#13826` is its partial form (writers ask a gate at RUNTIME), and
-   until that lands, `#13806`'s population — the writers that never consult ANY gate, measured
-   at Object 2/3, Subject 2/3, Event 9/9 — is **not closed by this tool**, and no amount of
-   scanner quality can close it. That is `#13826`'s wiring, never a relaxation here.
+   then have nothing to prove. That seam is still not implemented, and this tool never claims
+   it. Its runtime approximation — "every declared writer asks a gate at RUNTIME" (`#13826`)
+   — HAS landed (`#13854` closed it), which is why `#13806`'s population (the writers that
+   never consult ANY gate, measured at Object 2/3, Subject 2/3, Event 9/9 when that was
+   written) is now ZERO, with the last two closed on `:Point` by `#14552`.
 2. **Fail-closed polarity (✅ IMPLEMENTED).** `gated=True` only for a stop arm the scanner can
    PROVE places nothing: an ALLOW-LIST of key shapes (`_stop_arm_key_values` and the resolvers
    beside it) that each answer with the set of strings they can produce, and **a shape no arm
@@ -390,12 +396,31 @@ redundant MIRROR — not a reason to keep it. ⛔ **AND SINCE `#14552` THE PLAN 
 REFUSES `:Point` ON THE WRITER ARM**: all four declared writers ask the gate, the two that
 keep the copy on their own lanes do so on a STATED sole-copy branch (the capture writes a
 turn's vector exactly where the record cannot hold that turn; the pass-1b restore writes one
-exactly where the record answers no vector for that id), and both are pinned by tests. The
-remaining refusal is the COVERAGE verdict — `operator`'s graph denominator is the whole
-`:Point` label, so it is unreachable while a plain point carries an embedding — which is an
-operator act, not a backfill. The tool's refusals are otherwise unchanged: it will not
-strip `:Point` unless the record's coverage for `point`/`operator` MEASURES true in this
-process. The population remains
+exactly where the record answers no vector for that id), and both are pinned by tests.
+
+⛔ **AND THE COVERAGE ARM IS MEASURABLE FOR THIS LABEL TOO — DO NOT READ IT AS A PERMANENT
+REFUSAL.** This paragraph used to say the opposite, that the coverage verdict *"is
+unreachable while a plain point carries an embedding"*, and `#14560` reversed that. ⛔ THE
+MECHANISM, ITS SCOPE AND ITS TWO PINS ARE STATED ONCE IN THIS DOCSTRING, in the
+coverage-prong note above — read them there rather than from a second copy here. And do NOT cite
+`tests/test_13629_entity_vector_retire.py::
+test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
+pin reaches `strip_ready: True` over a stubbed `_record_vector_count` and a graph double
+that applies no kind predicate, so it cannot represent the `operator` slice — it pins the
+WRITER census and the `point` conjunct, never the `operator` one. The sibling census's
+header carried the same stale sentence and was corrected
+with this one.
+
+What refuses `:Point` on ANY GIVEN RUN is that run's own answer, not a property of the
+label — and the coverage verdict says which, naming both the record and graph figures per
+entity type (`readiness_reason` on the ready side; on the refused side `blocked_reason`
+carries that coverage sentence beside the other ways this can come out: the graph-only block,
+a key-rendering collision, or a gate that could not be MEASURED — no record leg, no tenant
+declared, or no coverage verdict taken in this process). That is a
+measurement an operator can act on (a backfill, or a `--label`-scoped plan that leaves the
+blocked labels out), not a structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
+`:Point` unless the record's coverage for `point`/`operator` MEASURES true in this process.
+The population remains
 `entity_vector_parity_census.RETIRED` and nothing else.
 
 Usage::
@@ -596,17 +621,24 @@ FOLD_WRITERS: dict[str, tuple[str, ...]] = {
     # `_allow = self._SOURCE_EXTRA_PROPS`, and that closed surface DECLARES `embedding`
     # (`tortoise/projection/entities.py::_SOURCE_EXTRA_PROPS`, beside `domain`/`summary`;
     # `#12182` cycle 9 corrected the register's entry for the same mistake). So
-    # `create_source(url, props={"embedding": [...]})` lands a vector on `:Source` with no
-    # gate — the `sdk::_update_entity` passthrough class this map exists to cover. Dropping
-    # the name would therefore be a FAIL-OPEN: the day `_upsert_document` learns to ask,
-    # `:Source` would clear while an ungated writer still re-adds the vector on the next
-    # call. A fix may add refusals, never acceptances.
+    # `create_source(url, props={"embedding": [...]})` USED to land a vector on `:Source` with
+    # no gate — the `sdk::_update_entity` passthrough class this map exists to cover — and
+    # dropping the name would have been a FAIL-OPEN: the day `_upsert_document` learned to
+    # ask, `:Source` would clear while an ungated writer still re-added the vector on the next
+    # call. ⚠️ That premise is CLOSED: `#13854` added the WRITE-STOP in `_upsert_source` (the
+    # fold drops a caller-supplied `embedding` unless a mirror is required for
+    # `document`/`source` — the source comment there calls the underlying finding `#13626`), so
+    # the name stays for the reason above it — the fold PERSISTS the callers' clause — and not
+    # for a residual that no longer exists. A fix may add refusals, never acceptances.
     #
-    # STATED RESIDUAL: neither Source writer asks the gate today, so `:Source` is refused
-    # for as long as the passthrough stores an ungated caller vector — the fail-closed
-    # direction (an operator is refused a strip, never granted a losing one). Opening it is
-    # `#12180`'s work (a caller vector landing on `:Source` with no gate and no width
-    # check), tracked there rather than papered over by a narrower population here.
+    # ⚠️ THE RESIDUAL THIS PARAGRAPH USED TO STATE IS CLOSED: it said "neither Source writer
+    # asks the gate today", so `:Source` was refused for as long as the passthrough stored an
+    # ungated caller vector — the fail-closed direction, recorded here rather than papered
+    # over by a narrower population, and owned by `#12180`. At this head all four declared
+    # `:Source` writers come back certified from the census (`_fold_consults_gate` answers
+    # "every :Source writer (4) calls the gate"), and `#12180` is CLOSED. If a new passthrough
+    # ever lands an ungated caller vector, the census — not this comment — is what must
+    # answer for it.
     "Source": ("_upsert_source", "_upsert_document"),
 }
 

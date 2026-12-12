@@ -112,8 +112,16 @@ Exit status — four cases, and the last two are different QUESTIONS:
     `record_only` is the direction the cutover WANTS, so "both stores agree exactly" is a
     different (and stricter) claim this flag does not make.
 ``4`` — `--require-ready`
-    Parity holds, but a strip is still refused: some label's write gate is open, so the
-    next write would re-add what we removed. This is the STRIP precondition.
+    The STRIP precondition is not met: the graph is not at parity, or a label is at parity but
+    a strip is still refused. The refusal it reports is the one the run actually met — a
+    measured coverage shortfall (the count compared per entity type, for the served types of
+    THAT label), or a gate that could not be MEASURED (no record leg, no tenant, no verdict
+    taken) — and, because `ready` is `all(at_parity and blocked_reason is None)`, a parity
+    failure (its graph-only or collision block is one of the sentences this flag's
+    `blocked_reason` carries). ⚠️ It used to read "some
+    label's write gate is open, so the next write would re-add what we removed": the writer
+    census is EMPTY for every label now (`#14552` closed the last two), so that is no longer a
+    cause.
 ``4`` — either flag on a NARROWED run
     The run measured a SUBSET of the population (`--label`), so it cannot certify the
     whole retirement. It exits 4 and names the labels it did not look at, rather than
@@ -177,17 +185,30 @@ CensusError = census_mod.CensusError
 #: record's coverage for it was unproven and the label was still being mirrored by
 #: ungated writers*. The MEASUREMENT half is gone: the record's dense leg is armed since
 #: `#13685` and holds ~37,099 point vectors against 37,158 in the graph (measured
-#: 2026-11-19 — a 59-vector shortfall, so coverage still answers KEEP and nothing pops; the
-#: census is the authority on when the `point` half closes, and `operator`'s half does NOT
-#: close from a count at all: its graph denominator is the whole `:Point` label while its
-#: record numerator is the operator subset, so the comparison is unreachable until the
-#: denominator is kind-aware — see `record_vector`'s `Coverage` / `_record_vector_count` and
-#: the stripper's header),
+#: 2026-11-19 — a 59-vector shortfall, so coverage answered KEEP on THAT run and nothing
+#: popped; the census is the authority on when the `point` half closes, and its answer is a
+#: MEASUREMENT taken afresh on every run, never a property of the label — see
+#: `record_vector`'s `Coverage` / `_record_vector_count` and the stripper's header),
 #: the in-graph `:Point` HNSW index is
 #: RETIRED (`#13330`) so nothing reads the property, and `#13971` gates the two writers that
 #: place a genuinely redundant copy (the SDK update door and the DR restore) on the same
 #: measured predicate the entity labels use — so `#5004`'s "a Point vector is RECORD
 #: TRUTH" is exactly the reason a graph copy the record ALSO holds is a mirror that may go.
+#:
+#: ⛔ AND `operator`'s HALF IS NO LONGER UNREACHABLE — this block used to say the opposite
+#: (*"does NOT close from a count at all … unreachable until the denominator is
+#: kind-aware"*), which `#14560` made false: the denominator IS kind-aware now
+#: (`record_vector.GRAPH_KIND_FILTER` splices `(n.is_operator = true OR n.op_type IS NOT
+#: NULL)` into the graph count), so the empty operator slice verifies as ``trivial`` with a
+#: reason naming why there is nothing to copy, and BOTH of `:Point`'s conjuncts can answer
+#: stop. The stripper's header carried the same stale sentence and was corrected with this
+#: one. ⚠️ The measured 59-vector shortfall above is a 2026-11-19 figure, NOT a standing
+#: verdict: `#14552`'s 2026-11-24 production run measured `point` far AHEAD of the graph
+#: (record 94,937 vs graph 39,662) and `operator` at 0 against that same 39,662 — the operator
+#: conjunct was REFUSING on that run, and that is what `#14560` fixed by making the
+#: denominator kind-aware (so an empty slice verifies as ``trivial``). That run was also
+#: refused on the writer arm, which `#14552`'s PR `#14567` then closed. Read the counts off
+#: your own run; a `strip_ready: True` is only ever this process's measurement.
 #:
 #: ⛔ AND THE WRITER HALF IS CLOSED (`#14552`), WITHOUT REVERSING THE FINDING THAT CLOSED IT
 #: TWICE: a label aggregate may not gate a writer whose copy is the sole one on its lane. The
@@ -200,7 +221,10 @@ CensusError = census_mod.CensusError
 #: turn for any turn the record then REFUSES, while the PASS-1B restore asks the RECORD per ID
 #: (does it SERVE a vector for THIS id). Their sole-copy branches are stated and tested. The
 #: `:Point` writer census is therefore
-#: EMPTY; an operator's remaining refusal on this label is the coverage arm above. The tool
+#: EMPTY, and NEITHER arm refuses this label structurally: what the coverage arm refuses on a
+#: given run is that run's measured counts, named per entity type in the plan (the other ways
+#: it can come out are the graph-only block, a key-rendering collision, and a gate that could
+#: not be MEASURED). The tool
 #: still refuses any label whose record coverage does not
 #: measure true in its own process (`strip_readiness`), so nothing can delete a
 #: vector the record cannot answer with.

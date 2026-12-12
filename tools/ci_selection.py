@@ -2381,6 +2381,23 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # #14481 restored that arm with the rest of the file, so at this head it
              # exists again — this parenthetical records the cut, not an absence.)
              "tools/entity_vector_backfill.py",
+             # #15738: the RECORD-side re-encoder
+             # (`tools/record_vector_backfill.py`) owns
+             # tests/test_15738_record_vector_backfill.py (registered `core`, and a
+             # `slow_files` member because its acceptance leg mints a throwaway
+             # `pgvector/pgvector:pg16`). Same flat `tools/` swallow — a diff confined to
+             # this file filters to `changed == []`, takes the docs-only early return and
+             # runs tier-1 smoke, where the suite is not registered. The stakes are the
+             # sibling entry's in the other direction: this tool is the one that
+             # RE-ENCODES, so a diff that dropped the statement-level
+             # `AND embedding IS NULL` guard, the reused live-derivation arms (which keep
+             # a `meeting` event and a session `:Source` vectorless rather than inventing
+             # the vector the design refuses) or the vector-width check would merge with
+             # every falsifier that catches those asleep — and it would ship either a
+             # RECORD VECTOR OVERWRITTEN (unrecoverable from this route) or a row
+             # reported repaired that the dense leg still cannot see. Pinned by
+             # tests/test_15738_record_vector_backfill.py::test_the_file_is_selected_by_the_ci_surface_for_its_own_diff.
+             "tools/record_vector_backfill.py",
              # #13906: the dense-leg QUERY-parity harness
              # (`tools/vector_parity_13906.py`) owns
              # tests/test_vector_parity_13906.py (registered `core`). Same flat `tools/`
@@ -2422,6 +2439,18 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # the entries above. Pinned by
              # tests/test_ci_selection.py::test_a_graphevent_census_tool_only_diff_selects_its_pins.
              "tools/graphevent_home.py",
+             # #15857: the CUTOVER instrument's own entry, on the same reasoning as
+             # the census entry directly above (`tools/` is in
+             # `NON_PYTHON_PREFIXES`, so a tool-only diff filters to `changed == []`
+             # and takes the docs-only early return). Its falsifiers live in
+             # `tests/test_13094_graphevent_cutover.py` (registered `core`), and the
+             # diff class this closes is the tool's WRITE half — a preview that
+             # stopped being the default, a `strip` that lost its same-process
+             # census, its digest binding, its `record_only` precondition, or its
+             # "never touch `:GraphEventMeta`" arm. Every one of those would merge
+             # with every falsifier asleep on a later tool-only edit. Pinned by
+             # tests/test_ci_selection.py::test_a_graphevent_census_tool_only_diff_selects_its_pins.
+             "tools/graphevent_cutover.py",
 
              # #12926: the pre-merge deployment-config check. `tools/` is in
              # `NON_PYTHON_PREFIXES`, so `_keep_changed` DROPS every `tools/` path and a

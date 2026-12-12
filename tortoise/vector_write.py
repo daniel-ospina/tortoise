@@ -143,6 +143,7 @@ import re
 __all__ = [
     "EMBEDDING_PROPERTY",
     "clear_embedding",
+    "clear_stale_embedding",
     "clear_then_set_prefix",
     "require_served_store_labels",
     "served_store_labels",
@@ -1531,9 +1532,91 @@ def clear_embedding(store, match_pattern: str, alias: str, params: dict,
     """
     if vector is None:
         return
+    _remove_embedding(store, match_pattern, alias, params)
+
+
+def _remove_embedding(store, match_pattern: str, alias: str, params: dict, *,
+                      predicate: str | None = None) -> None:
+    """The ONE place this module spells ``MATCH … [WHERE …] REMOVE <alias>.embedding``.
+
+    Two contracts hang off it and they are OPPOSITE by construction, so the
+    POLARITY lives in the public functions and only the statement lives here:
+
+    * :func:`clear_embedding` — the pre-overwrite clear, fires when a vector IS
+      being written (the ``#4524`` vectorf32 overwrite hazard);
+    * :func:`clear_stale_embedding` — the `#13451` clear, fires when NO vector is
+      being written and the text the stored one describes has MOVED.
+
+    ⛔ ONE SITE, NOT TWO, and it is not tidiness: this module's door calls are
+    counted by two ratchets that both refuse growth — `tools/sdk_privatise.py`'s
+    untyped-receiver count (`surface-guard`) and `tools/cypher_inventory.py`'s
+    `sites`/`ast_door_calls`/`partial`/`shape_plain` pins (`differential`). A
+    second `store.query(` here, even behind an `if`, grows BOTH and forces two
+    generated artifacts to be re-cut for a spelling change. ``predicate`` is the
+    caller's own WHERE fragment — a code literal at each call site, never
+    caller/user data.
+    """
+    where = f" WHERE {predicate}" if predicate else ""
     store.query(
-        f"MATCH {match_pattern} REMOVE {alias}.{EMBEDDING_PROPERTY}",
+        f"MATCH {match_pattern}{where} REMOVE {alias}.{EMBEDDING_PROPERTY}",
         params=params)
+
+
+def clear_stale_embedding(store, match_pattern: str, alias: str, params: dict,
+                          vector, *, moved: str) -> None:
+    """Clear a stored vector the incoming write has moved the text out from under.
+
+    The MIRROR IMAGE of :func:`clear_embedding`, and the two are deliberately
+    opposite halves rather than one function with a polarity flag:
+
+    * :func:`clear_embedding` fires when a vector IS being written (the #4524
+      vectorf32 overwrite hazard);
+    * this one fires when NO vector is being written — the encode produced
+      none — and the row's stored vector therefore describes text the row no
+      longer carries.
+
+    ⛔ WHY THIS EXISTS (#13451, a category-A false PASS). A fold that REWRITES
+    its encoded text on match (``:Event``'s ``subject``/``eventKind``/``object``;
+    the document ``:Source``'s ``_searchText``) still writes its vector through
+    ``set_embedding_clause(preserve_on_null=True)``, so a cold window's bounded
+    decline leaves the row holding a vector for the OLD text. Nothing detects
+    it: `graph-scripts/backfill_embeddings.py`'s default arm selects
+    ``embedding IS NULL``, so the repair that §17.2 names as the reconciliation
+    reads CLEAN over the divergence. Clearing puts the row in the one state the
+    shipped repair already collects, instead of one it can never see.
+
+    ⛔ THE CLEAR MUST BE ITS OWN STATEMENT, ISSUED BEFORE THE WRITE. It cannot
+    ride the caller's ``SET`` list: `set_embedding_clause`'s
+    ``ELSE <alias>.embedding`` would then read a property whose value depends on
+    whether the engine applies ``SET`` items left-to-right (`#8870` measured
+    both answers), and a text-moved test spelled inside that list reads the
+    value the clause JUST wrote on a server engine. As a separate statement
+    before the ``MERGE``, the ``ELSE`` branch sees the cleared (NULL) property
+    on both backends and the write lands NULL — which is what the repair reads.
+
+    ``vector`` is the incoming vector; when it is NOT ``None`` the call is a
+    NO-OP (a real vector is being written, and :func:`clear_embedding` owns
+    that arm). ``moved`` is the CALLER's own "the text this vector describes has
+    moved" predicate — a CODE LITERAL at each call site, never caller- or
+    user-supplied data, because the text composition belongs to the fold. It is
+    the caller's because the two compositions differ in a way this helper cannot
+    know: an ``:Event`` ALWAYS rewrites its parts (so a NULL incoming part is a
+    real move), while a document rewrite treats a NULL ``$st`` as the preserve
+    sentinel (so it must not clear).
+
+    Compare the fold's INPUTS, not a re-derived composition: a part can move
+    without moving the composed string, which costs one re-encode of identical
+    text and can never leave a stale vector. The opposite bias — testing the
+    composed text and missing a move — is the defect.
+
+    ⚠️ Only reachable from a fold that ATTEMPTED an encode: a caller that
+    declined to encode at all (`#13610`'s record-owns-the-vector retirement)
+    must not call this, because deleting the graph copy there reverses a
+    recorded decision ("retires the WRITE, not the property").
+    """
+    if vector is not None:
+        return
+    _remove_embedding(store, match_pattern, alias, params, predicate=moved)
 
 
 def set_embedding_clause(alias: str,

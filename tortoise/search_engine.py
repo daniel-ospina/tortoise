@@ -2380,7 +2380,12 @@ def classify_query(
 #: and — #15546 — the record leg a residency declaration STOOD DOWN before it ran
 #: (``ran=False, reason="residency-serve"``). ⛔ The three are told apart by
 #: ``reason``, never by ``declined`` alone: a baseline that counts "declines"
-#: must key on the reason it means.
+#: must key on the reason it means. #13911 adds a fourth OPTIONAL key —
+#: ``shortfall`` (:data:`VECTOR_SHORTFALL_KEY`) — on a VECTOR entry where the leg
+#: MEASURED that it returned fewer rows than the caller asked for while the engine
+#: had proved more sit behind the window it gave up on. Absent on every entry that
+#: did not measure one — including a window the engine could not fill, which IS
+#: the cohort (see that constant for the full rule).
 def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  reason: str | None, count: int,
                  mechanism: str | None = None,
@@ -2388,11 +2393,18 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  provenance: str | None = None,
                  residency: str | None = None,
                  residency_source: str | None = None,
-                 residency_declaration_read: str | None = None) -> dict:
+                 residency_declaration_read: str | None = None,
+                 shortfall: dict | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
         entry[VECTOR_MECHANISM_KEY] = mechanism
+    if shortfall is not None:
+        # #13911 (M1 §4): a MEASURED shortfall — the dense leg returned fewer
+        # rows than the caller asked for while the engine proved there were
+        # more behind the window it gave up on. Additive on purpose; see
+        # :data:`VECTOR_SHORTFALL_KEY` for why it is not `degraded`.
+        entry[VECTOR_SHORTFALL_KEY] = shortfall
     if declined:
         entry[LEXICAL_DECLINED_KEY] = True
     if provenance is not None:
@@ -2510,6 +2522,49 @@ MECHANISM_SCAN_FALLBACK = "scan_fallback"
 #: in-graph ``CALL db.idx.vector.queryNodes`` answered" — which, after the
 #: in-graph index is dropped, is a store that has not been migrated.
 MECHANISM_PGVECTOR = "pgvector"
+
+#: #13911 (M1 §4) — trace-entry key carrying a MEASURED shortfall of the graph
+#: dense leg: the caller asked for `k`, the engine PROVED there were more rows
+#: behind the window, and the widening loop was abandoned before it recovered
+#: them. Value shape::
+#:
+#:     {"asked": <k>, "returned": <rows>, "window": <engine-yielded or None>,
+#:      "cause": "widen_failed" | "widen_empty" | "predicate_ate_all"}
+#:
+#: `window` is the row count the engine yielded BEFORE the `#689` predicate for the
+#: answer in hand; it is `None` only for `predicate_ate_all`, where no survivor
+#: carries the column (the zero-row branch above learns the cohort is populated
+#: from its own probe, not from a row).
+#:
+#: ⛔ WHY A KEY AND NOT `degraded` (the contradiction test, `#4999`): `degraded`
+#: is RECORDED as "the vector leg contributed NO semantic results", and a brute-
+#: force scan that returns rows must not set it — `_vector_leg_healthy` counts a
+#: `degraded` entry as unhealthy, so `require_hybrid_read` would refuse a read that
+#: DID fuse semantic rows, and `classify_leg_trace` would report `degraded` for a
+#: read that answered. A short answer is a PARTIAL contribution, not an absent
+#: one, so it rides the additive seam `#4999` itself introduced (`mechanism`,
+#: `#4199`'s `scope`, `#8488`'s `declined`, `#2518`'s `provenance`): declared on
+#: the leg trace, with `degraded` and the four read-status terms untouched. A
+#: consumer reads it TOGETHER WITH `entry["leg"]` (`#8488`'s rule).
+#:
+#: ⛔ ABSENT IS NOT "NO SHORTFALL": the key is written ONLY where the leg MEASURED
+#: that rows sit behind the window it gave up on. A window the engine could not
+#: fill (`_window < fetch`) is the WHOLE COHORT and that short list IS the answer,
+#: so it carries no key; an unreadable window (`_window is None`) proves nothing
+#: and carries no key either (`None` is not `0`, the same rule `_window_size` obeys).
+#:
+#: ⛔ ONE NAMED EXCEPTION, and it is a WEAKER claim than the two above: the
+#: zero-survivor branch (`cause="predicate_ate_all"`, the `#8429` review-F2 path)
+#: never reads a window at all, so it declares with `window: None` — and there
+#: `None` means UNMEASURED, never "the engine filled it". Its only evidence is the
+#: leg's pre-existing UNFILTERED k=1 probe: the label's index holds at least one
+#: node, and this read's predicate excluded every row the window returned. It does
+#: NOT prove that rows sit behind the window (a three-row all-terminal cohort read
+#: at `k=10` produces the identical payload), so a consumer must not read
+#: `predicate_ate_all` as "more rows exist" — only as "the index answered for this
+#: label and nothing it returned survived the predicate". Pinned by
+#: `test_an_all_terminal_cohort_declares_the_unmeasured_window`.
+VECTOR_SHORTFALL_KEY = "shortfall"
 
 #: The dense leg's DEFAULT budget, in ms — ONE home for the number, because two
 #: callers now have to agree on it (#11691). :func:`run_vector_query`'s
@@ -4194,7 +4249,8 @@ def run_vector_query(
 
     def _record(*, ran: bool, degraded: bool, reason: str | None,
                 count: int, mechanism: str | None = None,
-                failure: bool = False) -> None:
+                failure: bool = False,
+                shortfall: dict | None = None) -> None:
         # #4489: noted with the RAW ran/degraded the leg reports, BEFORE the
         # opt-in trace's ``_scope_hollow`` re-labelling below — the ledger is a
         # fact about the leg execution, not a derived declaration.
@@ -4216,6 +4272,11 @@ def run_vector_query(
         if _scope_hollow and ran and not degraded:
             # #4199: the leg ran, but the READ's scope holds no dense
             # material — this record must not present the read as hybrid.
+            # ⛔ AND A SHORTFALL CANNOT SURVIVE THAT VERDICT (`#13911`): the
+            # entry below reports `no_embeddings`/count 0, so a payload
+            # claiming "8 of 10 returned" would contradict the row it rides on.
+            # The scope is the defect here, not the window.
+            shortfall = None
             if reason == BELOW_RELEVANCE_FLOOR:
                 # #4028 keeps its own reason: the search surface reads it to
                 # distinguish "no relevant neighbour" from a leg FAILURE and
@@ -4226,7 +4287,8 @@ def run_vector_query(
                 degraded, reason, count = True, "no_embeddings", 0
         entry = _trace_entry("vector", ran=ran, degraded=degraded,
                              reason=reason, count=count,
-                             mechanism=mechanism, provenance=provenance)
+                             mechanism=mechanism, provenance=provenance,
+                             shortfall=shortfall)
         if _scope_empty and not failure:
             # #4199: mark the entry NEUTRAL — the empty-scope rule keeps its
             # ``ok``/degraded record, but the declaration skips it (see
@@ -4759,12 +4821,24 @@ def run_vector_query(
             # fresh budget — the same `#11691`/`#13290` rule the fall-through scan
             # below obeys, or a widening loop could outlive the read whose rows the
             # collector then discards as `timeout`.
+            _shortfall_cause: str | None = None
+            _shortfall_window: int | None = None
             if vec_status_filter:
                 _fetch = limit
                 while rows and len(rows) < limit:
                     _window = _window_size(rows)
                     if _window is None or _window < _fetch:
+                        # ⛔ NO SHORTFALL IS DECLARED HERE (`#13911` M1 §4).
+                        # `_window < _fetch` means the engine could not fill the
+                        # window, so these survivors ARE the whole live cohort and
+                        # the short list is the TRUE answer — declaring it would
+                        # send an operator to fix a filter that is not eating
+                        # anything. `_window is None` proves LESS still (an
+                        # unreadable projection is not `0`, the rule
+                        # `_window_size` obeys): the leg keeps its answer and
+                        # claims nothing.
                         break
+                    _widen_from = _fetch
                     _fetch *= 2
                     try:
                         wider = _query_window(
@@ -4790,6 +4864,7 @@ def run_vector_query(
                         logger.debug(
                             "vector index widening to %d failed (%s) — keeping "
                             "the %d rows already proved", _fetch, e, len(rows))
+                        _shortfall_cause, _shortfall_window = "widen_failed", _widen_from
                         break
                     # ⛔ AND AN EMPTY WIDER ANSWER IS THE SAME CASE AS A RAISING
                     # ONE (verification round 3): the only difference between
@@ -4806,6 +4881,7 @@ def run_vector_query(
                             "vector index widening to %d answered NOTHING while "
                             "the %d-row window held rows — keeping that window",
                             _fetch, len(rows))
+                        _shortfall_cause, _shortfall_window = "widen_empty", _widen_from
                         break
                     rows = wider
             elapsed = (time.monotonic() - start) * 1000
@@ -4857,8 +4933,34 @@ def run_vector_query(
                     "vector index yielded rows for %s that the label's own "
                     "predicate excluded — the cohort is POPULATED, so this is "
                     "not the #8429 gap (no scan)", label)
+                # ⛔ ...AND THE ZERO ANSWER IS DECLARED (`#13911` M1 §4) — with the
+                # WEAKEST claim in the vocabulary, because that is what the probe
+                # above actually measured. It is an UNFILTERED k=1 query: it proves
+                # the label's index holds at least one node AND that this read's
+                # predicate excluded every row the window returned. It does NOT
+                # prove that rows sit BEHIND the window — a three-row all-terminal
+                # cohort read at `k=10` yields the identical payload — so
+                # `window: None` here means UNMEASURED (`VECTOR_SHORTFALL_KEY`'s
+                # named exception), never "the engine filled it".
+                # — WHAT IS NOT CHANGED: the #8429 review-F2 verdict this branch
+                # implements (populated cohort, predicate excluded it → `ok`/0, NO
+                # scan). No scan is paid, no round trip is added, `degraded` stays
+                # False and the rows stay `[]`; only the DECLARATION is added, so an
+                # operator can tell "the index answered for this label and the
+                # predicate excluded all of it" from "the index yielded nothing"
+                # (the `#8429` gap, which pays the scan). It CANNOT tell an empty
+                # window from an empty corpus — that would take a second, WIDER
+                # unfiltered probe, and this path deliberately does not pay one.
+                # — WHAT IS DELIBERATELY LEFT ALONE: WIDENING on this path (which
+                # would recover the `k` rather than merely declare the gap) is a
+                # reopen of that recorded verdict — a cost decision about extra
+                # index round trips on a regime measured at p99 634 ms — so it is
+                # named here as the candidate follow-up and NOT taken.
                 _record(ran=True, degraded=False, reason="ok", count=0,
-                        mechanism=MECHANISM_INDEX)
+                        mechanism=MECHANISM_INDEX,
+                        shortfall={"asked": limit, "returned": 0,
+                                   "window": None,
+                                   "cause": "predicate_ate_all"})
                 return []
             if not rows:
                 # ⛔ ...AND THE SCAN GETS WHAT IS LEFT OF THE READ, not a second
@@ -4973,8 +5075,35 @@ def run_vector_query(
                 # widening happened, so the pre-#13911 answers are unchanged.
                 if len(out) > limit:
                     out = out[:limit]
+                # ⛔ DECLARE THE SHORTFALL WE MEASURED (`#13911` M1 §4: "the
+                # shortfall must be DECLARED, not only counted"). Reached only
+                # when the widening loop was ABANDONED while the engine had
+                # proved there were more rows (`_shortfall_cause`), and only
+                # when the answer is still short of the caller's `k` — so a
+                # `min_similarity` floor that trimmed a FULL window is not
+                # reported as a corpus shortfall (that is a relevance verdict,
+                # `BELOW_RELEVANCE_FLOOR`'s axis). `returned` is the FINAL count
+                # the caller receives, after the floor and the truncation, and
+                # `window` is what the engine yielded BEFORE the `#689`
+                # predicate for the answer in hand — the number that makes "8 of
+                # 10 because the filter ate two" tellable from "8 of 10 because
+                # the cohort holds eight" (which carries no key at all).
+                # ⛔ `_shortfall_cause` is set ONLY on the abandonment branches,
+                # which keep a window that is still short of `k`, so the second
+                # conjunct is belt-and-braces rather than the guard that excludes a
+                # floor-trimmed full window (that case carries no cause at all) —
+                # pinned by `test_a_floor_trimmed_full_window_is_a_relevance_verdict…`.
+                _measured_shortfall = None
+                if _shortfall_cause is not None and len(out) < limit:
+                    _measured_shortfall = {
+                        "asked": limit,
+                        "returned": len(out),
+                        "window": _shortfall_window,
+                        "cause": _shortfall_cause,
+                    }
                 _record(ran=True, degraded=False, reason="ok", count=len(out),
-                        mechanism=MECHANISM_INDEX)
+                        mechanism=MECHANISM_INDEX,
+                        shortfall=_measured_shortfall)
                 return out
         except Exception as e:
             msg = str(e).lower()

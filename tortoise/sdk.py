@@ -23871,6 +23871,29 @@ class TortoiseSDK:
         if out.get("relations"):
             try:
                 from tortoise.relation_write import apply_relation_edges
+                # ── `#15701`: the READ-ONLY half of a cross-document edge ──────
+                # A relation may name an entity an EARLIER document minted (`stage 3`
+                # links a new feature to the product doc A already created). The
+                # extractor resolved that name to the EXISTING node and reports it in
+                # `resolved_store_entities`; without this merge the write leg has no
+                # id for it and drops the edge — the cross-document link would be
+                # decided, receipted and then silently lost.
+                #
+                # ⛔ ONLY when the name is ABSENT, and never appended twice: an edge's
+                # endpoint is refused by `plan_relation_edges` as ambiguous once a name
+                # carries more than one entry, so appending would turn this capture's
+                # own entity into a refusal. ⛔ And NO `create_entity` call — the node
+                # exists, so re-creating it is a duplicate, not a link.
+                store_ids = out.get("resolved_store_entities") or {}
+                if isinstance(store_ids, dict):
+                    for _name, _info in store_ids.items():
+                        if not isinstance(_info, dict):
+                            continue
+                        _sid = str(_info.get("id") or "")
+                        _sname = str(_info.get("name") or _name).strip()
+                        if not (_sid and _sname) or _sname in entity_index:
+                            continue
+                        entity_index[_sname] = [(_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], entity_index,
                     warn=warnings.append)
