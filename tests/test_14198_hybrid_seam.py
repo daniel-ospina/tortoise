@@ -1447,6 +1447,84 @@ class TestCaptureProvenanceThreading15892:
                                 {"multi_source": True})
         assert "one conversation" not in hint, hint
         assert "more than one" in hint, hint
+        #: ⛔ AND THE HINT MUST NOT NAME THE RECORD LABEL. `contradiction` WRITES a NAND, so
+        #: telling the model the refusal is "recorded as a contradiction" invites a NAND
+        #: between two statements nobody asserted to be in conflict — the fabrication
+        #: direction, and it protects nothing (a `replacement` answer reaches the same
+        #: refusal). Which label the gate records is the gate's decision (#16005 review).
+        assert "recorded as a contradiction" not in hint, hint
+
+        # ── ⛔ THE HINT AND THE RECEIPT NAME THE SAME CASE. For ONE stated side the pair
+        # does not carry "different sources" — the other row carries nothing — so the
+        # hint must say what the receipt says. Measured before the fix: stamps
+        # `['docA', None]` were told "DIFFERENT authors/sources: never replacement" while
+        # the receipt said "ONE side states no source" (#16005 review).
+        one_sided = {"content": "a", "source_ref": "docA"}
+        unstated = {"content": "b"}
+        one_sided_hint = _provenance_line(one_sided, unstated, {"multi_source": True})
+        assert "no source" in one_sided_hint and "DIFFERENT" not in one_sided_hint, (
+            f"a one-sided pair was told it states a difference it does not carry: {one_sided_hint}")
+        #: …and the BOTH-stated control still gets the ruling's sentence verbatim, so the
+        #: fix cannot be "stop telling the model about provenance at all".
+        assert "DIFFERENT" in _provenance_line(
+            {"content": "a", "source_ref": "docA"},
+            {"content": "b", "source_ref": "docB"}, {}), "the cross-source arm lost its text"
+
+        # ── ⛔ A RECEIPT MUST NOT MISCALL THE DIFFERENCE THE SCOPE STATES. `same_author is
+        #: False` refuses before `_same_source` compares sources, so two rows sharing ONE
+        #: source reach the "both stated" branch — where claiming "DIFFERENT sources" is
+        #: false: the sources are equal and the AUTHOR differs (#16005 review).
+        from tortoise import connection_dispatch as cd
+        same_src_batch = {
+            "points": [
+                {"content": "the lease is annual", "source_ref": "capture",
+                 "about_entities": ["the lease"]},
+                {"content": "the lease is monthly", "source_ref": "capture",
+                 "about_entities": ["the lease"]},
+            ],
+            "events": [], "entities": [{"name": "the lease", "kind": ""}],
+            "operators": [], "relations": [], "_multi_source": False,
+        }
+        #: Build the scope through the module's OWN candidate builder, so this arm cannot
+        #: pass on a hand-written scope shape the consumer would never produce.
+        scopes = cd.nand_candidates(same_src_batch, same_src_batch["entities"],
+                                    constraints=None)
+        assert scopes, "the candidate builder produced no scope to grade"
+        for scope in scopes:
+            scope["same_author"] = False   # the difference the SCOPE states
+        verdicts, _stats = cd.triage_pairs(scopes, escalate=stub_label("replacement"),
+                                           multi_source=False)
+        rec = next(v for v in verdicts if isinstance(v, dict) and "verdict" in v)
+        assert rec["verdict"] == NLI_CONTRADICTION, rec
+        assert rec["evidence"].count("DIFFERENT sources") == 0, (
+            "both rows state the SAME source, so the receipt must name the AUTHOR "
+            f"difference and not a source difference; got {rec['evidence']}")
+
+        # ── ⛔ A ONE-SHOT ITERABLE MUST NOT BUY A CLEAN RECEIPT OVER AN UNEXAMINED BATCH.
+        #: `dispatch_connections` walks `points`/`events` once per family and again for the
+        #: NAND stage, so a generator was exhausted by the first reader: the SAME rows gave
+        #: six NAND verdicts as a list and `nand: []` as a generator, with no warning
+        #: (#16005 review). Assert the WRITE the caller sees — the verdict set must not
+        #: depend on the container type.
+        gen_rows = [{"content": f"the lease is {v}", "quote": f"the lease is {v}",
+                     "about_entities": ["the lease"]}
+                    for v in ("annual", "monthly", "weekly")]
+        list_batch = {"points": list(gen_rows), "events": [],
+                      "entities": [{"name": "the lease", "kind": ""}],
+                      "operators": [], "relations": [], "_multi_source": False}
+        rows_gen = (row for row in gen_rows)
+        gen_batch = {**list_batch, "points": rows_gen}
+        from_list = dispatch_connections(list_batch, escalate=stub_label("contradiction"))
+        from_gen = dispatch_connections(gen_batch, escalate=stub_label("contradiction"))
+        assert len(from_list["nand"]) > 0, from_list["nand"]
+        assert len(from_gen["nand"]) == len(from_list["nand"]), (
+            "a one-shot `points` iterable was consumed by the first reader, so the NAND "
+            f"stage saw an empty batch: list={len(from_list['nand'])} "
+            f"generator={len(from_gen['nand'])} verdicts")
+        assert len(from_gen["supersede_pairs"]) == len(from_list["supersede_pairs"])
+        #: …and the caller's own mapping is the caller's: the batch is copied, not rewritten.
+        assert gen_batch["points"] is rows_gen, (
+            "dispatch_connections materialised INTO the caller's batch instead of a copy")
 
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.
