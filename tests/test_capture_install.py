@@ -7160,9 +7160,15 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 13, "codex": 5, "cursor": 6,
                              # #15607: the Antigravity seam's FIRST generation —
-                             # both of its scripts carry 1 (the pair is graded
-                             # as one contract, like Cursor's).
-                             "antigravity": 1,
+                             # both of its scripts carry the same number (the
+                             # pair is graded as one contract, like Cursor's).
+                             # #16022 then moved 1→2 on a PROSE-ONLY edit (the
+                             # header stopped claiming the schema was
+                             # undocumented): `hook_install`'s detector compares
+                             # BYTES, so an installed generation-1 copy carrying
+                             # the old comment would otherwise be accused of
+                             # being a LOCAL EDIT it never made.
+                             "antigravity": 2,
                              "pi": 38}
 
 

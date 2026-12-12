@@ -8570,8 +8570,8 @@ def _install_read_hook_impl(args) -> int:
               "probe — Antigravity keys that file by HOOK NAME, so ours is a "
               "hook named `tortoise`) AND mcpServers.tortoise in "
               "~/.gemini/config/mcp_config.json (plus <dir>/.agents/"
-              "mcp_config.json with `--scope both` for CLI/IDE; OAuth by "
-              "default, no API key needed for MCP). `--scope global|workspace|"
+              "mcp_config.json with `--scope both`; OAuth by default, no API "
+              "key needed for MCP). `--scope global|workspace|"
               "both` picks the config files; the workspace file never carries "
               "a token, so `--api-key` requires `--scope global` (#15607/#16022)")
         print("Other seams (docs/matrix only, this wave): "

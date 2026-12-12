@@ -500,7 +500,7 @@ projects for the current OS user only; note that older Antigravity builds used
 **Where to find or edit MCP config in current Antigravity:**
 
 - **Global config file (all surfaces — App, IDE, CLI):** `~/.gemini/config/mcp_config.json`
-- **Workspace config file (CLI & IDE):** `<workspace>/.agents/mcp_config.json` (Antigravity App reads global `~/.gemini/config/mcp_config.json` and plugin `plugins/<name>/mcp_config.json`)
+- **Workspace config file:** `<workspace>/.agents/mcp_config.json`. Antigravity's customization-discovery page loads BOTH scopes (`.agents/` and `~/.gemini/config/`) "in both the Antigravity App and the Antigravity CLI", and its layout table lists `mcp_config.json` under either; the App's Customizations UI and its built-in `agy-customizations` docs surface only the global file plus plugin `plugins/<name>/mcp_config.json``
 - **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete)
 - **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
 - **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
