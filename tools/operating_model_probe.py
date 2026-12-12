@@ -214,15 +214,19 @@ import s1_survival as S  # noqa: E402
 #: point or an event, and never reads `objectKind`/`subjectKind` on an emission, so
 #: accepting them scored a kind the graph does not land (round-11 review).
 BUCKETS = (
-    ("point", "points", ("content", "name"), ("pointKind",), False),
+    # ⛔ `content` ONLY: `execute_embed`'s `pt_entry` carries `content` (plus its id,
+    # quote, about_entities, slots, when…), never `name` — crediting a row on a point's
+    # `name` scored text the graph discards (round-14 review).
+    ("point", "points", ("content",), ("pointKind",), False),
     # ⛔ `name` ONLY. `execute_embed` builds an entity as
     # `{"name", "kind", "passes_frequency_gate"}` and `commit_schema.Entity` is
     # `extra="forbid"`, so `note`/`description`/`rationale`/`summary`/`content` NEVER
     # reach the graph — crediting a row on one of them inflates `matched_and_linked` with
     # text the write path discards (round-13 review).
     ("entity", "entities", ("name",), ("kind",), True),
-    ("event", "events", ("content", "name", "description", "summary"),
-     ("eventKind",), False),
+    # ⛔ `content` ONLY, for the same reason: `ev_entry` carries content/eventKind/
+    # about_entities/slots/confidence/id/source_ref and nothing else.
+    ("event", "events", ("content",), ("eventKind",), False),
 )
 
 #: How many content words a NAME must carry before containment may credit a row.
@@ -820,7 +824,8 @@ def _relation_count(embed_list: dict) -> int:
     return len(_relation_candidates(raw))
 
 
-def _operator_admitted(op: dict) -> bool:
+def _operator_admitted(op: dict, atom_names: set[str] | None = None,
+                       entity_names: set[str] | None = None) -> bool:
     """Does `execute_embed` put this operator on the payload AT ALL?
 
     The two statically decidable gates, in the writer's order: the mechanism must be
@@ -832,6 +837,12 @@ def _operator_admitted(op: dict) -> bool:
     ⛔ Without this the count and the leg beside it were two readers for one quantity:
     the report printed `1 operators` while every operator named was credited nothing
     (round-10 review).
+
+    And a side that does NOT resolve to an emitted claim but DOES name an emitted ENTITY
+    is refused by `_mint_endpoint`'s entity guard, which returns "" and drops the
+    operator (`if not src or not dst: continue`) — the same test `_operator_endpoints`
+    applies, so the count and the leg are ONE decision (round-14 review). Pass the folded
+    atom and entity names to apply it; without them it is not applied.
     """
     op_type = str(op.get("op_type") or "").upper()
     if op_type not in OPERATOR_TYPES:
@@ -845,6 +856,11 @@ def _operator_admitted(op: dict) -> bool:
     # operator. Comparing raw strings kept it (round-11 review).
     if _fold(src) == _fold(dst):
         return False
+    if atom_names is not None:
+        for side in (src, dst):
+            folded = _fold(side)
+            if folded not in atom_names and folded in (entity_names or set()):
+                return False
     if op_type == "MITIGATES":
         # ⛔ a MITIGATES with no usable target PAIR is dropped whole
         # (`_mitigation_target_warning("", "")` → "target edge not emitted … dropped").
@@ -929,7 +945,8 @@ def _operator_endpoints(embed_list: dict,
     points = _payload_items(embed_list, "point", "points")
     events = _payload_items(embed_list, "event", "events")
     atoms = points + events
-    resolve = _resolver([_name_of(a) for a in atoms])
+    resolve = _resolver([_name_of(a, "point" if a in points else "event")
+                         for a in atoms])
     entities = {_fold(n) for n in entity_names if n}
     # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
     # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
@@ -939,7 +956,7 @@ def _operator_endpoints(embed_list: dict,
     # as — and dual emission is the NORMAL case here (a typed Object plus a
     # `statement` paraphrase). So each endpoint is recorded into the bucket it
     # actually resolves to.
-    point_names = {_fold(_name_of(a)) for a in points}
+    point_names = {_fold(_name_of(a, "point")) for a in points}
     out: dict[str, set[str]] = {"point": set(), "event": set()}
 
     def _bucket_of(resolved: str) -> str:
@@ -1043,19 +1060,19 @@ def _item_content(item: dict) -> str:
     return str(item.get("content", "")).strip()
 
 
-def _name_of(item: dict) -> str:
-    """The spelling another section uses to NAME this item.
+def _name_of(item: dict, bucket: str = "point") -> str:
+    """The spelling another section uses to NAME this item — BUCKET-AWARE.
 
-    `name` for an entity, `content` for a point/event — the field the operator
-    resolver matches a `src`/`dst` against.
+    ⛔ `name` for an ENTITY, `content` for a POINT/EVENT, because that is the writer's
+    identity: `point_ids`/`event_ids` are keyed on `_norm(content)` and a payload
+    point/event carries NO `name` key at all. Returning `name` first for every bucket
+    let an un-landed `name` on a point claim an operator endpoint (or hide the real
+    one) — measured in both directions (round-14 review).
     """
-    for value in (_item_name(item), _item_content(item)):
-        if value:
-            return value
-    return ""
+    return _item_name(item) if bucket == "entity" else _item_content(item)
 
 
-def _exact_names(item: dict) -> set[str]:
+def _exact_names(item: dict, bucket: str = "point") -> set[str]:
     """The item's OWN spellings, exactly as emitted.
 
     `name` for an entity, `content` for a point/event (which is what an
@@ -1069,9 +1086,9 @@ def _exact_names(item: dict) -> set[str]:
     v = item.get("id")
     if isinstance(v, str) and v.strip():
         out.add(v.strip())
-    for value in (_item_name(item), _item_content(item)):
-        if value:
-            out.add(value)
+    value = _name_of(item, bucket)
+    if value:
+        out.add(value)
     return out
 
 
@@ -1144,7 +1161,7 @@ def _is_linked(p: dict, bucket: str = "",
     slot_keys, _unbound = _bound_slot_keys(p, bucket, entity_keys, master, subject_keys)
     if slot_keys & (entity_keys or set()):
         return True
-    exact = _exact_names(p)
+    exact = _exact_names(p, bucket)
     if not exact:
         return False
     # ⛔ Each connectivity set is scoped to the buckets whose nodes it can actually
@@ -1322,7 +1339,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # ⛔ the ONE population: nameless entities are dropped and duplicates collapse on
     # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
     entity_items = _payload_items(embed_list, "entity", "entities")
-    entity_names = [_name_of(e) for e in entity_items]
+    entity_names = [_name_of(e, "entity") for e in entity_items]
     # The writer's two entity keys: Layer 1 resolves an `about_entities` entry by
     # NAME equality, and a slot reference by `(name, bare kind)`. Kept exact (only
     # stripped) — a case- or whitespace-folding comparison here would credit a
@@ -1356,14 +1373,13 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         except Exception:
             return declared_layer == "subject"
 
-    subject_names = {str(e.get("name") or "").strip() for e in entity_items
-                     if _landed_is_subject(str(e.get("name") or "").strip(),
-                                           _entity_payload_kind(e))} - {""}
+    subject_names = {_item_name(e) for e in entity_items
+                     if _item_name(e)
+                     and _landed_is_subject(_item_name(e), _entity_payload_kind(e))}
     # …and their SLOT keys, for the object-role label gate: the write door created
     # these as :Subject, and the binder's object lookup is scoped to :Object.
     subject_keys = {_entity_slot_key(e) for e in entity_items
-                    if _landed_is_subject(str(e.get("name") or "").strip(),
-                                          _entity_payload_kind(e))}
+                    if _landed_is_subject(_item_name(e), _entity_payload_kind(e))}
     referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
                                   subject_keys)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
@@ -1375,6 +1391,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     relations = {str(rel.get(side) or "").strip()
                  for rel in kept_relations for side in ("src", "dst")} - {""}
     operators = _operator_endpoints(embed_list, entity_names)
+    # the folded sets `_operator_admitted` shares with that leg, so the count and the
+    # leg cannot disagree about which operators the writer receives
+    atom_folds = {_fold(_name_of(a, label))
+                  for label, key in (("point", "points"), ("event", "events"))
+                  for a in _payload_items(embed_list, label, key)} - {""}
+    entity_folds = {_fold(n) for n in entity_names if n}
 
     results = []
     for r in rows:
@@ -1485,7 +1507,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # (round-9 review).
         "emitted_operators": sum(
             1 for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
-            if _operator_admitted(op)),
+            if _operator_admitted(op, atom_folds, entity_folds)),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),

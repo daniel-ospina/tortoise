@@ -1580,5 +1580,65 @@ def test_one_reader_for_an_items_name_and_content():
 
 
 
+def test_identity_and_text_are_the_fields_the_writer_lands():
+    """Four arms where a reported number rested on a field the write path never keeps.
+
+    * a POINT's identity is its CONTENT (`point_ids` is `_norm(content)`-keyed and a
+      payload point carries no `name`), so an un-landed `name` must neither claim an
+      operator endpoint nor hide the real one;
+    * a point/event is credited on `content` ONLY — `pt_entry`/`ev_entry` carry no
+      `name`/`description`/`summary`, so a row whose only overlap is one of those scored
+      text the graph discards;
+    * the SUBJECT set uses the one name coercion, so `{"name": 0}` is a Subject kind the
+      topic channel skips (the writer coerces it to `"0"`);
+    * an operator whose unresolved side names an emitted ENTITY is dropped by the mint's
+      entity guard, so it must not be counted as an operator the graph receives.
+    """
+    # ── point identity is content ────────────────────────────────────────────
+    pt_row = _row(1, "A", "retention is ninety days", "`core:statement`")
+    claimed = probe.score([pt_row], {
+        "points": [{"content": "retention is ninety days", "name": "Retention",
+                    "pointKind": "statement"},
+                   {"content": "the schema freeze is agreed", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": "Retention",
+                       "dst": "the schema freeze is agreed"}]}, 0.45, menu=MENU)
+    assert claimed["items"][0]["linked"] is False, claimed["items"][0]
+    wired = probe.score([pt_row], {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                   {"content": "the schema freeze is agreed", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": "retention is ninety days",
+                       "dst": "the schema freeze is agreed"}]}, 0.45, menu=MENU)
+    assert wired["items"][0]["linked"] is True, wired["items"][0]
+
+    # ── text the graph discards credits nothing ──────────────────────────────
+    ev_row = _row(2, "A", "the release gate requires a second approval", "`core:decision`")
+    ev = probe.score([ev_row], {"events": [
+        {"content": "an unrelated occurrence",
+         "summary": "the release gate requires a second approval",
+         "eventKind": "core:decision"}]}, 0.45, menu=MENU)
+    assert ev["items"][0]["matched"] is False, ev["items"][0]
+    dropped_name = probe.score([pt_row], {"points": [
+        {"content": "an unrelated claim",
+         "name": "retention is ninety days", "pointKind": "statement"}]},
+        0.45, menu=MENU)
+    assert dropped_name["items"][0]["matched"] is False, dropped_name["items"][0]
+
+    # ── a falsy-but-present name is a Subject kind like any other ────────────
+    coerced = probe.score([_row(3, "A", "0 owns retention", "`core:team`")], {
+        "entities": [{"name": 0, "kind": "core:team"}],
+        "points": [{"content": "0 owns retention", "pointKind": "statement",
+                    "about_entities": ["0"]}]}, 0.45, menu=MENU)
+    assert coerced["items"][0]["linked"] is False, coerced["items"][0]
+
+    # ── an operator naming an emitted ENTITY is refused by the mint ──────────
+    ent_op = probe.score([_row(4, "A", "retention is ninety days", "`agent-ops:rule`")], {
+        "entities": [{"name": "Retention", "kind": "core:other"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": "retention is ninety days",
+                       "dst": "Retention"}]}, 0.45, menu=MENU)
+    assert ent_op["emitted_operators"] == 0, ent_op
+
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
