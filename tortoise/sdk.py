@@ -1699,9 +1699,13 @@ def _fault_in_seed(sdk, g, seed: str) -> dict | None:
     # ⛔ THE FETCH IS SCOPED TO THE LABELS THE DOOR MAY SERVE, not to every label
     # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
     # the labels whose record row reproduces the cache node. `Event` and `Source`
-    # are OUT, and not because of an omission — `:Event`'s row loses the fold's
-    # `ON CREATE` defaults (`#9721`, per column), and a `Source`'s contract key is
-    # `url`, so a bare-id seed cannot address it
+    # are OUT, and not because of an omission — `:Event` has writers that leave
+    # five of the fold's create-time props bare (a sixth, `classificationLevel`,
+    # is decidable and only sequenced behind them, #15940), so a record-sourced
+    # read would
+    # disagree with a cache read of the same id (`#15940`), and a `Source`'s
+    # create clauses are undeclared (`#9710`) while its contract key is `url`, so
+    # a bare-id seed cannot address it
     # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring either here would
     # return a node that is NOT the node the cache would have answered — the
     # parity lie `record_serve` exists to refuse. So an `Event`/`Source` seed
@@ -1820,7 +1824,9 @@ def _record_node_entry(label: str, key: str, props: dict) -> dict:
     # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
     # but a parity decision that widened that set would otherwise make the record
     # path grow a key the resident path omits, for exactly the label the carve-out
-    # covers.
+    # covers. (`Event` is the live case: #15940 is the parity work that would
+    # widen it, and the guard below is a truthiness test on the rendered value
+    # rather than a label list precisely so that widening needs no second edit.)
     reported_status = status_as_reported(props.get("status"), label=label)
     if reported_status:
         entry["status"] = reported_status
@@ -68240,8 +68246,9 @@ class TortoiseSDK:
           consulted. That is the case this door answers more often than a
           single-label read does: it resolves across FIVE labels while only
           ``record_serve.ENTITY_UNION_LABELS`` are served at parity, so a
-          record `no row` settles those labels and NOT an ``Event``'s or a
-          ``Source``'s (#9721). The verdict is ``record_serve.entity_absent_wire``'s,
+          record `no row` settles those labels and NOT an ``Event``'s (#15940)
+          or a ``Source``'s (#9710). The verdict is
+          ``record_serve.entity_absent_wire``'s,
           one home for the coverage rule.
 
         ⛔ `cache_only=True` IS THE INTERNAL ACCESSOR MODE, and the internal
@@ -68263,8 +68270,8 @@ class TortoiseSDK:
         byte for byte, which is what ``off`` means and why an empty key there
         behaves exactly as it did before #13093.)
         The coverage rule (`record_serve.entity_coverage_complete`) is `False`
-        while ``Event``/``Source`` lack measured parity (#9721) AND a Source
-        cannot be addressed by a bare ``id`` at all
+        while ``Event`` (#15940) and ``Source`` (#9710) lack measured parity AND
+        a Source cannot be addressed by a bare ``id`` at all
         (``record_serve.ENTITY_UNION_ADDRESS_RESIDUALS``), so the falsy arm above
         is unreachable for a named id and a caller MUST read the ``residency``
         field rather than the truthiness of the answer. That is why the ten

@@ -328,8 +328,9 @@ wrong twice here, `#12015` review):
     `STORAGE-ARCHITECTURE.md` §17.2 and in `cache_projection`'s module docstring
     point 3; this section only names what this assertion is blind to.** The five
     declared classes, by DIRECTION: ONE **value-filling**
-    (`cache_projection.FOLD_ON_CREATE_DEFAULTS`, #9634 — `subjectKind`/`objectKind`
-    → `'other'`, `Object.title` → `''`) supplies a constant where the record row
+    (`cache_projection.FOLD_ON_CREATE_DEFAULTS`, #9634 and #9721 —
+    `subjectKind`/`objectKind` → `'other'`, `Object.title` → `''`,
+    `Event.eventKind` → `''`) supplies a constant where the record row
     is SILENT; those columns are `P` in the placement table, so it adds a VALUE
     for a field the record HAS and does **not** widen the field set, and reading
     it as a widening is the field-set/value conflation §17.2 exists to avoid;
@@ -373,8 +374,8 @@ wrong twice here, `#12015` review):
 direction from the TWO widening exceptions the module declares
 (`DERIVED_FROM_RECORD`, `EVENT_STREAM_FOLDS`). ⛔ `FOLD_ON_CREATE_DEFAULTS` is
 NOT a third widening: it fills a VALUE into a column the record already has
-(`subject_kind` on `Subject`, `object_kind`/`title` on `Object` — all three in
-their own table's `projected_columns`; the fold's KEYS are PROPERTY names like
+(`subject_kind` on `Subject`, `object_kind`/`title` on `Object`, `event_kind` on
+`Event` — all four in their own table's `projected_columns`; the fold's KEYS are PROPERTY names like
 `subjectKind` while the columns are the row's snake_case spellings — the two
 namespaces §17.2 keeps apart), so
 the plan's FIELD SET is unchanged by it. §17.2 of `STORAGE-ARCHITECTURE.md` and

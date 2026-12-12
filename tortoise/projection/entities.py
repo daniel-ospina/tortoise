@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import datetime, timezone
+from typing import Any
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
 # projection at module top, so the sdk-private `_content_hash` is NOT
@@ -2244,6 +2245,21 @@ def revise_identifier_aliases(*, new_content, old_content, old_search_keys,
         if alias and alias not in tokens:
             tokens.append(alias)
     return " ".join(tokens) or None
+
+
+def _or_absent(value: Any, default: Any) -> Any:
+    """``value`` unless it is ``None`` — the ONLY shape this fold treats as silence.
+
+    `#9721` review cycles 2 and 9. ``dict.get(k, default)`` fires on an ABSENT key
+    only, so a producer that sends an explicit ``null`` used to put ``None`` in
+    the Event ``props`` map, and ``SET e += $props`` REMOVES a null-valued key —
+    one record shape (a ``NULL`` column) produced two different live nodes. But a
+    bare ``value or default`` over-corrects in the OTHER direction: ``""`` is
+    falsy, so an explicit empty ``classificationLevel``/``format`` would be
+    rewritten to ``'internal'``/``'jsonl'`` while the record stores ``''``, which
+    is a STATED value and therefore a warm/cold divergence of its own.
+    """
+    return default if value is None else value
 
 
 class _EntityHandlers:
@@ -6659,28 +6675,37 @@ class _EntityHandlers:
             # this dict) while the guard's SUFFIX branch did not — see
             # `_event_guarded_merge`.
             "eventId": eid,
-            # ⛔ THE THREE COMPOSED PARTS NEVER WRITE CYPHER NULL (`or ""`, not
-            # `get(k, "")`). A payload carrying an explicit `None` passes through
-            # `get(k, "")` as None, and `SET e += $props` then REMOVES the property —
-            # so a moved `subject: None` left the node `subject IS NULL`, and
-            # `backfill_embeddings.py`'s Event "other" branch gates on
-            # `n.subject IS NOT NULL`. The #13451 clear would then land the row at
-            # `embedding IS NULL` while its composed text ('review', say) is
-            # non-empty, and the shipped repair could never collect it — the exact
-            # false PASS this fold's clear exists to close (measured, #15942 review).
-            # `""` is non-null in Cypher, so the composition still drops it and the
-            # repair still sees the row. Absent and None were already the same thing
-            # to `event_content`'s `filter(None, …)`; this makes them the same to the
-            # PROPERTY too.
-            "eventKind": inner.get("eventKind") or "",
-            "subject": inner.get("subject") or "",
-            "object": inner.get("object") or "",
-            "startedAt": inner.get("startedAt", ""),
+            # ⛔ ONE IDIOM FOR ALL SEVEN DEFAULTS: `_or_absent(inner.get(k), d)`.
+            # It exists because BOTH simpler spellings were measured wrong here,
+            # in opposite directions (#9721 review cycles 2 and 9; also keeps
+            # #13451's guarantee that `eventKind`/`subject`/`object` never
+            # drop to Cypher NULL on explicit `None`):
+            #   * `inner.get(k, d)` fires its default on an ABSENT key only, so a
+            #     producer sending an explicit `null` put `None` in the map and
+            #     `SET e += $props` REMOVED the property — while the journaled
+            #     record landed as `NULL` in BOTH cases. One shape the record
+            #     calls silence produced two different live nodes, the
+            #     absent-vs-present-null split #9572/`#7936` removed for
+            #     `:Subject`.
+            #   * `value or d` fixes that but over-corrects: `""` is falsy, so it
+            #     coerced an explicit EMPTY `classificationLevel`/`format` to
+            #     `'internal'`/`'jsonl'` while the record stored `''` — a STATED
+            #     value, not silence — recreating the same divergence one shape
+            #     over.
+            # `_or_absent` treats `None` — and only `None` — as silence, which is
+            # the #9572/`#7936` rule the record→cache fill in
+            # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on. ⛔ Do NOT
+            # "simplify" any of these seven back to either spelling.
+            "eventKind": _or_absent(inner.get("eventKind"), ""),
+            "subject": _or_absent(inner.get("subject"), ""),
+            "object": _or_absent(inner.get("object"), ""),
+            "startedAt": _or_absent(inner.get("startedAt"), ""),
             "endedAt": inner.get("endedAt"),
             "parentEvent": inner.get("parentEvent"),
-            "participants": inner.get("participants", []),
-            "classificationLevel": inner.get("classificationLevel", "internal"),
-            "format": inner.get("format", "jsonl"),
+            "participants": _or_absent(inner.get("participants"), []),
+            "classificationLevel": _or_absent(
+                inner.get("classificationLevel"), "internal"),
+            "format": _or_absent(inner.get("format"), "jsonl"),
         }
         if not guard:
             # ── PLAIN path — legacy/replay calls, byte-identical (SC4) ──
