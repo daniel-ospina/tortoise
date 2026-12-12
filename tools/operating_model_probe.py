@@ -184,7 +184,9 @@ only where it is not:
   `_resolve_source_turn` over the TRANSCRIPT — the verbatim quote is the anchor and the
   emission's `source_turn_id` is ADVISORY, so a caller that passes no transcript gets
   the writer's own answer for that input — and they cover MINTED endpoints too (the
-  writer builds `turn_by_point` over `payload_points` after its mint pre-pass). The
+  writer builds `turn_by_point` over `payload_points` after its mint pre-pass). A side
+  that resolves to NOTHING drops the operator WHOLE — in the count AND in the endpoint
+  leg, which credited the resolvable side of a half-resolved operator before. The
   payload count, the materialised-target decision and the endpoint leg are therefore
   one decision rather than three approximations of each other;
 * EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
@@ -1185,7 +1187,7 @@ def _operator_count(embed_list: dict, ID) -> int:
     #      A MITIGATES' target pair is NOT swapped (see `_emit_identity`).
     eligible = ("IMPL", "NAND", "COHERENCE")
     declared: set[tuple[str, str]] = {
-        ID.canonical_pair(str(op.get("src") or ""), str(op.get("dst") or ""),
+        ID.canonical_pair(_op_ref(op, "src"), _op_ref(op, "dst"),
                           op.get("op_type"))
         for op in admitted
         if str(op.get("op_type") or "").upper() in eligible}
@@ -1196,8 +1198,13 @@ def _operator_count(embed_list: dict, ID) -> int:
         target = op.get("target") or op.get("target_edge") or {}
         if not isinstance(target, dict):
             continue
-        pair = (ID.ident(str(target.get("src") or "")),
-                ID.ident(str(target.get("dst") or "")))
+        # ⛔ the OPERATOR PASS' coercion here, not the pre-pass': a falsy-but-present ref
+        # lands in `emitted_edges` under its COERCED spelling (`str(o.get("src", ""))`),
+        # and the target pair is read the same way (`str(target.get("src", ""))`) — so
+        # `or ""` registered a pair the writer never records and missed the one it does
+        # (#15960 round-23 review).
+        pair = (ID.ident(_op_ref(target, "src")),
+                ID.ident(_op_ref(target, "dst")))
         if pair in declared:
             continue
         extra += 1
@@ -1303,10 +1310,14 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
         if ((left is None and ID.names_entity(src))
                 or (right is None and ID.names_entity(dst))):
             continue
-        # ONE repeated spelling mints ONE node, so two unresolved spellings that fold
-        # together ARE a self-edge to the writer and drop the operator — the same
-        # collapse the target pair below applies, and decidable on the RAW text.
-        if left is None and right is None and _fold(src) == _fold(dst):
+        # ⛔ THE WRITER'S GATE, applied to the leg too: a side that resolves to nothing
+        # makes the operator drop WHOLE (`if not src or not dst: continue`), so nothing
+        # it names is wired. Crediting the resolvable side of a half-resolved operator
+        # was a false PASS — the `#5060` falsy ref is the reachable shape, because the
+        # pre-pass never mints it (`str(_op.get(_side, "") or "")`) while the operator
+        # pass COERCES it (#15960 round-23 review). ⛔ A MINTED side is not None (the
+        # mint index resolves it), so this drops only the shapes the writer drops.
+        if left is None or right is None:
             continue
         # the writer's operator identity is `_norm` (`point_ids`/`event_ids` are keyed
         # on it), so two RESOLVED spellings that fold together are ONE node too and the
@@ -1332,10 +1343,10 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
             if ((t_src is None and ID.names_entity(raw_src))
                     or (t_dst is None and ID.names_entity(raw_dst))):
                 continue
-            # ONE repeated spelling mints ONE node, and the writer then finds
-            # `t_src == t_dst` and drops the operator. Decided on the RAW text
-            # because both sides resolve to nothing, so the test below cannot see it.
-            if t_src is None and t_dst is None and _fold(raw_src) == _fold(raw_dst):
+            # ⛔ and the same whole-operator drop: `_mitigation_target_warning` refuses
+            # a pair with an unresolved side ("target edge not emitted … dropped"), so
+            # the MITIGATES — and the endpoints it would have wired — are not there.
+            if t_src is None or t_dst is None:
                 continue
             # ⛔ FOLD equality: the writer's identity here is `_norm`, and the pair is
             # compared by id. Two emitted spellings that fold together are ONE node, so

@@ -1760,6 +1760,33 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
         "operators": [{"op_type": "IMPL", "src": False, "dst": "beta claim"}]},
         0.45, menu=MENU)
     assert orphan["emitted_operators"] == 0, orphan
+    assert orphan["items"][0]["linked"] is False, orphan["items"][0]
+
+    # ── the ledger records the pair under the OPERATOR PASS' coercion ─────────
+    # `emitted_edges` holds `str(o.get("src", ""))`, so `declared` must too. Reading it
+    # with the PRE-PASS' `or ""` registered a pair the writer never records (and missed
+    # the one it does), which over-counted or dropped the materialised IMPL.
+    ledger_points = [{"content": 0, "pointKind": "statement"},
+                     {"content": "beta claim", "pointKind": "statement"},
+                     {"content": "alpha claim", "pointKind": "statement"}]
+    over = probe.score([_row(5, "A", "0", "`core:target`")], {
+        "points": ledger_points,
+        "operators": [
+            {"op_type": "IMPL", "src": 0, "dst": "beta claim"},
+            {"op_type": "MITIGATES", "src": "alpha claim", "dst": "beta claim",
+             "target": {"src": "0", "dst": "beta claim"}}]}, 0.45, menu=MENU)
+    # the IMPL already covers the target pair, so only the MITIGATES joins it
+    assert over["emitted_operators"] == 2, over
+    # …and a falsy TARGET ref the pre-pass never minted names a DIFFERENT pair, so the
+    # writer materialises the IMPL — while a collapsed `""` looked like a match
+    under_points = [*ledger_points, {"content": False, "pointKind": "statement"}]
+    under = probe.score([_row(5, "A", "0", "`core:target`")], {
+        "points": under_points,
+        "operators": [
+            {"op_type": "IMPL", "src": 0, "dst": "beta claim"},
+            {"op_type": "MITIGATES", "src": "alpha claim", "dst": "beta claim",
+             "target": {"src": False, "dst": "beta claim"}}]}, 0.45, menu=MENU)
+    assert under["emitted_operators"] == 3, under
     # the same coercion on a MITIGATES' target side
     falsy_target = probe.score([_row(4, "A", "0", "`core:target`")], {
         "points": [{"content": 0, "pointKind": "statement"},
