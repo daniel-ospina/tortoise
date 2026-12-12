@@ -2381,6 +2381,23 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # #14481 restored that arm with the rest of the file, so at this head it
              # exists again — this parenthetical records the cut, not an absence.)
              "tools/entity_vector_backfill.py",
+             # #15738: the RECORD-side re-encoder
+             # (`tools/record_vector_backfill.py`) owns
+             # tests/test_15738_record_vector_backfill.py (registered `core`, and a
+             # `slow_files` member because its acceptance leg mints a throwaway
+             # `pgvector/pgvector:pg16`). Same flat `tools/` swallow — a diff confined to
+             # this file filters to `changed == []`, takes the docs-only early return and
+             # runs tier-1 smoke, where the suite is not registered. The stakes are the
+             # sibling entry's in the other direction: this tool is the one that
+             # RE-ENCODES, so a diff that dropped the statement-level
+             # `AND embedding IS NULL` guard, the reused live-derivation arms (which keep
+             # a `meeting` event and a session `:Source` vectorless rather than inventing
+             # the vector the design refuses) or the vector-width check would merge with
+             # every falsifier that catches those asleep — and it would ship either a
+             # RECORD VECTOR OVERWRITTEN (unrecoverable from this route) or a row
+             # reported repaired that the dense leg still cannot see. Pinned by
+             # tests/test_15738_record_vector_backfill.py::test_the_file_is_selected_by_the_ci_surface_for_its_own_diff.
+             "tools/record_vector_backfill.py",
              # #13906: the dense-leg QUERY-parity harness
              # (`tools/vector_parity_13906.py`) owns
              # tests/test_vector_parity_13906.py (registered `core`). Same flat `tools/`

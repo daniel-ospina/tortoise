@@ -15166,6 +15166,11 @@ ROWED_BY_THIS_FOLD = (
     # ⛔ The rebase onto #13144 earlier made this fold's own `durations:` copy a DUPLICATE
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
+    # #15738 — the RECORD-side vector backfill (`record_derivation`'s repair, the leg
+    # `STORAGE-ARCHITECTURE.md` §17.2 recorded as having no operator CLI). A file this
+    # PR ADDED, so it cannot have a `durations:` row from anywhere else; named here so
+    # the entry-rule pin sees it and a later edit cannot drop the row silently.
+    "test_15738_record_vector_backfill.py",
     # #13103 (this PR) — the fault-in CONTENT pins. Hermetic (a stub graph handle
     # and an injected searcher), registered on `core`, and shipped WITH its
     # `durations:` row; listed here because the ENTRY-RULE pin iterates this
