@@ -5225,6 +5225,14 @@ assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
   "141. a deferral inside the window files ALERTER_DOWN"
 assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
   "141. the log names the age and the app's window"
+# ⛔ The filed BODY must carry REAL newlines. A double-quoted bash string does not
+# expand `\n`, so `"…\n\n**What this means…"` sent jq the two literal characters
+# `\` `n` and the issue rendered as ONE line with visible backslash-n — the triage
+# doc an operator reads mid-outage. The stub logs the JSON payload, where the two
+# cases are distinguishable: a literal backslash arrives JSON-escaped as `\\n`,
+# a real newline as `\n`. Assert the DOUBLED form is absent (#15957 review).
+assert_not_match "$(cat "$LOG")" '\\\\n' \
+  "141. the filed body carries REAL newlines, not literal backslash-n"
 
 # ── 142. #3412: a deferral OLDER than the window resolves it — on the SECOND ──
 # The recovery evidence is the app's OWN measurement: no deferred filing within
