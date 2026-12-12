@@ -124,11 +124,11 @@ candidates, **22** carried a nearest prior at **≥ 0.8** overlap and were **all
 (`stats.step_witness.consolidation` → `candidates[].near_miss`). ⛔ Only **14** of them name a FOLD-rung
 refusal — `attachments`, `_attachments_preserved`'s "a fold would drop entities" guard (`#5006`); the other
 **8** carry UPDATE-rung codes (`no_entity` **6**, `identity` **2**), and the module's own docstring forbids
-reading those as the operative fold refusal (`tortoise/extractor_v2.py:10475-10499`: *"on those pairs the
-NOOP rung refused too — unreported"*). So the load-bearing fact is the one the artifact states directly —
-**all 22 were `ADD`, none was folded** — while the code names why an UPDATE did not happen for 8 of them,
-not why a fold did not. ⚠️ This is a
-**separate population** from the restatement leg above — near-misses are measured against consolidation
+reading those as the operative fold refusal (`tortoise/extractor_v2.py:10549-10567`, the `_near_miss_code`
+docstring: *"on those pairs the NOOP rung refused too — unreported"*). So the load-bearing fact is the one
+the artifact states directly — **all 22 were `ADD`, none was folded** — while the code names why an UPDATE
+did not happen for 8 of them, not why a fold did not. ⚠️ This is a **separate population** from the
+restatement leg above — near-misses are measured against consolidation
 priors, not against the pass-1 write receipt — so it is named as the mechanism and is **not** added to T1's
 number.
 
@@ -151,8 +151,8 @@ would clear T1, because that is a product trade (it starves object/event recall)
 ### 3.3 The event layer is minted twice — an inference from the doubling, not a per-Point match
 
 Event-kind Points are `40 → 80`, and `taxonomy.Event` is `9 → 19`. ⛔ The artifact cannot pair a pass-2
-Event with its pass-1 twin: the typed full scan resolves **0 of 19** Events (`coverage.unresolved.event`
-= 19), so D2 stands and this is a doubling, not 40 proven re-mints.
+Event with its pass-1 twin: the typed full scan resolves **0 of 19** Events (`readback.json` →
+`population_coverage.unresolved.event` = 19), so D2 stands and this is a doubling, not 40 proven re-mints.
 
 ## 4. T2 — the goal resolves to nothing, and the entity leg now adds three
 
@@ -256,9 +256,10 @@ Across the 12 captures: **11** `VETOED (kind_conflict)` lines, **18** `identity 
 capture-summary), **6** `operator … HELD not minted` lines, **12** `S3 HOLD` occurrences across **9** distinct
 lines — ⚠️ the two figures **overlap by the 6**: every `operator … HELD not minted` line also carries
 `(#10997 S3 HOLD)`, so neither is a separate channel — **4** `operator dropped: src/dst did not resolve to an
-emitted point/event` lines, and **22** `admission test` warning occurrences across **10** distinct lines, of
-which **9** are the same reconciliation line ("a demotion owes both Layer-1 reference sets …"), leaving
-**13** occurrences of the 9 actual demotion lines. Hold integrity is sound:
+emitted point/event` lines, and **22** `admission test` warning occurrences across **17** distinct lines —
+**9** demotion lines carrying **13** occurrences, and **8** variants of the reconciliation line ("a demotion
+owes both Layer-1 reference sets …", whose stripped/dropped counts differ per capture) carrying the other
+**9**. Hold integrity is sound:
 `held_entity_operators_dropped` is **0** on every capture — the hold removes references and never silently
 deletes an operator. ⛔ The 4 `operator dropped` rows are a *different* channel from the hold (the operator
 path's own drop fall-through) and are warned, never silent; they are recorded here because a bare "0 operator
