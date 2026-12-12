@@ -453,7 +453,7 @@ whole point of the row above.*]
          metric as verdict, connected-component as the anti-gameable arm
 **Test-design gate:** satisfied by `03-test-design.md`, filed as **#11454** — 18 surfaces (`1…17` plus `10a`), each with a
          test layer AND a run tier (`CI` / `Tier E` / `milestone`); children must cite it for their tier. The issue body
-         still reads `17 / 8 CI / 9 Tier E`; the `18 = 7 + 10 + 1 split` correction is relayed there, not assumed here.
+         still reads `17 / 8 CI / 9 Tier E`; the `18`-surface correction is relayed there, not assumed here — ⛔ its per-layer split is stated ONLY in `03-test-design.md`'s Layer summary (row 14's gate was retired by `#14948`), so no figure is restated here.
 **Two corpus pins:** the **A-corpus** (curated real payloads, hash-pinned, second pin in the SAME record) and
          the existing **fixture** — with a **row → corpus → run** matrix in D-S1, extended G0/G1, and sealed
          gold committed before any rollup exists (labeller ≠ rollup author).
