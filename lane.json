@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-wave3-15701-1797038515-p852362-7635bcd8",
+  "_sha": "c92a41eb540aeb13092bc986e3dd5ef0b3192eb9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/wave3-15701.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15701-cross-doc-parent-linking"
+    },
+    {
+      "kind": "sha",
+      "value": "eb7ba0693c8dbaca92a04a1b09d25d1eaf4ef974"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/wave3-15701"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 10811,
+  "ended_at": 1797049326,
+  "exit_code": 143,
+  "heartbeat_at": 1797049326,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-wave3-15701-1797038515-p852362-7635bcd8",
+  "lease_until": 1797060726,
+  "pid": 852362,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797038515,
+  "state": "FAILED",
+  "tag": "wave3-15701",
+  "worktree": "/home/cmux/tortoise/.worktrees/wave3-15701"
+}
