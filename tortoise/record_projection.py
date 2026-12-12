@@ -7301,12 +7301,40 @@ def _declared_mutations(
                     col_values[column] = value
         if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
-        # #15734: `public.event`'s CHECK enforces `id IS NOT NULL AND event_id
-        # IS NOT NULL AND node_key = id`. Moving `key_column` to `id` leaves an
-        # `id`-only `EventRecorded` (e.g. `TortoiseSDK.checkpoint()`) without
-        # `event_id`, so mirror the resolved canonical key into `event_id` when
-        # the payload omitted it.
-        if node.table == "event" and not col_values.get("event_id"):
+        # ⛔ `event_id` IS A MIRROR OF THE EVENT'S CANONICAL KEY, AND THE SCHEMA
+        # DEMANDS IT IN EVERY ROW (#15734).
+        #
+        # `20261210000005_record_event_id_key.sql` pins
+        # `CHECK (id IS NOT NULL AND event_id IS NOT NULL AND node_key = id)`: the
+        # key moved to `id`, but `event_id` stays NOT NULL because it is the read
+        # alias every `.eventId` consumer and every response contract still reads
+        # — "a row without it is a row a reader cannot find its identity on". So a
+        # row that binds `id` MUST bind `event_id` to the SAME value.
+        #
+        # The split cannot supply it, and that is the whole defect this closes: a
+        # producer that emits the canonical `id` and no `eventId` (measured:
+        # `TortoiseSDK.checkpoint()` at `sdk.py:48256`) puts `id` in the column set
+        # and NOTHING on `event_id`, so the INSERT below omitted the column and
+        # Postgres refused the row — every checkpoint record was unprojectable,
+        # and `derived == replay(journal)` failed on it. The legacy `eventId`-only
+        # line was fine by accident (its `eventId` prop snake-cases onto the
+        # column); the canonical line was not.
+        #
+        # ⚠️ ALWAYS OVERWRITE, never "only when the payload omitted it". A mirror
+        # that may disagree with what it mirrors is not a mirror — and here the
+        # disagreement is REAL, not hypothetical: a payload carrying `id: A` and
+        # `eventId: B` would otherwise land a row whose `id`/`node_key` is `A`
+        # while every `.eventId` reader resolves `B`, two identities for one
+        # Event. It would also break the very invariant this file exists for,
+        # because the GRAPH fold resolves the same pair the same way and does NOT
+        # honour a carried alias: `projection/entities.py::_upsert_event` computes
+        # `eid = inner.get("id") or inner.get("eventId")` and then writes
+        # `props = {"id": eid, …, "eventId": eid}` — the canonical key OVERWRITES
+        # the payload's `eventId`. So a replay produces `id == eventId == A`, and
+        # a record that preserved `B` would be the one place the two rebuild
+        # routes disagree. The carried alias is repaired to the canonical key.
+        # Pinned by `tests/test_15734_event_canonical_id.py`.
+        if node.table == "event" and "event_id" in columns.get("event", frozenset()):
             col_values["event_id"] = key
         # ⛔ THE `:Source` ROW KEY IS A RESOLUTION, NOT THE RECORD'S RAW SPELLING
         # (#9956 — the record half of #5140 finding 12, whose graph half landed

@@ -196,6 +196,13 @@ def test_a_legacy_eventid_only_record_still_projects_to_the_record():
     - envelope `eventId` (flat legacy record)
     - snapshot `fallback` `event.eventId` (nested legacy record)
     Both must plan an `INSERT INTO public.event` binding `node_key = id = event_id`.
+
+    The two CANONICAL shapes (an `id` and no `eventId` — what
+    `TortoiseSDK.checkpoint()` emits) are here too: the key moved to `id`, but
+    `event_id` is still NOT NULL under `chk_event_node_key_is_contract_key`, so a
+    plan built from the payload alone omitted the column and Postgres refused the
+    row — the canonical shape was the one that broke, while the legacy one only
+    worked because its `eventId` prop snake-cases onto the column.
     """
     from tortoise.record_projection import _declared_mutations, _narrative_statements
 
@@ -275,6 +282,49 @@ def test_the_heal_watermark_is_not_exported_content():
     dump = dump_graph(proj.g, "test")
     assert dump["node_count"] == 1, dump["nodes"]
     assert not [n for n in dump["nodes"] if "Meta" in n["labels"]], dump["nodes"]
+
+
+def test_the_event_alias_never_disagrees_with_the_canonical_key():
+    """A carried `eventId` that differs from `id` is REPAIRED to `id`, not stored.
+
+    `event_id` is a mirror of the canonical key, and a mirror that may disagree
+    is not a mirror: a payload carrying `id: A` and `eventId: B` would otherwise
+    land a row whose `id`/`node_key` is `A` while every `.eventId` reader resolves
+    `B` — two identities for one Event.
+
+    It would also break the invariant the whole record exists for. The GRAPH fold
+    resolves the same pair the same way and does NOT honour a carried alias:
+    `projection/entities.py::_upsert_event` computes
+    `eid = inner.get("id") or inner.get("eventId")` and then writes
+    `props = {"id": eid, …, "eventId": eid}`, so a replay produces
+    `id == eventId == A`. A record that preserved `B` would be the single place
+    the two rebuild routes disagree.
+    """
+    import inspect
+
+    from tortoise.projection import entities
+    from tortoise.record_projection import _declared_mutations
+
+    # The graph half of the claim, read from the fold itself rather than
+    # restated here: the alias is bound to the merge key on every arm.
+    source = inspect.getsource(entities._EntityHandlers._upsert_event)
+    assert '"eventId": eid' in source, (
+        "the fold no longer binds `eventId` to the canonical `eid`, so this "
+        "record-side mirror is no longer proven against it")
+
+    stmts = _declared_mutations(
+        {"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+         "id": "canon-wins", "eventId": "stale-alias",
+         "eventKind": "decision"},
+        org_id="org-1", graph_id="g-1")
+    stmt = next(s for s in stmts if "INSERT INTO public.event" in s.sql)
+    cols_part = stmt.sql.split("(", 1)[1].split(")", 1)[0]
+    cols = [c.strip() for c in cols_part.split(",")]
+    bound = dict(zip(cols, stmt.params, strict=True))
+    assert bound["node_key"] == "canon-wins", bound
+    assert bound["event_id"] == "canon-wins", (
+        f"the record kept the disagreeing alias, so its row is NOT what a "
+        f"journal replay writes: {bound}")
 
 
 # ── 4. The record's key contract, and its parity with the registries ────────

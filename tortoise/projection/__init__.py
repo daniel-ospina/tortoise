@@ -22885,14 +22885,28 @@ class FalkorProjection(
         carrying the same `eventId` — a key change that mints the duplicate it
         was supposed to remove.
 
-        THE LANE IS THE REPLAY ONE, deliberately. What this writes is
-        recoverable CORPUS state — the exact property pair a replayed
-        `EventRecorded` produces, since that record carries both `id` and
-        `eventId` (`sdk._journal_event_raw_write` stamps `eventId`; the envelope
-        carries `id`). `_graph_metadata_write_scope`'s own contract refuses
-        corpus writes (`#9068`), so claiming the schema lane here would be the
-        widening its docstring forbids; and this is emphatically NOT admitted to
-        `_ensure_indexes`' pinned "exactly ONE corpus data write" contract.
+        TWO LANES, and they are not interchangeable. The `SET` is recoverable
+        CORPUS state — the exact property pair a replayed `EventRecorded`
+        produces, since that record carries both `id` and `eventId`
+        (`sdk._journal_event_raw_write` stamps `eventId`; the envelope carries
+        `id`). `_graph_metadata_write_scope`'s own contract refuses corpus
+        writes (`#9068`), so claiming the metadata lane for the `SET` would be
+        the widening its docstring forbids; and this is emphatically NOT
+        admitted to `_ensure_indexes`' pinned "exactly ONE corpus data write"
+        contract. So the `SET` keeps `_replay_write_scope()`.
+
+        ⛔ THE WATERMARK IS THE OTHER LANE. `_set_fts_flag` writes a
+        `:Meta{key: …}` row — RUNTIME state, not corpus: no journal record
+        describes it, a rebuild legitimately resets it, and nothing reconciles
+        over its value (`_graph_metadata_write_scope`'s two obligations,
+        verbatim). That is exactly the metadata lane, which is why every
+        SIBLING one-shot watermark (`point_fts_v2`, `event_fts_v2`) is minted
+        under `_graph_metadata_write_scope("schema-ddl")` inside
+        `_ensure_indexes_declared`. Minting this one under the REPLAY lane
+        instead declared a corpus write the watermark is not — and the replay
+        lane's permission is the one that would have covered a real corpus
+        write made by mistake in the same block. The two are split at their own
+        boundary so each write's declared lane matches what it actually is.
 
         `eventId` WINS as the canonical value where the two disagree. It is the
         key the node was MERGEd/created under, so it is the identifier the
@@ -22970,7 +22984,9 @@ class FalkorProjection(
             # The watermark is runtime schema/migration bookkeeping (sibling to
             # `point_fts_v2` / `event_fts_v2`), not a journal-replayed corpus
             # write, so it rides `_graph_metadata_write_scope("schema-ddl")`
-            # rather than `_replay_write_scope()`.
+            # rather than `_replay_write_scope()`. Still minted ONLY on success:
+            # a refused or failed heal returns/raises before here, so the pass
+            # simply retries on the next construction.
             with _graph_metadata_write_scope("schema-ddl"):
                 self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
         except Exception as exc:  # noqa: BLE001, RUF100
