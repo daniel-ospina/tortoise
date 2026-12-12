@@ -1189,14 +1189,22 @@ input::placeholder, textarea::placeholder {
      that tile unhoverable and unclickable for as long as the tooltip is open —
      measured: an ~68px tooltip anchored `bottom: calc(100% + 8px)` over ~67px
      tiles covers essentially the whole tile in the row above. Inside its own
-     cell it obscures nothing but its trigger, which is not "other content". */
+     cell it obscures nothing that a user is interacting with elsewhere — the
+     SC 1.4.13 exemption does NOT apply (the standard's own words include "the
+     trigger element itself"), so Escape dismissal is what satisfies 1.4.13
+     here, not the overlap argument. ⛔ Do not remove the Escape path on the
+     grounds that this box "obscures nothing". */
   position: absolute;
   inset: 0;
   display: flex;
-  align-items: center;
+  /* `flex-start`, not `center`: if the text ever outgrows the cell (text-only
+     zoom, #16013 review round 4 measured clipping at 18px and 24px), clipping
+     must take the TAIL, never the head — a sentence whose beginning is cut off
+     is unrecoverable here, because the box is `pointer-events: none` and not
+     focusable, so any `overflow` would be unscrollable. */
+  align-items: flex-start;
   z-index: 30;
   padding: 8px 10px;
-  overflow: auto;
   border-radius: 8px;
   border: 1px solid var(--border, #334155);
   background: #0b1220;

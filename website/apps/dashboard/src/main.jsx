@@ -4992,14 +4992,14 @@ function claimIntentInFlight() {
       setIndexJob(null)
       setIssuesWantOn(false)
       await setSourceEnabled('issues_enabled', false, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       return
     }
     // ON: clear any persisted off-intent first, so the switch, the row and the
     // server never disagree about what the user asked for.
     if (onboarding && onboarding.issues_enabled === false) {
       const ok = await setSourceEnabled('issues_enabled', true, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       if (!ok) return
     }
     if (onboarding && onboarding.github_connected) {
@@ -5074,7 +5074,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('issues', (e && e.message) || 'Could not start GitHub indexing — try again.')
+      setRowError('issues', (e && e.message) || 'Could not start GitHub Issues sync — try again.')
       setIndexJob(null)
     } finally {
       setIndexBusy(false)
@@ -5119,7 +5119,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('docs', (e && e.message) || 'Could not start docs indexing — try again.')
+      setRowError('docs', (e && e.message) || 'Could not start docs sync — try again.')
       setDocsJob(null)
     } finally {
       setDocsBusy(false)
@@ -14557,12 +14557,12 @@ function MemorySources(props) {
   }, [comingSoonKey, comingSoonStatus])
 
   if (loading) {
-    return <div className="memory-sources"><p className="dim">Loading memory sources…</p></div>
+    return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
   }
   if (!state) {
     return (
       <div className="memory-sources">
-        <p className="error" role="alert">Couldn't load memory sources — refresh to try again.</p>
+        <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
       </div>
     )
   }
@@ -14814,7 +14814,7 @@ function MemorySources(props) {
           role="switch"
           aria-checked={issuesOn}
           data-on={issuesOn ? 'true' : 'false'}
-          aria-label="GitHub issues as a memory source"
+          aria-label="GitHub Issues as a data source"
           onClick={() => onToggleIssues(!issuesOn)}
           disabled={memoryBusy === 'issues'}
         />
@@ -14838,7 +14838,7 @@ function MemorySources(props) {
                 <div className="scope-selector">
                   <fieldset className="scope-fieldset">
                     <legend className="dim small">Repos to sync</legend>
-                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub issues repository scope">
+                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Issues repository scope">
                       <label className="scope-option">
                         <input
                           type="radio"
@@ -15351,7 +15351,7 @@ function GithubIndexStatus({ job, now }) {
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
     const beyond = job.issues_beyond_window ? `; ${job.issues_beyond_window} issues beyond window` : ''
-    const quota = job.quota_hit ? ' (plan quota reached — index more later)' : ''
+    const quota = job.quota_hit ? ' (plan quota reached — sync more later)' : ''
     return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.</p>
   }
   if (job.status === 'failed') {
