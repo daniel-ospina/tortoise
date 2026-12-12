@@ -497,7 +497,7 @@ def test_the_preexisting_link_paths_still_count():
     for extra in ({"about_entities": ["Retention"]},
                   {"slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}):
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
-        res = probe.score([row], {"points": [item]}, 0.45, menu=MENU)
+        res = probe.score([row], {"points": [item], "entities": [{"name": "Retention", "objectKind": "core:other"}]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"], (extra, res["items"][0])
         assert res["items"][0]["linked"] is True, (extra, res["items"][0])
 
@@ -766,3 +766,47 @@ def test_a_tool_only_diff_selects_its_own_pins():
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_dangling_about_entities_does_not_credit_connectivity():
+    """P1 regression (#15962 review): a point naming an about_entities target that
+    is not in emitted entities must not be credited as linked."""
+    import tools.operating_model_probe as probe
+
+    rows = [{"id": 1, "lane": "A", "kind": "`core:statement`",
+             "text": "The retry budget resets every 24 hours."}]
+    embed = {
+        "points": [{"content": "The retry budget resets every 24 hours.",
+                    "pointKind": "statement",
+                    "about_entities": ["GhostService"]}],
+        "entities": [{"name": "RealService", "objectKind": "core:system"}],
+        "events": [],
+        "relations": [],
+        "operators": [],
+    }
+    res = probe.score(rows, embed, threshold=0.35)
+    assert res["all"]["matched"] == 1
+    assert res["all"]["linked"] == 0
+    assert res["all"]["matched_and_linked"] == 0
+
+
+def test_mapping_shaped_non_relation_sections_rejected_by_matcher_and_referenced():
+    """P2 regression (#15962 review): dict-shaped points/entities/events must not
+    match candidates or credit referenced-entity connectivity."""
+    import tools.operating_model_probe as probe
+
+    rows = [{"id": 1, "lane": "A", "kind": "`core:statement`",
+             "text": "Our Q4 target is 40 restaurant accounts by December."}]
+    embed = {
+        "points": {"p1": {"content": "Our Q4 target is 40 restaurant accounts by December.",
+                          "pointKind": "statement",
+                          "about_entities": ["Acme"]}},
+        "entities": [{"name": "Acme", "objectKind": "core:system"}],
+        "events": {},
+        "relations": [],
+        "operators": [],
+    }
+    res = probe.score(rows, embed, threshold=0.35)
+    assert res["emitted_points"] == 0
+    assert res["all"]["matched"] == 0
+    assert probe._referenced_names(embed) == set()

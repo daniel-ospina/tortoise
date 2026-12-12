@@ -267,10 +267,12 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     disagree, and the disagreement is invisible (it moves the headline number with
     no diagnostic).
 
-    ⛔ RESIDUAL, stated rather than hidden: the call passes no store, so an edge
-    whose endpoint resolves only against a STORED row (#15701) reads as dropped
-    here. The probe measures one emission in isolation, which has no store to
-    resolve against.
+    ⛔ RESIDUALS, stated rather than hidden: (a) the call passes no store, so an
+    edge whose endpoint resolves only against a STORED row (#15701) reads as
+    dropped here; (b) it passes raw emitted entities as ``payload_entities``
+    without S3 hold/dedup filtering, so a relation naming an S3-HELD entity
+    reads as kept here even if the live commit drops it. This is therefore an
+    emission-level approximation, not an exact commit verdict.
     """
     from tortoise.extractor_v2 import _assemble_relations
 
@@ -494,7 +496,8 @@ def _exact_names(item: dict) -> set[str]:
 def _is_linked(p: dict, bucket: str = "",
                relations: set[str] | None = None,
                operators: dict[str, set[str]] | None = None,
-               referenced: set[str] | None = None) -> bool:
+               referenced: set[str] | None = None,
+               emitted_entities: set[str] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
     Five ways, any of which is connectivity:
@@ -513,11 +516,20 @@ def _is_linked(p: dict, bucket: str = "",
     The sets are passed in pre-collected by :func:`score` so each section is
     walked once for the whole arm rather than once per row.
     """
-    if p.get("about_entities"):
-        return True
+    # Intersect about_entities / slot names with the emitted entity set when
+    # provided (#15962 review P1): commit_schema refuses dangling entity names
+    # (whole-session refusal, cannot be expressed per item), so an unresolved name
+    # must not credit connectivity.
+    refs: set[str] = set()
+    _walk_names(p.get("about_entities"), refs)
     slots = p.get("slots") or {}
-    if isinstance(slots, dict) and any(slots.get(k) for k in ("subject", "object", "event")):
-        return True
+    if isinstance(slots, dict):
+        for k in ("subject", "object"):
+            _walk_names(slots.get(k), refs)
+        if slots.get("event"):
+            _walk_names(slots.get("event"), refs)
+    if refs and (emitted_entities is None or (refs & emitted_entities)):
+            return True
     exact = _exact_names(p)
     if not exact:
         return False
@@ -637,6 +649,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     # folding them would credit a case-distinct Object the edge does not touch.
     relations = {str(rel.get(side) or "").strip()
                  for rel in kept_relations for side in ("src", "dst")} - {""}
+    emitted_entities_folded = {_fold(n) for n in entity_names if n}
     operators = _operator_endpoints(embed_list, entity_names)
 
     results = []
@@ -663,7 +676,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             emitted_kind = _emitted_kind(item, kind_fields)
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
-            linked = _is_linked(item, bucket, relations, operators, referenced)
+            linked = _is_linked(item, bucket, relations, operators, referenced, emitted_entities_folded)
 
         results.append(
             {
@@ -721,7 +734,11 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         "emitted_points": len(_as_dicts(embed_list.get("points") or [], mapping_ok=False)),
         "emitted_entities": len(_as_dicts(embed_list.get("entities") or [], mapping_ok=False)),
         "emitted_events": len(_as_dicts(embed_list.get("events") or [], mapping_ok=False)),
-        "emitted_relations": len(_as_dicts(embed_list.get("relations") or [])),
+        "emitted_relations": (
+            len([r for r in (embed_list.get("relations") or []) if isinstance(r, dict)])
+            if isinstance(embed_list.get("relations"), list)
+            else len(_as_dicts(embed_list.get("relations") or []))
+        ),
         # the writer's own answer, not the emission's claim: a relation it drops is
         # not an edge, so it cannot be what connects a row.
         "kept_relations": len(kept_relations),
