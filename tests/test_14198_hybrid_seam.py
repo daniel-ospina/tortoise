@@ -952,11 +952,14 @@ class TestCaptureProvenanceThreading15892:
     LEASE = ("The lease says 1000.", "The lease now says 1200.")
 
     @classmethod
-    def _capture(cls, monkeypatch, *, document: bool = False):
+    def _capture(cls, monkeypatch, *, document: bool = False,
+                 extra_point: dict | None = None):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
-        conversation, which is the shape the ruling is about.
+        conversation, which is the shape the ruling is about. ``extra_point`` is a third
+        point the model emits that NO turn contains, so the batch has a multi-source set
+        and an unanchorable item — the case whose warning has to reach the receipt.
         """
         import json as _json
 
@@ -969,12 +972,15 @@ class TestCaptureProvenanceThreading15892:
             return row
 
         turns = [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])]
+        _points = [{"content": text, "pointKind": "statement",
+                    "about_entities": ["the lease"], "quote": text}
+                   for text in cls.LEASE]
+        if extra_point:
+            _points.append(extra_point)
         embed = {
             "entities": [{"name": "the lease", "kind": "core:workflow"}],
             "events": [],
-            "points": [{"content": text, "pointKind": "statement",
-                        "about_entities": ["the lease"], "quote": text}
-                       for text in cls.LEASE],
+            "points": _points,
             "operators": [], "chain_notes": [], "link_before_create": [],
             "relations": [],
         }
@@ -1057,21 +1063,50 @@ class TestCaptureProvenanceThreading15892:
             "the downgraded pair must still reach the WRITE as a NAND, or the conflict is "
             "decided and then discarded")
 
+    def test_an_anchoring_warning_reaches_the_receipt(self, monkeypatch) -> None:
+        """⛔ THE SINK IS WIRED, not merely accepted.
+
+        The stamper's warnings are relayed into `connection_dispatch["warnings"]`, and
+        that dict is REBOUND in the dispatch arm — the same shape that silently discarded
+        an arming warning twice before (#15633). So the record is asserted on the RESULT,
+        through a real capture whose model emits a point no turn contains: in a
+        two-document batch that item cannot be anchored, and it must stay unstated rather
+        than be pinned to either document.
+        """
+        #: A QUOTE-LESS claim is legitimate on the shipped path
+        #: (`admission.verify_quote_in_source` keeps it as `missing_quote`), and in a
+        #: two-document batch it cannot be anchored — the case whose warning the receipt
+        #: must carry.
+        out, _ = self._capture(monkeypatch, document=True, extra_point={
+            "content": "A synthesised claim with no quote.", "pointKind": "statement",
+            "about_entities": ["the lease"]})
+        assert not out["errors"], out["errors"]
+
+        _stray = [p for p in out["embed_list"]["points"]
+                  if p.get("content") == "A synthesised claim with no quote."]
+        assert _stray and "source_ref" not in _stray[0], (
+            "an unanchorable item in a multi-source batch must stay unstated, not be "
+            f"pinned to one of the documents; got {_stray}")
+        warns = list((out.get("connection_dispatch") or {}).get("warnings") or ())
+        assert any("could not be anchored" in w for w in warns), (
+            "the anchoring decision never reached the receipt — the warnings sink is not "
+            f"wired; warnings were {warns}")
+
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.
 
         Every rule below is a decision that changes a WRITE, so they are asserted together
         on one batch rather than as a dozen micro-fixtures: precedence (what wins when a
         row states more than one thing), the session fallback (so a single-session capture
-        has a source at all), index-not-position lookup (`_edus_from_conversation` drops
-        empty turns while keeping their indices), the multi-source fail-safe (an
-        unanchorable item is left unstated rather than stamped with a guess) and
-        copy-on-write (the batch and its items are never mutated).
+        has a source at all), the verbatim-quote anchor and its AMBIGUOUS case, the
+        multi-source fail-safe (an unanchorable item is left unstated rather than stamped
+        with a guess), one-shot iterables, and copy-on-write (the batch and its items are
+        never mutated).
         """
         from tortoise import extractor_v2 as v2
 
         # ── `_edus_from_conversation`: a document turn carries its identity, a plain turn
-        # does not, and the plain turn's key set is unchanged (three keys, no `source_ref`).
+        # does not state one, and the identity is STRIPPED.
         edus = v2._edus_from_conversation([
             {"role": "user", "content": "first", "doc_id": "doc-1"},
             {"role": "user", "content": ""},                       # dropped, index kept
@@ -1081,7 +1116,9 @@ class TestCaptureProvenanceThreading15892:
         assert [e["index"] for e in edus] == [0, 2, 3], edus
         assert edus[0]["source_ref"] == "doc-1"
         assert edus[1]["source_ref"] == "doc-2", "the identity must be STRIPPED"
-        assert set(edus[2]) == {"index", "role", "text"}, edus[2]
+        assert v2._extract_source_identity(edus[2]) == "", (
+            "a turn that states no identity must not acquire one — the behaviour, not the "
+            f"key set; got {edus[2]}")
 
         # ── precedence: `doc_id` > `source_id` > `source_ref`, and an unstated spelling is
         # unstated (`None`, a bool and whitespace are not identities).
@@ -1192,6 +1229,32 @@ class TestCaptureProvenanceThreading15892:
             "advisory — a self-report decided its source, and the multi-source fail-safe "
             "stopped being one")
         assert warned, "the un-anchored multi-source item must be recorded, not silent"
+
+        # ── ⛔ A QUOTE THAT MATCHES TWO SOURCES IS AMBIGUOUS, NOT FIRST-MATCH. Two
+        # documents can contain the same sentence; pinning the second document's point to
+        # the FIRST match grades the pair same-as and lets a cross-document replacement
+        # land (measured: `['docA']` with no warning before this arm existed).
+        same_sentence = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docA"},
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docB"},
+        ])
+        ambiguous_warn: list[str] = []
+        ambiguous = v2.stamp_batch_source_identity(
+            {"points": [{"content": "a", "quote": "The lease is annual.",
+                         "source_turn_id": 1}], "events": []},
+            same_sentence, session_id="sess", warnings=ambiguous_warn)
+        assert ambiguous["points"][0].get("source_ref") is None, (
+            "an ambiguous verbatim quote was pinned to one document — that asserts a "
+            f"sameness the transcript does not prove; got {ambiguous['points']}")
+        assert any("appears in 2 sources" in w for w in ambiguous_warn), ambiguous_warn
+
+        # ── ⛔ ONE-SHOT ITERABLES on `points`/`events` must not be consumed by the source
+        # walk: the batch would come back with NO points, silently.
+        gen_batch = v2.stamp_batch_source_identity(
+            {"points": (p for p in [{"content": "a", "quote": "a"}]), "events": []},
+            [], session_id="sess")
+        assert [p.get("source_ref") for p in gen_batch["points"]] == ["session:sess"], (
+            f"a generator batch came back empty; got {gen_batch['points']}")
         one_source = {"points": [{"content": "no quote", "source_turn_id": 0}],
                       "events": []}
         assert v2.stamp_batch_source_identity(
