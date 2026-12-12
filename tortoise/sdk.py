@@ -115,6 +115,9 @@ from .percent import (
 # token at a bounded scale, which neither the ISO 4217 table nor the 0–10000
 # bound can express.
 from .quantity import (
+    QUANTITY_EXPONENT,
+    QUANTITY_MINOR,
+    QUANTITY_UNIT,
     QUANTITY_VALUE_FIELDS,
     quantity_view_after_update,
     refuse_malformed_quantity,
@@ -14501,7 +14504,7 @@ def _quantity_views_for_update(g, props: dict, *, node_id: str,
     # form drags `content` and any embedding across the wire for three keys.
     probe = ("MATCH (n{label} {{{match_prop}:$id}}) "
              "RETURN n.quantityMinor, n.quantityExponent, n.unit")
-    group = ("quantityMinor", "quantityExponent", "unit")
+    group = (QUANTITY_MINOR, QUANTITY_EXPONENT, QUANTITY_UNIT)
     views: list[dict] = []
     for probe_label, match_prop in (keys or ((label, "id"),)):
         rows = g.query(
