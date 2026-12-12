@@ -611,20 +611,29 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
   // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
   // single-surface family's click TOGGLES that leaf.
-  // ⛔ WHAT IS ASSERTED IS SEMANTICS, NOT SPELLING (review P2 #15970, mutation-checked):
-  // the handler must delegate to `nextWizardFamilyOpen`, must decide from THIS FAMILY's
-  // tick state (`picked`, or a local derived from it) and never from the global pick
-  // count, and may tick a leaf ONLY through the single-surface guard. Spelling is left
-  // free: hoisting `const wasPicked = picked.length > 0` keeps every assertion below
-  // true, because a better implementation of the same behaviour must not redden this.
-  // The decision TABLE itself is covered behaviourally in harnesses.test.js.
+  // ⛔ WHAT IS ASSERTED IS SEMANTICS, NOT SPELLING (review P2s #15970, mutation-checked
+  // in round 3 AND round 4): the handler must delegate to `nextWizardFamilyOpen`, and the
+  // value it hands over must be THIS FAMILY's ticked-leaf count. ⛔ The argument itself is
+  // what gets pinned, not the mere PRESENCE of `picked.length > 0` somewhere nearby — the
+  // first attempt matched a 900-char window around the call, which the `aria-pressed` and
+  // `data-picked` attributes on the same button satisfy on their own, so every wrong
+  // argument (`picked.length === 0`, `false`, `true`) stayed GREEN and re-broke #15970
+  // invisibly. Spelling stays free: a hoisted `const wasPicked = picked.length > 0` (at
+  // component or handler scope) is accepted, because a better implementation of the same
+  // behaviour must not redden this. The decision TABLE is covered in harnesses.test.js.
   const delegateAt = connect.indexOf('nextWizardFamilyOpen(prev, f,')
   assert.ok(delegateAt > 0, 'the family row delegates its open-state decision to nextWizardFamilyOpen (#14907/#15970)')
+  const openStateArg = (connect.slice(delegateAt, delegateAt + 200)
+    .match(/^nextWizardFamilyOpen\(prev, f, (.+?)\)/)?.[1]) || ''
+  const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  assert.ok(
+    openStateArg === 'picked.length > 0'
+      || new RegExp(`const ${ESC(openStateArg)} = picked\\.length > 0\\b`).test(mainJsx),
+    `the open-state decision must be fed THIS family's own ticked-leaf count, not \`${openStateArg}\` (#15970):
+`
+      + 'the global pick list is the wrong input — ticking Pi while Claude is ticked would stop opening Pi',
+  )
   const familyClick = connect.slice(Math.max(0, delegateAt - 300), delegateAt + 600)
-  assert.doesNotMatch(familyClick, /wizardHarnesses\.length/,
-    'the open-state decision reads THIS family\'s tick state, never the global pick count (#15970)')
-  assert.match(familyClick, /picked\.length > 0|wasPicked/,
-    'the open-state decision is fed this family\'s own ticked-leaf count (#15970)')
   const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
   assert.equal(familyTicks.length, 1,
     'the family row may tick a leaf ONLY through the single-surface guard, never for a multi-surface family (#14907)')
