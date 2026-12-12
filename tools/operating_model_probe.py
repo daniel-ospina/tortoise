@@ -81,10 +81,55 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. Three residuals remain, all stated at their source rather than
+  gate can drift. ELEVEN residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
-  row (#15701) reads as dropped here, because a single emission has no store; and
-  operator connectivity errs in BOTH directions, in more than one state. It
+  row (#15701) reads as dropped here, because a single emission has no store; a
+  relation naming an entity S3 **HELD** is dropped by the write path and counted
+  KEPT here, because the hold set is an identity verdict only a store can give
+  (the writer resolves against `payload_entities`, which is POST-hold); a claim
+  connected only through an `about_entities`/`subject`/`object` surface that S3
+  held is counted connected here while the writer STRIPS that surface from the
+  carrier (#11653), so the graph receives a less-connected claim; the TOPIC CHANNEL
+  itself is store-gated (`sdk.commit_session` attaches `about_entities` only inside
+  `if dedup == DEDUP_NEW:`, and "a dedup hit … writes no edge"), so re-capturing a
+  claim the graph already holds — this tool's own repeated use — credits an edge
+  that only the FIRST capture created, or that NO capture created when the canonical
+  came from a minted `statement` Point (a false pass, not just an unattributable
+  one); a reference
+  Layer 1 cannot resolve refuses the WHOLE session rather than one item
+  (`commit_schema` + `sdk.commit_session`'s `ok=False` before the POST), which is
+  disclosed as `dangling_entity_refs` because it cannot be expressed per row —
+  ⛔ while an unresolvable subject/object SLOT is instead DROPPED by
+  `_resolve_slot_refs` ("a stray slot must never sink the whole commit"), so it
+  costs connectivity and nothing else; a reference credited through a carrier the
+  write path DROPS WHOLE is not credited here either — an empty-content item and an
+  intra-batch duplicate (POINT and EVENT, `_payload_items`) are both modelled, but the
+  writer's CONSOLIDATION decision (`classify_consolidation`: a NOOP/MERGE folds the
+  point onto an existing node, so `emitted_points` counts a point the graph merges
+  away) is store-side like the `#15701` arm and is NOT modelled; a name the writer routes through
+  the BINDER rather than the topic channel — a §5 SUBJECT-kind entity named by
+  `about_entities` — credits nothing here, because the binder reads the claim's
+  `slots` (#1370/#4934), and the LANDED label comes from `kind_guards.resolve`, whose
+  PACK half is called with an empty install set (a pack guard whose premise needs the
+  graph's installed packs ABSTAINS here and the declared layer stands, so a
+  pack-redirected name is judged by its declared layer — under- AND over-count
+  depending on the direction of the redirect); the writer's KIND REPAIRS are modelled only
+  where the caller supplies the master list — `score(master=…)` (which `main()`
+  does) runs `_clean_slots` with the real vocabulary, so a minted slot kind is
+  repaired exactly as the writer repairs it, while a caller that passes no master
+  leaves that kind unrepaired and scores the slot unbound (UNDER-count, and the
+  `unbound_refs` label says "does not resolve" rather than the false "names no
+  emitted entity"); an ENTITY's `unclassified`/out-of-vocabulary kind is repaired
+  by `execute_embed` to `_ENTITY_FALLBACK` and that arm is NOT modelled, so a slot
+  naming the repaired kind scores unbound (under-count) while one naming the
+  emitted kind is credited where the graph would have the repaired one
+  (over-count); the binder's THRESHOLDS are its module defaults
+  (`decide_binding`), so a deployment with `TORTOISE_SUBJECT_TAU_*` set moves the
+  writer's boundary and not this one; the binder also resolves its target against
+  the STORE (`_resolve_target`) and only edges a `created_here` point, neither of
+  which one emission can see — the same under-count arm as the store-gated half;
+  and operator connectivity errs in BOTH directions, in more
+  than one state. It
   UNDER-counts where the writer MINTS an endpoint it cannot resolve (#2552); it
   OVER-counts where the mint is instead REFUSED or HELD — a `MITIGATES` target pair
   carrying a mechanism a target cannot declare, a target naming a GRAPH entity that
@@ -92,8 +137,61 @@ WHAT IT DOES NOT DO
   statically), and an `unresolved`/`partial` identity lookup that HOLDS the endpoint
   with its edge (#10997 S3). `_operator_endpoints` is the authoritative
   enumeration of those arms. Operator-derived `linked` is therefore not a
-  conservative bound in either direction: read it as approximate, and read
-  relation-derived connectivity as the exact half.
+  conservative bound in either direction: read it as approximate. Relation-derived
+  connectivity is exact only up to that same store-less hold blind spot — it is
+  not "the exact half".
+
+WHAT IS MODELLED, so a reader (and a reviewer) can bound what is left
+------------------------------------------------------------------------
+The writer's decision is DELEGATED wherever it is a pure function, and re-derived
+only where it is not:
+
+* the emitted-entity key `(name, bare kind)`, the slot cleaning (`_clean_slots`,
+  including the #5060/confidence coercion), the dedupe key (`_norm`), the relation
+  arrival rule (`_relation_candidates`), the relation keep predicate
+  (`_assemble_relations`) and the #10360 value-fidelity refusal
+  (`_refuse_rewritten_value`, with its arm and its hard-cut fail-open) are CALLED,
+  not copied;
+* the POPULATION is the writer's, not the emission's: `_payload_items` is the one
+  list every reader uses — the credit path (`_candidates`) and the reference and
+  disclosure paths alike — and it models the four drops that discard a carrier whole
+  (empty content after the clamp; point duplicate; event duplicate; the #10360
+  refusal; a nameless entity);
+* the CHANNELS are the writer's: `about_entities` is points-only (an Event's entries
+  materialize no `about*` edge, #8653), a §5 Subject-kind name is skipped by the
+  topic channel for the binder (#1370/#4934), the binder is point-only, and its target
+  lookup is LABEL-scoped — an `object` slot naming a Subject-kind entity cannot bind,
+  and a `subject` slot naming an entity a guard REDIRECTED away from the subject
+  label (an `owner/name` declared `core:naturalPerson` lands `core:Project`) cannot
+  bind either, decided from the landed layer the entity is emitted with;
+* Layer 1's raw entity-reference comparison, and the binder's gates
+  (`is_subject_kind`, `decide_binding`), are modelled with the writer line each
+  mirrors;
+* the OPERATOR IDENTITY is one reader (`_emit_identity`): the writer's `_resolve` over
+  the emitted atoms with its own three ref spellings, its `src == dst` self-edge gate
+  on RESOLVED ids — where an UNRESOLVED ref's identity is the MINT's own key
+  (`_norm(_write_span(ref, _MAX_CONTENT))`), AND the keys the #2552 mint pre-pass
+  registers, which the operator pass' maps already hold because the mint runs first
+  (so a ref that names no emitted atom can still resolve, to a node ANOTHER ref minted —
+  two refs folded onto one minted node are one side) — the `emitted_edges` pair ledger
+  as it ACCUMULATES a materialised target IMPL, the writer's OPERATOR-PASS coercion of
+  a ref (`str(o.get(side, ""))`, deliberately NOT `or ""`: that `or ""` is the mint
+  PRE-PASS', so a falsy-but-present ref is coerced by one pass and never minted by the
+  other), its ENTITY guard keyed on `_endpoint_keys` (the ref's truncated and
+  whitespace-collapsed windows, matched against the same key set built from the entity
+  names — a raw fold is NOT that key), and the NAND-direction canonicalization the
+  writer applies BEFORE that ledger records the pair. Its turns come from the writer's own
+  `_resolve_source_turn` over the TRANSCRIPT — the verbatim quote is the anchor and the
+  emission's `source_turn_id` is ADVISORY, so a caller that passes no transcript gets
+  the writer's own answer for that input — and they cover MINTED endpoints too (the
+  writer builds `turn_by_point` over `payload_points` after its mint pre-pass). A side
+  that resolves to NOTHING drops the operator WHOLE — in the count AND in the endpoint
+  leg, which credited the resolvable side of a half-resolved operator before. The
+  payload count, the materialised-target decision and the endpoint leg are therefore
+  one decision rather than three approximations of each other;
+* EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
+  should treat an arm named there as DECLARED, not as a finding; an arm that is
+  neither modelled nor declared is a finding.
 """
 from __future__ import annotations
 
@@ -111,6 +209,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
 
 import argparse
 import collections
+import functools
 import json
 from pathlib import Path
 
@@ -134,15 +233,24 @@ import s1_survival as S  # noqa: E402
 #: entity carries NO `content`/`description`, which is exactly why it needs the
 #: name-containment rule below; the extra entity fields are read defensively
 #: because a STORED row carries its own free text, and joining them cannot lose a
-#: match. The KIND fields are read in order: the graph's stored spellings
-#: (`objectKind`/`subjectKind`) first, then the emission's own `kind`.
+#: match. The KIND field is the ONE field the writer READS for that section — `pointKind`,
+#: `kind`, `eventKind`. ⛔ Not a preference order: `execute_embed` never reads `kind` on a
+#: point or an event, and never reads `objectKind`/`subjectKind` on an emission, so
+#: accepting them scored a kind the graph does not land (round-11 review).
 BUCKETS = (
-    ("point", "points", ("content", "name"), ("pointKind", "kind"), False),
-    ("entity", "entities",
-     ("name", "note", "description", "rationale", "summary", "content"),
-     ("objectKind", "subjectKind", "kind"), True),
-    ("event", "events", ("content", "name", "description", "summary"),
-     ("eventKind", "kind"), False),
+    # ⛔ `content` ONLY: `execute_embed`'s `pt_entry` carries `content` (plus its id,
+    # quote, about_entities, slots, when…), never `name` — crediting a row on a point's
+    # `name` scored text the graph discards (round-14 review).
+    ("point", "points", ("content",), ("pointKind",), False),
+    # ⛔ `name` ONLY. `execute_embed` builds an entity as
+    # `{"name", "kind", "passes_frequency_gate"}` and `commit_schema.Entity` is
+    # `extra="forbid"`, so `note`/`description`/`rationale`/`summary`/`content` NEVER
+    # reach the graph — crediting a row on one of them inflates `matched_and_linked` with
+    # text the write path discards (round-13 review).
+    ("entity", "entities", ("name",), ("kind",), True),
+    # ⛔ `content` ONLY, for the same reason: `ev_entry` carries content/eventKind/
+    # about_entities/slots/confidence/id/source_ref and nothing else.
+    ("event", "events", ("content",), ("eventKind",), False),
 )
 
 #: How many content words a NAME must carry before containment may credit a row.
@@ -156,6 +264,42 @@ NAME_MATCH_MIN_WORDS = 2
 #: dropped"), BEFORE any endpoint is resolved — so an operator carrying an
 #: unrecognised mechanism never reaches the graph and cannot connect a row.
 OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
+
+#: Identity namespaces for nodes an operator ref can address. A ref resolves to an
+#: emitted atom (identified by its folded name) or to a MINTED node (a token). The
+#: writer keeps both in ONE `point_ids` map, so a string prefix would collide with a
+#: real content spelling; a tuple cannot (#15960 round-24 review).
+_MINT_TOKEN = "minted"
+_UNRESOLVED_TOKEN = "unminted"
+
+
+def _writer_population() -> dict:
+    """The writer's OWN rules `_payload_items` applies — imported once, no copies.
+
+    Every entry is a pure function or constant of `execute_embed`'s drop gates. They
+    are CALLED rather than re-implemented, so this module cannot drift from the write
+    path on a rule the writer owns (the discipline the module states for
+    `_clean_slots`, `_assemble_relations` and `_relation_candidates`).
+    """
+    from tortoise.extractor_v2 import (
+        _MAX_CONTENT,
+        _MAX_QUOTE,
+        _norm,
+        _refuse_rewritten_value,
+        _state_value_verbatim_enforced,
+        _write_span,
+        _write_span_is_hard_cut,
+    )
+
+    return {
+        "MAX_CONTENT": _MAX_CONTENT,
+        "MAX_QUOTE": _MAX_QUOTE,
+        "norm": _norm,
+        "refuse_rewritten_value": _refuse_rewritten_value,
+        "state_value_verbatim_enforced": _state_value_verbatim_enforced,
+        "write_span": _write_span,
+        "write_span_is_hard_cut": _write_span_is_hard_cut,
+    }
 
 
 def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
@@ -186,32 +330,474 @@ def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
     return [v for v in value if isinstance(v, dict)]
 
 
-def _walk_names(value, into: set[str]) -> None:
-    """Every non-empty name spellable inside ``value``, folded for comparison.
+def _bare_kind(kind) -> str:
+    """The writer's slot key for a kind — DELEGATED, so there is no second copy."""
+    from tortoise.commit_schema import _bare_kind as writer_bare_kind
 
-    A mapping is read through its ``name`` when it has one: a slot entry is
-    ``{name, kind, confidence}``, and harvesting its other values would put
-    ``core:team`` in the name set — a row could then look "referenced" merely
-    because it was typed the same way.
-    """
-    if isinstance(value, str):
-        v = _fold(value)
-        if v:
-            into.add(v)
-    elif isinstance(value, dict):
-        if isinstance(value.get("name"), str):
-            _walk_names(value["name"], into)
-            return
-        for v in value.values():
-            _walk_names(v, into)
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            _walk_names(v, into)
+    return writer_bare_kind(kind)
+
+
+@functools.lru_cache(maxsize=1)
+def _norm_fn():
+    """`extractor_v2._norm`, resolved on first use and reused — the writer's own."""
+    return _writer_population()["norm"]
 
 
 def _fold(name: str) -> str:
-    """The comparison key for an endpoint spelling: case and whitespace folded."""
-    return " ".join(str(name).split()).casefold()
+    """The writer's own identity for an endpoint spelling — DELEGATED to `_norm`.
+
+    ⛔ This used to carry a SECOND copy of the fold (`" ".join(str(s).split()).lower()`)
+    whose docstring claimed it *was* `extractor_v2._norm`. The copy agreed on every
+    `\\s`-equivalent spelling and DIVERGED on a falsy non-str input
+    (``_fold(0) == "0"`` vs ``_norm(0) == ""``) — unreachable from today's call
+    sites, but a second owner of the identity is drift waiting for a caller
+    (round-16 review). Delegating also keeps the property the copy documented:
+    `lower()`, not `casefold()` (``"straße".casefold() == "strasse".casefold()``
+    while the writer keeps them DISTINCT nodes, and the extra collapse would drop an
+    edge the graph carries).
+    """
+    return _norm_fn()(name)
+
+
+def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
+    """``about_entities`` in the shape the payload actually carries — RAW entries.
+
+    ⛔ The reference is NOT stripped. The extractor builds it as
+    ``[str(a) for a in (p.get("about_entities") or []) if isinstance(a, str) and a.strip()]``
+    — a truthiness FILTER, but the string is kept as emitted — while Layer 1
+    compares it by equality against the entity name, which the extractor DOES strip
+    (``name = str(e.get("name", "")).strip()``). So ``"Retention "`` names no
+    emitted entity and refuses the session. Stripping it here (round-2 review P1)
+    credited a padded entry the graph never receives.
+
+    ⛔ The value is ITERATED exactly as the extractor iterates it
+    (``for a in (p.get("about_entities") or [])``), so a container that is not a
+    list is NOT a one-element list: a bare STRING contributes its CHARACTERS and a
+    bare MAPPING its KEYS, both of which Layer 1 then refuses one by one. Wrapping
+    them modelled a container the writer never sees, and credited a session the
+    graph refuses entirely (round-5 review).
+
+    A non-string entry INSIDE the iterable is FILTERED by the extractor before the
+    payload, so it names nothing and refuses nothing — it is returned as
+    ``ignored`` rather than reported as a session refusal.
+    """
+    names: set[str] = set()
+    ignored: list[str] = []
+    raw = item.get("about_entities")
+    if raw is None:
+        return names, ignored
+    try:
+        entries = list(raw)
+    except TypeError:
+        # the writer raises here too (`for a in 5`); a probe must not, so treat an
+        # uniterable value as naming nothing and refuse nothing.
+        return names, ignored
+    for entry in entries:
+        if isinstance(entry, str):
+            if entry.strip():
+                names.add(entry)
+        elif entry not in (None, ""):
+            ignored.append(repr(entry)[:60])
+    return names, ignored
+
+
+def _bound_slot_keys(item: dict, bucket: str,
+                     entity_keys: set[tuple[str, str]] | None = None,
+                     master: dict | None = None,
+                     subject_keys: set[tuple[str, str]] | None = None
+                     ) -> tuple[set[tuple[str, str]], list[str]]:
+    """The slot references that become an EDGE — `bind_point_subjects`' own gates.
+
+    Five narrowing rules, each the writer's own, all decidable on the emission:
+
+    * **POINTS ONLY.** `subject_binding._ROLE_TARGET` is subject/object and its only
+      call site is `bind_point_subjects` (`sdk.py`), so an EVENT's slot refs are
+      validated and then never bound — no edge (#15960 review).
+    * **subject/object ONLY.** The `event` role is event-as-CONTENT (#1417 B2):
+      `_resolve_slot_refs` passes it through untouched and NOTHING resolves it
+      (#11021).
+    * **`(name, bare kind)`**, the Layer 1 key (`commit_schema.entity_keys`) — its
+      `SlotRef.kind` is a REQUIRED non-empty field, and `_resolve_slot_refs` DROPS a
+      ref that does not match.
+    * **THE BINDER'S OWN REFUSALS.** A `subject` whose kind the §5 vocabulary does
+      not declare is refused (`is_subject_kind`, D2), and any role whose
+      `confidence` is not ``bound`` (``decide_binding``: fail-closed below
+      ``tau_lo``, bound from ``tau_hi``) is refused too. Both are pure functions,
+      so they are CALLED, not re-implemented — a ref the binder refuses creates no
+      edge, and crediting it would over-count by construction.
+    * **THE TARGET'S LABEL.** `_ROLE_TARGET` maps `object` → ("Object", "aboutObject")
+      and `_resolve_target` looks the node up by that LABEL
+      (`MATCH (n:{label} {id:$id})`), while the write door creates a §5 Subject-kind
+      entity as a `:Subject` (`is_subject_kind(_ekind)` → `create_entity("subject" |
+      "object", …)`). So an `object`-role slot naming a Subject-kind entity can never
+      bind — decidable statically, and the mirror of the `subject`-role gate above.
+      The declared residual covers `_resolve_target` as an UNDER-count (store-gated);
+      this is the other direction and is not store-dependent (round-7 review).
+
+    Returns (keys, unbound) where ``unbound`` names the refs no edge will exist for.
+    """
+    from tortoise.subject_binding import BOUND, decide_binding, is_subject_kind
+
+    keys: set[tuple[str, str]] = set()
+    unbound: list[str] = []
+    slots = _cleaned_slots(item, master)
+    for role in ("subject", "object"):
+        refs = slots.get(role) or []
+        if bucket != "point":
+            # ⛔ An EVENT's slots are cleaned and `_resolve_slot_refs`-filtered like
+            # a Point's, and then NOTHING binds them (`bind_point_subjects` is the
+            # only binder and it is point-only) — so each one buys no edge. Only the
+            # ones naming no emitted entity are reported, because those are the ones
+            # the write path takes something away from; a resolvable event slot is a
+            # reference the model got right and the graph simply does not carry.
+            unbound.extend(f"{r['name']} [{r['kind']}] (event slots bind nothing)"
+                           for r in refs
+                           if (r["name"], _bare_kind(r["kind"])) not in (entity_keys or set()))
+            continue
+        for ref in refs:
+            name, kind = ref["name"], ref["kind"]
+            tag = f"{name} [{kind}]"
+            if role == "subject" and not is_subject_kind(kind):
+                unbound.append(f"{tag} (kind is not a Subject kind)")
+                continue
+            # ⛔ The SUBJECT role's OWN label gate, and the true mirror of the
+            # object-role test below: the binder resolves a subject target with
+            # `_resolve_target(proj, "Subject", name)`
+            # (`MATCH (n:Subject {id:$id})`), while `create_entity` labels the write by
+            # the LANDED layer. A CORE guard REDIRECTS
+            # (`kind_guards.CORE_CONFUSIONS["repo-slug-is-not-a-person"]`, from
+            # `core:naturalPerson`/`core:legalPerson` → `core:Project`), so an
+            # `owner/name` becomes an :Object, the subject lookup finds nothing, and
+            # `bind_point_subjects` journals the slot `unresolved` — NO `aboutSubject`
+            # edge exists. Gating only on the PAYLOAD kind (`is_subject_kind`) credited
+            # exactly that slot on data the write path wires nothing for, which is the
+            # false-PASS direction this module exists to remove (round-16 review).
+            # `subject_keys` IS the emitted entities that landed as :Subject, so the
+            # refusal is decidable on the emission and does not need a store.
+            if (role == "subject"
+                    and (name, _bare_kind(kind)) in (entity_keys or set())
+                    and (name, _bare_kind(kind)) not in (subject_keys or set())):
+                unbound.append(f"{tag} (the target LANDed as an :Object — the "
+                               f"subject-role lookup is label-scoped to :Subject)")
+                continue
+            if role == "object" and (name, _bare_kind(kind)) in (subject_keys or set()):
+                unbound.append(f"{tag} (the target is a :Subject node — the "
+                               f"object-role lookup is label-scoped to :Object)")
+                continue
+            if decide_binding(ref.get("confidence")) != BOUND:
+                unbound.append(f"{tag} (confidence does not bind)")
+                continue
+            keys.add((name, _bare_kind(kind)))
+    return keys, unbound
+
+
+def _cleaned_slots(item: dict, master: dict | None = None) -> dict:
+    """The item's ``slots`` as the write path FIRST sees them — ASKED, not copied.
+
+    `_clean_slots` is the writer's own deterministic pre-Layer-1 pass: it drops a
+    non-list role, a non-dict ref and a blank name/kind, REPAIRS a minted kind
+    against the master vocabulary, and coerces ``confidence`` with ``float()`` and a
+    [0,1] clamp. ⛔ Copying that coercion is how ``"0.9"``, ``1.5`` and ``True`` came
+    to be scored UNBOUND while the writer binds them (round-3 review): the gate read
+    a string where the writer had already produced a float.
+
+    ``master`` is threaded through from :func:`score` — pass the real list and the
+    KIND REPAIR comes for free; pass nothing and an out-of-vocabulary slot kind is
+    left unrepaired, which is the under-count residual stated at the module level
+    (the writer repairs it and the slot then resolves).
+    """
+    from tortoise.extractor_v2 import _clean_slots
+
+    raw = item.get("slots")
+    if not isinstance(raw, dict):
+        return {}
+    return _clean_slots(raw, [], "", master) or {}
+
+
+def _entity_payload_kind(item: dict) -> str:
+    """An emitted entity's kind as the PAYLOAD carries it — stripped, never bare.
+
+    ⛔ `kind` ONLY: `execute_embed` builds both the Layer-1 key and the payload from
+    `e.get("kind")` and defaults anything else, so reading
+    `objectKind`/`subjectKind` here would key a stored-row shape differently from the
+    writer (round-4 review).
+
+    ⛔ And the SPELLING is kept: `is_subject_kind` is a RAW comparison
+    (`kind_layers.declares_subject` rejects a case variant by design), and both write
+    doors call it on this payload kind (`sdk.py`: `is_subject_kind(_payload_entity_kind(e))`).
+    Lower-casing it first — which `_bare_kind` does — answered `True` for `Core:Team`
+    where the writer answers `False`, so the probe suppressed an edge the topic channel
+    DOES create and disclosed a reason that was false (round-6 review P2).
+    """
+    kind = item.get("kind")
+    if not str(kind or "").strip():
+        # ⛔ the writer DEFAULTS a missing entity kind before either use
+        # (`execute_embed`: `kind = str(e.get("kind", "")).strip() or "core:other"`),
+        # so a slot naming `core:other` resolves against it. Reading the raw absent
+        # kind instead scored that slot unbound (round-3 review).
+        from tortoise.extractor_v2 import _ENTITY_FALLBACK
+
+        kind = _ENTITY_FALLBACK["kind"]
+    # ⛔ the `unclassified` SENTINEL is repaired before the key, exactly as
+    # `execute_embed` does (`elif kind.lower() == UNCLASSIFIED: kind = _ENTITY_FALLBACK`),
+    # and it needs no vocabulary. Without it two emissions of ONE name — `unclassified`
+    # and `core:other` — were two nodes here and one to the writer (round-11 review).
+    from tortoise.extractor_v2 import _ENTITY_FALLBACK as _EF
+    from tortoise.extractor_v2 import UNCLASSIFIED as _UNCLASSIFIED
+
+    if str(kind).strip().lower() == _UNCLASSIFIED:
+        kind = _EF["kind"]
+    return str(kind).strip()
+
+
+def _entity_slot_key(item: dict) -> tuple[str, str]:
+    """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
+    return (_item_name(item), _bare_kind(_entity_payload_kind(item)))
+
+
+def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
+    """The items `execute_embed` actually PUTS on the payload, in its own order.
+
+    ⛔ A carrier the write path DROPS WHOLE contributes no reference, so crediting one
+    through it invents an edge. FOUR of those drops are decidable on the emission and
+    modelled here — all four are `execute_embed`'s own:
+
+    * an item whose content is EMPTY after the writer's clamp is dropped whole — points
+      through `_write_span`, events through a hard `[:_MAX_CONTENT]` cut, the two
+      DIFFERING transform the dedupe key depends on — so the reference it carried dies
+      with it (#9906);
+    * a POINT whose ``_norm``-ed content already appeared EARLIER in the same list is an
+      intra-batch duplicate and is SKIPPED (``point_ids`` keeps the first occurrence,
+      and the duplicate's own refs are never forwarded);
+    * an EVENT duplicate is skipped the same way, on the same key —
+      ``event_contents`` (`extractor_v2`, `n = _norm(content); if n in
+      event_contents: continue`), which is a `set`, not an id map, so the FIRST
+      occurrence survives and the duplicate's refs die with it. (Modelling events as
+      written twice credited an edge and raised a session-failure alarm for a
+      reference Layer 1 never sees — round-6 review P1.); and
+    * a POINT the #10360 value-fidelity rule REFUSES (its `quote` was rewritten) is
+      dropped whole, and a NAMELESS entity is dropped whole — both before any payload
+      reader sees them.
+
+    ⛔ The content is read as ``str(item.get("content", ""))`` — with NO ``or ""`` —
+    because that is the writer's own form (`_raw_content = str(p.get("content",
+    "")).strip()`) and the #5060 contract depends on it: a falsy-but-PRESENT content
+    (`None`, `0`, `False`, `[]`) is WRITABLE as its coerced text ("None", "0", …), so
+    collapsing it to "" here dropped a carrier the graph receives (round-6 review P2).
+
+    ⛔ This is the ONE population every reader uses — the CREDIT path (`_candidates`)
+    and the reference/disclosure paths alike. Two populations is the module's stated
+    sin: a row credited to an item the graph never receives reports a `kind_match` for
+    an emission that does not exist (round-7 review).
+
+    NOT modelled, and stated rather than hidden: a non-dict entry is skipped there
+    (handled by ``_as_dicts`` here).
+    """
+    items = _as_dicts(embed_list.get(key) or [], mapping_ok=False)
+    if label == "entity":
+        # ⛔ `execute_embed` drops a NAMELESS entity whole (`name = str(e.get("name",
+        # "")).strip()`; `if not name: continue`), so one credited here is an item the
+        # graph never receives (round-7 review) — and then dedupes on `(name, kind)`
+        # (`key = (name, kind); if key in seen_entities: continue`), so an Object
+        # re-emitted by several pieces of the `raw` arm is ONE node. Counting it once per
+        # piece said "2 entities" where the graph receives 1 (round-10 review).
+        out: list[dict] = []
+        seen_entities: set[tuple[str, str]] = set()
+        for item in items:
+            # ⛔ `str(item.get("name", ""))` — NO `or ""`, the writer's own form
+            # (`name = str(e.get("name", "")).strip()`): a falsy-but-present name
+            # (`0`, `False`) is WRITABLE as its coerced text, and collapsing it here
+            # dropped a carrier the graph receives — the same defect fixed for
+            # `content` a few lines up (round-12 review).
+            name = str(item.get("name", "")).strip()
+            if not name:
+                continue
+            key = (name, _entity_payload_kind(item))
+            if key in seen_entities:
+                continue
+            seen_entities.add(key)
+            out.append(item)
+        return out
+    W = _writer_population()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        # ⛔ the writer's OWN coercion and clamp, in its order: `_raw_content =
+        # str(p.get("content", "")).strip()` then `content = _write_span(…, _MAX_CONTENT)`,
+        # and the empty test is on the CLAMPED text. Read as `str(item.get("content",
+        # ""))` with NO `or ""` — the #5060 contract makes a falsy-but-present content
+        # (`None`, `0`, `False`) WRITABLE as its coerced text.
+        raw = str(item.get("content", "")).strip()
+        # ⛔ the two sections are CLAMPED DIFFERENTLY, and the difference is the dedupe
+        # key: a POINT goes through `_write_span` (token-safe, so a split numeral is
+        # dropped), an EVENT through a hard `[:_MAX_CONTENT]` cut (`extractor_v2`,
+        # `content = str(ev.get("content", "")).strip()[:_MAX_CONTENT]`). Using the span
+        # for both collapsed two long events that the writer keeps DISTINCT, called the
+        # second a duplicate, and so reported a commit (and a score) for an emission
+        # Layer 1 refuses — the false pass this module exists to remove (round-9 review).
+        content = (W["write_span"](raw, W["MAX_CONTENT"]) if label == "point"
+                   else raw[:W["MAX_CONTENT"]])
+        if not content:
+            continue
+        # both sections dedupe intra-batch on `_norm(content)` — points via
+        # `point_ids`, events via `event_contents`; the FIRST occurrence survives.
+        folded = W["norm"](content)
+        if folded in seen:
+            continue
+        if label == "point":
+            # ⛔ the #10360 value-fidelity refusal drops the point WHOLE, and it is
+            # ARM-guarded plus `elif`-gated on the hard cut (`_hard_cut` fail-opens the
+            # judgement). Delegated to the writer's own pure predicate, in the writer's
+            # own order — a point it refuses never reaches Layer 1, so neither its own
+            # `about_entities` nor its slot refs buy an edge (round-7 review).
+            quote = W["write_span"](str(item.get("quote") or "").strip(),
+                                    W["MAX_QUOTE"])
+            armed = W["state_value_verbatim_enforced"]()
+            hard_cut = armed and (
+                W["write_span_is_hard_cut"](raw, W["MAX_CONTENT"])
+                or W["write_span_is_hard_cut"](
+                    str(item.get("quote") or "").strip(), W["MAX_QUOTE"]))
+            if not hard_cut and W["refuse_rewritten_value"](
+                    content, quote, warnings=[], armed=armed):
+                # ⛔ REGISTER AFTER the refusal, never before: the writer's
+                # `point_ids[n] = pid` runs at the END of its loop body
+                # (`extractor_v2`), so a REFUSED point never occupies the key — a
+                # later same-content point is still emitted. Registering first made
+                # that survivor look like a duplicate and scored its row
+                # `matched=False` for a claim the graph holds (round-8 review P1).
+                continue
+        seen.add(folded)
+        # ⛔ the LANDED content, not the emitted one: the writer stores the CLAMPED text
+        # and keys `point_ids`/`event_ids` on `_norm` of THAT, so a credit or an operator
+        # endpoint read against the unclamped field describes a string the graph does not
+        # hold — in both directions (a row matching only past the cut scored a match; an
+        # endpoint spelled as the clamped text credited nothing). (round-15 review)
+        out.append({**item, "content": content})
+    return out
+
+
+def _entity_ref_keys(embed_list: dict,
+                     entity_keys: set[tuple[str, str]] | None = None,
+                     master: dict | None = None,
+                     subject_names: set[str] | None = None,
+                     subject_keys: set[tuple[str, str]] | None = None
+                     ) -> tuple[set[str], set[tuple[str, str]]]:
+    """What the emission's claims REFERENCE, in the entity's two key spaces.
+
+    An Object is connected when a Point/Event is ABOUT it — the product's most
+    common Object linkage — and an entity carries neither field itself (#15960
+    review). Returned as (``about_entities`` names, BOUND point-slot keys) so each
+    is compared in the key the writer actually uses for it, and so a slot the binder
+    refuses credits nothing.
+
+    ⛔ ``subject_names`` (the emitted entities whose kind is a §5 Subject kind) are
+    REMOVED from the name set: the writer skips the topic channel for them, so an
+    ``about_entities`` entry naming one creates NO edge (see `_is_linked`).
+    """
+    names: set[str] = set()
+    keys: set[tuple[str, str]] = set()
+    for label, key, *_rest in BUCKETS:
+        for item in _payload_items(embed_list, label, key):
+            about, _ignored = _about_entity_names(item)
+            # ⛔ the topic channel is points-only (#8653): an Event's `about_entities`
+            # names nothing the graph connects.
+            if label == "point":
+                names |= about - (subject_names or set())
+            slot_keys, _unbound = _bound_slot_keys(item, label, entity_keys, master,
+                                                   subject_keys)
+            keys |= slot_keys
+    return names, keys
+
+
+def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str]:
+    """``about_entities`` entries that name no emitted entity — a SESSION refusal.
+
+    Layer 1 checks these against the emitted entity names and
+    `sdk.commit_session` folds a `not l1.ok` into `ok=False` WITHOUT POSTing, so ONE
+    of them means the capture writes NOTHING. That is a property of the SESSION and
+    cannot be expressed as one row's `linked`, which is why it is reported here,
+    once, where a reader cannot miss it.
+
+    ⛔ This is NOT the slot case and must never be read as one: `_resolve_slot_refs`
+    DROPS an unresolvable slot BEFORE Layer 1 runs ("a stray slot must never sink the
+    whole commit"), so those are reported by `_unbound_slot_refs` instead and cost
+    connectivity only.
+    """
+    out: set[str] = set()
+    # ⛔ only the carriers that reach the payload: a reference on a dropped item never
+    # meets Layer 1, so reporting it as a session refusal would claim the graph
+    # receives nothing when the session commits (round-5 review).
+    # ⛔ and only the carriers Layer 1 READS it on — `commit_schema` iterates
+    # `payload.events` and `payload.points` for referential integrity, and
+    # `execute_embed` builds an entity as `{name, kind, passes_frequency_gate}` with no
+    # `about_entities` at all. So an ENTITY's own `about_entities` can never refuse a
+    # session, and reporting one as the loudest alarm was a false claim (round-8 review).
+    for label, key, *_rest in BUCKETS:
+        if label == "entity":
+            continue
+        for item in _payload_items(embed_list, label, key):
+            about, _ignored = _about_entity_names(item)
+            out |= {n for n in about if n not in entity_names}
+    return sorted(out)
+
+
+def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
+                       master: dict | None = None,
+                       subject_names: set[str] | None = None,
+                       subject_keys: set[tuple[str, str]] | None = None,
+                       entity_names: set[str] | None = None) -> list[str]:
+    """References that buy no edge but refuse nothing — the session still commits.
+
+    Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
+    which is why none of them may be reported as a session failure:
+
+    * a slot whose ``(name, bare kind)`` no emitted entity carries — DROPPED by
+      `_resolve_slot_refs` before Layer 1 runs;
+    * a slot past that gate that the BINDER refuses (a `subject` whose kind is not a
+      §5 Subject kind, or a confidence that does not bind) — journaled, not silent;
+    * an EVENT's slot naming no emitted entity — the same filter applies to event
+      slots, and nothing would bind them anyway;
+    * a non-string ``about_entities`` entry — FILTERED by the extractor; and
+    * an ``about_entities`` entry naming a §5 SUBJECT-kind entity — the writer skips
+      the topic channel for those (the binder owns that edge and reads `slots`), so
+      no `aboutObject` edge is created (#1370/#4934); and
+    * any RESOLVING ``about_entities`` entry on an EVENT — the topic channel is
+      points-only, so an event's entries materialize no `about*` edge at all (#8653).
+      ⛔ only the RESOLVING ones: an entry that names no emitted entity is a Layer-1
+      refusal and belongs to `_unresolved_about_refs` alone, and reporting it in BOTH
+      lists put one reference in two mutually exclusive modes (round-8 review).
+    """
+    out: set[str] = set()
+    for label, key, *_rest in BUCKETS:
+        if label == "entity":
+            # `execute_embed` carries no `about_entities` on an entity, so nothing
+            # there can buy an edge — or refuse one (round-8 review).
+            continue
+        for item in _payload_items(embed_list, label, key):
+            about, ignored = _about_entity_names(item)
+            out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
+                    for x in ignored}
+            if label != "point":
+                # the topic channel is points-only (#8653) — disclosed, not silently
+                # ignored, so a reader does not read the entry as connectivity.
+                out |= {f"{n} (an EVENT's about_entities materializes no edge — the "
+                        f"topic channel is points-only, #8653)"
+                        for n in about if n in (entity_names or set())}
+                slot_keys, unbound = _bound_slot_keys(item, label, entity_keys, master,
+                                                      subject_keys)
+                out |= set(unbound)
+                out |= {f"{n} [{k}] (slot does not resolve against emitted entities)"
+                        for n, k in slot_keys if (n, k) not in entity_keys}
+                continue
+            out |= {f"{n} (subject-kind: the binder owns that edge and reads slots, "
+                    f"not about_entities)"
+                    for n in about if n in (subject_names or set())}
+            slot_keys, unbound = _bound_slot_keys(item, label, entity_keys, master,
+                                                  subject_keys)
+            out |= set(unbound)
+            out |= {f"{n} [{k}] (slot does not resolve against emitted entities)"
+                    for n, k in slot_keys if (n, k) not in entity_keys}
+    return sorted(out)
 
 
 def _resolver(names: list[str]):
@@ -267,12 +853,17 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     disagree, and the disagreement is invisible (it moves the headline number with
     no diagnostic).
 
-    ⛔ RESIDUALS, stated rather than hidden: (a) the call passes no store, so an
-    edge whose endpoint resolves only against a STORED row (#15701) reads as
-    dropped here; (b) it passes raw emitted entities as ``payload_entities``
-    without S3 hold/dedup filtering, so a relation naming an S3-HELD entity
-    reads as kept here even if the live commit drops it. This is therefore an
-    emission-level approximation, not an exact commit verdict.
+    ⛔ RESIDUALS, stated rather than hidden. The call passes no store, so:
+    * an edge whose endpoint resolves only against a STORED row (#15701) reads as
+      dropped here — the probe measures one emission in isolation, which has no
+      store to resolve against; and
+    * the writer passes `payload_entities` — its FINAL create list, which is
+      POST-`_entity_holds` (`extractor_v2`: an S3-held entity is withheld from the
+      payload, #11653) — while this call passes every emitted entity name. So a
+      relation naming an entity S3 HELD is dropped by the write path and counted
+      KEPT here. The hold set is an identity verdict only a store can give, so the
+      probe cannot narrow it; relation-derived connectivity is exact only up to
+      that set.
     """
     from tortoise.extractor_v2 import _assemble_relations
 
@@ -281,8 +872,368 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     return [r for r in kept if isinstance(r, dict)]
 
 
-def _operator_endpoints(embed_list: dict,
-                        entity_names: list[str]) -> dict[str, set[str]]:
+def _relation_count(embed_list: dict) -> int:
+    """How many relations the WRITE PATH would consider — its own reader, its units.
+
+    `_relation_candidates` is the writer's ONE arrival rule (#11333): a mapping
+    ITEM arriving beside a list expands into its entries, so a section a naive
+    reader calls "1 relation" can be two. Counting with a second reader made the
+    report contradict itself — `1 relations (2 the write path would keep)` — which
+    reads as an arithmetic bug in the instrument rather than as a shape the writer
+    recovers.
+    """
+    from tortoise.extractor_v2 import _relation_candidates
+
+    raw = embed_list.get("relations")
+    if raw is None:
+        # ABSENT, not falsy — the same distinction the writer draws (#11333).
+        return 0
+    return len(_relation_candidates(raw))
+
+
+def _ref_forms(ref: str) -> list[str]:
+    """The spellings `_resolve` probes for ONE operator ref — the writer's own three.
+
+    ⛔ `extractor_v2`'s `_resolve` asks `_norm(ref)`, `_norm(ref[:cap])` AND
+    `_norm(_write_span(ref, cap))` against `point_ids`/`event_ids`, because those maps
+    hold the CLAMPED text while the model's ref is the point's `content` verbatim (the
+    output contract's operator shape). Probing only the landed spelling made an over-cap
+    point's operator edge credit nothing, and probing only the raw one made an endpoint
+    spelled as the clamped text credit nothing — the same rule answers both
+    (round-16 review).
+    """
+    W = _writer_population()
+    text = str(ref or "").strip()
+    forms = [ref, text, text[:W["MAX_CONTENT"]],
+             W["write_span"](text, W["MAX_CONTENT"])]
+    seen: list[str] = []
+    for form in forms:
+        if isinstance(form, str) and form not in seen:
+            seen.append(form)
+    return seen
+
+
+_EMIT_IDENTITY = collections.namedtuple(
+    "_EMIT_IDENTITY",
+    "atoms points resolve_ref ident canonical_pair")
+
+
+def _op_ref(entry: dict, side: str) -> str:
+    """The writer's OPERATOR-PASS coercion of a ref: `str(o.get(side, ""))`.
+
+    ⛔ NO `or ""`. The #2552 mint PRE-PASS does use `or ""`
+    (`str(_op.get(_side, "") or "")`), so the asymmetry is the writer's own: a
+    falsy-but-present ref (`0`, `False`) IS coerced by the operator pass — and resolves
+    when a point of that coerced text exists — while the pre-pass mints nothing for it,
+    and a side that then resolves to nothing drops the operator. Collapsing the ref here
+    (`or ""`) dropped an operator the payload receives: the same #5060 class
+    `_item_content` models for content and names (#15960 round-22 review).
+    """
+    return str(entry.get(side, ""))
+
+
+def _operator_refs(embed_list: dict):
+    """Every ref the #2552 mint pre-pass walks, in the writer's own order.
+
+    That pre-pass runs BEFORE the operator pass and reads `src`/`dst` of every
+    operator, then a `MITIGATES`' `target`/`target_edge` sides — so a ref naming no
+    emitted atom can still be MINTED, and the operator pass' `_resolve` can then find
+    a node ANOTHER ref created.
+    """
+    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
+        for side in ("src", "dst"):
+            yield str(op.get(side) or "")
+        target = op.get("target") or op.get("target_edge") or {}
+        if isinstance(target, dict):
+            for side in ("src", "dst"):
+                yield str(target.get(side) or "")
+
+
+def _emit_identity(embed_list: dict,
+                   edus: list[dict] | None = None) -> _EMIT_IDENTITY:
+    """The writer's operator identity for a ref — ONE reader for the whole module.
+
+    `extractor_v2._resolve` is bucket-ordered (`point_ids` first, then `event_ids`)
+    and probes THREE spellings of a ref (see `_ref_forms`). A ref's identity is the
+    node that search finds and — when it finds none — the fold the mint keys on. Two
+    spellings of ONE node therefore have ONE identity, which is exactly what the
+    writer compares: its self-edge gate is `src == dst` on RESOLVED ids
+    (`extractor_v2.py`, `if not src or not dst or src == dst:`) and the pairs in
+    `emitted_edges` are resolved too (#15960 round-17 review).
+
+    `canonical_pair` adds the ONE transform the writer applies between resolving and
+    recording a pair: a `NAND` whose endpoints carry known source turns is SWAPPED so
+    the newer claim is `src`, and `emitted_edges.add` happens AFTER that swap
+    (`extractor_v2.py`, `canon = _canonicalize_nand_direction(...)` → `src, dst = canon`
+    → `emitted_edges.add((src, dst, mech))`). Keying the ledger on the pair as the model
+    emitted it therefore missed an already-emitted NAND and invented an IMPL, or
+    matched one it had not emitted (#15960 round-18 review). The predicate is the
+    writer's own and is pure over any keyed mapping, so it is CALLED with the identity
+    keys this helper already produces; `type(...) is int` is the writer's own gate (a
+    JSON `true` is an int SUBCLASS).
+
+    ⛔ Its TURNS come from `_resolve_source_turn`, the writer's own resolver, which
+    anchors on the verbatim quote and treats the emission's `source_turn_id` as
+    ADVISORY — so `edus` is the transcript the writer saw (it is the only way to
+    reproduce `turn_by_point`). With `edus=None` the resolver yields no turns, which is
+    exactly what the writer yields for an emission with no transcript (#15960 round-19
+    review).
+
+    ⛔ A MITIGATES' TARGET pair is NOT canonicalized: the writer only swaps a pass-1
+    `NAND`/`IMPL`/`coherence` operator, and its `_target_emitted(t_src, t_dst, …)`
+    reads the target exactly as resolved. Canonicalizing the target too would credit a
+    materialised IMPL the writer appends.
+
+    Every reader that asks "is this the same node" — the admission count, its
+    materialised-target ledger and the endpoint leg — goes through this, so they
+    cannot disagree about one emission.
+    """
+    points = _payload_items(embed_list, "point", "points")
+    atoms = points + _payload_items(embed_list, "event", "events")
+    # ⛔ `_name_of` answers `_item_content` for BOTH labels, so a bucket argument here
+    # is a no-op carrying an O(n) dict-equality probe (`a in points`).
+    atoms_resolve = _resolver([_name_of(a, "point") for a in atoms])
+    W = _writer_population()
+
+    def _resolves_to_atom(ref: str) -> bool:
+        """Would `_resolve` find an EMITTED atom for this ref, in any of its 3 forms?"""
+        return any(atoms_resolve(form) for form in _ref_forms(str(ref or "")))
+
+    def _mint_key(ref: str) -> str:
+        """The node key `_mint_endpoint` registers for a ref: its CLAMPED content."""
+        return _fold(W["write_span"](str(ref or "").strip(), W["MAX_CONTENT"]))
+
+    # ⛔ The writer's `_resolve` maps ALSO hold the #2552 MINT pre-pass' keys: it runs
+    # BEFORE the operator pass and registers `_norm(_write_span(ref, _MAX_CONTENT))`
+    # plus the `_norm(ref)` alias when truncation changed it. A ref naming no emitted
+    # atom can therefore RESOLVE to a node ANOTHER ref minted — two refs the writer
+    # folds onto one minted node are ONE side, and its `src == dst` gate drops the
+    # operator. Interning each unresolved ref against its own key kept them two, so the
+    # operator was counted and its endpoints credited (#15960 round-21 review).
+    # The index is built in the writer's own walk order, `setdefault` mirrors its
+    # first-wins registration, and a ref the mint would REFUSE (an entity name)
+    # registers nothing — leaving it unresolved exactly as the writer leaves it.
+    # The mint's ENTITY guard, keyed the writer's way: `_endpoint_keys(ref)` — the two
+    # truncated/whitespace-collapsed spellings of the ref — against the same key set
+    # built from every emitted entity name
+    # (`emitted_entity_names = {k for name in … for k in _endpoint_keys(name)}`).
+    # ⛔ A RAW fold of the ref is NOT that key: an over-cap ref that merely COINCIDES
+    # with an entity name's truncated window is refused by the writer and was minted
+    # here, which created a phantom node and credited an edge the graph never receives
+    # while `_operator_count` (already widened) refused it — count 0, leg credits
+    # (#15960 round-22 review).
+    from tortoise.extractor_v2 import _endpoint_keys
+
+    entity_keys = {k for e in _payload_items(embed_list, "entity", "entities")
+                   for k in _endpoint_keys(_item_name(e))}
+
+    def names_entity(ref: str) -> bool:
+        """Would `_mint_endpoint`'s entity guard REFUSE to mint this ref?"""
+        return bool(_endpoint_keys(str(ref or "")) & entity_keys)
+
+    minted: dict[str, tuple[str, str]] = {}
+    for ref in _operator_refs(embed_list):
+        text = ref.strip()
+        if not text or _resolves_to_atom(text) or names_entity(text):
+            continue
+        content = W["write_span"](text, W["MAX_CONTENT"])
+        if not content:
+            continue
+        key = _fold(content)
+        # ⛔ a minted node is a TOKEN, not a string carrying a content prefix: the
+        # writer keys minted and emitted nodes in ONE `point_ids` map, so `"mint:"` is a
+        # legal content prefix — a point whose text began with it was mis-read as a
+        # mint, dropping a real operator (false BLOCK) and filing an event under the
+        # point bucket (#15960 round-24 review).
+        node = minted.get(key) or (_MINT_TOKEN, key)
+        minted.setdefault(key, node)
+        minted.setdefault(_fold(text), node)
+
+    def resolve_ref(ref: str):
+        """`_resolve`: the writer's three spellings, over the atoms THEN the mints.
+
+        Returns an emitted atom's NAME (a `str`) or a minted node's TOKEN (a tuple).
+        """
+        for form in _ref_forms(str(ref or "")):
+            hit = atoms_resolve(form)
+            if hit:
+                return hit
+            node = minted.get(_fold(form))
+            if node is not None:
+                return node
+        return None
+
+    def ident(ref: str):
+        """The node's identity: the resolved node, else the ref's own (never minted) key.
+
+        Tokens are comparable and hashable, and a `str` (an emitted atom) can never equal
+        a tuple (a minted node) — which is what makes the two identities distinct even
+        when one node's content textually resembles the other's token.
+        """
+        hit = resolve_ref(ref)
+        if hit is not None:
+            return _fold(hit) if isinstance(hit, str) else hit
+        return (_UNRESOLVED_TOKEN, _mint_key(ref))
+
+    # the NAND-direction canonicalizer's input — the writer's OWN derivation, not the
+    # emission's `source_turn_id`.
+    #
+    # ⛔ `pt_entry["source_turn_id"]` is NOT the model's field: `extractor_v2` writes
+    # `turn_idx = _resolve_source_turn(p, edus, …)` there, where the verbatim QUOTE is
+    # the anchor and the model's index is explicitly ADVISORY ("a wrong model index
+    # must never win", with a logged contradiction warning) — and it is `None` for
+    # every point when `edus` is empty. Reading `p.get("source_turn_id")` off the
+    # EMISSION therefore built a different map from the writer's whenever the two
+    # disagree, and the ledger then swapped a NAND the writer did not (counting an
+    # IMPL the graph never receives) or missed one it did (#15960 round-19 review).
+    # The resolver is the writer's own and is CALLED; a caller without the transcript
+    # passes none, which yields exactly what the writer yields for that input.
+    from tortoise.extractor_v2 import _resolve_source_turn
+
+    turns: dict[str, int] = {}
+    for p in points:
+        turn = _resolve_source_turn(p, edus, warnings=[])
+        if type(turn) is int:
+            turns[_fold(_name_of(p, "point"))] = turn
+
+    # ⛔ …and the MINTED endpoints, which the emission never carried as points.
+    # The writer builds `turn_by_point` over `payload_points` AFTER the #2552 mint
+    # pre-pass, and the mint stamps its own `source_turn_id` — anchored by the minted
+    # node's CLAMPED content and its token-safe quote span — so a minted endpoint
+    # participates in canonicalization. Leaving it out missed the swap for exactly the
+    # endpoints the mint exists for: a NAND over two non-emitted refs that anchor to
+    # ordered turns was not swapped, the target pair then looked "already emitted" and
+    # an IMPL the payload receives was dropped (writer 3, probe 2; #15960 round-20
+    # review).
+    for ref in _operator_refs(embed_list):
+        text = ref.strip()
+        # ⛔ skip only a ref that resolves to an EMITTED ATOM: a ref the MINT creates is
+        # exactly what this loop is for, and `resolve_ref` would count it as resolved.
+        if not text or _resolves_to_atom(text):
+            continue
+        content = W["write_span"](text, W["MAX_CONTENT"])
+        if not content:
+            continue
+        node = minted.get(_fold(content))
+        if node is None or node in turns:
+            continue
+        quote = W["write_span"](content, W["MAX_QUOTE"],
+                                hard_cut_single_token=False)
+        turn = _resolve_source_turn({"content": content, "quote": quote},
+                                    edus, warnings=[])
+        if type(turn) is int:
+            turns[node] = turn
+
+    def canonical_pair(src: str, dst: str, op_type) -> tuple[str, str]:
+        """The pair as `emitted_edges` records it: resolved, and NAND-canonicalized."""
+        a, b = ident(src), ident(dst)
+        if str(op_type or "").upper() != "NAND":
+            return (a, b)
+        from tortoise.extractor_v2 import _canonicalize_nand_direction
+        return _canonicalize_nand_direction(a, b, turns) or (a, b)
+
+    return _EMIT_IDENTITY(atoms, points, resolve_ref, ident, canonical_pair)
+
+
+def _operator_admitted(op: dict, ID) -> bool:
+    """Does `execute_embed` put this operator on the payload AT ALL?
+
+    The writer's own gates, in its own order, asked through the ONE identity reader
+    (`_emit_identity`) so the count and the endpoint leg beside it cannot disagree:
+
+    * the mechanism must be one of `OPERATOR_TYPES` ("operator with unknown op_type …
+      dropped");
+    * both sides must be present after the OPERATOR PASS' coercion (`_op_ref`);
+    * both sides must RESOLVE — to an emitted atom or to a node the #2552 mint pre-pass
+      created (`ID.resolve_ref`), because the writer drops the operator when `_resolve`
+      returns nothing (`if not src or not dst: continue`). This is what refuses an
+      ENTITY-named side (the mint declines it) and a falsy ref the pre-pass never minted,
+      and it is why `ident`'s own fallback can never fabricate a node here;
+    * the two sides must be DISTINCT nodes (`src == dst` on resolved ids);
+    * a `MITIGATES` additionally needs a target PAIR that is present, resolvable and
+      distinct — an absent pair drops the whole operator.
+
+    ⛔ Without this the count and the leg were two readers for one quantity: the report
+    printed `1 operators` while every operator named was credited nothing (round-10
+    review).
+    """
+    op_type = str(op.get("op_type") or "").upper()
+    if op_type not in OPERATOR_TYPES:
+        return False
+    src = _op_ref(op, "src").strip()
+    dst = _op_ref(op, "dst").strip()
+    if not src or not dst:
+        return False
+    if ID.resolve_ref(src) is None or ID.resolve_ref(dst) is None:
+        return False
+    if ID.ident(src) == ID.ident(dst):
+        return False
+    if op_type == "MITIGATES":
+        target = op.get("target") or op.get("target_edge") or {}
+        if not isinstance(target, dict):
+            return False
+        t_src = _op_ref(target, "src").strip()
+        t_dst = _op_ref(target, "dst").strip()
+        if not t_src or not t_dst:
+            return False
+        if ID.resolve_ref(t_src) is None or ID.resolve_ref(t_dst) is None:
+            return False
+        if ID.ident(t_src) == ID.ident(t_dst):
+            return False
+    return True
+
+
+def _operator_count(embed_list: dict, ID) -> int:
+    """Operators the payload RECEIVES: the admitted run ops + materialised target IMPLs."""
+    admitted = [op for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
+                if _operator_admitted(op, ID)]
+    # ⛔ `emitted_edges`' exact semantics, in two properties this ledger must share:
+    #
+    #   1. ONLY a TARGET-ELIGIBLE mechanism counts as "already emitted" — a MITIGATES
+    #      is not one, so its own pair does not satisfy `_target_emitted` and the
+    #      writer still appends the target IMPL. The writer also DEFERS every MITIGATES
+    #      to a second pass, so by then `emitted_edges` holds every pass-1 operator
+    #      regardless of list order — which is why a pre-collected set is right (round-16
+    #      review);
+    #   2. the pairs are RESOLVED IDS, and the set ACCUMULATES: the target IMPL
+    #      materialised for one MITIGATES is added to `emitted_edges`, so a second
+    #      MITIGATES over the same pair is NOT given a second IMPL, and a pair already
+    #      spelled differently on both sides is the same pair. Counting each MITIGATES
+    #      against a static folded set over-counted in both shapes (#15960 round-17
+    #      review), and this module's whole job is not to print an operator the graph
+    #      never receives.
+    #   3. a NAND pair is recorded CANONICALIZED — the writer swaps a NAND whose
+    #      endpoints carry ordered source turns BEFORE `emitted_edges.add`, so the
+    #      pair the ledger holds must be the swapped one (#15960 round-18 review).
+    #      A MITIGATES' target pair is NOT swapped (see `_emit_identity`).
+    eligible = ("IMPL", "NAND", "COHERENCE")
+    declared: set[tuple[str, str]] = {
+        ID.canonical_pair(_op_ref(op, "src"), _op_ref(op, "dst"),
+                          op.get("op_type"))
+        for op in admitted
+        if str(op.get("op_type") or "").upper() in eligible}
+    extra = 0
+    for op in admitted:
+        if str(op.get("op_type") or "").upper() != "MITIGATES":
+            continue
+        target = op.get("target") or op.get("target_edge") or {}
+        if not isinstance(target, dict):
+            continue
+        # ⛔ the OPERATOR PASS' coercion here, not the pre-pass': a falsy-but-present ref
+        # lands in `emitted_edges` under its COERCED spelling (`str(o.get("src", ""))`),
+        # and the target pair is read the same way (`str(target.get("src", ""))`) — so
+        # `or ""` registered a pair the writer never records and missed the one it does
+        # (#15960 round-23 review).
+        pair = (ID.ident(_op_ref(target, "src")),
+                ID.ident(_op_ref(target, "dst")))
+        if pair in declared:
+            continue
+        extra += 1
+        declared.add(pair)
+    return len(admitted) + extra
+
+
+def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
     """The emitted point/event names an operator wires — only the operators it keeps.
 
     The operator path has no pure writer-side predicate to call, so this is a
@@ -295,11 +1246,16 @@ def _operator_endpoints(embed_list: dict,
       `target_edge` pair (which the writer wires as its own edge). ⛔ NOT
       `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
       path, so reading them can only invent connectivity;
-    * an operator whose endpoint folds to an emitted ENTITY **and does not resolve to
-      an emitted point/event** is skipped — the writer resolves first
-      (`_resolve`, which consults `point_ids`/`event_ids`) and its entity guard
-      lives in the mint, reached only when the ref did NOT resolve, so an endpoint
-      that names an emitted claim is wired even when it also folds to an entity;
+    * ⛔ an operator with a side that resolves to NOTHING is skipped WHOLE, at any
+      bucket: the writer's `if not src or not dst: continue` emits nothing, so nothing
+      it names is wired and its resolvable side must not be credited. That covers the
+      ENTITY-named side (the mint index refuses to mint it, which is what makes it
+      resolve to nothing) and the falsy ref the pre-pass never minted while the
+      operator pass coerced it (#15960 rounds 23-24);
+    * an endpoint that names an emitted claim is wired even when it also folds to an
+      entity: the writer resolves FIRST (`_resolve`, which consults `point_ids`/
+      `event_ids`) and its entity guard lives in the mint, reached only when the ref
+      did NOT resolve;
     * a resolved self-edge is skipped, as the writer skips it;
     * a `MITIGATES` whose target pair is ABSENT is skipped ENTIRELY — with nothing
       to mint, the writer drops the whole operator, its own edge included
@@ -338,11 +1294,16 @@ def _operator_endpoints(embed_list: dict,
       is a safe local default, not a model of that path — an emission in that shape
       is a `s5_failed` capture, and this instrument still scores the rest of it.
     """
-    points = _as_dicts(embed_list.get("points") or [], mapping_ok=False)
-    events = _as_dicts(embed_list.get("events") or [], mapping_ok=False)
-    atoms = points + events
-    resolve = _resolver([_name_of(a) for a in atoms])
-    entities = {_fold(n) for n in entity_names if n}
+    # ⛔ the ONE population (see `_payload_items`): a carrier the write path DROPS owns
+    # no id, so it can neither resolve nor claim the bucket — building these from the
+    # raw section let a `#10360`-refused point own a spelling the writer resolves to a
+    # surviving EVENT, so the operator was credited to the wrong bucket and the row
+    # read as unconnected (round-11 review).
+    # ⛔ the RESOLVER is shared with the admission count and its materialised-target
+    # ledger (`_emit_identity`), so this leg, that count and the writer's `src == dst`
+    # / `emitted_edges` pairs are ONE decision about which node a ref addresses
+    # (#15960 round-17 review).
+    points, resolve_ref = ID.points, ID.resolve_ref
     # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
     # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
     # nodes (`_content_id("pt", …)` vs `_content_id("ev", …)`), so one operator naming
@@ -351,8 +1312,12 @@ def _operator_endpoints(embed_list: dict,
     # as — and dual emission is the NORMAL case here (a typed Object plus a
     # `statement` paraphrase). So each endpoint is recorded into the bucket it
     # actually resolves to.
-    point_names = {_fold(_name_of(a)) for a in points}
+    point_names = {_fold(_name_of(a, "point")) for a in points}
     out: dict[str, set[str]] = {"point": set(), "event": set()}
+
+    def _node_key(node):
+        """Comparable identity of a resolved node: a folded atom name, or the token."""
+        return _fold(node) if isinstance(node, str) else node
 
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
@@ -361,86 +1326,58 @@ def _operator_endpoints(embed_list: dict,
         op_type = str(op.get("op_type") or "").upper()
         if op_type not in OPERATOR_TYPES:
             continue
-        src = str(op.get("src") or "").strip()
-        dst = str(op.get("dst") or "").strip()
+        src = _op_ref(op, "src").strip()
+        dst = _op_ref(op, "dst").strip()
         if not src or not dst:
             continue
-        left, right = resolve(src), resolve(dst)
-        # the writer resolves FIRST and refuses an entity only through the mint,
-        # which a resolved ref never reaches — so the entity test keys on the
-        # UNRESOLVED side (#15960 review)
-        if ((left is None and _fold(src) in entities)
-                or (right is None and _fold(dst) in entities)):
-            continue
-        # ONE repeated spelling mints ONE node, so two unresolved spellings that fold
-        # together ARE a self-edge to the writer and drop the operator — the same
-        # collapse the target pair below applies, and decidable on the RAW text.
-        if left is None and right is None and _fold(src) == _fold(dst):
+        left, right = resolve_ref(src), resolve_ref(dst)
+        # ⛔ THE WRITER'S GATE, applied to the leg too: a side that resolves to nothing
+        # makes the operator drop WHOLE (`if not src or not dst: continue`), so nothing
+        # it names is wired. Crediting the resolvable side of a half-resolved operator
+        # was a false PASS — the `#5060` falsy ref is the reachable shape, because the
+        # pre-pass never mints it (`str(_op.get(_side, "") or "")`) while the operator
+        # pass COERCES it (#15960 round-23 review). ⛔ A MINTED side is not None (the
+        # mint index resolves it), so this drops only the shapes the writer drops.
+        if left is None or right is None:
             continue
         # the writer's operator identity is `_norm` (`point_ids`/`event_ids` are keyed
         # on it), so two RESOLVED spellings that fold together are ONE node too and the
         # operator is dropped — comparing the resolved spellings exactly missed that
         # and credited an edge the graph does not carry
-        if left is not None and right is not None and _fold(left) == _fold(right):
+        if left is not None and right is not None \
+                and _node_key(left) == _node_key(right):
             continue
         if op_type == "MITIGATES":
             target = op.get("target") or op.get("target_edge") or {}
             if not isinstance(target, dict):
                 continue
-            raw_src = str(target.get("src") or "").strip()
-            raw_dst = str(target.get("dst") or "").strip()
+            raw_src = _op_ref(target, "src").strip()
+            raw_dst = _op_ref(target, "dst").strip()
             # an ABSENT pair leaves nothing to mint, so the writer drops the whole
             # operator; a present-but-unresolvable pair is MINTED (#2552 pre-pass),
             # so the operator and its own edge survive
             if not raw_src or not raw_dst:
                 continue
-            t_src, t_dst = resolve(raw_src), resolve(raw_dst)
-            # the entity refusal keys on the UNRESOLVED side, exactly as for the
-            # operator's own endpoints: a resolved name never reaches the mint.
-            if ((t_src is None and _fold(raw_src) in entities)
-                    or (t_dst is None and _fold(raw_dst) in entities)):
-                continue
-            # ONE repeated spelling mints ONE node, and the writer then finds
-            # `t_src == t_dst` and drops the operator. Decided on the RAW text
-            # because both sides resolve to nothing, so the test below cannot see it.
-            if t_src is None and t_dst is None and _fold(raw_src) == _fold(raw_dst):
+            t_src = resolve_ref(raw_src)
+            t_dst = resolve_ref(raw_dst)
+            # ⛔ and the same whole-operator drop: `_mitigation_target_warning` refuses
+            # a pair with an unresolved side ("target edge not emitted … dropped"), so
+            # the MITIGATES — and the endpoints it would have wired — are not there.
+            if t_src is None or t_dst is None:
                 continue
             # ⛔ FOLD equality: the writer's identity here is `_norm`, and the pair is
             # compared by id. Two emitted spellings that fold together are ONE node, so
             # the pair is never in `emitted_edges` and `_mitigation_target_warning`
             # drops the WHOLE operator — its own edge included (#15960 review).
-            if t_src is not None and t_dst is not None and _fold(t_src) == _fold(t_dst):
+            if t_src is not None and t_dst is not None \
+                    and _node_key(t_src) == _node_key(t_dst):
                 continue
             for n in (t_src, t_dst):
-                if n:
+                if isinstance(n, str) and n:
                     out[_bucket_of(n)].add(_fold(n))
         for n in (left, right):
-            if n:
+            if isinstance(n, str) and n:
                 out[_bucket_of(n)].add(_fold(n))
-    return out
-
-
-def _referenced_names(embed_list: dict) -> set[str]:
-    """Every name a claim/event names via ``about_entities`` or a participant slot.
-
-    An Object is connected to the operating model when a Point/Event is ABOUT it —
-    the product's most common Object linkage — and an entity carries neither
-    field itself, so this is linkage evidence FOR the entity that no per-item read
-    could see (#15960 review).
-    """
-    out: set[str] = set()
-    for _label, key, *_rest in BUCKETS:
-        for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
-            _walk_names(item.get("about_entities"), out)
-            slots = item.get("slots") or {}
-            if isinstance(slots, dict):
-                # ⛔ subject/object ONLY. `slots.event` binds event-as-CONTENT
-                # (#1417 B2) and nothing resolves it against emitted entities, so a
-                # held SURFACE name there is not a reference to an Object (#11021);
-                # the writer's `_SLOT_ENTITY_ROLES` is the same pair.
-                for part in ("subject", "object"):
-                    for entry in _as_dicts(slots.get(part) or []):
-                        _walk_names(entry.get("name"), out)
     return out
 
 
@@ -462,20 +1399,36 @@ def _named_in_row(item: dict, row_text: str) -> bool:
     return set(name_words) <= set(S.content_words(row_text))
 
 
-def _name_of(item: dict) -> str:
-    """The spelling another section uses to NAME this item.
+def _item_name(item: dict) -> str:
+    """The writer's coercion of an item's NAME — `str(e.get("name", "")).strip()`.
 
-    `name` for an entity, `content` for a point/event — the field the operator
-    resolver matches a `src`/`dst` against.
+    ⛔ NO `or ""`: a falsy-but-PRESENT name (`0`, `False`) is WRITABLE as its coerced
+    text (#5060), and one module must not hold three forms of one attribute — the
+    population (`_payload_items`) keeps `"0"` while `_name_of`/`_entity_slot_key`
+    returned `""`, which reported a session refusal and `linked=False` for an emission
+    the graph writes (round-13 review).
     """
-    for key in ("name", "content"):
-        v = item.get(key)
-        if isinstance(v, str) and v.strip():
-            return v.strip()
-    return ""
+    return str(item.get("name", "")).strip()
 
 
-def _exact_names(item: dict) -> set[str]:
+def _item_content(item: dict) -> str:
+    """The writer's coercion of an item's CONTENT — the same `str(...)` with no `or ""`."""
+    return str(item.get("content", "")).strip()
+
+
+def _name_of(item: dict, bucket: str = "point") -> str:
+    """The spelling another section uses to NAME this item — BUCKET-AWARE.
+
+    ⛔ `name` for an ENTITY, `content` for a POINT/EVENT, because that is the writer's
+    identity: `point_ids`/`event_ids` are keyed on `_norm(content)` and a payload
+    point/event carries NO `name` key at all. Returning `name` first for every bucket
+    let an un-landed `name` on a point claim an operator endpoint (or hide the real
+    one) — measured in both directions (round-14 review).
+    """
+    return _item_name(item) if bucket == "entity" else _item_content(item)
+
+
+def _exact_names(item: dict, bucket: str = "point") -> set[str]:
     """The item's OWN spellings, exactly as emitted.
 
     `name` for an entity, `content` for a point/event (which is what an
@@ -486,26 +1439,44 @@ def _exact_names(item: dict) -> set[str]:
     an Object the edge does not touch.
     """
     out: set[str] = set()
-    for key in ("id", "name", "content"):
-        v = item.get(key)
-        if isinstance(v, str) and v.strip():
-            out.add(v.strip())
+    v = item.get("id")
+    if isinstance(v, str) and v.strip():
+        out.add(v.strip())
+    value = _name_of(item, bucket)
+    if value:
+        out.add(value)
     return out
 
 
 def _is_linked(p: dict, bucket: str = "",
                relations: set[str] | None = None,
                operators: dict[str, set[str]] | None = None,
-               referenced: set[str] | None = None,
-               emitted_entities: set[str] | None = None) -> bool:
+               referenced: tuple[set[str], set[tuple[str, str]]] | None = None,
+               entity_names: set[str] | None = None,
+               entity_keys: set[tuple[str, str]] | None = None,
+               master: dict | None = None,
+               subject_names: set[str] | None = None,
+               subject_keys: set[tuple[str, str]] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
-    Five ways, any of which is connectivity:
+    Five ways, any of which is connectivity — and each is the reference the WRITE
+    PATH actually creates, in the writer's own key space:
 
-    * ``about_entities`` — the claim is about named entities;
-    * ``slots`` — subject/object/event participants are filled;
-    * ``referenced`` — the item IS one of those names: an Object named by a claim
-      is connected to it, though an entity carries neither field itself;
+    * ``about_entities`` — a claim about an emitted entity by NAME, compared RAW as
+      Layer 1 compares it (the extractor strips the entity name, not the reference).
+      ⛔ A reference of this item's that does NOT resolve refuses the WHOLE session,
+      so the item cannot be connected at all — it is not merely "one route short";
+      ⛔ and a reference naming a §5 SUBJECT-kind entity is NOT an edge either: the
+      writer skips the topic channel there (`sdk.py`: `if _n in
+      subject_entity_names: continue`) because the BINDER owns that edge, and the
+      binder reads the point's `slots`, not its `about_entities` (#1370/#4934);
+    * ``subject``/``object`` slots on a POINT that `bind_point_subjects` actually
+      BINDS — resolved by ``(name, bare kind)`` AND past its subject-kind and
+      confidence gates. ⛔ NOT an Event's slots (nothing binds them) and NOT the
+      ``event`` role (event-as-CONTENT, nothing resolves it — #11021/#1417). A
+      refused slot costs connectivity only, so it does not block the other routes;
+    * ``referenced`` — the item IS one of those: an Object named by a claim is
+      connected to it, though an entity carries neither field itself;
     * participation in ``relations`` — an entity that is an endpoint of a relation
       the write path KEEPS (see `_kept_relations`);
     * participation in ``operators`` — a point/event named by an IMPL/NAND/
@@ -514,23 +1485,39 @@ def _is_linked(p: dict, bucket: str = "",
       (over-count) arms.
 
     The sets are passed in pre-collected by :func:`score` so each section is
-    walked once for the whole arm rather than once per row.
+    walked once for the whole arm rather than once per row. The comparison is
+    EXACT where the writer's is exact (Layer 1's entity references, relation
+    endpoints) and FOLDED where the writer's is `_norm` (operator endpoints) — see
+    each set's own note below.
     """
-    # Intersect about_entities / slot names with the emitted entity set when
-    # provided (#15962 review P1): commit_schema refuses dangling entity names
-    # (whole-session refusal, cannot be expressed per item), so an unresolved name
-    # must not credit connectivity.
-    refs: set[str] = set()
-    _walk_names(p.get("about_entities"), refs)
-    slots = p.get("slots") or {}
-    if isinstance(slots, dict):
-        for k in ("subject", "object"):
-            _walk_names(slots.get(k), refs)
-        if slots.get("event"):
-            _walk_names(slots.get("event"), refs)
-    if refs and (emitted_entities is None or (refs & emitted_entities)):
-            return True
-    exact = _exact_names(p)
+    about, _ignored = _about_entity_names(p) if bucket in ("point", "event") else (set(), [])
+    names = entity_names or set()
+    if about - names:
+        # ⛔ The item names something the emission never produced. Layer 1 refuses the
+        # session and nothing is POSTed, so neither this reference nor any other route
+        # is an edge the graph holds — returning True here would be the false PASS
+        # this module exists to remove. (A non-string entry is a different thing: the
+        # extractor filters it, so it refuses nothing and credits nothing.)
+        return False
+    # ⛔ The `about_entities` TOPIC CHANNEL is POINTS-ONLY: it is written inside
+    # `for pt in payload.get("points", …)` (`sdk.py`, `if dedup == DEDUP_NEW:` →
+    # `for name in (pt.get("about_entities") or [])`), and the EVENTS loop says so
+    # outright — "it is NOT materialized as an `about*` edge on this path (a
+    # separate, pre-existing gap — #8653)". So an Event's `about_entities` buys no
+    # edge at all, and applying the route to every bucket inflated the headline for
+    # the WHOLE event bucket (round-7 review).
+    # ⛔ A §5 SUBJECT-kind name buys NO edge on this route either: `sdk.py` skips the
+    # topic channel for it (`if _n in subject_entity_names: continue`, #1370/#4934)
+    # because the binder owns that edge — and the binder reads the point's `slots`,
+    # which the slot arm below already covers. Crediting it here inflates the
+    # headline on the COMMONEST Object kinds (team/organization/role/person), which
+    # is the over-count this module exists to remove.
+    if bucket == "point" and about & (names - (subject_names or set())):
+        return True
+    slot_keys, _unbound = _bound_slot_keys(p, bucket, entity_keys, master, subject_keys)
+    if slot_keys & (entity_keys or set()):
+        return True
+    exact = _exact_names(p, bucket)
     if not exact:
         return False
     # ⛔ Each connectivity set is scoped to the buckets whose nodes it can actually
@@ -545,26 +1532,88 @@ def _is_linked(p: dict, bucket: str = "",
     # Without this, a name that exists in two buckets credited whichever node the row
     # was credited as, inflating `matched_and_linked` — the epic's end-goal number.
     if bucket == "entity":
-        return bool(exact & (relations or set()) or {_fold(n) for n in exact} & (referenced or set()))
+        # EXACT on both sets, and in the writer's key for each route: a relation
+        # endpoint is resolved by equality, and an ABOUT reference by name while a
+        # slot reference is the ``(name, bare kind)`` pair `commit_schema` keys on.
+        ref_names, ref_keys = referenced or (set(), set())
+        return bool(exact & (relations or set())
+                    or exact & ref_names
+                    or {_entity_slot_key(p)} & ref_keys)
     if bucket in ("point", "event"):
+        # FOLDED: `_operator_endpoints` keys on the writer's `_norm`, because
+        # `point_ids`/`event_ids` are `_norm`-keyed dicts — two spellings that fold
+        # together ARE one node there, and the edge is wired.
         return bool({_fold(n) for n in exact} & ((operators or {}).get(bucket) or set()))
     return False
 
 
-def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
-    """The item's OWN declared kind, read from the bucket's kind field(s)."""
+def _emitted_kind(item: dict, fields: tuple[str, ...], label: str = "",
+                  master: dict | None = None) -> str:
+    """The kind the WRITE PATH lands for this item — its own default and repair.
+
+    ⛔ `execute_embed` never writes the declared spelling verbatim: a POINT lands as
+    `pkind or "statement"`, with `unclassified` and any kind outside the vocabulary
+    repaired to `_POINT_FALLBACK` ("statement"); an EVENT lands as
+    `ekind or "core:occurrence"` with the same two repairs to `_EVENT_FALLBACK`. Reading
+    the RAW field reported an EMPTY or `unclassified` kind for a graph that carries
+    `statement` — a false MISS by construction on the 25 ladder rows declaring
+    `core:statement`, which is the exact class #15960 exists to remove (round-10 review).
+
+    The vocabulary half needs ``master``; without it the default + `unclassified`
+    repair still applies and the OOV repair is NOT modelled — declared at the module
+    level, exactly as the entity arm is.
+    """
+    raw = ""
     for field in fields:
         v = item.get(field)
         if isinstance(v, str) and v.strip():
-            return v.strip()
-    return ""
+            raw = v.strip()
+            break
+    if label == "entity":
+        # ⛔ ONE reader for one quantity: `_entity_payload_kind` already applies the
+        # writer's default (`or "core:other"`) AND its `unclassified` repair, which is
+        # what the population/slot key uses — so reading the field again here reported
+        # `emitted_kind=""` / `"unclassified"` for an entity the graph lands as a typed
+        # Object (round-12 review).
+        return _entity_payload_kind(item)
+    if label not in ("point", "event"):
+        return raw
+    from tortoise.extractor_v2 import (
+        _EVENT_FALLBACK,
+        _POINT_FALLBACK,
+        _event_kind_forms,
+    )
+    from tortoise.extractor_v2 import (
+        UNCLASSIFIED as _UNCLASSIFIED,
+    )
+
+    if label == "point":
+        kind = raw or _POINT_FALLBACK["kind"]
+        if kind.lower() == _UNCLASSIFIED:
+            return _POINT_FALLBACK["kind"]
+        if master is not None and kind.lower() not in {k.lower()
+                                                       for k in (master.get("points") or {})}:
+            return _POINT_FALLBACK["kind"]
+        return kind
+    kind = raw or _EVENT_FALLBACK["kind"]
+    if kind.lower() == _UNCLASSIFIED:
+        return _EVENT_FALLBACK["kind"]
+    if master is not None and kind.lower() not in _event_kind_forms(master):
+        return _EVENT_FALLBACK["kind"]
+    return kind
 
 
 def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...], bool]]:
-    """Every emitted operating-model item, with its bucket label, text and rule."""
+    """Every emitted operating-model item the graph would RECEIVE, with bucket and rule.
+
+    ⛔ The same population the writer iterates (`_payload_items`), not the raw section:
+    a row credited to an item `execute_embed` drops reports a `kind_match` for an
+    emission that does not exist, which is the false pass this instrument exists to
+    remove (round-7 review).
+    """
     out: list[tuple[str, dict, str, tuple[str, ...], bool]] = []
     for label, key, text_fields, kind_fields, by_name in BUCKETS:
-        for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
+        for item in _payload_items(embed_list, label, key):
             text = " ".join(
                 str(item[f]) for f in text_fields
                 if isinstance(item.get(f), str) and item[f].strip()
@@ -606,7 +1655,7 @@ def _default_menu() -> dict[str, str]:
 
 
 def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
-              index: dict[str, list[str]]):
+              index: dict[str, list[str]], master: dict | None = None):
     """The ONE item a row is credited to: the item carrying the gold kind first,
     then the best text overlap.
 
@@ -616,16 +1665,24 @@ def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
     kind that WAS emitted — a false zero of exactly the class this repair is for.
     """
     def key(hit):
-        _ratio, _how, _label, item, fields = hit
-        k = oracle.resolve_kind(_emitted_kind(item, fields), menu, index)[0]
+        _ratio, _how, label, item, fields = hit
+        k = oracle.resolve_kind(_emitted_kind(item, fields, label, master), menu, index)[0]
         return (1 if gold_key is not None and k == gold_key else 0, _ratio)
 
     return max(hits, key=key)
 
 
-def score(rows: list[dict], embed_list: dict, threshold: float,
-          menu: dict[str, str] | None = None) -> dict:
+def score(rows: list[dict], embed_list: dict, threshold: float, *,
+          master: dict | None = None,
+          menu: dict[str, str] | None = None,
+          edus: list[dict] | None = None) -> dict:
     """Score the gold rows against ONE arm's emit list.
+
+    ``edus`` is the SOURCE TRANSCRIPT the writer saw. It is needed only for NAND
+    direction canonicalization, whose turns the writer derives from the transcript
+    (the quote is the anchor; the emission's `source_turn_id` is advisory) — pass the
+    arm's own so the operator ledger reproduces `emitted_edges` exactly, or leave it
+    out and get the writer's own answer for an emission with no transcript.
 
     ``menu`` is the declared claim-kind vocabulary (`kind_oracle.kind_menu`); it
     defaults to the live master list so the tool needs nothing passed in.
@@ -642,15 +1699,66 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         menu = _default_menu()
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
-    referenced = _referenced_names(embed_list)
-    entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [], mapping_ok=False)]
+    # ⛔ the ONE population: nameless entities are dropped and duplicates collapse on
+    # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
+    entity_items = _payload_items(embed_list, "entity", "entities")
+    entity_names = [_name_of(e, "entity") for e in entity_items]
+    # The writer's two entity keys: Layer 1 resolves an `about_entities` entry by
+    # NAME equality, and a slot reference by `(name, bare kind)`. Kept exact (only
+    # stripped) — a case- or whitespace-folding comparison here would credit a
+    # reference the write path refuses.
+    emitted_names = {n.strip() for n in entity_names if n.strip()}
+    emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
+    # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge
+    # through the BINDER (`is_subject_kind` → `subject_entity_names`, `sdk.py`), which
+    # reads the point's `slots` — so an `about_entities` entry naming one creates NO
+    # edge and must not credit connectivity (round-5 review). The predicate is fed the
+    # PAYLOAD spelling, because `is_subject_kind` is a RAW comparison: the bare/lowered
+    # form answered True for `Core:Team`, where both write doors answer False.
+    from tortoise.kind_guards import resolve as _guard_resolve
+    from tortoise.subject_binding import is_subject_kind as _is_subject_kind
+
+    # ⛔ The label a name ends up with is what LANDED, not what the payload declared:
+    # `kind_guards.resolve` REDIRECTS (a repo-slug name declared `core:naturalPerson`
+    # lands as an Object / `core:Project`), and `sdk.commit_session` re-derives
+    # `subject_entity_names` from the landed layers — discarding a name whose only
+    # write was redirected away from the subject label. Deciding from the payload kind
+    # therefore claimed the binder owned an edge the topic channel DOES create, and
+    # printed that false reason to the reader (round-8 review). `resolve` is pure on
+    # the CORE path (no graph read); a pack guard whose premise needs the graph's
+    # install set is a declared residual, taken here as ABSTAIN (which `resolve` yields
+    # for an empty installed set: no redirect, the declared layer stands).
+    def _landed_is_subject(name: str, payload_kind: str) -> bool:
+        declared_layer = "subject" if _is_subject_kind(payload_kind) else "object"
+        try:
+            return _guard_resolve(name, declared_layer, payload_kind,
+                                  installed=frozenset()).layer == "subject"
+        except Exception:
+            return declared_layer == "subject"
+
+    subject_names = {_item_name(e) for e in entity_items
+                     if _item_name(e)
+                     and _landed_is_subject(_item_name(e), _entity_payload_kind(e))}
+    # …and their SLOT keys, for the object-role label gate: the write door created
+    # these as :Subject, and the binder's object lookup is scoped to :Object.
+    subject_keys = {_entity_slot_key(e) for e in entity_items
+                    if _landed_is_subject(_item_name(e), _entity_payload_kind(e))}
+    referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
+                                  subject_keys)
+    dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
+    unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys, master,
+                                      subject_names, subject_keys, emitted_names)
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
     relations = {str(rel.get(side) or "").strip()
                  for rel in kept_relations for side in ("src", "dst")} - {""}
-    emitted_entities_folded = {_fold(n) for n in entity_names if n}
-    operators = _operator_endpoints(embed_list, entity_names)
+    # ⛔ ONE identity reader for the operator count, its materialised-target ledger
+    # and the endpoint leg, so they cannot disagree about which node a spelling
+    # addresses, which ref is refused, nor the canonical NAND pair
+    # (#15960 round-17/18/22 reviews).
+    op_identity = _emit_identity(embed_list, edus)
+    operators = _operator_endpoints(embed_list, op_identity)
 
     results = []
     for r in rows:
@@ -672,11 +1780,13 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         linked = False
         if matched:
             overlap, matched_by, bucket, item, kind_fields = _credited(
-                hits, gold_key, menu, index)
-            emitted_kind = _emitted_kind(item, kind_fields)
+                hits, gold_key, menu, index, master)
+            emitted_kind = _emitted_kind(item, kind_fields, bucket, master)
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
-            linked = _is_linked(item, bucket, relations, operators, referenced, emitted_entities_folded)
+            linked = _is_linked(item, bucket, relations, operators, referenced,
+                                emitted_names, emitted_slot_keys, master, subject_names,
+                                subject_keys)
 
         results.append(
             {
@@ -731,18 +1841,38 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         x["gold_kind"] for x in results if x["population"] == "ambiguous")
     return {
         "threshold": threshold,
-        "emitted_points": len(_as_dicts(embed_list.get("points") or [], mapping_ok=False)),
-        "emitted_entities": len(_as_dicts(embed_list.get("entities") or [], mapping_ok=False)),
-        "emitted_events": len(_as_dicts(embed_list.get("events") or [], mapping_ok=False)),
-        "emitted_relations": (
-            len([r for r in (embed_list.get("relations") or []) if isinstance(r, dict)])
-            if isinstance(embed_list.get("relations"), list)
-            else len(_as_dicts(embed_list.get("relations") or []))
-        ),
+        # ⛔ the ONE population, for the counts as well as the rows: a report that
+        # says "2 points" while the graph receives 1 is two readers for one quantity,
+        # which is the defect this module's docstring names (round-8 review).
+        "emitted_points": len(_payload_items(embed_list, "point", "points")),
+        "emitted_entities": len(_payload_items(embed_list, "entity", "entities")),
+        "emitted_events": len(_payload_items(embed_list, "event", "events")),
+        "emitted_relations": _relation_count(embed_list),
         # the writer's own answer, not the emission's claim: a relation it drops is
         # not an edge, so it cannot be what connects a row.
         "kept_relations": len(kept_relations),
-        "emitted_operators": len(_as_dicts(embed_list.get("operators") or [], mapping_ok=False)),
+        # ⛔ SESSION-level, not per row: Layer 1 refuses an unresolved
+        # `about_entities`/slot reference and the capture then POSTs NOTHING, so a
+        # reader must not read this emission's scores as what the graph holds.
+        "dangling_entity_refs": dangling_refs,
+        # ⛔ The OTHER failure mode, split out so neither is read as the other: these
+        # buy no edge and refuse NOTHING — `_resolve_slot_refs` drops a stray slot
+        # before Layer 1 runs ("a stray slot must never sink the whole commit"), and
+        # the extractor filters a non-string `about_entities` entry. The session
+        # still commits; the graph just does not get this edge.
+        "unbound_refs": unbound_refs,
+        # ⛔ the SAME predicate the operator leg applies: `execute_embed` drops an
+        # operator whose `op_type` is not one of `OPERATOR_TYPES` BEFORE resolving an
+        # endpoint ("operator with unknown op_type … dropped"), so counting the raw
+        # section printed a mechanism the graph never receives — two readers for one
+        # quantity on the very line whose other three counts mean "what is written"
+        # (round-9 review).
+        # ⛔ + the materialised TARGET IMPL: the writer appends it to the payload for
+        # every MITIGATES whose target pair is not already an emitted operator, and the
+        # output contract declares a MITIGATES as ONE entry carrying `target_edge` — so
+        # on contract-compliant data this offset is SYSTEMATIC, not an edge case
+        # (round-16 review).
+        "emitted_operators": _operator_count(embed_list, op_identity),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),
@@ -762,6 +1892,27 @@ def render(arm: str, res: dict, label: str) -> str:
         f"(**{res['kept_relations']}** the write path would keep), "
         f"**{res['emitted_operators']}** operators",
         f"- match threshold: {res['threshold']} content-word overlap",
+        *([f"- ⚠️ **{len(res['dangling_entity_refs'])}** `about_entities` reference(s) "
+           f"name no emitted entity ({', '.join(repr(x) for x in res['dangling_entity_refs'][:5])}"
+           f"{'…' if len(res['dangling_entity_refs']) > 5 else ''}) — Layer 1 refuses the "
+           f"WHOLE session (`commit_schema`) and `sdk.commit_session` returns before "
+           f"the POST, so the graph receives NOTHING and every score below describes "
+           f"an emission that was never written. Read this as a SESSION failure, not "
+           f"a row miss — and read the per-row `linked` column as describing the "
+           f"EMISSION, not the graph: only a row that itself carries one of these "
+           f"references is zeroed item-side, so a `linked=True` below is this "
+           f"session's unwritten edge and is 0 for every row."]
+          if res.get("dangling_entity_refs") else []),
+        *([f"- **{len(res['unbound_refs'])}** reference(s) buy no edge but refuse "
+           f"nothing ({', '.join(repr(x) for x in res['unbound_refs'][:5])}"
+           f"{'…' if len(res['unbound_refs']) > 5 else ''}) — a slot naming no emitted "
+           f"entity is DROPPED by `_resolve_slot_refs`; a slot past that gate but "
+           f"refused by `bind_point_subjects` (its kind or confidence band — the "
+           f"refusal is JOURNALED, not silent) creates no edge; an EVENT's slot binds "
+           f"nothing; and a non-string `about_entities` entry is filtered by the "
+           f"extractor before the payload. The session commits — the graph just does "
+           f"not get this edge."]
+          if res.get("unbound_refs") else []),
         f"- kind populations (all rows): **{a['choosable']}** choosable · "
         f"{a['unrated']} unrated · {a['oov']} out-of-vocabulary · {a['ambiguous']} ambiguous "
         f"— {a['alias']} of the choosable rows reach their kind by a spelling the "
@@ -841,6 +1992,8 @@ def main(argv=None) -> int:
                        for c in v2.chunk_transcript(edus)]
             story = v2.compile_stories(stories)
             embed = v2.run_s2(model, story, master, edus=edus)
+            # the writer saw THIS transcript, so its quote anchors are recoverable
+            score_edus = edus
         elif arm == "raw":
             # piece it, map EVERY piece, merge the emit lists (owner ruling:
             # discard no portion for length)
@@ -864,10 +2017,16 @@ def main(argv=None) -> int:
                 for k in merged:
                     merged[k].extend(_as_dicts(out.get(k), mapping_ok=(k == "relations")))
             embed = merged
+            # ⛔ every piece is ONE edu indexed 0, so the writer's `turn_by_point` is
+            # all-ties there and it never swaps a NAND — passing no transcript yields
+            # the same answer, and a merged re-indexing would invent an order the
+            # writer never saw.
+            score_edus = None
         else:
             raise SystemExit(f"unknown arm {arm}")
 
-        res = score(rows, embed, args.threshold, menu=menu)
+        res = score(rows, embed, args.threshold, menu=menu, master=master,
+                    edus=score_edus)
         res["arm"] = arm
         results[arm] = res
         (args.out_dir / f"{arm}.json").write_text(json.dumps(res, indent=2) + "\n")
