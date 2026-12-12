@@ -32,7 +32,8 @@ capture. One run per side.
 **Cost:** **47** LLM calls, **338,321 prompt + 31,788 completion** tokens (370,109 total), **$0.028251**,
 `calls_without_cost` **0 on all 47**, `retries` **0**, `truncated` **0**. ≈**70.1×** token amplification over
 the 5,280-char corpus. First capture `2026-12-12T01:22:59Z`, last capture of pass 2 `2026-12-12T01:27:55Z`
-(ack-sum **311.2 s**, ≈5m11s).
+(ack-sum **311.2 s**, ≈5m11s — the sum of the 12 captures' own `ack_seconds`, which is
+**311.16**; ⚠️ it is *not* the sum of `stats.elapsed_s`, which is **266.5 s**).
 
 ## 0. What this run is
 
@@ -247,8 +248,11 @@ core:agreement` (2) → `core:agreement → core:naturalPerson`, `core:naturalPe
 The `relation_write.reoriented` counter reads **5** on each pass.
 
 ⛔ **This is not a claim that orientation is now uniform:** `related` still carries 13 rows with no declared
-endpoint kinds, and `hasPart`/`serves`/`dependsOn` are 5 rows total. The 2 remaining `ownedBy` rows are
-`declared-ok` because the sentence happened to match the declaration.
+endpoint kinds, and `hasPart`/`serves`/`dependsOn` are 5 rows total. The 2 remaining `ownedBy` rows carry
+**no `orientation` block at all** (`orientation: null`, both in pass 2's `doc-02`) — no reversal was needed,
+because the sentence's own direction already matched the declaration. ⛔ There is no `declared-ok` outcome in
+the vocabulary the writer emits (`tortoise/relation_guards.py`: `as_asked` / `reversed_orientation`), and an
+earlier draft of this sentence named one.
 
 ## 8. Held and vetoed resolutions — the same contributor, at the same size
 
