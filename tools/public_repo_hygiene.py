@@ -684,6 +684,14 @@ def frontmatter(text: str) -> Frontmatter:
         # names how the key is written; the key is what follows it.
         name = _key_name(_NODE_PREFIX.sub("", key))
         scalar = _scalar(value)
+        if name in GUARD_KEYS and scalar.strip().startswith("*"):
+            # A YAML ALIAS (`a: &v true` then `confidential: *v`) resolves to a value this
+            # parser cannot see: `yaml.safe_load` reads `{'confidential': True}` while the
+            # literal `*v` is no declaration at all. That is the same UNKNOWN a flow
+            # collection is, so it takes the same arm (#15929 review, the last member of the
+            # node-property family this branch closes).
+            fields.unreadable_flow = True
+            continue
         if not scalar or scalar in BLOCK_SCALAR_INDICATORS:
             # The value, if any, is on the following INDENTED line(s) — `audience:` then
             # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
@@ -878,11 +886,12 @@ Reader = Callable[[str], bytes | None]
 def _filesystem_reader(root: Path) -> Reader:
     def read(path: str) -> bytes | None:
         full = root / path
-        if not full.is_file():
-            return None
         try:
             with full.open("rb") as handle:
                 return handle.read(HEAD_BYTES)
+        except (FileNotFoundError, NotADirectoryError):
+            # The only two answers that mean "there is no such object to grade".
+            return None
         except OSError as exc:
             # ⛔ NOT `None`. `None` is this Reader's "the object does not exist" answer, and
             # a file that cannot be READ is not a file with nothing to say: `None` graded it
@@ -1512,7 +1521,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.paths:
             targets = [_repo_relative(path, root) for path in args.paths]
-            missing = [path for path in targets if not (root / path).is_file()]
+            missing = []
+            for path in targets:
+                try:
+                    if not (root / path).is_file():
+                        missing.append(path)
+                except OSError as exc:
+                    # Same rule as the reader: a stat that could not be performed is a third
+                    # state (exit 2), never "absent, therefore clean" and never a traceback
+                    # whose exit status is 1 — the code this tool defines as "refused".
+                    raise UsageError(f"cannot stat {path}: {exc}") from exc
             if missing:
                 raise UsageError(
                     "does not name a file in the working tree: "

@@ -447,6 +447,13 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # anchor on the VALUE, and an explicit `?` key — all `{'confidential': True}` to yaml,
         # and all published before #15929 review.
         _write(repo, "docs/notes/block-explicit-key.md", "---\n? confidential\n: true\n---\n"),
+        # An ALIAS resolves to a value this parser cannot see: `yaml.safe_load` reads these as
+        # `{'confidential': True}` / `{'audience': 'private'}` while the literal `*v` is no
+        # declaration at all — the last member of the node-property family (#15929 review).
+        _write(
+            repo, "docs/notes/alias-confidential.md", "---\na: &v true\nconfidential: *v\n---\n"
+        ),
+        _write(repo, "docs/notes/alias-audience.md", "---\np: &p private\naudience: *p\n---\n"),
         # The VALID spelling of the same precedence question: an unreadable declaration
         # and a readable public claim in one document (the flow fixture above cannot be
         # spelled this way in valid YAML, so both shapes are pinned).
@@ -474,6 +481,8 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             "docs/notes/flow-escaped-value-only.md",
             '---\n{"title": "a \\" } b"}\n---\n',
         ),
+        # An alias of a key this guard does not read declares nothing about privacy.
+        _write(repo, "docs/notes/alias-title.md", "---\na: &v true\ntitle: *v\n---\n"),
         _write(
             repo,
             "docs/notes/flow-marked.md",
@@ -980,6 +989,20 @@ def test_a_file_that_cannot_be_read_is_not_a_pass(
         code, out, err = _run(capsys, "--root", str(repo), unreadable)
     finally:
         (repo / unreadable).chmod(0o644)
+    assert code == 2, out + err
+    assert "OK" not in out
+
+    # The PARENT DIRECTORY unreadable is the trigger whose answer differed between
+    # interpreters: `Path.is_file()` does not swallow EACCES, so on 3.12 the probe raised an
+    # uncaught PermissionError (exit 1 — "refused") and on 3.14 it returned False, which read
+    # as "does not exist" and graded the file clean (#15929 review). The probe is now the
+    # read itself, so both interpreters answer the same way.
+    locked = _write(repo, "docs/locked/secret.md", "---\nconfidential: true\n---\n")
+    (repo / "docs/locked").chmod(0o000)
+    try:
+        code, out, err = _run(capsys, "--root", str(repo), locked)
+    finally:
+        (repo / "docs/locked").chmod(0o755)
     assert code == 2, out + err
     assert "OK" not in out
 
