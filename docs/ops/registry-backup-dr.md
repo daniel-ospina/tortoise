@@ -1652,9 +1652,14 @@ field forever, so read that log line first and **fix the channel credentials**
 Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
 cover it: that kind fires on a deferred FILING — its search failing, or the
 CREATE it needs being refused — while a CLOSE is a separate write against an
-issue that already exists, and nothing records a refused PATCH. A credential that
+issue that already exists. A refused close **is** recorded, on the dedup object
+(`close_failed_at` / `close_failures`), which is what bounds the retry above;
+what it is NOT is published on `/status.alert_deferred`, so no `ALERTER_DOWN` is
+filed for it. A credential that
 lost `issues: write` outright trips ALERTER_DOWN through the create arm; one that
-is refused only on close is silent here and stays in this log line. The cooldown
+is refused only on close is silent on the paging channel and surfaces here — in
+this log line, in `incidents_unresolved` on the two no-retry paths above, and as
+a still-open sentinel while the cooldown retries. The cooldown
 also means the retry is quiet,
 so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the

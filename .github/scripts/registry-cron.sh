@@ -2264,8 +2264,21 @@ fi
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
 # while the log read exactly like a healthy fresh deploy: the silent-inertness
 # class #3033 exists to end. The MESSAGE distinguishes them; the DECISION does
-# not (all three change nothing — see the arm).
-ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred.age_s) == null then "null" else "unknown" end' 2>/dev/null || echo absent)"
+# not (all three change nothing — see the arm) EXCEPT for the `null` one, which
+# is the single shape the uptime fallback may RESOLVE on — so `null` must be the
+# app's OWN null and nothing else.
+#
+# ⛔ A PRESENT block that OMITS `age_s` is `unknown`, never `null` (review P1 on
+# this PR). jq's `== null` is TRUE for a missing key, so the bare comparison
+# labelled a renamed/omitted field `null` — the one label the resolve arm acts on
+# — and a block of `{count:0, uptime_s:7200}` with no `age_s` key CLOSED a live
+# incident and deleted its dedup sentinel. Measured against the unmodified gate:
+# `{"alert_deferred":{"count":0,"uptime_s":7200,"window_s":1800}}` → `GH PATCH
+# …/issues/321 {"state":"closed"}`. That is the same fail-open class this arm's
+# `age_s: null` gate exists to close, reached through the drift variant instead
+# of the `"abc"` variant — so the presence of the KEY, not jq's null coalescing,
+# is what admits a shape into the fallback.
+ALERT_DEFERRED_AGE_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred|type) != "object" then "absent" elif (.alert_deferred.age_s|type) == "number" then (.alert_deferred.age_s|tostring) elif (.alert_deferred|has("age_s")) and (.alert_deferred.age_s == null) then "null" else "unknown" end' 2>/dev/null || echo absent)"
 ALERT_DEFERRED_WINDOW_S="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.window_s|type)=="number" then (.alert_deferred.window_s|tostring) else "null" end' 2>/dev/null || echo null)"
 ALERT_DEFERRED_COUNT="$(printf '%s' "$STATUS" | jq -r 'if (.alert_deferred.count|type)=="number" then (.alert_deferred.count|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 # `uptime_s` disambiguates `age_s: null` — see the resolve arm at the end of §1d.
@@ -2418,13 +2431,17 @@ else
   esac
   # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
   # boot". `unknown` (a PRESENT age this driver cannot measure: schema drift, a
-  # rewritten block, a proxy error body shaped as JSON) must NOT enter it. Doing
-  # so CLOSES a live incident and deletes its dedup sentinel on a shape that just
-  # proved the channel is not reporting normally, and the alert then flips ✅/🚨
-  # every run. It is the rule the analytics arm above states: a
-  # present-but-unmeasurable measurement is not an absent one.
+  # rewritten block, a proxy error body shaped as JSON) must NOT enter it, and
+  # neither must a block that simply OMITS `age_s` — which the extraction above
+  # labels `unknown` precisely so it cannot reach here. Doing so CLOSES a live
+  # incident and deletes its dedup sentinel on a shape that just proved the
+  # channel is not reporting normally, and the alert then flips ✅/🚨 every run.
+  # It is the rule the analytics arm above states: a present-but-unmeasurable
+  # measurement is not an absent one.
   # Measured before this gate existed: `age_s:"abc"`, `count:0`, `uptime:7200`
-  # closed the incident (#15957 review).
+  # closed the incident (#15957 review); with the gate but without the `has()`
+  # check above, `{count:0, uptime_s:7200}` (no `age_s` key) did the same (this
+  # PR's review).
   if [ "$ALERT_DEFERRED_AGE_S" = "null" ] \
      && [ -n "$ALERT_DEFERRED_COUNT_INT" ] && [ "$ALERT_DEFERRED_COUNT_INT" -eq 0 ] 2>/dev/null \
      && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \

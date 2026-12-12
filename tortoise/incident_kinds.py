@@ -215,7 +215,8 @@ KIND_NO_ELIGIBLE_TEAMS = "NO_ELIGIBLE_TEAMS"
 KIND_ENUM_DELTA = "ENUM_DELTA"
 KIND_GRAPH_NAME_RESOLUTION_FAIL = "GRAPH_NAME_RESOLUTION_FAIL"
 #: Driver-owned, and EMITTED as of #3412. ``_become_filer`` DEFERS a filing when
-#: its GitHub search fails (#3029), and the app publishes each deferral as
+#: its GitHub search fails (#3029) **or when the CREATE it needs is refused**, and
+#: the app publishes each deferral as
 #: ``/status.alert_deferred``; the DR driver is the reader that files. The app
 #: cannot be the writer — the process that defers is the process whose channel is
 #: deaf, so its silence is not evidence of recovery. Recovery is an AGE against
