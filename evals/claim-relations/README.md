@@ -339,7 +339,7 @@ runs as well as the count, and that is why the before/after table above lists bo
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
 | **`report-021` — CLOSED** | **reversed-order update** — was a false alarm, now recorded `neutral` | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, so the positional label ("B updates A") marked the FRESH value superseded. Stage 2 now states the direction (`NEWER: A|B|NONE`) and `_parse_confirm` enforces it in code: `NEWER: A` becomes `neutral`, an absent or ambiguous direction holds the pair |
 
-⛔ `report-014` (pre-`#15992` `production` only; `neutral` in 3/3 runs on the combined
+⛔ `report-014` (pre-`#15892` `production` only; `neutral` in 3/3 runs on the combined
 post-`#15892`+`#15835` head) and
 `polarity-001` are the two residuals to watch, and both are named rather than tidied — each
 fires intermittently and neither is the direction gate's doing.
@@ -946,7 +946,7 @@ pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the o
 alarms any mechanism records: the `llm-escalate` row records more and the count moves
 between runs, and the report-class alarms on the PRE-`#15892` `production` shape were
 `report-005` / `report-014` — both **CLOSED** at the shipped head (`0/3` on each shape,
-`0/6` overall; see the by-class table below), so the recurring extra alarm on the armed
+`0/6` overall; see the by-class table above), so the recurring extra alarm on the armed
 `labelled` row is `report-015`, not
 these two. On the shipped head the single past-belief over-write alarm is
 `polarity-001` — the reversed-order update `report-021` is CLOSED where the direction is
