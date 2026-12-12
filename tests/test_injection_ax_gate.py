@@ -168,8 +168,8 @@ def test_clean_and_noisy_epistemic_gating_disputes_goals_decisions_and_query_cei
 
         # Ontology boundary pin: Beta(2.625, 2.625) has v == 0.04 -> ep.contested MUST be False
         boundary_block = assemble_why_blocks(
-            clean_proj, [clean_ids["pt_boundary_2625"]], labels_by_id={clean_ids["pt_boundary_2625"]: "Point"}
-        )[clean_ids["pt_boundary_2625"]]
+            clean_proj, [clean_ids["pt_half"]], labels_by_id={clean_ids["pt_half"]: "Point"}
+        )[clean_ids["pt_half"]]
         assert boundary_block["ep"]["contested"] is False
 
         # Execute every non-arguable clean_world E0 item across ALL its wordings
