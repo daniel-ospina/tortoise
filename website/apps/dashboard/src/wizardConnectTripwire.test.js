@@ -610,10 +610,15 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
     'the surface row is labelled per family')
   // #14907 wave 3 (DECISION 13) + #15970: the picker is a CHECKLIST. A family click
   // still only REVEALS its surfaces (a multi-surface family selects nothing), and a
-  // single-surface family's click TOGGLES that leaf via nextWizardFamilyOpen (never
-  // leaving a deselected single-surface family open or collapsing another family's
-  // surface row).
-  assert.match(connect, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, picked\.length > 0\)\)[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
+  // single-surface family's click TOGGLES that leaf via nextWizardFamilyOpen.
+  // ⛔ The WIRING is what this asserts: the handler delegates the open-state decision
+  // to `nextWizardFamilyOpen` and must not select a multi-surface family. ⛔ It must
+  // NOT pin the helper's ARGUMENT TEXT — `nextWizardFamilyOpen(prev, f, picked.length > 0)`
+  // is one spelling of one behaviour, and hoisting the boolean into a named local
+  // makes the read clearer while reddening this regex (a false red on a better
+  // implementation, review P2 #15970). The untick SEMANTICS live in their own place:
+  // harnesses.test.js asserts every branch of `nextWizardFamilyOpen` behaviourally.
+  assert.match(connect, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f,[\s\S]{0,400}?if \(f\.surfaces\.length === 0\) toggleWizardHarness\(f\.id\)/,
     'a family click delegates open-state to nextWizardFamilyOpen and toggles only a single-surface family (#14907/#15970)')
   assert.match(connect, /onClick=\{\(\) => \{ setWizardFamilyOpen\(activeFamily\.id\); toggleWizardHarness\(sf\.id\)/,
     'a surface click toggles the leaf')
