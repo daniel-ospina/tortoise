@@ -1023,7 +1023,13 @@ file_alert() { # kind title body dedup_id
       return 0
     fi
   done < <(alert_keys_all "$kind" "$id")
-  printf '{"kind":"%s","issue_number":null,"filed_at":"%s"}' "$kind" "$(date -u +%FT%TZ)" > "$tmp"
+  # #3402: `team_id` is stamped EMPTY on every platform object this writes, so the
+  # BODY is authoritative: "names no subject" then means "pre-#2844 legacy
+  # object" rather than "any object the driver wrote", which is what lets the store
+  # tell a real subject named `global` from the platform incident it shares a key
+  # with. Never stamp a subject here — the driver's incidents are platform-scoped
+  # by construction.
+  printf '{"kind":"%s","issue_number":null,"filed_at":"%s","team_id":""}' "$kind" "$(date -u +%FT%TZ)" > "$tmp"
   # #3032: three outcomes, not two — 0 created, 1 already exists (the 412
   # race), 2 dedup UNRESOLVED (unsupported conditional write + no provable
   # object). Only 0/1 may proceed; 2 must never reach the search-only path.
@@ -1065,8 +1071,9 @@ file_alert() { # kind title body dedup_id
       # DIAGNOSTIC ONLY: resolution authority is decided by KIND_OWNERS ALONE,
       # here (`resolve_global`) and in the store (`resolve_incident`), never by
       # this field — there is deliberately no provenance exception.
+      # #3402: `team_id` stays EMPTY — see the create-once write above.
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":""}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -1107,7 +1114,7 @@ file_alert() { # kind title body dedup_id
     fi
     if [ -n "$num" ]; then
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":""}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"

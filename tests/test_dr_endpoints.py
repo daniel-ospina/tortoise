@@ -962,18 +962,28 @@ class TestDrSweep:
 
     def test_sweep_resolves_a_platform_incident_filed_under_the_global_spelling(
             self, client, dr_env, mem_storage, monkeypatch):
-        """Cycle-3 review P2: the platform subject has two spellings in the store
-        (`_` and a literal `global`), so a matcher that accepts `global` MUST also
-        resolve `global` — passing "" would read `_.json` and clear nothing, which
-        is what the first version of this branch did."""
+        """A platform incident recorded under the legacy `global` spelling is
+        cleared by the sweep — through the PLATFORM subject (`""`), not through a
+        subject named `global`.
+
+        Cycle-3 review P2 established that the sweep must not pass `""` and read
+        only `_.json`; #2844 made `_keys("")` the whole alias set, so `""` now
+        clears `global.json` too. #3402 makes the spelling MUST NOT reach
+        `resolve_incident(kind, "global")`: that is a DIFFERENT incident (a real
+        subject named `global`), and a subject-scoped read skips the body-less
+        platform sentinel as not its own — so resolving the spelling would strand
+        it. Pinned end-to-end by
+        `test_resolve_deletes_the_driver_sentinel_alias` (real store).
+        """
         _seed_team("team_x", nodes=2)
         fake = _FakeAlerts(open_subjects={"ENUM_DELTA": {"global"}})
         monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
 
         r = client.post("/v1/internal/backups/sweep", headers=INTERNAL_HEADERS)
         assert r.status_code == 200, r.text
-        assert ("resolve", "ENUM_DELTA", "global") in fake.calls
-        assert r.json()["incidents_resolved"] == ["ENUM_DELTA/global"]
+        assert ("resolve", "ENUM_DELTA", "") in fake.calls
+        assert ("resolve", "ENUM_DELTA", "global") not in fake.calls
+        assert r.json()["incidents_resolved"] == ["ENUM_DELTA"]
 
     def test_sweep_reports_a_listing_outage_instead_of_reading_clean(
             self, client, dr_env, mem_storage, monkeypatch):

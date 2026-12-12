@@ -22,6 +22,13 @@ with the R2 create-once object as the dedup LINEARIZATION POINT:
   a stale sentinel carrying a closed issue's number. Every read and delete path
   therefore consults ``PLATFORM_ALIASES``. Subject-scoped incidents keep exactly
   one key — never a sibling subject's (#2375).
+- **Reserved subject names (#3402):** `global` and `_` are also legal SUBJECT
+  names, so a real subject spelled that way shares a key with the platform
+  incident. The two are told apart by the sentinel BODY (``team_id``/``org_id``,
+  written by this store and by ``migrate_incident_subject``; the driver's
+  platform object carries the field EMPTY), and a reserved subject is WRITTEN
+  under ``SUBJECT_ESCAPE`` so the open path has an object the platform sentinel
+  does not occupy. Both directions skip the foreign sentinel on read AND delete.
 - ``resolve_incident`` closes the issue, pushes a "resolved" Telegram message,
   then deletes the dedup object (delete-to-resolve).
   ``resolve_incident_state`` is the same operation reporting WHICH fact it
@@ -85,6 +92,20 @@ DEDUP_PREFIX = "ops/alerts/"
 # writer. The store writes the canonical first entry; the DR driver writes
 # `global`. Both are read and both are deleted — see the module docstring.
 PLATFORM_ALIASES = ("_", "global")
+
+#: The suffix that re-keys a REAL subject whose name is a platform spelling
+#: (#3402). `global` and `_` are legal subject names (`_validate_org_id` accepts
+#: ``[A-Za-z0-9_-]``, and the reconcile path files `RESTORE_DRILL_FAILED` under
+#: the literal subject `global`), but each one's subject key IS a platform
+#: spelling — one object for two different incidents. ``_alias_states`` keeps
+#: them from ADOPTING each other by reading the sentinel BODY; the open path
+#: additionally needs an object the platform sentinel does not occupy, and this
+#: is it. `#` is outside the id grammar (`_validate_org_id` /
+#: `_validate_graph_id`) and outside the `{org}:{graph}` composition, so no
+#: subject the product can produce spells this key. Nothing already in R2 is
+#: orphaned: a pre-#3402 sentinel at the platform spelling is still READ for this
+#: subject whenever its body names it (see ``_keys``).
+SUBJECT_ESCAPE = "#subject"
 _PENDING_PREFIX = "ops/pending-push/"
 _SUPPRESSION_KEY = "ops/suppression.json"
 
@@ -372,34 +393,68 @@ class AlertStore:
         Subject-scoped: exactly one key — never a sibling subject's, and never
         the platform-scoped sentinel (the #2375 subject-scoping invariant).
         Platform-scoped: one per writer spelling.
+
+        The one subject that needs MORE than one key is a real subject whose
+        NAME is a platform spelling (#3402): its own spelling belongs to the
+        platform incident, so it is written under ``SUBJECT_ESCAPE`` and the
+        platform spelling is read as well, for a sentinel this same real subject
+        wrote before the escape existed.
         """
         if org_id:
-            return (f"{DEDUP_PREFIX}{kind}/{org_id}.json",)
+            own = f"{DEDUP_PREFIX}{kind}/{org_id}.json"
+            if org_id in PLATFORM_ALIASES:
+                # #3402: this subject's OWN spelling is also the PLATFORM's, so
+                # the store writes the escaped spelling and reads the platform
+                # one too — that is where a pre-#3402 sentinel for this same
+                # real subject lives, and orphaning it would file a duplicate.
+                return (f"{DEDUP_PREFIX}{kind}/{org_id}{SUBJECT_ESCAPE}.json", own)
+            return (own,)
         return tuple(f"{DEDUP_PREFIX}{kind}/{alias}.json" for alias in PLATFORM_ALIASES)
 
     def _key(self, kind: str, org_id: str) -> str:
         """The canonical key this store WRITES (the first alias)."""
         # NOTE: the subject is used verbatim (only an EMPTY one becomes "_"), so
-        # the literal subject "global" is a DIFFERENT object from the platform
+        # the literal subject "global" is a DIFFERENT incident from the platform
         # "_" — the restore-drill path files exactly that, and a resolver asked to
         # clear a `global` object must pass "global", not "" (cycle-3 review P2).
+        # Since #3402 that incident's WRITE key is the escaped spelling, because
+        # the platform `global.json` spelling is the driver's legacy alias.
         return self._keys(kind, org_id)[0]
 
     def _alias_states(self, kind: str, org_id: str) -> list[tuple[str, dict[str, Any]]]:
-        """Every sentinel that currently exists for this incident."""
+        """Every sentinel that currently exists for this incident.
+
+        The KEY alone cannot tell two incidents apart when a real subject is
+        named a platform spelling, so the sentinel BODY decides (#3402): a body
+        that names a subject belongs to that subject, and a body-less object is
+        the PLATFORM's (it predates the field). Each direction SKIPS a foreign
+        sentinel instead of adopting it — adoption is not the harmless half:
+        `resolve_incident` deletes what this returns, so pre-fix a real subject
+        named `global` closed the unrelated platform issue and deleted its
+        sentinel.
+        """
         out: list[tuple[str, dict[str, Any]]] = []
+        reserved = org_id in PLATFORM_ALIASES
         for k in self._keys(kind, org_id):
             state = _read_json(self._storage, k)
             if not state:
                 continue
-            # A PLATFORM spelling must not adopt a sentinel belonging to a real
+            # A subject-scoped sentinel carries its subject in the body; the
+            # driver's platform sentinel does not (it predates the field).
+            # `org_id` is that same field under the name main's deployed writers
+            # used, so a sentinel from either version is recognised.
+            body_subject = state.get("team_id") or state.get("org_id") or ""
+            # A PLATFORM read must not adopt a sentinel belonging to a real
             # subject literally named "global"/"_" — `hosted_api` opens
-            # RESTORE_DRILL_FAILED with that subject. A subject-scoped sentinel
-            # carries its subject in the body; the driver's platform sentinel
-            # does not (it predates the field). `org_id` is that same field
-            # under the name main's deployed writers used, so a sentinel from
-            # either version is recognised.
-            if org_id == "" and (state.get("team_id") or state.get("org_id")):
+            # RESTORE_DRILL_FAILED with that subject.
+            if org_id == "" and body_subject:
+                continue
+            # #3402: the mirror. A reserved NAME reads a platform spelling, which
+            # holds the platform incident unless the body names THIS subject. A
+            # non-platform key cannot hold another incident, so it stays
+            # accepted (a sentinel that predates the body field at a plain
+            # subject's own key is still that subject's).
+            if reserved and body_subject != org_id:
                 continue
             out.append((k, state))
         return out

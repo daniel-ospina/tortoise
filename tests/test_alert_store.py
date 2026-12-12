@@ -658,48 +658,83 @@ def test_platform_incident_key_contract():
     assert store._keys("STALE", "team_a") == ("ops/alerts/STALE/team_a.json",)
     assert store._key("STALE", "team_a") == "ops/alerts/STALE/team_a.json"
     # #2844 (round-7 P2): a REAL subject literally named `global` (or `_`) is
-    # not the subject-less platform incident. It keeps its OWN single key and is
-    # never an alias SET: aliasing it to the platform spelling would give one
-    # condition two create-once points (bash `alert_key` -> `_.json` vs this
-    # store -> `global.json`), consuming two sentinels and filing two issues.
-    assert store._keys("STALE", "global") == ("ops/alerts/STALE/global.json",)
-    assert store._key("STALE", "global") == "ops/alerts/STALE/global.json"
-    assert store._keys("STALE", "_") == ("ops/alerts/STALE/_.json",)
-    assert store._key("STALE", "_") == "ops/alerts/STALE/_.json"
+    # not the subject-less platform incident. #3402: its OWN spelling is a
+    # platform spelling, so the store WRITES the escaped spelling and still
+    # READS the platform one — that is where a pre-#3402 sentinel for this same
+    # real subject lives. Writing to the platform spelling would hand one
+    # condition two incidents' worth of meaning on one create-once point.
+    assert store._keys("STALE", "global") == (
+        "ops/alerts/STALE/global#subject.json", "ops/alerts/STALE/global.json")
+    assert store._key("STALE", "global") == "ops/alerts/STALE/global#subject.json"
+    assert store._keys("STALE", "_") == (
+        "ops/alerts/STALE/_#subject.json", "ops/alerts/STALE/_.json")
+    assert store._key("STALE", "_") == "ops/alerts/STALE/_#subject.json"
 
 
-def test_real_subject_named_global_never_cross_adopts_a_platform_incident():
-    """A real subject `global` and the subject-less platform incident stay apart.
+def test_a_reserved_subject_name_is_its_own_incident_not_the_platform_one():
+    """#3402: `global` and `_` as REAL subject names never become the platform
+    incident — neither by adopting it nor by being adopted BY it.
 
-    #2844 (round-7 P2): the two writers must agree on the KEY, but that
-    agreement must not be bought by merging two DIFFERENT incidents. A real
-    subject literally named `global` and the subject-less platform incident are
-    distinct: neither may adopt the other's sentinel, or recovery closes the
-    wrong issue while one condition silently loses its incident.
+    Pre-fix `open_incident(KIND, "global")` answered DEDUP (the real incident was
+    swallowed, never filed) and `resolve_incident(KIND, "global")` closed the
+    unrelated platform issue and DELETED its sentinel — a false "resolved" plus a
+    stranded/silenced platform incident. The two directions are pinned for BOTH
+    reserved names, and the discrimination is load-bearing: remove the body check
+    in `_alias_states` and the open arm (filed=False) and the resolve arm
+    (closes #55) both go red.
     """
-    # A real subject's sentinel (it carries its subject) must not be adopted by
-    # the platform incident — that would swallow the real team's issue #42.
-    real = MemoryStorage()
-    real.upload(
-        "ops/alerts/R2_DOWN/global.json",
-        json.dumps({"kind": "R2_DOWN", "team_id": "global", "issue_number": 42}).encode(),
-    )
-    ch = _FakeChannels()
-    store = _store(ch, storage=real)
-    assert store.open_incident("R2_DOWN", "") is True
-    assert list(ch.issues.values()) == ["[DR] R2_DOWN"]
+    for reserved in ("global", "_"):
+        # The platform sentinel, under the spelling a real subject of this name
+        # collides with, body-less — the driver's pre-#2844 shape and the only
+        # shape the platform writer ever produced.
+        platform_key = f"ops/alerts/R2_DOWN/{reserved}.json"
+        platform_sentinel = json.dumps({"kind": "R2_DOWN", "issue_number": 55})
 
-    # …and the mirror: the real subject must not adopt the platform sentinel
-    # (which predates the `team_id` field, so it carries none).
-    platform = MemoryStorage()
-    platform.upload(
-        "ops/alerts/R2_DOWN/_.json",
-        json.dumps({"kind": "R2_DOWN", "issue_number": 77}).encode(),
-    )
-    ch2 = _FakeChannels()
-    store2 = _store(ch2, storage=platform)
-    assert store2.open_incident("R2_DOWN", "global") is True
-    assert list(ch2.issues.values()) == ["[DR] R2_DOWN — global"]
+        storage = MemoryStorage()
+        storage.upload(platform_key, platform_sentinel.encode())
+        ch = _FakeChannels()
+        ch.issues[55] = "[DR] R2_DOWN"
+        ch._next = 56
+        store = _store(ch, storage=storage)
+
+        # The real subject FILES its own incident…
+        assert store.open_incident("R2_DOWN", reserved) is True
+        assert ch.issues == {55: "[DR] R2_DOWN", 56: f"[DR] R2_DOWN — {reserved}"}
+
+        # …and its resolve closes ONLY its own issue and deletes ONLY its own
+        # sentinel: the platform incident and its object survive untouched.
+        assert store.resolve_incident("R2_DOWN", reserved) is True
+        assert ch.closed == [56]
+        assert store.incident_open("R2_DOWN", "") is True
+        assert json.loads(storage.download(platform_key))["issue_number"] == 55
+
+        # The mirror: the platform incident must not read the real subject's
+        # sentinel as its own either — its resolve would close that issue and
+        # delete that sentinel, which is #2844's false "resolved" one layer over.
+        mirror = MemoryStorage()
+        mirror.upload(platform_key, json.dumps(
+            {"kind": "R2_DOWN", "team_id": reserved, "issue_number": 42}).encode())
+        ch2 = _FakeChannels()
+        ch2.issues[42] = f"[DR] R2_DOWN — {reserved}"
+        store2 = _store(ch2, storage=mirror)
+        assert store2.incident_open("R2_DOWN", "") is False
+        assert store2.resolve_incident("R2_DOWN", "") is False
+        assert ch2.closed == []
+        assert json.loads(mirror.download(platform_key))["issue_number"] == 42
+
+        # …and a pre-#3402 sentinel for this SAME real subject, at the platform
+        # spelling, is still ADOPTED: the escape must not orphan a live incident
+        # into a duplicate filing. Both body field names are read (`team_id` is
+        # what `#14003` writes, `org_id` what main's writers before it wrote).
+        for field in ("team_id", "org_id"):
+            legacy = MemoryStorage()
+            legacy.upload(platform_key, json.dumps(
+                {"kind": "R2_DOWN", field: reserved, "issue_number": 42}).encode())
+            ch3 = _FakeChannels()
+            ch3.issues[42] = f"[DR] R2_DOWN — {reserved}"
+            store3 = _store(ch3, storage=legacy)
+            assert store3.open_incident("R2_DOWN", reserved) is False
+            assert ch3.issues == {42: f"[DR] R2_DOWN — {reserved}"}
 
 
 def _sentinel(storage, kind, issue_number, writer=None, *, key="global"):
@@ -722,9 +757,12 @@ def _driver_sentinel(storage, issue_number, writer=None):
     """Seed the R2 object the bash DR driver's `file_alert` writes.
 
     Shape mirrors `.github/scripts/registry-cron.sh` (`kind`, `issue_number`,
-    `filed_at` with a `date -u +%FT%TZ` timestamp, plus `writer` since #3127),
-    under the legacy `global` alias so the alias-consulting paths are the ones
-    exercised.
+    `filed_at` with a `date -u +%FT%TZ` timestamp, plus `writer` since #3127 and
+    the EMPTY `team_id` every platform object carries since #3402 — the field the
+    store's body-based discrimination reads), under the legacy `global` alias so
+    the alias-consulting paths are the ones exercised. An older object predates
+    `team_id` entirely; both shapes must read as PLATFORM, which is what the
+    #3402 test asserts.
     """
     _sentinel(storage, "R2_DOWN", issue_number, writer)
 

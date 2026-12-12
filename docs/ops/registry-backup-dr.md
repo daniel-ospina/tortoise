@@ -905,7 +905,16 @@ silent-outage defect #3127 exists to fix — prefer the failure that pages. A st
 read is used rather than a search result because GH *search* is rate limited
 (~30/min) and matches titles heuristically, so "absent from the results" is not
 proof of closure. Subject-scoped incidents have exactly one key and are never
-crossed with another subject (#2375). Resolution is delete-to-resolve — the
+crossed with another subject (#2375). **A subject literally named `global` or
+`_` is a real subject, not the platform incident (#3402):** its key would be a
+platform spelling, so `AlertStore` WRITES it to `ops/alerts/{kind}/{name}#subject.json`
+and still READS the platform spelling — that is where a pre-#3402 sentinel for
+the same real subject lives. The two incidents are told apart by the sentinel
+BODY (`team_id`/`org_id`; the platform object carries it empty, and a pre-#2844
+object has no body subject at all), and each side skips the other on read AND
+delete — so clearing the real subject never closes or deletes the platform
+incident. A manual close of such an incident targets the `#subject` key.
+Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue
 state: an open issue is a no-op, a closed **or deleted (404)** issue re-files,
