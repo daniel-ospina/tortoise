@@ -36,8 +36,9 @@ held #7949's version of this idea and pinned benchmark-document LINE NUMBERS;
 it was retired in #15731 under #14948 ("measuring the artifact is not measuring
 the product"), because every inserted line reddened it and its only repair was
 re-pointing integers. This module pins the ARTIFACTS the run depends on (the
-pre-registration's hash, the commit ancestry of the scored log, the verdict
-rows' own numbers) and never a line number in prose.
+pre-registration's hash, the commit ancestry of the scored log, and each scored
+row's ``denominator``/``comparator``/``threshold`` against the bar the FROZEN
+bundle declares) and never a line number in prose.
 
 USAGE
 -----
@@ -438,7 +439,42 @@ def parse_verdict_log(log_path: Path) -> dict:
     return payload
 
 
-def check_verdict_log(log_path: Path, *, require_green: bool = False) -> list[str]:
+def _frozen_bars(prereg_json: Path | None = None,
+                 repo_root: Path | None = None) -> dict[str, dict] | None:
+    """The pre-registration's frozen per-criterion bars, keyed by criterion.
+
+    ``None`` when the bundle cannot be read — a caller that is a GATE must then
+    fail closed (a scored row may not be graded against a bar nobody declared).
+
+    ⛔ WHY THE BARS TRAVEL WITH THE CHECK (review finding 2). Every rule inside
+    ``check_verdict_log`` used to be internal to the ROW: numeric, positive, and
+    ``numerator <= denominator``. A log could therefore claim ``7/7`` on
+    denominators the pre-registration never declared — the checker never opened
+    ``preregistration.json``. The convergent registered-report practice is the
+    other half: freeze the plan under a content hash *and* compare the executed
+    analysis against the declared bar (RegCheck, arXiv:2601.13330; the Friedman
+    2026 registered-report template's SHA-256 freeze + deviation ledger).
+    """
+    path = Path(prereg_json) if prereg_json is not None else DEFAULT_PREREG_JSON
+    if not path.is_absolute():
+        path = Path(repo_root or ROOT) / path
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    criteria = doc.get("criteria") if isinstance(doc, dict) else None
+    if not isinstance(criteria, list):
+        return None
+    bars: dict[str, dict] = {}
+    for entry in criteria:
+        if isinstance(entry, dict) and entry.get("id") in REQUIRED_CRITERIA:
+            bars[str(entry["id"])] = entry
+    return bars
+
+
+def check_verdict_log(log_path: Path, *, require_green: bool = False,
+                      prereg_json: Path | None = None,
+                      repo_root: Path | None = None) -> list[str]:
     """Check a scored log's verdict table; return findings (empty = ok).
 
     Every rule here is a way a table could CLAIM a closing without the
@@ -450,6 +486,10 @@ def check_verdict_log(log_path: Path, *, require_green: bool = False) -> list[st
       denominator, and forbids a blocker;
     * every non-``GREEN`` row must NAME its blocker — a red row with no cause
       cannot be picked up by the next lane;
+    * every row must score against the bar the FROZEN bundle declares — the same
+      ``denominator``/``metric``, and (on a measured row) the same
+      ``comparator``/``threshold``. A row may not re-baseline the bar it is
+      scored against; an edited bar therefore reds instead of closing;
     * ``--require-green`` then requires 7/7 ``GREEN``: the closing rule.
     """
     findings: list[str] = []
@@ -477,6 +517,16 @@ def check_verdict_log(log_path: Path, *, require_green: bool = False) -> list[st
         findings.append(
             f"run.status must be 'COMPLETED', got {run.get('status')!r}")
 
+    # The FROZEN bar, not the row's own claim about itself. An unreadable bundle
+    # is a finding rather than a skip: this function is the closing gate, and a
+    # gate that cannot read the bar must not return an empty finding list.
+    bars = _frozen_bars(prereg_json, repo_root)
+    if bars is None:
+        findings.append(
+            "the frozen pre-registration bundle is unreadable — no scored row "
+            "can be checked against a bar nothing declares")
+        bars = {}
+
     rows = payload.get("verdicts")
     if not isinstance(rows, list):
         findings.append("verdicts must be a list of per-criterion rows")
@@ -501,13 +551,47 @@ def check_verdict_log(log_path: Path, *, require_green: bool = False) -> list[st
         denominator = row.get("denominator")
         if not isinstance(numerator, (int, float)) or isinstance(numerator, bool):
             findings.append(f"{cid}: numerator must be a number")
-        if not isinstance(denominator, (int, float)) or isinstance(denominator, bool):
+        denominator_known = (
+            isinstance(denominator, (int, float))
+            and not isinstance(denominator, bool))
+        if not denominator_known:
             findings.append(f"{cid}: denominator must be a number")
         elif denominator <= 0:
             findings.append(f"{cid}: denominator must be positive")
         elif isinstance(numerator, (int, float)) and numerator > denominator:
             findings.append(
                 f"{cid}: numerator {numerator} exceeds denominator {denominator}")
+
+        bar = bars.get(cid) if isinstance(cid, str) else None
+        if bar is None:
+            if bars:
+                findings.append(
+                    f"{cid}: the frozen bundle declares no bar for this "
+                    "criterion — a row cannot be scored against nothing")
+        else:
+            frozen_denominator = bar.get("denominator")
+            if denominator_known and denominator != frozen_denominator:
+                findings.append(
+                    f"{cid}: denominator {denominator} is not the frozen bar's "
+                    f"{frozen_denominator} — a scored row may not re-baseline the "
+                    "bar the pre-registration declared")
+            if row.get("metric") != bar.get("metric"):
+                findings.append(
+                    f"{cid}: metric {row.get('metric')!r} is not the frozen "
+                    f"bar's {bar.get('metric')!r}")
+            # A BLOCKED row is by definition UNMEASURED: it carries no comparator
+            # or threshold (`_blocked_row`), so only a row that measured
+            # something can be asked for the frozen pair.
+            if verdict in ("GREEN", "RED"):
+                if row.get("comparator") != bar.get("comparator"):
+                    findings.append(
+                        f"{cid}: comparator {row.get('comparator')!r} is not the "
+                        f"frozen bar's {bar.get('comparator')!r}")
+                if row.get("threshold") != bar.get("threshold"):
+                    findings.append(
+                        f"{cid}: threshold {row.get('threshold')!r} is not the "
+                        f"frozen bar's {bar.get('threshold')!r}")
+
         if verdict == "GREEN":
             if row.get("evidence_kind") != "measurement":
                 findings.append(
@@ -659,6 +743,21 @@ def _blocked_row(criterion: str, total: int, metric: str, error: Exception) -> d
         "blocked_by": f"{type(error).__name__}: {error}",
         "details": {"error": f"{type(error).__name__}: {error}"},
     }
+
+
+def _declared_total(criterion: str, fallback: int) -> int:
+    """A BLOCKED row's denominator: the FROZEN bar, never a runner-table literal.
+
+    The one path where the reader has nothing else to go on — the run raised — so
+    publishing a denominator the pre-registration never declared is the worst
+    time to invent a number (review finding 4: L3's blocked row published ``0/6``
+    for a criterion the bundle freezes at 5). ``fallback`` is used only when the
+    bundle itself cannot be read, where the row is already ``BLOCKED`` and the
+    checker reports the unreadable bar separately.
+    """
+    bars = _frozen_bars() or {}
+    declared = (bars.get(criterion) or {}).get("denominator")
+    return int(declared) if declared is not None else int(fallback)
 
 
 # ── L1: a reading moves the goal posterior, in BOTH directions ─────────────
@@ -847,6 +946,25 @@ def run_l2() -> dict:
 
     total = len(COMPARATORS) * len(_L2_RELATIONS) * len(JUDGEMENT_STATES) * 2
     total += 2 * 3 * len(JUDGEMENT_STATES) * 2
+    # ⛔ THE BAR DOES NOT MOVE WITH THE CODE (review finding 2). `COMPARATORS` is a
+    # mutable product mapping, so adding one spelling grows `total` and used to
+    # make the row GREEN at the NEW count while `PRE-REGISTRATION.md` and the
+    # frozen bundle still published 576 — an edited bar with nothing red. The row
+    # is scored against the FROZEN denominator, so a growth REDS and forces a
+    # re-cut of the bundle (a deliberate, visible act) instead of silently
+    # re-baselining the bar after the numbers were known.
+    frozen = _frozen_bars()
+    frozen_total = (frozen or {}).get("L2", {}).get("denominator")
+    if frozen_total is None:
+        failures.append(
+            "the frozen pre-registration bundle declares no L2 denominator — "
+            f"the {total} cells measured here cannot be scored against a bar")
+    elif total != frozen_total:
+        failures.append(
+            f"the decision table now spans {total} cells, but the "
+            f"pre-registration froze {frozen_total} — re-cut the frozen bundle "
+            "(PRE-REGISTRATION.md + preregistration.json) before scoring; a bar "
+            "may not move after the numbers are known")
     return _row("L2", passed=passed, total=total,
                 metric="decision_table_total_cells", threshold=total,
                 comparator="==", details=details, failures=failures)
@@ -1570,7 +1688,7 @@ def run_capstone(work_dir: Path | None = None,
         ("L1", 2, "impl_up_and_nand_down_delta",
          lambda: run_l1(base, db_uri)),
         ("L2", 576, "decision_table_total_cells", lambda: run_l2()),
-        ("L3", 6, "read_legs_excluding_retired",
+        ("L3", 5, "read_legs_excluding_retired",
          lambda: run_l3(base, db_uri)),
         ("L4", 3, "cascade_and_honest_denominator_invariants",
          lambda: run_l4(base, db_uri)),
@@ -1581,12 +1699,18 @@ def run_capstone(work_dir: Path | None = None,
         ("L7", 4, "explain_surface_names_reading_target_comparison",
          lambda: run_l7(base, db_uri)),
     )
+    # The literal totals above are only a FALLBACK: a blocked row's denominator is
+    # the bar the pre-registration declared, so a runner whose table drifted
+    # cannot publish a count the bundle never froze (review finding 4: L3's
+    # blocked row said 6 while the bundle says 5).
     rows: list[dict] = []
     for criterion, total, metric, runner in runners:
         try:
             rows.append(runner())
         except Exception as exc:
-            rows.append(_blocked_row(criterion, total, metric, exc))
+            rows.append(
+                _blocked_row(criterion, _declared_total(criterion, total),
+                             metric, exc))
     header = {
         "work_dir": str(base),
         "backend": db_uri or "embedded",
@@ -1620,7 +1744,9 @@ def cmd_check_prereg(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    findings = check_verdict_log(Path(args.log), require_green=args.require_green)
+    findings = check_verdict_log(Path(args.log), require_green=args.require_green,
+                                 prereg_json=Path(args.repo_root) / DEFAULT_PREREG_JSON,
+                                 repo_root=Path(args.repo_root))
     print(f"VERDICT TABLE: {'FAIL' if findings else 'OK'} ({args.log})")
     for finding in findings:
         print(f"  - {finding}")

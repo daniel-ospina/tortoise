@@ -5346,6 +5346,18 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     # claimed pair), and the system-default arm on
     # `baseline_system_default = true`, which `_set_point_baseline` CLEARS for
     # every non-inherited source — a judgement claims neither.
+    #
+    # ⛔ GATED ON NO SOURCE EVIDENCE, the SAME guard arm 2 carries and for the
+    # same measured reason (review finding 3). `baseline_source` does not survive
+    # a replay — `_set_point_baseline` emits no `PointAdded`/`PointRevised` for
+    # this write and the prop is not journaled — so after a replay EVERY derived
+    # judgement satisfies `baseline_source IS NULL` whatever the live row holds.
+    # Without the guard this arm would claim a source-bearing derived judgement
+    # and stamp `system-default` over its inherited prior, putting the point in
+    # the FROZEN provenance class so `_apply_source_inheritance` then skips it and
+    # the inherited belief is lost for ever — arm 2's documented failure, one
+    # claim class over. A point with source evidence is left inherit-eligible,
+    # which is the pre-hydration state the recompute already restores.
     from tortoise.goal_judgement import (
         DEFAULT_STRENGTH,
         JUDGEMENT_STATES,
@@ -5358,6 +5370,7 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         "AND (n.baseline_source = 'system-default' "
         "     OR n.baseline_source IS NULL) "
         "AND n.baseline_set IS NULL "
+        "AND NOT (n)-[:extractedFrom]->(:Source) "
         "RETURN n.id, n.judgementState, n.judgementStrength",
         params={},
     ).result_set
