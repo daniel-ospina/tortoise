@@ -535,14 +535,16 @@ tortoise record on --harness antigravity
 ```
 
 `--scope global|workspace|both` picks which `mcp_config.json` files the entry
-goes into. The default is `both`, writing the SAME entry to each: Antigravity's
-public MCP page (`antigravity.google/docs/mcp`) states no precedence between
-the two `mcp_config.json` files for `mcpServers`, while its built-in
-`agy-customizations` docs give the customization order **workspace
+goes into. The default is `both`, writing the SAME entry to each, because the
+two sources do not agree on what a disagreement would mean: Antigravity's
+public MCP page (`antigravity.google/docs/mcp`) states **no** precedence
+between the two `mcp_config.json` files for `mcpServers` (for the same-name
+case it says only "the server that is already running keeps it"), while its
+built-in `agy-customizations` docs give the customization order **workspace
 (`.agents/`) → declared configs → global (`~/.gemini/config/`) → built-in**
-(#16022, read live). Either way identical entries are the only shape where the
-ranking cannot change which entry wins. **The workspace file never carries a
-token**: `.agents/mcp_config.json` lives in a project that may be committed,
+(#16022, read live). Neither settles a DIFFERING `mcpServers` entry, so
+identical entries are the only shape where the question cannot change the
+answer. **The workspace file never carries a token**: `.agents/mcp_config.json` lives in a project that may be committed,
 and Antigravity documents no `${VAR}` indirection for `headers` — so
 `--api-key` requires `--scope global`, which writes the bearer form into
 `~/.gemini/config/mcp_config.json` and leaves the project untouched.
@@ -575,9 +577,17 @@ place.
 > `https://api.premiselabs.co/mcp` (no trailing slash), lazy tool loading works
 > via `call_mcp_tool(ServerName="tortoise", ...)` with cached schemas under
 > `~/.gemini/antigravity/mcp/tortoise/`, and `transcript.jsonl` records use
-> `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`. If you observe any discrepancy on
-> the `Stop` hook stdin payload or on another Antigravity surface, report what
-> you saw rather than working around it.
+> `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`.
+>
+> ⛔ **This release's importer still reads the OLD shape.** `parse_antigravity`
+> accepts `role` / `message.role` records only, so a session captured today
+> imports ZERO turns while `tortoise session verify antigravity` passes on its
+> own synthetic probe — a false PASS (#16011 / #16022). Confirm capture by
+> reading `transcript.jsonl` directly, not by trusting the verify verb, until
+> the parser maps `USER_INPUT` → user and `PLANNER_RESPONSE` → assistant.
+>
+> If you observe any discrepancy on the `Stop` hook stdin payload or on another
+> Antigravity surface, report what you saw rather than working around it.
 
 ### Pi (self-install)
 

@@ -253,11 +253,11 @@ def test_install_writes_both_scopes_and_reports_each_write(tmp_path):
 def test_an_api_key_with_a_workspace_target_is_refused(tmp_path):
     """⛔ THE LOAD-BEARING RULE OF THIS MODULE — a token in `.agents/` may be
     committed, and Antigravity documents no env-var indirection for `headers`
-    while its built-in docs rank the workspace file above the global one. So a
-    token plus a workspace target is refused outright: writing the bearer form
-    to the global file and the OAuth form to the project file would leave two
-    DIFFERENT entries where the project file wins, and the key the user pasted
-    could be inert with nothing on screen saying so.
+    while no source settles which of two DIFFERING entries wins. So a token plus
+    a workspace target is refused outright: writing the bearer form to the
+    global file and the OAuth form to the project file would leave two
+    DIFFERENT entries and the key the user pasted could be inert with nothing
+    on screen saying so.
 
     Mutation: replace the refusal with "workspace gets OAuth, global gets the
     key" (the first cut) — this REDs, and that shape is exactly the silent-inert

@@ -7230,10 +7230,11 @@ def _cmd_install_antigravity(args) -> int:
     * ``tortoise.antigravity_config`` writes the ``mcpServers.tortoise`` entry
       (``serverUrl`` + OAuth by default; a bearer header only when the caller
       supplies a key AND asks for ``--scope global`` — a token never goes into
-      the workspace ``.agents/`` file, which may be committed. Antigravity's
-      built-in ``agy-customizations`` docs rank the workspace file ABOVE the
-      global one, which is why the default ``both`` writes the SAME entry to
-      each — the ranking then cannot change the answer);
+      the workspace ``.agents/`` file, which may be committed. No source settles
+      which of two DIFFERING entries wins (the built-in docs rank customization
+      SCOPES; the public MCP page says only that an already-running server keeps
+      its name), which is why the default ``both`` writes the SAME entry to
+      each — the question then cannot change the answer);
     * ``capture_install`` writes the two hooks (``Stop`` = capture,
       ``SessionStart`` = install probe) plus their ``hooks.json``
       registrations.
@@ -20715,11 +20716,10 @@ def main(argv: list[str] | None = None) -> int:
     # `${MCP_TORTOISE_API_KEY}` reference — Hermes documents both, and its
     # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
     # #15607: `--scope` selects WHICH mcp_config.json files the Antigravity
-    # entry goes into. Antigravity's built-in docs rank the workspace file above
-    # the global one, so `both` is the default and writes the SAME entry to each
-    # — the ranking then cannot change which entry wins. `--api-key` forces
-    # `global`, because a token cannot go in a project file (see
-    # antigravity_config).
+    # entry goes into. No source settles which of two DIFFERING entries wins, so
+    # `both` is the default and writes the SAME entry to each — the question
+    # then cannot change the answer. `--api-key` forces `global`, because a
+    # token cannot go in a project file (see antigravity_config).
     inst.add_argument(
         "--scope", default="both", choices=["global", "workspace", "both"],
         help="Antigravity only: which mcp_config.json files to write — the "
