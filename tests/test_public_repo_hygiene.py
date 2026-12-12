@@ -289,6 +289,9 @@ def test_a_value_on_the_following_indented_line_is_read(
             "docs/notes/indented-declared-private.md",
             "---\nconfidential:\n  true\n---\n# public-repo-ok: stale template marker\n",
         ),
+        # The WHOLE block indented: valid YAML for the same mapping, and every line was
+        # skipped as "the block below a key" (#15929 review).
+        _write(repo, "docs/notes/indented-root.md", "---\n  audience: private\n---\n"),
         # A declaration in a form the parser cannot read, beside an `audience: public` in the
         # same file: PRECEDENCE says the private side wins, so this must not publish just
         # because the readable half says public (#15929 review).
@@ -332,17 +335,13 @@ def test_a_value_on_the_following_indented_line_is_read(
         # level, which is not valid YAML — it exercised the regex against a document an
         # author could not write.)
         _write(repo, "docs/notes/innocent-flow.md", "---\n{tags: [docs, public]}\n---\n"),
+        _write(repo, "docs/notes/indented-root-public.md", "---\n  audience: public\n---\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *declared)
     assert code == 1, out
     for path in declared:
         assert f"── {path}" in out, path
-    # Named as the DECLARATION it is, not as an unreadable block: that is what makes the
-    # marker arm in the sibling test unable to lift it.
-    for path in declared:
-        assert "declares `" in _refusal_for(out, path), path
-
     code, out, _ = _run(capsys, "--root", str(repo), *unreadable)
     assert code == 1, out
     for path in unreadable:

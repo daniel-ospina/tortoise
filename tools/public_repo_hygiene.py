@@ -539,12 +539,26 @@ def frontmatter(text: str) -> Frontmatter:
         start += 1
     if start >= len(lines) or lines[start].strip() != "---":
         return Frontmatter()
+    # The block itself, up to the closing fence (or the end of the head we read).
+    end = len(lines)
+    for probe in range(start + 1, len(lines)):
+        if lines[probe].strip() in {"---", "..."}:
+            end = probe
+            break
+    block = lines[start + 1 : end]
+    # ⛔ A block indented AS A WHOLE (`---\n  audience: private\n---`) is valid YAML — yaml
+    # reads it as the same top-level mapping — but every line was skipped as "indented", so
+    # the declaration vanished and the document published (#15929 review). The COMMON indent
+    # is normalised away, and only when every non-blank line shares it: a mixed block keeps
+    # its nesting, which is what `_block_value` reads.
+    indents = [len(raw) - len(raw.lstrip()) for raw in block if raw.strip()]
+    if indents and min(indents) > 0:
+        block = [raw[min(indents) :] if raw.strip() else raw for raw in block]
     fields = Frontmatter()
     #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
     flow: list[str] = []
     flow_depth = 0
-    for index in range(start + 1, len(lines)):
-        line = lines[index]
+    for index, line in enumerate(block):
         if line.strip() in {"---", "..."}:
             break
         if flow_depth > 0:
@@ -578,9 +592,9 @@ def frontmatter(text: str) -> Frontmatter:
             # The value, if any, is on the following INDENTED line(s) — `audience:` then
             # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
             # when the block cannot be reduced, so the unreadable arm still refuses it.
-            block = _block_value(lines, index)
-            if block:
-                scalar = block
+            value_block = _block_value(block, index)
+            if value_block:
+                scalar = value_block
         fields[name] = scalar
     if flow and flow_depth > 0:
         # Unterminated inside the frontmatter block: a collection this parser cannot close
