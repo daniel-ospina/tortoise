@@ -496,6 +496,7 @@ projects for the current OS user only; note that older Antigravity builds used
 `~/.gemini/config/mcp_config.json`).
 
 **Where to find or edit MCP config in current Antigravity:**
+
 - **Global config file (all surfaces — App, IDE, CLI):** `~/.gemini/config/mcp_config.json`
 - **Workspace config file (CLI & IDE):** `<workspace>/.agents/mcp_config.json` (Antigravity App reads global `~/.gemini/config/mcp_config.json` and plugin `plugins/<name>/mcp_config.json`)
 - **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header, or **Additional Options (`…`) → MCP Servers**)
