@@ -551,9 +551,17 @@ def test_a_deferred_filing_is_recorded_as_alert_path_health():
     assert block["last_error"] == "RuntimeError"
     assert block["age_s"] is not None and block["age_s"] >= 0
     assert block["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on: the
+    # counters are per-process and a deploy lands on every push touching
+    # `tortoise/**`, so `age_s: null` alone can never age out and an incident open
+    # across a deploy would stay open for ever. It must also track the caller's
+    # clock, or a long-lived process cannot be simulated (#15957 review).
+    assert block["uptime_s"] >= 0, "uptime_s must be published and non-negative"
     # The AGE is the measurement, so it must move with the clock.
     later = alert_path_health(now=datetime.now(UTC) + timedelta(seconds=600))
     assert later["age_s"] >= 600
+    assert later["uptime_s"] > block["uptime_s"], (
+        "uptime_s must follow the clock the caller supplies, not a frozen import-time value")
 
     # A recovered search records nothing new, so the age keeps growing past the
     # window and the driver resolves — a healthy path never RE-arms the signal.

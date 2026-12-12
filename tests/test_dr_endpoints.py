@@ -4180,6 +4180,15 @@ def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
         "no deferral yet is UNMEASURED, not fresh — the driver must leave an "
         "open incident alone on this shape")
     assert body["alert_deferred"]["window_s"] > 0
+    # `uptime_s` is the datum the driver clears a STRANDED incident on (a deploy
+    # resets the per-process counters, so `age_s: null` can never age out).
+    # Without this the key could be renamed or dropped at the
+    # `_alert_deferred_block` seam with every suite green — restoring "stranded
+    # open for ever". The sibling `.analytics` block pins its own `uptime_s` the
+    # same way (#15957 review).
+    assert isinstance(body["alert_deferred"]["uptime_s"], (int, float)), (
+        "uptime_s must be published — it is what tells a fresh boot from a healthy process")
+    assert body["alert_deferred"]["uptime_s"] >= 0
 
     # The PLUMBING, not just the derivation: the endpoint must pass the LIVE
     # cadence down. If it published the module constant instead, the window would
