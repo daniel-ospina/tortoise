@@ -2411,7 +2411,21 @@ else
   # rule the analytics arm above states — a present-but-unmeasurable age is not
   # an absent one. Measured by review before this gate existed: `age_s:"abc"`,
   # `count:0`, `uptime_s:7200` closed the incident (#15957 review).
-  if [ "$ALERT_DEFERRED_AGE_S" = "null" ] && [ "$ALERT_DEFERRED_COUNT" = "0" ] \
+  #
+  # ⛔ `count` takes the SAME digit/truncation path as `age_s`/`window_s`/
+  # `uptime_s` below (#15957 review): it was the one numeric field compared as a
+  # raw STRING, so a drifted rendering (`0.0`, or `"0"`) never matched `= "0"`
+  # and this escape hatch — the ONLY clear available on a null-age shape — went
+  # permanently inert, which is the alert-rot direction the arm exists to close.
+  # An unparseable count normalises to EMPTY, which cannot resolve: fail-closed.
+  ALERT_DEFERRED_COUNT_INT=""
+  case "$ALERT_DEFERRED_COUNT" in
+    ''|*[!0-9.]*|*.*.*) ;;
+    *) ALERT_DEFERRED_COUNT_INT="${ALERT_DEFERRED_COUNT%%.*}"
+       [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
+  esac
+  if [ "$ALERT_DEFERRED_AGE_S" = "null" ] && [ -n "$ALERT_DEFERRED_COUNT_INT" ] \
+     && [ "$ALERT_DEFERRED_COUNT_INT" -eq 0 ] 2>/dev/null \
      && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
      && [ "$ALERT_DEFERRED_UPTIME_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
     resolve_global ALERTER_DOWN "Resolved — the app has deferred nothing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so its alert path has been filing normally since it started."
