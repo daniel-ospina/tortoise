@@ -14383,6 +14383,19 @@ function MemorySources(props) {
   // the dismissed tile's key here is what makes Escape work; it clears on the
   // next focus, so re-focusing the tile shows the tooltip again.
   const [tooltipDismissed, setTooltipDismissed] = React.useState(null)
+  const [tooltipHovered, setTooltipHovered] = React.useState(null)
+  // SC 1.4.13 "dismissible", HOVER path: the tile's own `onKeyDown` fires only
+  // when the tile has keyboard FOCUS, and hovering a button does not focus it —
+  // so Escape did nothing for the pointer user, who is exactly the one a hover
+  // tooltip is shown to. While a tooltip tile is hovered, listen at the document
+  // and close it there. (The modal's own Escape listener is separate and is
+  // registered only while `sourceModalArmed`, and no tile is hoverable then.)
+  React.useEffect(() => {
+    if (!tooltipHovered) return undefined
+    const onKeyDown = (e) => { if (e.key === 'Escape') setTooltipDismissed(tooltipHovered) }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [tooltipHovered])
   const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
   const sourceModalRestoreRef = React.useRef(null)
   const sourceModalDialogRef = React.useRef(null)
@@ -14638,6 +14651,15 @@ function MemorySources(props) {
               key={t.key}
               className="integration-tile-cell"
               data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
+              onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
+              onMouseLeave={() => {
+                // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
+                // episode, not forever — WCAG 2.1's "persistent" requirement is
+                // that it stays until dismissed or the trigger is no longer
+                // hovered/focused.
+                setTooltipHovered((cur) => (cur === t.key ? null : cur))
+                setTooltipDismissed((cur) => (cur === t.key ? null : cur))
+              }}
             >
               <button
                 type="button"
@@ -14662,6 +14684,7 @@ function MemorySources(props) {
                   if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
                 }}
                 onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+                onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
               >
                 {/* the fixed-size logo slot: a REAL logo when the tile
                     declares one (a vendored mark under `public/marks/`, per
@@ -14797,7 +14820,7 @@ function MemorySources(props) {
         />
         <div className="toggle-body">
           <h4>GitHub Issues</h4>
-          <p>Syncs issues, pull requests, and status history from the repositories you choose.</p>
+          <p>Syncs issues, pull requests, and status history from your repositories.</p>
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
@@ -14914,7 +14937,7 @@ function MemorySources(props) {
         />
         <div className="toggle-body">
           <h4>GitHub Docs</h4>
-          <p>Syncs markdown files from each selected repository's docs/ folder.</p>
+          <p>Syncs markdown files from your repositories' docs/ folders.</p>
           {!githubConnected && !docsIndexed && docsWantOn ? (
             <p className="dim small">
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
@@ -15049,7 +15072,7 @@ function MemorySources(props) {
                   above reads "Indexing all N repos." under `All repos`, so the
                   same viewport contradicted itself on a privacy question. State
                   the mechanism, which is true in both modes. */}
-              <p className="dim small">All repos syncs everything you can access. Pick specific repositories to narrow it down.</p>
+              <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
                 <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
                   {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
