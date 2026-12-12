@@ -95,12 +95,17 @@ WHAT IT DOES NOT DO
   disclosed as `dangling_entity_refs` because it cannot be expressed per row —
   ⛔ while an unresolvable subject/object SLOT is instead DROPPED by
   `_resolve_slot_refs` ("a stray slot must never sink the whole commit"), so it
-  costs connectivity and nothing else; a slot whose `(name, bare kind)` matches the
-  EMITTED kind is credited here even where the writer REPAIRS a kind before the key
-  set (`_clean_slots` repairs a slot kind outside the accepted vocabulary, and
-  `execute_embed` repairs an entity's `unclassified`/out-of-vocabulary kind to
-  `_ENTITY_FALLBACK`) — the over-count direction, and deciding it needs the pack
-  vocabulary; the binder's THRESHOLDS are its module defaults
+  costs connectivity and nothing else; the writer's KIND REPAIRS are modelled only
+  where the caller supplies the master list — `score(master=…)` (which `main()`
+  does) runs `_clean_slots` with the real vocabulary, so a minted slot kind is
+  repaired exactly as the writer repairs it, while a caller that passes no master
+  leaves that kind unrepaired and scores the slot unbound (UNDER-count, and the
+  `unbound_refs` label says "does not resolve" rather than the false "names no
+  emitted entity"); an ENTITY's `unclassified`/out-of-vocabulary kind is repaired
+  by `execute_embed` to `_ENTITY_FALLBACK` and that arm is NOT modelled, so a slot
+  naming the repaired kind scores unbound (under-count) while one naming the
+  emitted kind is credited where the graph would have the repaired one
+  (over-count); the binder's THRESHOLDS are its module defaults
   (`decide_binding`), so a deployment with `TORTOISE_SUBJECT_TAU_*` set moves the
   writer's boundary and not this one; the binder also resolves its target against
   the STORE (`_resolve_target`) and only edges a `created_here` point, neither of
@@ -257,7 +262,8 @@ def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
 
 
 def _bound_slot_keys(item: dict, bucket: str,
-                     entity_keys: set[tuple[str, str]] | None = None
+                     entity_keys: set[tuple[str, str]] | None = None,
+                     master: dict | None = None
                      ) -> tuple[set[tuple[str, str]], list[str]]:
     """The slot references that become an EDGE — `bind_point_subjects`' own gates.
 
@@ -285,7 +291,7 @@ def _bound_slot_keys(item: dict, bucket: str,
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
-    slots = _cleaned_slots(item)
+    slots = _cleaned_slots(item, master)
     for role in ("subject", "object"):
         refs = slots.get(role) or []
         if bucket != "point":
@@ -312,29 +318,36 @@ def _bound_slot_keys(item: dict, bucket: str,
     return keys, unbound
 
 
-def _cleaned_slots(item: dict) -> dict:
+def _cleaned_slots(item: dict, master: dict | None = None) -> dict:
     """The item's ``slots`` as the write path FIRST sees them — ASKED, not copied.
 
     `_clean_slots` is the writer's own deterministic pre-Layer-1 pass: it drops a
-    non-list role, a non-dict ref and a blank name/kind, repairs a minted kind (not
-    modelled here — it needs the master vocabulary), and coerces ``confidence``
-    with ``float()`` and a [0,1] clamp. ⛔ Copying that coercion is how ``"0.9"``,
-    ``1.5`` and ``True`` came to be scored UNBOUND while the writer binds them
-    (round-3 review): the gate read a string where the writer had already produced
-    a float.
+    non-list role, a non-dict ref and a blank name/kind, REPAIRS a minted kind
+    against the master vocabulary, and coerces ``confidence`` with ``float()`` and a
+    [0,1] clamp. ⛔ Copying that coercion is how ``"0.9"``, ``1.5`` and ``True`` came
+    to be scored UNBOUND while the writer binds them (round-3 review): the gate read
+    a string where the writer had already produced a float.
+
+    ``master`` is threaded through from :func:`score` — pass the real list and the
+    KIND REPAIR comes for free; pass nothing and an out-of-vocabulary slot kind is
+    left unrepaired, which is the under-count residual stated at the module level
+    (the writer repairs it and the slot then resolves).
     """
     from tortoise.extractor_v2 import _clean_slots
 
     raw = item.get("slots")
     if not isinstance(raw, dict):
         return {}
-    return _clean_slots(raw, [], "") or {}
+    return _clean_slots(raw, [], "", master) or {}
 
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
     """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
     name = item.get("name")
-    kind = item.get("objectKind") or item.get("subjectKind") or item.get("kind")
+    # ⛔ `kind` ONLY: `execute_embed` builds the key from `e.get("kind")` and defaults
+    # anything else, so reading `objectKind`/`subjectKind` here would key a stored-row
+    # shape differently from the writer (round-4 review).
+    kind = item.get("kind")
     if not str(kind or "").strip():
         # ⛔ the writer DEFAULTS a missing entity kind before the key set
         # (`execute_embed`: `kind = str(e.get("kind", "")).strip() or "core:other"`),
@@ -347,7 +360,8 @@ def _entity_slot_key(item: dict) -> tuple[str, str]:
 
 
 def _entity_ref_keys(embed_list: dict,
-                     entity_keys: set[tuple[str, str]] | None = None
+                     entity_keys: set[tuple[str, str]] | None = None,
+                     master: dict | None = None
                      ) -> tuple[set[str], set[tuple[str, str]]]:
     """What the emission's claims REFERENCE, in the entity's two key spaces.
 
@@ -363,7 +377,7 @@ def _entity_ref_keys(embed_list: dict,
         for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
             about, _ignored = _about_entity_names(item)
             names |= about
-            slot_keys, _unbound = _bound_slot_keys(item, label, entity_keys)
+            slot_keys, _unbound = _bound_slot_keys(item, label, entity_keys, master)
             keys |= slot_keys
     return names, keys
 
@@ -390,13 +404,20 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
     return sorted(out)
 
 
-def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]]) -> list[str]:
+def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
+                       master: dict | None = None) -> list[str]:
     """References that buy no edge but refuse nothing — the session still commits.
 
-    Two arms, both silent in the emission: a slot the binder/S5 refuses (see
-    `_bound_slot_keys`), and a `about_entities` entry the extractor FILTERS out
-    because it is not a string. Neither refuses Layer 1, so neither may be reported
-    as a session failure — the only cost is the edge the graph does not get.
+    Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
+    which is why none of them may be reported as a session failure:
+
+    * a slot whose ``(name, bare kind)`` no emitted entity carries — DROPPED by
+      `_resolve_slot_refs` before Layer 1 runs;
+    * a slot past that gate that the BINDER refuses (a `subject` whose kind is not a
+      §5 Subject kind, or a confidence that does not bind) — journaled, not silent;
+    * an EVENT's slot naming no emitted entity — the same filter applies to event
+      slots, and nothing would bind them anyway;
+    * a non-string ``about_entities`` entry — FILTERED by the extractor.
     """
     out: set[str] = set()
     for label, key, *_rest in BUCKETS:
@@ -404,9 +425,9 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]]) -> l
             _about, ignored = _about_entity_names(item)
             out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
                     for x in ignored}
-            slot_keys, unbound = _bound_slot_keys(item, label, entity_keys)
+            slot_keys, unbound = _bound_slot_keys(item, label, entity_keys, master)
             out |= set(unbound)
-            out |= {f"{n} [{k}] (slot names no emitted entity)"
+            out |= {f"{n} [{k}] (slot does not resolve against emitted entities)"
                     for n, k in slot_keys if (n, k) not in entity_keys}
     return sorted(out)
 
@@ -695,7 +716,8 @@ def _is_linked(p: dict, bucket: str = "",
                operators: dict[str, set[str]] | None = None,
                referenced: tuple[set[str], set[tuple[str, str]]] | None = None,
                entity_names: set[str] | None = None,
-               entity_keys: set[tuple[str, str]] | None = None) -> bool:
+               entity_keys: set[tuple[str, str]] | None = None,
+               master: dict | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
     Five ways, any of which is connectivity — and each is the reference the WRITE
@@ -736,7 +758,7 @@ def _is_linked(p: dict, bucket: str = "",
         return False
     if about & names:
         return True
-    slot_keys, _unbound = _bound_slot_keys(p, bucket)
+    slot_keys, _unbound = _bound_slot_keys(p, bucket, entity_keys, master)
     if slot_keys & (entity_keys or set()):
         return True
     exact = _exact_names(p)
@@ -841,7 +863,8 @@ def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
     return max(hits, key=key)
 
 
-def score(rows: list[dict], embed_list: dict, threshold: float,
+def score(rows: list[dict], embed_list: dict, threshold: float, *,
+          master: dict | None = None,
           menu: dict[str, str] | None = None) -> dict:
     """Score the gold rows against ONE arm's emit list.
 
@@ -868,9 +891,9 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     # reference the write path refuses.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
-    referenced = _entity_ref_keys(embed_list, emitted_slot_keys)
+    referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
-    unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys)
+    unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys, master)
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
@@ -903,7 +926,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
             linked = _is_linked(item, bucket, relations, operators, referenced,
-                                emitted_names, emitted_slot_keys)
+                                emitted_names, emitted_slot_keys, master)
 
         results.append(
             {
@@ -1118,7 +1141,7 @@ def main(argv=None) -> int:
         else:
             raise SystemExit(f"unknown arm {arm}")
 
-        res = score(rows, embed, args.threshold, menu=menu)
+        res = score(rows, embed, args.threshold, menu=menu, master=master)
         res["arm"] = arm
         results[arm] = res
         (args.out_dir / f"{arm}.json").write_text(json.dumps(res, indent=2) + "\n")

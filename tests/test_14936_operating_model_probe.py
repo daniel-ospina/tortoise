@@ -580,6 +580,14 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
         assert res["unbound_refs"], (extra, res)
         assert res["dangling_entity_refs"] == [], (extra, res)
 
+    # the diagnostic must name WHY a slot buys nothing — "names no emitted entity" is
+    # false for a kind or confidence refusal, and it sends a reader to the wrong code
+    mismatched = {"slots": {"object": [{"name": "Retention", "kind": "core:other",
+                                        "confidence": 0.9}]}}
+    res = probe.score([row], {**emitted, "points": [{**point, **mismatched}]}, 0.45, menu=MENU)
+    assert res["unbound_refs"] == [
+        "Retention [other] (slot does not resolve against emitted entities)"], res
+
     # ── the `event` role and EVENT-carried slots bind nothing ───────────────────
     # ⛔ Each fixture names an emitted ENTITY — the only shape that discriminates:
     # a `slots.event` naming an *event* resolves to nothing under either reading.
@@ -639,6 +647,40 @@ def test_a_reference_the_writer_refuses_is_not_connectivity():
     lost_report = probe.render("narrative", lost, "synthetic")
     assert "buy no edge but refuse" in lost_report, lost_report
     assert "SESSION failure" not in lost_report, lost_report
+    # ⛔ and it must name the RIGHT mechanism: only an unresolved NAME is dropped by
+    # `_resolve_slot_refs`; the binder's own refusals are journaled by
+    # `bind_point_subjects`, and saying otherwise sends a reader to the wrong code
+    assert "bind_point_subjects" in lost_report, lost_report
+    assert "DROPPED by `_resolve_slot_refs`" in lost_report, lost_report
+
+
+def test_the_master_list_is_threaded_into_the_slot_cleaning():
+    """`score(master=…)` runs the writer's KIND REPAIR, so the slot resolves (#15960).
+
+    `_clean_slots` repairs a slot kind outside the writable vocabulary to
+    `_ENTITY_FALLBACK` (`core:other`) before Layer 1 compares it, and it only does
+    that when it is given the master list. `main()` passes the real one; a caller
+    that passes nothing leaves the kind unrepaired and scores the slot unbound — the
+    under-count residual the module states. This pins the THREADING (the vocabulary
+    is a synthetic stub, so a pack re-cut cannot redden it).
+    """
+    row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
+    master = {"objects": {"core:other": "anything not otherwise typed"}}
+    embed = {
+        "entities": [{"name": "Retention", "kind": "core:other"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement",
+                    "slots": {"object": [{"name": "Retention", "kind": "acme:widget",
+                                          "confidence": 0.9}]}}],
+    }
+
+    with_master = probe.score([row], embed, 0.45, menu=MENU, master=master)
+    assert with_master["items"][0]["linked"] is True, with_master["items"][0]
+    assert with_master["unbound_refs"] == [], with_master
+
+    # without the master the kind is not repaired, so the pair does not resolve
+    without = probe.score([row], embed, 0.45, menu=MENU)
+    assert without["items"][0]["linked"] is False, without["items"][0]
+    assert without["unbound_refs"], without
 
 
 def test_a_refused_slot_does_not_block_the_other_routes():
@@ -723,6 +765,19 @@ def test_the_slot_confidence_is_read_after_the_writers_coercion():
         res = probe.score([row], embed, 0.45, menu=MENU)
         assert res["items"][0]["linked"] is True, (confidence, res["items"][0])
         assert res["unbound_refs"] == [], (confidence, res)
+
+    # ⛔ the writer keys an entity on `kind` ONLY: an entity carrying `objectKind` but no
+    # `kind` is keyed `core:other`, so a slot naming its `objectKind` does NOT resolve.
+    # Reading `objectKind` here would credit a slot the writer drops.
+    object_kind_only = {"entities": [{"name": "Retention", "objectKind": "core:team"}],
+                        "points": [{"content": "retention is ninety days",
+                                    "pointKind": "statement",
+                                    "slots": {"subject": [{"name": "Retention",
+                                                           "kind": "core:team",
+                                                           "confidence": 0.9}]}}]}
+    res = probe.score([row], object_kind_only, 0.45, menu=MENU)
+    assert res["items"][0]["linked"] is False, res["items"][0]
+    assert res["unbound_refs"], res
 
     # …and an emitted entity with NO kind defaults to `core:other` before the key set,
     # so a slot naming `core:other` resolves against it
@@ -911,6 +966,20 @@ def test_connectivity_is_scoped_to_the_bucket_the_edge_actually_reaches():
     }
     item = probe.score([mit_row], mit, 0.45, menu=MENU)["items"][0]
     assert item["matched"] and item["linked"] is False, item
+
+    # ⛔ and a HALF-absent pair drops the operator too — the writer's test is
+    # `not (t_src and t_dst)`, so ONE missing side is enough. A pair with a resolved
+    # `src` and no `dst` must not credit that side (`or` vs `and` on the absent test
+    # is otherwise invisible, and it is the over-count direction).
+    # The ROW is the point the target pair NAMES, so a credited half-pair shows up as
+    # `linked=True` here; a row the pair does not name cannot discriminate `or`/`and`.
+    pair_row = _row(3, "A", "the schema freeze", "`agent-ops:rule`")
+    for half in ({"src": "the schema freeze"}, {"dst": "the schema freeze"}):
+        mit_half = {"points": mit["points"],
+                    "operators": [{"src": "the schema freeze", "dst": "at risk",
+                                   "op_type": "MITIGATES", "target_edge": half}]}
+        item = probe.score([pair_row], mit_half, 0.45, menu=MENU)["items"][0]
+        assert item["matched"] and item["linked"] is False, (half, item)
 
 
 def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():
