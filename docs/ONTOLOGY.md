@@ -131,7 +131,7 @@ Per-type edges (chosen over a single polymorphic edge — matrix-per-type archit
 | `aboutDocument` | Event → **Source** | unidirectional | many→many | `schema:about` (typed) | What document this Event is about. **A distinct predicate from `aboutSource`** — `aboutDocument` is snapshot-derivable and is rebuilt at the old point on replay; `aboutSource` is deliberately excluded and never resurrects. |
 | `aboutSource` | Point/Event → Source | unidirectional | many→many | `schema:about` (typed) | What Source this describes (e.g. an evaluation of a source). May coexist with `extractedFrom`. **Not snapshot-derivable by design.** |
 | `aboutAction` | Point → Point (legacy) | unidirectional | many→many | `schema:about` (typed) | Legacy predicate retained for historical Action edges (Action is no longer an entity type). No automatic producer. |
-| `TAGGED` | Point → Tag | unidirectional | many→many | `schema:keywords` | Free-form label on a Point. Tags are `:Tag` nodes (`objectKind: tag`) shared across Points via MERGE. **A user-authored Tag is first-class DATA, not a derived label** — durable Point content that survives rebuild. The Point's own `tags` property is the source; the `TAGGED` half is snapshot-derivable from it. A LIST of names drives the edge half; a truthy non-list is stored verbatim and gets no edges. |
+| `TAGGED` | Point → Tag | unidirectional | many→many | `schema:keywords` | Free-form label on a Point. Tags are `:Tag` nodes (`id = tag_<sha256(normalized_name)[:16]>`, indexed on `id` and `name`) shared across Points via `MERGE (t:Tag {id:$tid})`. **A user-authored Tag is first-class DATA, not a derived label** — durable Point content that survives rebuild. The Point's own `tags` property is the source; the `TAGGED` half is snapshot-derivable from it. A LIST of names drives the edge half; a truthy non-list is stored verbatim and gets no edges. |
 
 > **`about*` endpoint rules:** a `:Source` does not carry `aboutSubject`, `aboutObject`, or `aboutEvent` — what a source's contents are about is carried by the nodes extracted from it. Events do not describe other Events (`aboutEvent` has Event as target only).
 >
@@ -253,7 +253,7 @@ The slots shared across entity types, stated once here instead of repeated per t
 
 | Field | Applies to | Required on | Type | Standard | Meaning |
 |-------|------------|-------------|------|----------|---------|
-| `id` | all | ✅ all (Event: `eventId`; Source: `url`) | string | `dc:identifier` | Canonical identity. A Point prefers a ULID (content-addressed `pt_<sha>` is a sanctioned id form and the commit endpoint's idempotency anchor); Event uses `eventId`; Source uses `url`. |
+| `id` | all (plus `:Tag`) | ✅ all | string | `dc:identifier` | Immutable canonical identity across all seven node types (`Point`, `Subject`, `Object`, `Event`, `Source`, `Tag`, `Session`). A Point prefers a ULID (`pt_<sha>` is a sanctioned id form and the commit endpoint's idempotency anchor); `Event` mirrors `eventId` as a read alias; `Source` carries `url`/`canonicalUrl` as lookup properties (`src_<ulid>` at explicit write doors, deterministic `src_<sha>` at fold/stub time); `Tag` derives `tag_<sha>` deterministically from its normalized `name`. |
 | `status` | Point, Subject, Object, Event | — | enum | `pav:status` | Closed four-word lifecycle — `draft`, `live`, `deprecated`, `superseded` (§5). Absent reads `live`. `archived` is accepted on write as a synonym of `deprecated` and stored as `deprecated`. |
 | `validFrom` / `validTo` | all (Event alias `startedAt`/`endedAt`; Source = current version's window) | — | ISO8601 | `prov:generatedAtTime` / `prov:invalidatedAtTime` | **Valid time** — when the fact held in the world (§4.7). |
 | `createdAt` | all (Source: `ingestedAt`; Event: `capturedAt`) | ✅ Point, Subject, Object, Source | ISO8601 | `dc:created` | **Transaction-time start** — the graph-write clock (§4.7). |
@@ -338,7 +338,7 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 
 | Field | Type | Required | ISO/PROV/DC | Meaning |
 |-------|------|----------|-------------|---------|
-| `eventId` | ULID / content-addressed | ✅ | `dc:identifier` | Unique occurrence ID — ULID by default; the `AgentSession` Event uses a content-addressed form (hash of session_id + captured_at) as its deterministic MERGE anchor. |
+| `id` (`eventId` alias) | ULID / content-addressed | ✅ | `dc:identifier` | Immutable canonical occurrence ID (with `eventId` mirrored as a read/intake alias) — ULID by default; the `AgentSession` Event uses a content-addressed form (hash of session_id + captured_at) as its deterministic MERGE anchor. |
 | `eventKind` | string | ✅ | — | The §5 event-kind vocabulary + pack eventKinds. |
 | `format` | string | — | `dc:format` | Storage format (jsonl default, markdown). |
 | `startedAt` / `endedAt` | ISO8601 | — | `prov:startedAtTime` / `schema:startDate` | Valid-time extent — Event's **named alias** of `validFrom`/`validTo` (§4.7), not a distinct axis. |
@@ -373,7 +373,8 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 
 | Field | Type | Required | ISO/PROV/DC | Meaning |
 |-------|------|----------|-------------|---------|
-| `url` | string | ✅ | `dc:source` / `pav:retrievedFrom` | Permalink back to original — the Source's **identity**. |
+| `id` | string | ✅ | `dc:identifier` | Immutable canonical Source ID (`src_<ulid>` at explicit write doors; deterministic `src_<sha>` for fold/stub paths). |
+| `url` | string | ✅ | `dc:source` / `pav:retrievedFrom` | Permalink back to original — the Source's **lookup** property (URL moves/aliases never change `id`). |
 | `sourceKind` | string | ✅ | — | The extensible source TYPE vocabulary — core list and pack extension point in §5. Tier-form values (T0-T4) mirror to `credibilityTier` (dual-write). The meeting kinds register NEUTRAL. |
 | `credibilityTier` | string | — | — | T0-T4 credibility tier — the property the inheritance adapter reads. |
 | `contentHash` | string | ✅ | `premis:messageDigest` | **Version anchor** — the digest of the content read. A differing hash on re-fetch is a **new version**, not an edit. |
@@ -402,9 +403,9 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 | `reliabilityComponents` | JSON | — | — | Cache metadata: tier, decay, factor, assessment_count, derivation time. |
 | `reliability_derived_at` | ISO8601 | — | — | Cache freshness stamp. |
 
-**Versioning.** Identity is `url`; `contentHash` identifies a **version** of that identity. A re-fetched source whose content differs is a **new version, never an edit** — identity is stable, version is per-read, and the two are never conflated. The version history is append-only in the journal; the graph shows the current version, because the graph is a projection of the journal (`docs/architecture/STORAGE-ARCHITECTURE.md` → *3. The architecture: the ontology's own split, made physical*). A version transition appends a record that closes the previous version's window and records the new one; it does not rewrite an older graph node, because there is no older graph node. **A prior version's window is a journal fact, recoverable by replay** — never a second Source node per `url`.
+**Versioning.** Identity is `id` (looked up/deduplicated via canonicalized `url`); `contentHash` identifies a **version** of that identity. A re-fetched source whose content differs is a **new version, never an edit** — identity is stable, version is per-read, and the two are never conflated. The version history is append-only in the journal; the graph shows the current version, because the graph is a projection of the journal (`docs/architecture/STORAGE-ARCHITECTURE.md` → *3. The architecture: the ontology's own split, made physical*). A version transition appends a record that closes the previous version's window and records the new one; it does not rewrite an older graph node, because there is no older graph node. **A prior version's window is a journal fact, recoverable by replay** — never a second Source node per `id`.
 
-**What supersedes is the FACTS, not the source.** A version change makes previously-extracted entities out-of-date; it does not create a Source-to-Source link. Successor facts attach to the standing `:Source` (`extractedFrom` is keyed by `url`, which a version change does not move), and earlier facts are replaced through the ordinary `CORRECTS` mechanism (§3.1). **The source is the identity; the entities are the belief.**
+**What supersedes is the FACTS, not the source.** A version change makes previously-extracted entities out-of-date; it does not create a Source-to-Source link. Successor facts attach to the standing `:Source` (`extractedFrom` is keyed by `id`, which a URL rename or version change does not move), and earlier facts are replaced through the ordinary `CORRECTS` mechanism (§3.1). **The source is the identity; the entities are the belief.**
 
 **Extraction is version-scoped — the link carries the version read** (§3.3a). Currency is that recorded `sourceVersion` compared against the source's current `contentHash`: a read, never a stored flag. A Point read from more than one source carries a `sourceVersion` **per link**; it is **stale if ANY** link is behind its source's current version, and current only when every link is, so partial re-extraction surfaces as staleness rather than passing silently. Derived Events, Objects, and Subjects reach their source through their own links (`references`) rather than `extractedFrom`, so **the version anchor is a Point-level guarantee** — classes whose provenance does not pass through `extractedFrom` are not version-scoped.
 
@@ -482,7 +483,7 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 
 | Field | Point | Subject | Object | Event | Source |
 |-------|-------|---------|--------|-------|--------|
-| `id` | ✅ | ✅ | ✅ | ✅ `eventId` | ✅ `url` |
+| `id` | ✅ | ✅ | ✅ | ✅ (`eventId` alias) | ✅ (`url` lookup) |
 | kind tag | `pointKind` | `subjectKind` | `objectKind` | `eventKind` | `sourceKind` **(+ `documentKind` — the GENRE axis)** |
 | name/title | — | `name` | `name` | — | `title` |
 | `updatedAt` | ✅ | ❌ | ❌ | — | ✅ |

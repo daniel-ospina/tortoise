@@ -174,19 +174,24 @@ def test_a_legacy_eventid_only_node_is_healed_not_duplicated():
 
     # Cross-key collision pre-flight (mirrors migration 20261210000005 `dup_ids`):
     # a graph holding `:Event {id:'dup-X'}` beside `:Event {eventId:'dup-X'}`
-    # must REFUSE rather than converging both onto one canonical `id` and
-    # sealing the watermark over the duplicate.
+    # must skip ONLY the colliding target id while still healing unrelated
+    # non-colliding legacy `:Event` nodes and advancing the watermark (#15736).
     collide = _embedded("heal-collide.db")
     _raw_write(collide, "CREATE (e:Event {id:'dup-X', eventKind:'decision'})")
     _raw_write(collide, "CREATE (e:Event {eventId:'dup-X', eventKind:'AgentSession'})")
+    _raw_write(collide, "CREATE (e:Event {eventId:'legacy-good', eventKind:'AgentSession'})")
     collide._clear_fts_flag(collide._EVENT_ID_HEAL_FLAG)
     collide._heal_event_identity()
-    assert not collide._fts_flag(collide._EVENT_ID_HEAL_FLAG), (
-        "a collision refusal must leave the watermark unset")
+    assert collide._fts_flag(collide._EVENT_ID_HEAL_FLAG), (
+        "non-colliding heal must advance the watermark even when a colliding id is skipped")
     id_holders = collide.g.ro_query(
         "MATCH (e:Event {id:'dup-X'}) RETURN e.id, e.eventId").result_set
     assert len(id_holders) == 1, (
-        f"heal converged two distinct Events onto one canonical id: {id_holders}")
+        f"heal converged two distinct colliding Events onto one canonical id: {id_holders}")
+    healed_good = collide.g.ro_query(
+        "MATCH (e:Event {id:'legacy-good'}) RETURN e.id, e.eventId").result_set
+    assert healed_good == [["legacy-good", "legacy-good"]], (
+        f"unrelated legacy Event failed to heal alongside a skipped collision: {healed_good}")
 
 
 def test_a_legacy_eventid_only_record_still_projects_to_the_record():

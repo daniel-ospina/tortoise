@@ -21373,6 +21373,18 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
     sdk = sdk if sdk is not None else _org_sdk(org_id)
     proj = sdk._get_proj()
     now = datetime.now(UTC).isoformat()
+    from tortoise.ids import deterministic_tag_id
+
+    def _attach_demo_tags(pid: str, tag_list: list) -> None:
+        for tag in tag_list:
+            proj.g.query(
+                "MATCH (p:Point {id:$pid}) "
+                "MERGE (t:Tag {id:$tid}) "
+                "ON CREATE SET t.name=$tag "
+                "ON MATCH SET t.name=coalesce(t.name, $tag) "
+                "MERGE (p)-[:TAGGED]->(t)",
+                params={"pid": pid, "tid": deterministic_tag_id(tag), "tag": tag},
+            )
 
     # Idempotency: sentinel written last — skip if already fully seeded
     existing = proj.g.query(
@@ -21392,13 +21404,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _attach_demo_tags(pid, tags)
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21517,13 +21523,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _attach_demo_tags(pid, tags)
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21536,13 +21536,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _attach_demo_tags(pid, tags)
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact

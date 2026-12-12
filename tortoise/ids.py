@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import unicodedata
 import uuid
 
 
@@ -24,6 +25,29 @@ def ulid() -> str:
 def content_hash(text: str) -> str:
     """SHA-256 hex digest of text — used for idempotency keys."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+TAG_ID_PREFIX = "tag_"
+_TAG_ID_HEX = 16
+
+
+def normalize_tag_name(name: object) -> str:
+    """Canonical normalization for deterministic `:Tag` identity.
+
+    Case-sensitive NFKC + edge-whitespace trim for strings (preserving
+    ``Alpha`` != ``alpha``); type-tagged ``repr`` for non-str scalars (e.g.
+    ``int`` tags like ``123`` vs ``"123"``).
+    """
+    if isinstance(name, str):
+        return unicodedata.normalize("NFKC", name).strip()
+    return f"{type(name).__name__}:{name!r}"
+
+
+def deterministic_tag_id(name: object) -> str:
+    """Return the deterministic ``:Tag.id`` (``tag_<16 hex>``) for ``name``."""
+    canonical = normalize_tag_name(name)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:_TAG_ID_HEX]
+    return f"{TAG_ID_PREFIX}{digest}"
 
 
 def mint_session_id() -> str:

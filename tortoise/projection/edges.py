@@ -144,30 +144,21 @@ def stub_key(rel: str, target: dict):
     """Extract the replayable (label, key) for a structural edge's target node.
 
     ``target`` is the target node's property dict (the 2b SELECT returns
-    ``properties(target)``). Key map: aboutSubject/aboutObject/aboutEvent/
-    aboutPoint -> ``name``; aboutDocument/extractedFrom -> ``url`` (D10: a
-    document is a :Source, so it resolves by ``url`` — the SAME key the label
-    moved with. A title-keyed aboutDocument descriptor is no longer
-    resolvable and must not be emitted). NEVER ``target.id`` — Subjects MERGE by
-    name (id may be a webhook stub ulid, #1918), Sources by url. Returns None
-    for a rel outside the derivable set or an unresolvable key (name-less Point
-    from an id-targeted create_about_edge; a Source target lacking url) — such
-    descriptors are un-replayable and the caller must SKIP emission (those
-    edges die at rebuild today anyway).
+    ``properties(target)``). Since #15736 all 7 node types carry an immutable
+    ``id``, so descriptors address targets by ``id`` first, falling back to
+    legacy natural keys (``url`` for Sources, ``eventId``/``name`` for Events,
+    ``name`` for Subject/Object/Point) only when ``id`` is absent. Returns None
+    for a rel outside the derivable set or an unresolvable empty/non-str key.
     """
     label = STRUCTURAL_REL_LABELS.get(rel)
     if label is None:
         return None
     if rel in ('aboutDocument', 'extractedFrom'):
-        # #15702 slice 2 — a document/provenance `:Source` is addressed by its
-        # IMMUTABLE `id` (`ID_ADDRESSED_TARGET_ADDRESSING`), not by `url`. The
-        # `url` fallback keeps a target a pre-#15735 writer minted id-less
-        # addressable; it is the same node, named by the property it still
-        # holds. NEVER the reverse: an id is present on every node this tree
-        # writes, so preferring it cannot miss.
         key = target.get('id') or target.get('url')
+    elif rel == 'aboutEvent':
+        key = target.get('id') or target.get('eventId') or target.get('name')
     else:
-        key = target.get('name')
+        key = target.get('id') or target.get('name')
     if not isinstance(key, str) or not key:
         return None
     return (label, key)
@@ -391,17 +382,17 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         # replay stay byte-identical.
         from tortoise.entity_resolver import normalize_entity_name
         g.query(
-            "MERGE (s:Subject {name:$name}) "
-            "ON CREATE SET s.id=$name, s.subjectKind='other', "
-            "              s.canonical_name=$folded",
-            params={"name": name, "folded": normalize_entity_name(name)},
+            "MERGE (s:Subject {id:$id}) "
+            "ON CREATE SET s.name=$name, s.subjectKind='other', "
+            "              s.canonical_name=$folded "
+            "ON MATCH SET s.name=coalesce(s.name, $name), "
+            "             s.canonical_name=coalesce(s.canonical_name, $folded)",
+            params={"id": name, "name": name, "folded": normalize_entity_name(name)},
         )
         rows = g.query(
-            "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2",
-            params={"name": name}).result_set
+            "MATCH (s:Subject {id:$id}) RETURN ID(s), s.id LIMIT 2",
+            params={"id": name}).result_set
         if len(rows) != 1:
-            # Two rows on an EXACT raw-name MERGE means that spelling was already
-            # held twice; picking a row is the guess route-then-refuse forbids.
             logger.warning(
                 "projection: the Subject stub for %r matched %d carriers by its own "
                 "MERGE key — not addressing one.", name, len(rows))
@@ -646,13 +637,13 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
             return None
         return {"internal": rows[0][0], "logical": rows[0][1]}
     if label == "Subject":
-        # #12120 finding 1 (P1): the mint is RESOLVE-OR-MINT over the WRITER's key
-        # space and it returns the node it ADDRESSED (see `_mint_subject_stub`), so
-        # this arm no longer re-derives the target from the MENTION'S spelling — a
-        # fold-only holder does not carry it, and the raw re-read below would have
-        # answered "no such node" for a link live had already wired. The raw read
-        # stays as the resolve-only arm (`mint=False`) and as the refusal arm for a
-        # name that spelling already holds twice.
+        rows = g.ro_query(
+            "MATCH (s:Subject {id:$key}) RETURN ID(s), s.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target("Subject", key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
         if mint:
             target = _mint_subject_stub(g, key)
             if target is not None:
@@ -752,6 +743,24 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
     # of an already-written edge, which must reach the node live addressed even
     # when it has since gone terminal — routing it through the live resolver
     # would make rebuild disagree with the graph it is rebuilding.
+    # #15736: canonical id-first match for Object/Event/Point (covers renames),
+    # with Event's legacy `eventId` alias and pre-#15736 `name` fallback (#5509
+    # LIMIT 2 + _refuse_ambiguous_target).
+    rows = g.ro_query(
+        f"MATCH (x:{label} {{id:$key}}) RETURN ID(x), x.id LIMIT 2",
+        params={"key": key}).result_set
+    if len(rows) > 1:
+        return _refuse_ambiguous_target(label, key, rows, rel)
+    if rows:
+        return {"internal": rows[0][0], "logical": rows[0][1]}
+    if label == "Event":
+        rows = g.ro_query(
+            "MATCH (x:Event {eventId:$key}) RETURN ID(x), x.id LIMIT 2",
+            params={"key": key}).result_set
+        if len(rows) > 1:
+            return _refuse_ambiguous_target(label, key, rows, rel)
+        if rows:
+            return {"internal": rows[0][0], "logical": rows[0][1]}
     q = (f"MATCH (x:{label} {{name:$key}}) "
          f"RETURN ID(x), x.id LIMIT 2")
     rows = g.query(q, params={"key": key}).result_set
@@ -2061,28 +2070,37 @@ class _EdgeHandlers:
         """
         if not isinstance(tags, (list, tuple)):
             return
+        from tortoise.ids import deterministic_tag_id
+
+        desired_ids: set[str] = set()
         for tag in tags:
+            tid = deterministic_tag_id(tag)
+            desired_ids.add(tid)
             self.g.query(
                 "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
+                "MERGE (t:Tag {id:$tid}) "
+                "ON CREATE SET t.name=$tag "
+                "ON MATCH SET t.name=coalesce(t.name, $tag) "
                 "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": point_id, "tag": tag},
+                params={"pid": point_id, "tid": tid, "tag": tag},
             )
         # Delete edges to tags no longer in the list (diff via graph read to
         # avoid list-parameter IN-clause portability concerns on FalkorDB).
         stale = self.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.id, ID(t)",
             params={"pid": point_id},
         ).result_set
         removed = 0
         for row in stale:
-            if row[0] not in tags:
-                self.g.query(
-                    "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag {name:$tag}) "
-                    "DELETE r",
-                    params={"pid": point_id, "tag": row[0]},
-                )
-                removed += 1
+            row_id, node_internal_id = row[0], row[1]
+            if row_id is not None and row_id in desired_ids:
+                continue
+            self.g.query(
+                "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag) "
+                "WHERE ID(t) = $nid DELETE r",
+                params={"pid": point_id, "nid": node_internal_id},
+            )
+            removed += 1
         # GC orphaned :Tag nodes when the sync actually removed edges — tag
         # removal can leave a Tag with no TAGGED referrers (#485). Skipped on
         # create_point (no stale edges there), so new-point creation never pays

@@ -153,28 +153,20 @@ IDENTITY_PROP: dict[str, str] = {
     "Event": "id",
 }
 
-#: Layers that are unaddressable without a ``name``. ``:Object``/``:Subject``
-#: MERGE on its name (#7369); an ``:Event``'s FULLTEXT index is ``(subject,
-#: name)`` (``projection`` FULLTEXT label fields), so a name-less Event is
-#: findable by id and invisible to the Event search leg. ``:Point`` is absent
-#: on purpose: a Point's searchable text IS its ``content``.
+#: Layers that require a non-empty ``name``. ``:Object``/``:Subject`` identity
+#: is immutable ``id`` (never ``name``), while by-name entity resolution,
+#: `_writable_id(name)` write gates, and FULLTEXT indexes still require a
+#: non-empty name. ``:Point`` is absent on purpose: a Point's searchable text
+#: IS its ``content``.
 NAME_REQUIRED_TARGETS: frozenset[str] = frozenset({"Object", "Subject", "Event"})
 
 #: Layers whose stored vector is encoded FROM ``name`` (#7845).
 NAME_EMBEDDED_TARGETS: frozenset[str] = frozenset({"Object", "Subject"})
 
-#: Layers whose write path MERGEs on ``name`` (#7369) — two nodes sharing one
-#: name are ONE identity in the target graph, so a name must be unique among
-#: them. ``:Event`` is deliberately absent: ``_upsert_event`` MERGEs on ``id``
-#: (with ``eventId`` mirrored beside it, #15734), so a duplicated Event name is
-#: search ambiguity (its FULLTEXT index is ``(subject, name)``), not an identity
-#: break.
-NAME_MERGE_TARGETS: frozenset[str] = frozenset({"Object", "Subject"})
-
 #: Why a name is required, per layer — the refusal says which mechanism bites.
 NAME_REQUIRED_REASON: dict[str, str] = {
-    "Object": "a :Object MERGEs on its name (#7369)",
-    "Subject": "a :Subject MERGEs on its name (#7369)",
+    "Object": "the Object write gate and FULLTEXT search require a writable name",
+    "Subject": "the Subject write gate and FULLTEXT search require a writable name",
     "Event": "the Event FULLTEXT index is (subject, name) — without one it is "
     "findable by id and invisible to the Event search leg",
 }
@@ -620,47 +612,6 @@ def _decisions_digest(decisions: Sequence[Decision]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _name_collision_problems(index: Mapping[str, dict], moves: Sequence[Move]) -> list[str]:
-    """Every node that ENDS the plan in a name-MERGEed layer, grouped by name.
-
-    Invariant 6 requires a name on each moved node; requiring one is not enough,
-    because ``:Object``/``:Subject`` MERGE on it (#7369) — two nodes sharing a
-    name are ONE identity to the write path, not two rows. The collision can be
-    with a node the plan never touches (a curated graph routinely already holds
-    a same-named Object), so kept nodes are grouped in too — under EVERY
-    ``:Object``/``:Subject`` label they keep, not under "the single epistemic
-    label". A multi-label node cannot be moved (invariant 3) and a keep
-    preserves its label set verbatim, so a ``:Point:Object`` node IS still an
-    ``:Object`` after the plan; grouping by ``_current_label(node)[0]`` — which
-    is ``None`` for a multi-label node — dropped exactly those from the check.
-    """
-    by_move = {move.key: move for move in moves}
-    by_name: dict[tuple[str, str], list[str]] = {}
-    for key, node in index.items():
-        move = by_move.get(key)
-        if move is not None:
-            labels: set[str] = {move.dst_label}
-            name = move.name
-        else:
-            labels = set(_labels(node))
-            name = _props(node).get("name")
-        if not (isinstance(name, str) and name.strip()):
-            continue
-        for label in sorted(labels & NAME_MERGE_TARGETS):
-            by_name.setdefault((label, name.strip()), []).append(key)
-    problems: list[str] = []
-    for (label, name), keys in sorted(by_name.items()):
-        if len(keys) < 2:
-            continue
-        problems.append(
-            f"{', '.join(repr(k) for k in sorted(keys))} would all end as "
-            f":{label} name={name!r} — a :{label} MERGEs on its name (#7369), so "
-            "the target graph would hold them as ONE identity (the write path "
-            "folds both into whichever it finds); give each its own name"
-        )
-    return problems
-
-
 def build_plan(
     dump: Mapping[str, Any],
     decisions: Any,
@@ -799,13 +750,6 @@ def build_plan(
             )
         )
 
-    # Invariant 6 — a name is required AND unique among the nodes that end in a
-    # name-MERGEed layer. Collected UNCONDITIONALLY: the invariants each raise
-    # with the FULL problem list, so a run holding an off-vocabulary kind AND a
-    # name collision must report both. Gating this on ``not problems`` turned a
-    # large snapshot into an iterate-until-quiet loop (fix the kinds, re-run,
-    # learn about the names).
-    problems.extend(_name_collision_problems(index, moves))
     if problems:
         raise RetypeError(problems)
     return RetypePlan(

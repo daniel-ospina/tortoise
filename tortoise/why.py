@@ -278,11 +278,10 @@ def _assemble_supports(rows: list, by_id: dict[str, dict], *,
     before #4081), and the union has to dedupe on a key that is actually unique.
 
     ⛔ THE DEDUPE KEY IS THE INTERNAL NODE ID, never the emitted ``point_id``
-    (#11928 review F1). ``point_id`` is a DISPLAY identity — ``epistemic_identity``
-    coalesces ``id`` and ``eventId``, and ``_event_guarded_merge``'s suffix arm
-    leaves two DISTINCT Events coalescing to one value. Keying the fusion on it
-    dropped a real supporter, and which of the two survived was storage row
-    order: measured, two distinct ``:Event`` supporters of one claim produced ONE
+    (#11928 review F1). ``point_id`` reads via ``epistemic_identity``
+    (``id``, with ``eventId`` fallback for pre-#15734 legacy Events); ``id(sup)``
+    stays the safest dedupe key across un-healed legacy or duplicate-id graphs
+    so two distinct nodes sharing an emitted id still do not collapse into one
     chain entry. ``id(sup)`` is unique per node, so it is the key; the entry still
     carries the display id for the consumer.
 
@@ -895,13 +894,11 @@ _SUPPORT_OP_CYPHER = (
     # tie-break below, and the same defect shape.
     "  op.id, op.op_type, op.label, mit.content, mit.id, "
     # ⛔ #11928 review F1 — THE LAST COLUMN IS THE DEDUPE KEY. The emitted
-    # ``point_id`` above is a DISPLAY identity (coalesce(id, eventId)) and is NOT
-    # unique: ``_event_guarded_merge``'s suffix arm leaves two distinct Events
-    # coalescing to one value. Keying the fusion on it dropped a real supporter
-    # (measured: two distinct :Event supporters, one in the chain, and which one
-    # survived was storage row order). The internal node id is unique, so the
-    # dedupe key is ``id(n)`` — the same split ``ranking.resolve_contested_relevance``
-    # made, and the rule ``live.epistemic_identity`` states.
+    # ``point_id`` above reads ``epistemic_identity`` (`id`, with legacy
+    # `eventId` fallback); keying the fusion on internal ``id(sup)`` still
+    # avoids collapsing distinct nodes on any legacy or duplicate-id graph
+    # (the same split ``ranking.resolve_contested_relevance`` made, and the rule
+    # ``live.epistemic_identity`` states).
     "  id(sup)"
 )
 _SUPPORT_DIRECT_CYPHER = (

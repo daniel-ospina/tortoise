@@ -711,10 +711,9 @@ def test_about_document_title_keyed_resolution(sup):
 
 # ── Unresolvable-key skips at emission (zero regression) ──
 
-def test_name_less_about_point_target_skipped_at_emission(sup):
-    """A name-less Point target (id-targeted create_about_edge — Points only
-    carry `name` if a producer set it) has no replayable key: emission SKIPS
-    the descriptor (no crash); live transfer still moves the edge."""
+def test_name_less_about_point_target_is_addressed_by_id(sup):
+    """#15736: a name-less Point target HAS a canonical ``id``, so supersede
+    emits an id-addressed descriptor and the edge survives ``rebuild_all``."""
     _, events, sdk = sup
     w = sdk._create_point("statement", "W nameless", status="live")["id"]
     x = sdk._create_point("statement", "X", status="live")["id"]
@@ -723,12 +722,17 @@ def test_name_less_about_point_target_skipped_at_emission(sup):
     assert proj.create_about_edge(x, w, "aboutPoint")
     r = sdk._supersede_point(x, succ)
     assert r["edges_transferred"] >= 1
-    descs = _descriptors(events)
-    assert not [d for d in descs if d.get("edge_type") == "aboutPoint"], \
-        "name-less target must not emit a (null-key) descriptor"
+    descs = [d for d in _descriptors(events) if d.get("edge_type") == "aboutPoint"]
+    assert [d["tgt"] for d in descs] == [w], descs
     assert not _struct_edges(proj, x)
-    _rebuild(sdk, events)  # no crash
+    _rebuild(sdk, events)
     assert not {e for e in _struct_edges(proj, x) if e[0] == "aboutPoint"}
+    rebuilt = _gq(
+        proj,
+        "MATCH (p:Point {id:$s})-[:aboutPoint]->(t:Point {id:$w}) RETURN count(*)",
+        params={"s": succ, "w": w},
+    )[0][0]
+    assert rebuilt == 1, f"aboutPoint edge to id={w!r} lost on rebuild"
 
 
 def test_a_url_less_source_target_is_addressed_by_its_id_not_skipped(sup):
