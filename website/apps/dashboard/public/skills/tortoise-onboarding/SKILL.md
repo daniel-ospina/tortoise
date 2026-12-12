@@ -1040,11 +1040,13 @@ setting, even after an earlier decline (see the re-enable pin below).
 2. **Verify behaviourally, not by exit code:**
    `tortoise session verify --harness <harness>` — installed → captured → in
    memory. A red verify is an honest failure: report it and do NOT claim the
-   install succeeded. ⚠️ Antigravity is the exception TODAY: its verify passes
-   on a synthetic probe while real transcripts import zero turns (see the
-   Antigravity appendix) — judge that one by Tortoise's own artifacts
+   install succeeded. ⚠️ For Antigravity a green verify proves only that the
+   seam is WIRED: the probe writes the tolerated `role` / `content` shape, not
+   the live `type: "USER_INPUT"` / `"PLANNER_RESPONSE"` records a real session
+   uses (`tortoise/session_verify.py`, and #16012 for the mapping). Judge that
+   one by Tortoise's own artifacts
    (`~/.tortoise/capture-errors/antigravity.json` versus a receipt under
-   `~/.tortoise/import-receipts/`), never by the verify verb.
+   `~/.tortoise/import-receipts/`), never by the verify verb alone.
 3. **Write the setting through the EXISTING tool.** The answer is wired to the
    tool the dashboard's own toggle writes through — there is exactly ONE state
    path, and a parallel setter is a defect:
