@@ -79,16 +79,28 @@ def resolve_enforcement(
     # (namespace-scoped like KindIndex.near_misses but stricter — no
     # any-namespace fallback: a stripped name feeding the cross-pack scan
     # would mis-attribute on collided bare names). Unknown/malformed
-    # namespaces (e.g. `core:` — no core pack) degrade to warn, never raise.
+    # namespaces degrade to warn, never raise.
+    #
+    # ⛔ `core:` is the ONE exception, and it is not a namespace at all (there is no
+    # `core` pack): a pack MAY declare enforcement for a CORE kind under its BARE
+    # name — `agent-ops` declares `rule: retry` for the now-core `rule` (#14936,
+    # owner ruling 2026-12-12) — so the `core:` index form falls through to the
+    # bare cross-pack scan. Without it the declaration is unreachable from the
+    # spelling the classifier actually emits (`core:rule`), i.e. declared-but-inert
+    # enforcement. Every other unknown namespace keeps the #2030 hard-warn, because
+    # a stripped local there could mis-attribute on a collided bare name.
     if isinstance(kind, str) and ":" in kind:
         ns, _, local = kind.rpartition(":")
         if not local:
             return "warn"  # malformed: an empty local name never resolves
         pack = reg.get_pack(ns)
         if pack is None:
-            return "warn"
-        lv = pack.enforcement_for(local)
-        return lv if lv in VALID_LEVELS else "warn"
+            if ns != "core":
+                return "warn"
+            kind = local  # core kind: fold to its bare name below
+        else:
+            lv = pack.enforcement_for(local)
+            return lv if lv in VALID_LEVELS else "warn"
     # Bare kind / relation / chain — the cross-pack max-severity scan.
     best = "warn"
     best_sev = 0

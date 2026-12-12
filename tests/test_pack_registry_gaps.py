@@ -3068,3 +3068,59 @@ class TestReadFilterKinds:
             "a membership-set caller appeared outside the allow-list — read "
             "filters take `read_filter_kinds` (#11679): "
             f"{offenders}")
+
+
+class TestRuleIsACoreKind:
+    """#14936 (owner ruling 2026-12-12, Decision 1 Option 1) — `rule` is core.
+
+    `rule` was reachable only as the `agent-ops` pack's objectKind, so a
+    business/operating-model source could not name a rule without installing the
+    agent pack. The promotion retires `agent-ops:rule` (#2786: one bare name, one
+    canonical identity) while keeping rows already stored under it readable.
+    """
+
+    def test_rule_is_core_and_the_agent_pack_no_longer_owns_it(self, shipped):
+        """The kind is core, the pack declares no kind of its own, and the
+        ENFORCEMENT the pack declares still resolves for both spellings.
+
+        One functionality: the promotion happened without leaving either half
+        dangling — a core kind the pack still claims would be refused by the
+        #2786 guard, and a pack declaration unreachable through `core:` would be
+        inert.
+        """
+        from tortoise.enforcement import resolve_enforcement
+
+        assert "rule" in CANONICAL_OBJECT_KINDS
+        assert "rule" in shipped.expand_kind("Object"), (
+            "§6's Object row must carry the promoted kind, or a pack cannot "
+            "declare `subclassOf: rule`")
+        agent_ops = shipped.get_pack("agent-ops")
+        assert agent_ops is not None
+        assert agent_ops.object_kinds == []
+        assert "rule" not in agent_ops.kind_defs
+        # The pack's own lifecycle surface rides the CORE kind.
+        grounded = [r for r in agent_ops.relations
+                    if r.get("predicate") == "groundedIn"]
+        assert grounded and grounded[0]["fromKind"] == "core:rule"
+        for spelling in ("rule", "core:rule", "agent-ops:rule"):
+            assert resolve_enforcement(kind=spelling) == "retry", spelling
+
+    def test_a_stored_agent_ops_rule_row_is_reached_from_both_core_spellings(
+            self, shipped):
+        """The #7848 / #15643 precedent: `LEGACY_KIND_ALIASES` is the READ path.
+
+        Both directions are asserted — reading either current spelling must
+        surface a row stored as `agent-ops:rule` (or its population silently
+        disappears), and reading the OLD spelling must still resolve (or an audit
+        by the old label returns an empty result). The two current spellings are
+        asserted EQUAL because one kind read two ways must never answer narrower
+        through one of them.
+        """
+        bare = shipped.read_filter_kinds("rule")
+        core = shipped.read_filter_kinds("core:rule")
+        assert "agent-ops:rule" in bare
+        assert "agent-ops:rule" in core
+        assert set(bare) == set(core), (
+            f"one kind, two answers — rule={sorted(bare)} core:rule={sorted(core)}")
+        assert "core:rule" in shipped.read_filter_kinds("agent-ops:rule")
+        assert "rule" in shipped.read_filter_kinds("agent-ops:rule")

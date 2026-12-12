@@ -4,7 +4,7 @@
 Covers (offline MockModel — no network):
 
 - Happy-path mining: a rules-with-why transcript mints the rule Object
-  (objectKind agent-ops:rule), the rationale Point (committed as statement
+  (objectKind core:rule since #14936), the rationale Point (committed as statement
   per FIX P), the groundedIn IMPL edge (rationale → ruleRevised Event via
   the operator node), and the session linkage (extractedFrom → Source,
   Session CONTAINS) — through the real /v1/sessions/commit path.
@@ -104,7 +104,7 @@ class MockModel:
         return resp
 
 
-def _embed(rule_kind: str = "agent-ops:rule", *, with_rationale: bool = True,
+def _embed(rule_kind: str = "core:rule", *, with_rationale: bool = True,
            with_event: bool = True) -> dict:
     """The mock S2/S4 embed list for the rules-with-why fixtures."""
     embed: dict = {
@@ -181,27 +181,29 @@ class TestPackValidation:
         assert not reg.errors.get("agent-ops"), reg.errors
 
     def test_agent_ops_manifest_shape(self):
-        """The declared ontology shape: rule ⊂ (nearMiss) standard, rationale
-        point kind, ruleRevised event kind, groundedIn extractable IMPL,
-        ruleLifecycle warn chain."""
+        """The declared ontology shape after #14936: `rule` is CORE, so the pack
+        declares NO object kind of its own (the #2786 guard) and carries its
+        lifecycle surface on `core:rule` — rationale point kind, ruleRevised
+        event kind, groundedIn extractable IMPL, ruleLifecycle warn chain."""
         from tortoise.pack_registry import PackRegistry, default_packs_dir
         reg = PackRegistry(default_packs_dir())
         reg.load_all()
         p = reg.packs["agent-ops"]
-        assert p.object_kinds == ["rule"]
+        assert p.object_kinds == []
         assert p.point_kinds == ["rationale"]
         assert p.event_kinds == ["ruleRevised"]
         grounded = [r for r in p.relations if r.get("predicate") == "groundedIn"]
         assert grounded and grounded[0]["mechanism"] == "IMPL"
         assert grounded[0]["extractable"] is True
-        assert grounded[0]["fromKind"] == "agent-ops:rule"
+        assert grounded[0]["fromKind"] == "core:rule"
         assert grounded[0]["toKind"] == "agent-ops:rationale"
         chain = p.chains[0]
         assert chain["id"] == "ruleLifecycle"
         assert chain["steps"] == ["rule", "rationale", "ruleRevised"]
         assert chain["enforcement"] == "warn"
-        # kindDefs: rule confusable with core standard (the #1934 near-miss)
-        assert "standard" in p.kind_defs["rule"].get("nearMisses", [])
+        # #14936: the pack may not declare a kindDef for a CORE kind — the
+        # near-miss rubric that used to live here belongs to the core kind now.
+        assert "rule" not in p.kind_defs
 
     def test_enforcement_rule_retry_resolution(self):
         """E2E-5 forward contract: extraction.enforcement.kinds {rule: retry}
@@ -240,11 +242,20 @@ class TestMemoryGranularity:
         assert g and "rule text" in g
 
     def test_agent_ops_kinds_in_v2_master_list(self):
-        """#5165: the agent-ops kinds ride the v2 master list's pack_kinds
-        (the S2/S4 prompt vocabulary) because the brief derives them — no
-        hardcoded namespace tuple is consulted."""
+        """#5165 / #14936: `rule` is a CORE kind now, so it rides the v2 master
+        list's core `objects` section (the S2/S4 prompt vocabulary) and is no
+        longer minted as a pack kind. The pack's own kinds (rationale,
+        ruleRevised) still ride `pack_kinds` because the brief derives them —
+        no hardcoded namespace tuple is consulted."""
         master = v2.build_master_list()
-        assert "agent-ops:rule" in master["pack_kinds"]
+        assert "core:rule" in master["objects"]
+        # #14936: the pack declares no kindDef at all now (`rule` is core and
+        # `rationale`/`ruleRevised` never had one), so it contributes NO
+        # pack_kinds row — the prompt offers `rule` through the core section, and
+        # the declared-but-kindDefs-less pack kinds are still admitted to the
+        # classifier's gate (FIX L / `_object_kind_forms`).
+        assert "agent-ops:rule" not in master["pack_kinds"]
+        assert "agent-ops:rationale" not in master["pack_kinds"]
 
 
 # ── E2E-4 happy path + negative (a) — extraction integration ────────────────
@@ -274,11 +285,12 @@ class TestRulesWithWhyExtraction:
         assert r.json()["duplicate"] is False
 
         g = _team_sdk(db_path)._get_proj().g
-        # rule Object minted with the pack kind (namespaced — entity lane)
+        # rule Object minted with the CORE kind (#14936: namespaced entity lane,
+        # `core:` spelling — the pack no longer owns the kind)
         rows = g.query(
             "MATCH (o:Object {name:$n}) RETURN o.objectKind",
             params={"n": RULE_TEXT}).result_set
-        assert rows and rows[0][0] == "agent-ops:rule", rows
+        assert rows and rows[0][0] == "core:rule", rows
         # rationale Point minted (statement after the FIX P repair), about the rule
         rows = g.query(
             "MATCH (p:Point {content:$c}) RETURN p.pointKind",

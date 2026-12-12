@@ -6,23 +6,21 @@ description: Operational rules with the why — rule objects, rationale points, 
   the groundedIn link (the rules-with-why lifecycle)
 ontology:
   extends: core
-  objectKinds:
-  - rule
+  # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` is a CORE Object
+  # kind now, so this pack declares NO object kind of its own. The #2786
+  # canonical-collision guard refuses a pack that declares a core-owned name (and
+  # drops the whole pack with it), which is why `objectKinds: [rule]` and
+  # `kindDefs.rule` are gone rather than kept as a subclass.
+  objectKinds: []
   pointKinds:
   - rationale
   eventKinds:
   - ruleRevised
-  kindDefs:
-    rule:
-      description: An operational rule — a durable directive governing agent
-        behavior (confusable with a generic standard; a rule carries the why)
-      nearMisses:
-      - standard
   relations:
   - predicate: groundedIn
     mechanism: IMPL
     semantics: supports
-    fromKind: agent-ops:rule
+    fromKind: core:rule
     toKind: agent-ops:rationale
     extractable: true
   chains:

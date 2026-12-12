@@ -766,6 +766,13 @@ CORE_OBJECT_KEYS = (
     # the extractor can name, and ONTOLOGY §5, this tuple and
     # ``CANONICAL_OBJECT_KINDS`` are held to a three-way diff.
     "core:outcome",
+    # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` is a core
+    # Object kind — an atomic, durable operational directive or invariant. In the
+    # master for the same reason `indicator`/`outcome` are (an entity the
+    # extractor can name, held to the §5 three-way diff), and its DESCRIPTION
+    # lives in ``value_extractor`` — a kind in the master with an empty
+    # description is a prompt instruction with no instruction.
+    "core:rule",
 )
 
 

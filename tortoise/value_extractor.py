@@ -384,9 +384,10 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 **_value_fields_entry(spec),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
-    # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
+    # Kind Vocabulary (18 kinds — Problem added by the #2238 problem-family
     # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
-    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `agent`
+    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `rule`
+    # added by #14936, owner ruling 2026-12-12; `agent`
     # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
     # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
@@ -518,6 +519,13 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:outcome": "An outcome — the REALISED end state: what actually "
                         "changed and why, as distinct from the goal it was "
                         "intended to reach and the indicator that measures it",
+        # #14936 (owner ruling 2026-12-12): the operational directive/invariant.
+        # The gloss names the contrast with `core:standard` because that is the
+        # confusion the kind was promoted to settle (a standard is a formalized
+        # specification/benchmark; a rule governs how actors act).
+        "core:rule": "An atomic, durable operational directive or invariant "
+                     "governing how people, teams, or systems act (distinct from "
+                     "core:standard)",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
