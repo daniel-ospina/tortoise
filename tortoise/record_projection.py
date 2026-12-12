@@ -7285,17 +7285,25 @@ def _declared_mutations(
         # journal replay would have populated. Derived with the SAME function the
         # graph uses, for the same ordering reason the `EntityMutated` arm states.
         # ⛔ The gate is `derive_alias_text`, not an `isinstance(list|tuple)` test:
-        # `aliases` is undeclared-but-writable, so a payload can carry a BARE
-        # STRING (`create_entity(..., aliases="Acme Corp")` passes `_sanitize_props`
-        # verbatim and is journaled as a string). A type test skipped exactly that
-        # shape, leaving it with no mirror AND a string where the node holds an
-        # array — the alias unsearchable on the record leg, and the two stores
-        # disagreeing about the property's shape.
+        # `aliases` is undeclared-but-writable, so an ENTITY payload can carry a
+        # BARE STRING (`create_entity(..., aliases="Acme Corp")` passes
+        # `_sanitize_props` verbatim and is journaled as a string). A type test
+        # skipped exactly that shape, leaving it with no mirror AND a string where
+        # the node holds an array — the alias unsearchable on the record leg, and
+        # the two stores disagreeing about the property's shape.
+        # ⛔ AND THE ENTITY CONCESSION DOES NOT EXTEND TO `:Point` (#15708 review
+        # P3). A `Point`'s writer is `entities.stated_point_aliases`, which
+        # requires a `list`/`tuple` and writes NOTHING for a bare string, whereas
+        # `normalize_entity_aliases` DOES accept one for an entity. Wrapping here
+        # for BOTH labels made the record hold and index an alias the point's node
+        # never accepted — the inverse of the divergence this block closes:
+        # `search_knowledge` on the record leg returned a point the graph could not
+        # resolve for that spelling. The label decides, exactly as the writer does.
         from tortoise.alias_policy import derive_alias_text
 
         if "aliases" in props:
             _raw_aliases = props["aliases"]
-            if isinstance(_raw_aliases, str):
+            if node.label != "Point" and isinstance(_raw_aliases, str):
                 _raw_aliases = [_raw_aliases]
             # ⛔ THE SAME NORMALISATION THE WRITER APPLIES, not a blank-filter
             # approximation of it. The entity writer unions through

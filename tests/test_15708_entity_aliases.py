@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -763,3 +764,110 @@ def test_an_automatic_point_write_adds_zero_aliases(sdk_factory):
 
     assert derive_alias_text(None) is None
     assert derive_alias_text([]) is None
+
+
+# ── 4. the two probes that gate a destructive or a diverging write ───────
+
+
+class _FakeCatalogue:
+    """`CALL db.indexes()` in the docker/server shape: ONE ROW PER INDEX.
+
+    The embedded engine answers ONE row per label with every property merged
+    into a single kinds map, which is exactly why a first-match probe passed on
+    the embedded lane and answered about the wrong index on a server.
+    """
+
+    def __init__(self, rows: list[list]) -> None:
+        self._rows = rows
+
+    def query(self, _statement, params=None):
+        return SimpleNamespace(result_set=self._rows)
+
+
+def _index_row(label: str, kinds: dict[str, list[str]]) -> list:
+    return [label, list(kinds), dict(kinds)]
+
+
+def test_the_fulltext_probe_reads_EVERY_row_for_the_label():
+    """A RANGE row ahead of the FULLTEXT row must not read as "index missing".
+
+    This probe gates a drop→recreate, so a False answer on a healthy index is a
+    destructive action taken from a first-match reading (#15708 review P2). On
+    the docker/server engine `Object` carries four RANGE rows (`id`, `name`,
+    `canonical_name`, `resolved_from`) BEFORE its FULLTEXT row — so the first row
+    for the label names no `_aliasText` at all, and the index a peer may be using
+    was dropped and recreated on every full sweep. `_schema_is_current` and
+    `_graph_fulltext_labels` already merge across rows; this probe must too.
+    """
+    from tortoise.projection import FalkorProjection
+
+    rows: list[list] = []
+    for label in ("Object", "Subject"):
+        for field in ("id", "name", "canonical_name", "resolved_from"):
+            rows.append(_index_row(label, {field: ["RANGE"]}))
+        rows.append(_index_row(
+            label, {"name": ["FULLTEXT"], "_aliasText": ["FULLTEXT"]}))
+
+    probe = SimpleNamespace(g=_FakeCatalogue(rows))
+    for label in ("Object", "Subject"):
+        assert FalkorProjection._label_fts_index_is_current(
+            probe, label, FalkorProjection._entity_fts_target_fields(label)
+        ) is True, label
+
+    # …and the merge does not make the probe permissive: a RANGE index on
+    # `_aliasText` is still NOT an answer (`queryNodes` needs FULLTEXT), so a
+    # graph that is genuinely narrow must still read as not-current.
+    narrow: list[list] = [
+        _index_row("Object", {field: ["RANGE"]})
+        for field in ("id", "name", "canonical_name", "resolved_from")]
+    narrow.append(_index_row(
+        "Object", {"name": ["FULLTEXT"], "_aliasText": ["RANGE"]}))
+    assert FalkorProjection._label_fts_index_is_current(
+        SimpleNamespace(g=_FakeCatalogue(narrow)), "Object",
+        FalkorProjection._entity_fts_target_fields("Object")) is False
+
+
+def test_a_bare_string_point_alias_is_not_manufactured_on_the_record():
+    """The two stores must agree that a bare-string `:Point` alias is refused.
+
+    `entities.stated_point_aliases` requires a `list`/`tuple` and writes NOTHING
+    for `aliases: "Foo"`, while `alias_policy.normalize_entity_aliases` DOES
+    accept a bare string for `Object`/`Subject`. The record snapshot arm wrapped
+    the string for BOTH labels, so a point ended up holding and indexing
+    `aliases: ["Foo"]` on the record leg while its node held neither —
+    `search_knowledge` returned a point the graph could not resolve for that
+    spelling (#15708 review P3).
+    """
+    from tortoise import record_projection as rp
+
+    def _point_row(record: dict) -> dict:
+        """Every key the ENTITY row binds, parsed out of the JSON params."""
+        plan = rp.replay_plan([record], org_id="o", graph_id="g")
+        row: dict = {}
+        for st in getattr(plan, "statements", plan):
+            if "INSERT INTO public.point" not in (getattr(st, "sql", "") or ""):
+                continue
+            for param in getattr(st, "params", ()):
+                if isinstance(param, str) and param.startswith("{"):
+                    try:
+                        decoded = json.loads(param)
+                    except ValueError:
+                        continue
+                    if isinstance(decoded, dict):
+                        row |= decoded
+        return row
+
+    def _point(record_id: str, aliases) -> dict:
+        return {"type": "PointAdded",
+                "point": {"id": record_id, "content": "A claim",
+                          "pointKind": "statement", "aliases": aliases}}
+
+    bare = _point_row(_point("p-bare", "Foo"))
+    assert "aliases" not in bare, bare
+    assert "_aliasText" not in bare, bare
+
+    # POSITIVE CONTROL: the same record shape with a real ARRAY does land both
+    # keys, so the arm above is not passing because the reader sees nothing.
+    good = _point_row(_point("p-good", ["Foo"]))
+    assert good.get("aliases") == ["Foo"], good
+    assert good.get("_aliasText") == "Foo", good

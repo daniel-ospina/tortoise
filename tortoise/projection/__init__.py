@@ -22345,21 +22345,46 @@ class FalkorProjection(
         cannot answer ``queryNodes``), read from the same kinds map
         ``_schema_is_current`` reads. Cannot-answer returns **False** — migrate,
         never assume done.
+
+        ⛔ **EVERY row for the label is read, and their kinds are MERGED.** On
+        docker/server FalkorDB ``CALL db.indexes()`` emits **one row per index**,
+        so a label with four RANGE indexes (`id`, `name`, `canonical_name`,
+        `resolved_from`) and one FULLTEXT index answers FIVE rows — four of which
+        do not mention `_aliasText` at all. An early return on the FIRST row for
+        the label therefore answered about whichever index happened to come
+        first: when a RANGE row led, ``row[2].get("_aliasText")`` was ``None``,
+        this probe returned **False for an index that IS current**, and the
+        caller took the destructive drop→recreate branch against a healthy
+        in-use index — the crash window and concurrent-boot hazard `#5440`
+        exists to prevent (#15708 review P2). This is exactly the HARD RULE
+        against taking a destructive action from a first-match reading.
+
+        The merge is the same one ``_schema_is_current`` performs (it folds all
+        rows into one ``(label, prop, KIND)`` set) and the same one
+        ``_graph_fulltext_labels`` performs (it walks every row). The
+        embedded engine emits a SINGLE row per label with all properties merged
+        into one kinds map, which this walk handles unchanged — one row is
+        simply a merge of one.
         """
         try:
+            merged: dict[str, set[str]] = {}
+            seen = False
             for row in self.g.query("CALL db.indexes()").result_set:
                 if not row or str(row[0]) != label:
                     continue
                 if len(row) < 3 or not isinstance(row[2], dict):
                     return False
-                for field in target_fields:
-                    kinds = row[2].get(field)
+                seen = True
+                for prop, kinds in row[2].items():
                     if isinstance(kinds, str):
                         kinds = [kinds]
-                    if "FULLTEXT" not in {str(k).upper() for k in (kinds or ())}:
-                        return False
-                return True
-            return False
+                    merged.setdefault(str(prop), set()).update(
+                        str(k).upper() for k in (kinds or ()))
+            if not seen:
+                return False
+            return all(
+                "FULLTEXT" in merged.get(field, set())
+                for field in target_fields)
         except Exception:
             return False
 
