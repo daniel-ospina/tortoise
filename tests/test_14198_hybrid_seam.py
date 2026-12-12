@@ -17,6 +17,7 @@ removed.
 """
 from __future__ import annotations
 
+import time
 import unicodedata
 from typing import Any, ClassVar
 
@@ -24,14 +25,14 @@ import pytest
 
 from tortoise import llm_choice
 from tortoise.connection_dispatch import (
-    _DASHES,
     NLI_CONSTRAINT,
     NLI_CONTRADICTION,
     NLI_ENTAILMENT,
     NLI_NEUTRAL,
     NLI_SUPERSEDE,
     TRIAGE_LABELS,
-    _content_symbols,
+    _is_dash,
+    _is_prose_punct,
     _ordered_identity,
     _same_source,
     dispatch_connections,
@@ -101,9 +102,9 @@ class TestTheIdentityGuardIsOrdered:
         assert out["operators"] == [], "an identical statement minted an operator"
 
     def test_every_DASH_PUNCTUATION_glyph_is_a_SIGN(self) -> None:
-        """⛔ `_DASHES` must hold the WHOLE `Pd` category, and this is the pin that keeps it
-        there — derived at TEST time, so it extends itself when Unicode adds a member and
-        reds when one is dropped.
+        """⛔ The guard must grade the WHOLE `Pd` category as SIGN, and this is the pin that
+        keeps it there — derived at TEST time, so it extends itself when Unicode adds a
+        member and reds when one is dropped.
 
         A seven-glyph literal outlived NINE review rounds: `－` (U+FF0D, fullwidth
         hyphen-minus) and `﹣` (U+FE63, small hyphen-minus) were missing while their
@@ -113,8 +114,8 @@ class TestTheIdentityGuardIsOrdered:
         module over.
 
         ⛔ PINNED AT THE OUTCOME (`<glyph>5` is not `5`), never at the constant, so a
-        different derivation keeps it green. Verified non-vacuous: deleting U+FF0D and
-        U+FE63 from `_DASHES` reds this row while the rest of the suite stays green
+        different derivation keeps it green. Verified non-vacuous: dropping U+FF0D and
+        U+FE63 from the dash family reds this row while the rest of the suite stays green
         (measured — before this row existed, that mutation left all 119 tests passing).
         """
         dashes = [chr(cp) for cp in range(0x110000)
@@ -126,6 +127,8 @@ class TestTheIdentityGuardIsOrdered:
         assert not folded, [
             f"U+{ord(glyph):04X} folded onto the bare value — a sign erased"
             for glyph in folded]
+        assert all(_is_dash(glyph) for glyph in dashes), (
+            "the dash predicate lost a `Pd` member")
 
     def test_a_double_spaced_sign_is_the_SAME_value_as_a_tight_one(self) -> None:
         """⛔ THE OTHER DIRECTION, and the half that no row pinned.
@@ -187,16 +190,16 @@ class TestTheIdentityGuardIsOrdered:
             ("The delta is \u22125 units.", "The delta is 5 units."),
             ("The delta is \u20145 units.", "The delta is 5 units."),
             ("The delta is - 5 units.", "The delta is 5 units."),
-            # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR `_DASHES`, and the one the rows
-            # above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION there
-            # is no space for `_number_pattern()`'s `\\s?` to consume, so the double-space artefact
-            # that masks the unicode rows is absent and losing the dash table really does
-            # restore `verdict="entailment", band="identity"` (measured: `($\u22125)` vs
-            # `($5)`). Without this row a tidy-up that deletes `_DASHES` keeps the whole
+            # ⛔ THE SHAPE THAT ACTUALLY DISCRIMINATES FOR THE DASH FAMILY, and the one the
+            # rows above do NOT: when a minus glyph sits ATTACHED TO PRECEDING PUNCTUATION
+            # the `-` is bridged through the opening bracket rather than reached across a
+            # space, so losing the dash family really does restore
+            # `verdict="entailment", band="identity"` (measured: `($\u22125)` vs `($5)`).
+            # Without this row a tidy-up that drops the `Pd` derivation keeps the whole
             # suite green over the guard's one SILENT wrong answer.
             ("The delta is ($\u22125).", "The delta is ($5)."),
-            # Two spaces is what a justified PDF or an OCR pass emits, and `\s?` kept only
-            # one — so the sign folded away and the pair read as agreement again.
+            # Two spaces is what a justified PDF or an OCR pass emits, and a fold that read
+            # only one of them lost the sign — so the pair read as agreement again.
             ("The delta is -  5 units.", "The delta is 5 units."),
             # The integer part is OPTIONAL before the point: `.5` rendered as `5` made these
             # the same statement, and `.5` is a spelling this repo's own corpus uses
@@ -324,32 +327,32 @@ class TestTheIdentityGuardIsOrdered:
     def test_every_CONTENT_SYMBOL_glyph_keeps_its_statement_apart(self) -> None:
         """⛔ Guard 1 folds PUNCTUATION and nothing else: a meaning-bearing SYMBOL is content.
 
-        `_ordered_identity` folds every `[^\\w\\s]` character to a separator, so `✓`/`✗`,
-        `✅`/`❌`, `↑`/`↓` and `★★★`/`★` folded to NOTHING and the pair was answered
-        `entailment` on the `identity` rung with ZERO model calls — this guard's one silent
-        answer, over the check/cross/direction family product text uses constantly.
+        The fold turns every non-prose glyph into a SEPARATOR, so `✓`/`✗`, `✅`/`❌`,
+        `↑`/`↓` and `★★★`/`★` folded to NOTHING and the pair was answered `entailment` on
+        the `identity` rung with ZERO model calls — this guard's one silent answer, over the
+        check/cross/direction family product text uses constantly.
 
         ⛔ DERIVED at TEST time from the general categories, so the row extends itself when
         Unicode adds a symbol and reds when the guard's family loses one — the same discipline
         `test_every_DASH_PUNCTUATION_glyph_is_a_SIGN` applies to `Pd`. The dash family is
-        excluded BY THE SAME DERIVATION the guard uses (`_DASHES` normalises it to `Pd` first),
-        because a sign is graded by its own rows.
+        excluded BY THE SAME DERIVATION the guard uses (`_is_dash`), because a sign is graded
+        by its own rows.
 
-        Both directions, because either one alone is passable by the wrong fix: a guard that
-        over-splits (every symbol differing) breaks nothing above, and a guard that under-
-        splits (this defect) breaks nothing either unless the same-glyph arm is present.
+        ⛔ ONE READ, BOTH AXES (`#15866`). This sweep covers the whole `S*` family, and the
+        sibling sweep below covers every `Po` glyph that is NOT prose punctuation — together
+        they are the closed denylist's other half. Before the fold was unified, the symbol axis
+        was a SECOND read (`_content_symbols`) that was blind to anything the numeric stash had
+        absorbed, so `✓ task A` == `task A ✓`. Both directions are asserted because either one
+        alone is passable by the wrong fix: a guard that over-splits breaks nothing here, and a
+        guard that under-splits breaks nothing either unless the same-glyph arm is present.
         """
         symbols = [chr(cp) for cp in range(0x110000)
                    if unicodedata.category(chr(cp))[0] == "S"
-                   and not _DASHES.fullmatch(chr(cp))]
+                   and not _is_dash(chr(cp))]
         assert len(symbols) > 2000, len(symbols)
         base = "the deploy status is"
-        # The guard's rule, spelled once: folded-identical AND the same symbols in the same
-        # order. Pinned through the same two functions the guard calls, so a glyph family that
-        # loses its meaning reds here whether the loss is in the fold or in the symbol read.
         same = [glyph for glyph in symbols
-                if (_ordered_identity(f"{base} {glyph}") == _ordered_identity(base)
-                    and _content_symbols(f"{base} {glyph}") == _content_symbols(base))]
+                if _ordered_identity(f"{base} {glyph}") == _ordered_identity(base)]
         assert not same, [
             f"U+{ord(glyph):04X} ({unicodedata.category(glyph)}) folded onto the bare "
             "statement — a meaning-bearing symbol erased into a silent claim of agreement"
@@ -358,11 +361,9 @@ class TestTheIdentityGuardIsOrdered:
         # still two times the same statement — the guard must not start charging a model call
         # for a restatement.
         for glyph in ("✓", "✗", "↑", "★", "€"):
-            assert (_ordered_identity(f"{base} {glyph}") == _ordered_identity(
-                        f"the  Deploy Status is {glyph} ")
-                    and _content_symbols(f"{base} {glyph}") == _content_symbols(
-                        f"the  Deploy Status is {glyph} "))
-        # …and the wiring, end to end: the guard must actually CONSULT the symbol read.
+            assert (_ordered_identity(f"{base} {glyph}")
+                    == _ordered_identity(f"the  Deploy Status is {glyph} "))
+        # …and the wiring, end to end: the guard must actually keep the symbol.
         for a, b in (("✓", "✗"), ("✅", "❌"), ("↑", "↓")):
             verdict = dispatch_connections(
                 batch(f"The build is {a}.", f"The build is {b}."),
@@ -371,9 +372,38 @@ class TestTheIdentityGuardIsOrdered:
                 f"{a}/{b} was answered on the identity rung — the symbol axis is still folded "
                 f"into silent agreement: {verdict}")
 
+    def test_every_NON_PROSE_Po_glyph_is_CONTENT(self) -> None:
+        """⛔ The closed denylist's other half, DERIVED so it cannot go stale.
+
+        `Po` is the largest punctuation category and it is NOT co-extensive with
+        punctuation-for-this-guard: it holds `%`, `‰`, `°`, `§`, `†`, `‽` and the Arabic
+        magnitude signs — glyphs that carry meaning — alongside `,`/`;`/`?`. The fold
+        therefore separates only the `Po` glyphs NAMED in `_PROSE_PUNCT_CHARS` and keeps
+        every other one as its own token, which is the safe direction: an unlisted glyph
+        keeps two statements DISTINCT and the pair reaches the rung, while a wrongly listed
+        one would erase a difference into a silent claim of agreement.
+
+        Swept over the NFC form, because the guard normalises before it classifies: `\u037e`
+        (GREEK QUESTION MARK) and `\u0387` (GREEK ANO TELEIA) are `Po` that NFC-maps onto
+        `;` and `·`, and they are prose punctuation only AFTER that mapping.
+        """
+        nonprose = []
+        for cp in range(0x110000):
+            nfc = unicodedata.normalize("NFC", chr(cp)).lower()
+            if (len(nfc) == 1 and unicodedata.category(nfc) == "Po"
+                    and not _is_prose_punct(nfc)):
+                nonprose.append(chr(cp))
+        assert len(nonprose) > 400, len(nonprose)
+        base = "the deploy status is"
+        same = [glyph for glyph in nonprose
+                if _ordered_identity(f"{base} {glyph}") == _ordered_identity(base)]
+        assert not same, [
+            f"U+{ord(glyph):04X} folded onto the bare statement — a meaning-bearing `Po` "
+            "glyph erased into a silent claim of agreement" for glyph in same]
+
     #: ⛔ EVERY declared modifier glyph, spelled LITERALLY — never derived from
-    #: `_QTY_MODIFIER`. A row computed from the constant cannot fail when the constant loses
-    #: a glyph, which is the deletion these rows exist to catch: measured, twelve of the
+    #: the module's own pattern. A row computed from the constant cannot fail when the constant
+    #: loses a glyph, which is the deletion these rows exist to catch: measured, twelve of the
     #: alternatives were unpinned and deleting them left the suite green.
     MODIFIER_GLYPHS: ClassVar[list[str]] = [
         "~", "\u00b1", "\u2213", "\u2248", "\u2245", "\u2243", "\u2252", "\u223c",
@@ -416,6 +446,202 @@ class TestTheIdentityGuardIsOrdered:
             batch("the share was %50", "the share was 50"),
             escalate=stub_label(NLI_ENTAILMENT, calls=[]))
         assert out["nand"][0]["rung"] != "identity", out["nand"][0]
+
+    @pytest.mark.parametrize(
+        "a, b",
+        [
+            # A justified PDF, a table column and an OCR pass all emit runs of spaces
+            # INSIDE a statement. They were the same statement before and must stay so —
+            # this is the direction that costs money (a restatement priced as a model call
+            # plus a confirm) rather than the direction that loses a conflict, and it is
+            # the one a whitespace-sensitive rewrite reds first.
+            ("the fee is 5   \u20ac", "the fee is 5\u20ac"),
+            ("growth was 50   %", "growth was 50%"),
+            ("the change is $   -   5", "the change is $-5"),
+            ("the quota is 5   +", "the quota is 5+"),
+            ("the budget is \u223c   60%", "the budget is \u223c60%"),
+        ],
+        ids=["currency-gap", "percent-gap", "unit-sign-gap", "postfix-gap",
+             "modifier-gap"],
+    )
+    def test_a_WIDE_interior_gap_does_not_change_the_statement(
+            self, a: str, b: str) -> None:
+        """⛔ Whitespace is a SEPARATOR everywhere, including inside a quantity.
+
+        The two statements are the same claim spelled with different spacing, so Guard 1
+        owns them and no model is paid for. Pinned at the OUTCOME (the same statement folds
+        to `identity`), never at the mechanism, so a different way of normalising the run
+        keeps it green.
+        """
+        assert _ordered_identity(a) == _ordered_identity(b)
+        out = dispatch_connections(
+            batch(a, b), escalate=stub_label(NLI_CONTRADICTION, calls=[]))
+        assert out["nand"][0]["rung"] == "identity", out["nand"][0]
+        assert out["operators"] == [], "a restatement minted an operator"
+
+    def test_a_positional_SYMBOL_swap_is_not_the_same_statement(self) -> None:
+        """⛔ The defect `#15866` closes, at the grain the product is defined in.
+
+        Every meaning-bearing symbol is kept as its OWN token IN ITS OWN POSITION, so a
+        statement that carries the same glyphs in a different place is a DIFFERENT
+        statement and reaches the rung. The head folded these equal twice over: first
+        because a symbol was punctuation, then because the symbol axis was read by a second
+        pass that could not see what the numeric stash had absorbed — so `✓ task A` and
+        `task A ✓` were one string and Guard 1 answered `entailment` with zero model calls.
+        """
+        for a, b in (
+            ("Task A \u2713, Task B", "Task A, Task B \u2713"),
+            ("the value is \u2713 task A", "the value is task A \u2713"),
+            ("cost is $\u22125", "cost is \u2212$5"),
+            ("the fee is 5% \u20ac", "the fee is \u20ac 5%"),
+        ):
+            assert _ordered_identity(a) != _ordered_identity(b), (
+                f"{a!r} and {b!r} folded to one statement — a symbol's position was lost")
+            verdict = dispatch_connections(
+                batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+            assert verdict["rung"] != "identity", verdict
+
+    def test_an_EXCLAMATION_before_a_MATH_glyph_is_part_of_the_operator(self) -> None:
+        """`!=` / `!<` / `!>` are INEQUALITIES whose meaning is the PAIR.
+
+        `!` is prose punctuation and folds to a separator — which turned `a != b` into the
+        same string as `a = b`, a positive claim of equality over a stated inequality. It
+        is preserved only when the NEXT glyph is a math symbol; everywhere else it must keep
+        folding, because `done!` and `done` are the same statement and paying a model call
+        for that is the wrong direction.
+        """
+        for a, b in (
+            ("a != b", "a = b"),
+            ("x !~ y", "x ~ y"),
+            ("x !< y", "x < y"),
+            ("x !> y", "x > y"),
+            ("the value is \uff01\uff1d 5", "the value is \uff1d 5"),
+        ):
+            assert _ordered_identity(a) != _ordered_identity(b), (a, b)
+        # …and through the product seam on a pair the scope builder keeps (the terse forms
+        # above are not candidate pairs — too few shared tokens to be one question).
+        for a, b in (
+            ("the latency is !=5ms", "the latency is 5ms"),
+            ("the latency is !<5ms", "the latency is <5ms"),
+        ):
+            verdict = dispatch_connections(
+                batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+            assert verdict["rung"] != "identity", verdict
+        # …and the other direction: a sentence-final exclamation is punctuation.
+        assert _ordered_identity("the build is done!") == _ordered_identity(
+            "the build is done")
+
+    @pytest.mark.parametrize(
+        "a, b, same",
+        [
+            # ⛔ A dash is a SIGN when an operand is reachable to its right, and the reach
+            # survives a SPACE but not a bracket gap. The attached `-(5)` is a negation;
+            # the spaced `- (5)` is a dash used as punctuation. Getting this backwards in
+            # either direction is a silent answer — a negation read as nothing, or ordinary
+            # prose read as a different quantity.
+            ("the delta is -(5) units", "the delta is (5) units", False),
+            ("the delta is -($5) units", "the delta is -( $ 5 ) units", True),
+            ("the delta is -(-5) units", "the delta is -5 units", False),
+            ("Section A - (5) items", "Section A (5) items", True),
+            ("the drop is \u2212(5)", "the drop is (5)", False),
+        ],
+        ids=["attached-paren", "attached-paren-spacing", "double-negation",
+             "spaced-paren-dash", "unicode-attached-paren"],
+    )
+    def test_a_dash_is_a_SIGN_only_when_an_OPERAND_follows(
+            self, a: str, b: str, same: bool) -> None:
+        """The contextual `-` rule, in both directions, through the product seam."""
+        assert (_ordered_identity(a) == _ordered_identity(b)) is same, (
+            _ordered_identity(a), _ordered_identity(b))
+        verdict = dispatch_connections(
+            batch(a, b), escalate=stub_label(NLI_ENTAILMENT, calls=[]))["nand"][0]
+        assert (verdict["rung"] == "identity") is same, verdict
+
+    @pytest.mark.parametrize(
+        "kept, merged",
+        [
+            ("\uff0e5", "5"),        # FULLWIDTH FULL STOP
+            ("1\uff0e5", "15"),
+            ("\ufe525", "5"),       # SMALL FULL STOP, attached
+            ("1\ufe525", "15"),
+            ("\ufe505", "5"),        # SMALL COMMA
+            ("1\ufe505", "15"),
+            ("\u20245", "5"),        # ONE DOT LEADER — CONTENT, deliberately not a separator
+        ],
+        ids=["fullwidth-dot-lead", "fullwidth-dot-decimal", "small-dot",
+             "small-dot-decimal", "small-comma", "small-comma-decimal",
+             "one-dot-leader-is-content"],
+    )
+    def test_every_DECIMAL_SEPARATOR_spelling_stays_inside_the_number(
+            self, kept: str, merged: str) -> None:
+        """⛔ A separator that JOINS digits is part of the number; one that does not is prose.
+
+        The fullwidth (`．`), small (`﹒`, `﹐`) and CJK forms are what PDF/OCR extraction and
+        CJK model output emit, and they are decimal points there. If the fold narrows the
+        numeric core to the ASCII `.`, `1．5` collapses to `15` — the silent-agreement
+        direction this guard exists to stop (#15808).
+        """
+        assert _ordered_identity(f"the value is {kept}") != _ordered_identity(
+            f"the value is {merged}"), (kept, merged)
+
+    def test_FORMAT_and_CONTROL_characters_fold_to_SEPARATORS_not_into_forgeries(
+            self) -> None:
+        """⛔ `Cf`/`Cc` are separators — and `\x00`/`\x01` are this fold's OWN sentinels.
+
+        Two separate jobs, one pass. `Cf` (`\u00ad` soft hyphen, `\u200b` ZWSP) is invisible
+        text a PDF injects mid-word, and it must behave like the gap it renders as. `Cc`
+        containing `\x00`/`\x01` is the FORGERY axis: those two bytes delimit the stashed
+        numeric cores, so a content string carrying them could otherwise claim a marker that
+        the fold then expands into a token it never had. Neutralising them to a separator
+        BEFORE the stash is what makes the sentinel unforgeable.
+        """
+        assert _ordered_identity("the fee is 5\u200b\u20ac") == _ordered_identity(
+            "the fee is 5 \u20ac")
+        assert _ordered_identity("a\x00b") == _ordered_identity("a b")
+        assert _ordered_identity("v1\x001z") == _ordered_identity("v1 1z")
+        # The placeholder the previous cut restored from text (`zk<N>z`) was a string an
+        # attacker — or a corpus — could contain. It is not a marker any more.
+        assert _ordered_identity("a zk0z") != _ordered_identity("a zk1z")
+        assert _ordered_identity("a zk0z") != _ordered_identity("a")
+
+    @pytest.mark.parametrize(
+        "a, b, same",
+        [
+            ("caf\u00e9 is open", "cafe\u0301 is open", True),      # NFC vs NFD
+            ("don't close it", "don\u2019t close it", True),          # ASCII vs smart quote
+            ("don't close it", "dont close it", False),              # the apostrophe is real
+            ("\u00bfListo?", "Listo", True),                        # Spanish open question
+            ("\u00a1Hola!", "Hola", True),                          # Spanish open exclam
+            ("done\u3002", "done", True),                            # CJK full stop
+            ("done \u30fb next", "done next", True),                  # CJK middle dot
+        ],
+        ids=["nfc-nfd", "smart-quote", "apostrophe-kept", "spanish-question",
+             "spanish-exclam", "cjk-full-stop", "cjk-middle-dot"],
+    )
+    def test_NFC_and_prose_restatements_fold(self, a: str, b: str, same: bool) -> None:
+        """⛔ Normalise BEFORE classifying, and separate only real prose punctuation.
+
+        A fold that classifies first compares two different classifications of one
+        statement, so `café` (NFC) and `café` (NFD) are two statements and a restatement
+        costs a model call. The prose denylist is CLOSED and NFC-complete: `\u037e` and
+        `\u0387` are `Po` that NFC-maps onto `;` and `·`, so they are listed; and the
+        apostrophe is punctuation in `don't`/`don’t` but NOT a licence to merge `dont`.
+        """
+        assert (_ordered_identity(a) == _ordered_identity(b)) is same, (a, b)
+
+    def test_the_fold_is_LINEAR_in_the_statement_length(self) -> None:
+        """⛔ The contextual-sign read is ONE backward pass, not a rescan per dash.
+
+        Guard 1 runs on every captured pair, so its cost has to be bounded by the length of
+        the statement rather than by the number of dashes in it. A per-dash backward scan
+        is quadratic, and `- - - - …` is exactly the shape that makes it visible; it is
+        also the shape a malformed extraction produces. The bound is generous (a tenth of
+        the measured cost) because this pins the SHAPE of the algorithm, not a machine.
+        """
+        began = time.perf_counter()
+        _ordered_identity("- " * 10_000)
+        elapsed = time.perf_counter() - began
+        assert elapsed < 1.0, f"the fold took {elapsed:.2f}s on 20k characters — not linear"
 
     def test_an_opposite_comparative_REACHES_the_model(self) -> None:
         """⛔ The defect this replaces: ``answer_a == answer_b`` compared token SETS, so
