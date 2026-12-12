@@ -16015,10 +16015,15 @@ def stamp_batch_source_identity(
         _excerpt = str(item.get("content") or "")[:40]
         _resolved = ""
         _quote = _normalise_anchor_text(item.get("quote"))
-        #: ⛔ VERBATIM, AND UNIQUE. `source_turn_id` is never consulted (advisory), and
-        #: no similarity band is used: both were measured to stamp a second document's
-        #: point with the FIRST document's source, which lets the cross-document
-        #: replacement `#14924` forbids land.
+        #: ⛔ VERBATIM-AND-UNIQUE, ONCE BOTH SIDES ARE NORMALISED. "Verbatim" here means
+        #: the quote is a SUBSTRING of the turn's text after `_normalise_anchor_text`
+        #: (whitespace/casefold) on BOTH sides — not a word-boundary match, so a short
+        #: `quote` can match inside a longer word. That looseness is deliberately kept: it
+        #: can only WIDEN `_matched`, and a wider set moves the answer towards AMBIGUOUS
+        #: (left unstated, fail-safe), never towards pinning the wrong source.
+        #: `source_turn_id` is never consulted (advisory), and no similarity band is used:
+        #: both were measured to stamp a second document's point with the FIRST document's
+        #: source, which lets the cross-document replacement `#14924` forbids land.
         _matched: set[str] = set()
         if _quote:
             _matched = {_src for _text, _src in _turn_texts if _quote in _text}

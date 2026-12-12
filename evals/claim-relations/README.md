@@ -81,8 +81,8 @@ no pair for it, so the eval grades nothing there — see the `nothing-001` note 
 
 ⛔ **AND THE PRECONDITION THAT MAKES THOSE NUMBERS A CONDITIONAL, NOT A GUARANTEE: the
 multi-source arm needs a caller that LABELS TURNS.** A capture is a conversation, and the
-default conversation contract is `{"role", "content"}` (`TortoiseSDK.commit_session`; the
-capture spool serialises exactly those two keys), so a DEFAULT capture is ONE source —
+default conversation contract is `{"role", "content"}` (what the capture spool writes —
+`capture_spool._serialise_turn`), so a DEFAULT capture is ONE source —
 `session:<id>` — and Guard 5 correctly cannot fire on it: there is no second source to
 disagree. `--shape production` models the caller that states a turn's identity (`doc_id` >
 `source_id` > `source_ref`), because that is the only shape on which the cross-source

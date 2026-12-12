@@ -764,8 +764,12 @@ def _raw_token_seq(text: object) -> list[str]:
 #: The batch sections :func:`dispatch_connections` reads. They are materialised ONCE, at
 #: the entry point — see :func:`_materialised_sections`. ⛔ `edus` is NOT here: this
 #: function never walks it, so materialising it would claim a read it does not do (the
-#: stamper owns that section, #15999).
-_BATCH_SECTIONS = ("points", "events")
+#: stamper owns that section, #15999). ⛔ `relations` IS here: :func:`_existing_edges`
+#: walks it from BOTH dispatch arms (`_dispatch_part_of` and `_dispatch_declared`), so a
+#: one-shot was drained by the first and the second saw nothing — measured, the same edge
+#: set gave `{('a','b','related')}` on the first read and `set()` on the second, and
+#: `emitted` is what stops an edge the narrative already stated being re-proposed.
+_BATCH_SECTIONS = ("points", "events", "relations")
 
 
 def _materialised_sections(embed_list: Mapping) -> Mapping:
@@ -782,6 +786,11 @@ def _materialised_sections(embed_list: Mapping) -> Mapping:
 
     The caller's mapping is never mutated: a shallow copy is made only when there is
     something to materialise.
+
+    ⛔ "EVERY ONE-SHOT" MEANS EVERY SECTION IN :data:`_BATCH_SECTIONS`, and that tuple is
+    the claim: it lists the sections THIS function reads more than once (`points`,
+    `events`, and `relations` through :func:`_existing_edges`). A section read once needs
+    no entry, and listing one would claim a read that does not happen.
 
     ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
     round). An object whose ``__iter__`` returns one already-started iterator has no
@@ -3085,8 +3094,9 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
         # model "one conversation" here would state the opposite of what the code then
         # enforces (:func:`_same_source` refuses the replacement), so the hint says what
         # the gate does and the model is not invited into a replacement it cannot have.
-        #: ⛔ THE HINT NAMES THE FACT AND THE REFUSAL, NEVER THE RECORD LABEL (#16005
-        #: review). `contradiction` is a NAND-WRITING verdict (:data:`NAND_WRITING_VERDICTS`),
+        #: ⛔ THE HINT NAMES THE FACT AND THE REFUSAL, AND IN THIS ARM IT DOES NOT NAME THE
+        #: LABEL THIS PAIR WILL BE RECORDED AS (#16005 review). `contradiction` is a
+        #: NAND-WRITING verdict (:data:`NAND_WRITING_VERDICTS`),
         #: so naming it invites a model that would answer `neutral` into writing a NAND
         #: between two statements nobody asserted to be in conflict — the fabrication
         #: direction, and it adds no protection: an answer of `replacement` reaches the

@@ -302,9 +302,9 @@ def batch_for(case: dict) -> dict:
 
     ⛔ **THE PRECONDITION, STATED PLAINLY: THE MULTI-SOURCE ARM NEEDS A CALLER THAT LABELS
     TURNS.** A capture is a conversation, and the default conversation contract is
-    ``{"role", "content"}`` (`TortoiseSDK.commit_session`; the capture spool serialises
-    exactly those two keys), so a DEFAULT capture is ONE source and Guard 5 correctly
-    cannot fire on it — there is no second source to disagree. The gate is reachable
+    ``{"role", "content"}`` (what the capture spool writes —
+    ``capture_spool._serialise_turn``), so a DEFAULT capture is ONE source and Guard 5
+    correctly cannot fire on it — there is no second source to disagree. The gate is reachable
     exactly when a caller states a turn's OR an item's identity (``doc_id`` > ``source_id`` >
     ``source_ref``), which is the contract `extractor_v2._PROVENANCE_KEYS` now reads — an
     explicit identity on one item alone already makes the batch name two sources. This shape

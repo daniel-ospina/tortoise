@@ -1597,6 +1597,25 @@ class TestCaptureProvenanceThreading15892:
         assert gen_batch["points"] is rows_gen, (
             "dispatch_connections materialised INTO the caller's batch instead of a copy")
 
+        # ── ⛔ A ONE-SHOT `relations` WAS THE SAME LOSS ONE SECTION OVER. `_existing_edges`
+        #: reads it from BOTH dispatch arms (`_dispatch_part_of`, then `_dispatch_declared`),
+        #: and `emitted` is what stops an edge the narrative already stated being
+        #: re-proposed — so a generator left the SECOND arm reading an empty set. Measured
+        #: before the fix: same edge set gave `{('a','b','related')}` on the first read and
+        #: `set()` on the second. Asserted as the behaviour that matters (the edge set a
+        #: reader sees must not depend on the container), NOT as a key of the receipt: no
+        #: in-tree caller passes a one-shot here today, so there is no receipt difference to
+        #: pin — the guarantee is that there cannot become one.
+        rel_rows = [{"src": "Acme", "dst": "Beta", "predicate": "related"}]
+        rel_list = cd._existing_edges({"relations": list(rel_rows)})
+        rel_batch = cd._materialised_sections({"relations": (r for r in rel_rows)})
+        assert cd._existing_edges(rel_batch) == rel_list, (
+            "a one-shot `relations` was not materialised, so the first arm consumed it and "
+            f"the second saw nothing: {cd._existing_edges(rel_batch)} vs {rel_list}")
+        assert cd._existing_edges(rel_batch) == rel_list, (
+            "the materialised edge set is not stable across reads, which is exactly what "
+            "`emitted` relies on to avoid re-proposing a stated edge")
+
         # ── ⛔ AND "ONE-SHOT" IS NOT THE SAME TEST AS "IS AN Iterator". An object whose
         #: `__iter__` returns one already-started iterator has no `__next__`, so an
         #: `isinstance(…, Iterator)` guard left it unmaterialised and produced the very
