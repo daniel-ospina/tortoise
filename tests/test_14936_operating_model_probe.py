@@ -335,6 +335,18 @@ def test_a_claim_emitted_twice_still_resolves_its_operator_endpoint():
 
     assert item["matched"] and item["linked"] is True, item
 
+    # ⛔ and the operator leg carries NO ambiguity refusal at all: it resolves
+    # through the writer's `point_ids`/`event_ids` dicts, keyed on `_norm`, so two
+    # DIFFERENT spellings that fold together are still ONE node there. Applying the
+    # relations leg's ambiguity rule here dropped an edge the graph wires.
+    two_spellings = {**embed,
+                     "points": [{"content": "Retention is ninety days",
+                                 "pointKind": "statement"},
+                                {"content": "RETENTION IS NINETY DAYS",
+                                 "pointKind": "statement"}]}
+    item = probe.score(rows, two_spellings, 0.45, menu=MENU)["items"][0]
+    assert item["linked"] is True, item
+
 
 def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
     """A bare triple IS a relation — the writer recovers it, so the probe must too.
@@ -380,8 +392,11 @@ def test_an_operator_with_one_minted_endpoint_still_connects_the_emitted_side():
 def test_an_operator_naming_an_entity_does_not_connect():
     """An entity is wired through `about_entities`, not through an operator.
 
-    The writer drops an operator endpoint that names an emitted ENTITY, so counting
-    it would credit the claim with an edge the graph does not carry.
+    The writer refuses an operator endpoint that names an emitted ENTITY — but only
+    through the MINT, which is reached after `_resolve` has already consulted
+    `point_ids`/`event_ids`. So the refusal applies to a side that did NOT resolve
+    to an emitted claim; the same spelling emitted as a Point as well IS wired, and
+    refusing it there would drop an edge the graph carries.
     """
     rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
     embed = {
@@ -394,6 +409,14 @@ def test_an_operator_naming_an_entity_does_not_connect():
     item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
 
     assert item["linked"] is False, item
+
+    # the entity spelling is ALSO an emitted claim: the writer resolves it first
+    # (`_resolve` -> `point_ids`), so the edge is kept
+    both = {**embed,
+            "points": embed["points"] + [{"content": "Retention",
+                                            "pointKind": "statement"}]}
+    item = probe.score(rows, both, 0.45, menu=MENU)["items"][0]
+    assert item["linked"] is True, item
 
 
 def test_the_alias_population_is_disclosed_because_it_raises_the_score():
@@ -484,62 +507,43 @@ def test_an_operator_the_writer_never_receives_does_not_connect():
         assert item["linked"] is False, (operator, item)
 
 
-def test_a_mitigates_without_a_useable_target_pair_does_not_connect():
-    """The writer drops the WHOLE MITIGATES when NO target pair is stated.
+def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
+    """The MITIGATES target pair decides what the WRITER does, and the probe matches.
 
-    `_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`, and
-    the pass `continue`s before the payload append — so the operator's OWN edge is
-    dropped with it and nothing it names reaches the graph. Crediting its `src`/
-    `dst` anyway reported connectivity that does not exist: a false pass in the
-    direction the relation arm had already closed.
-
-    ⛔ Only the arms that are decidable from the emission are here. A target pair
-    naming claims the emission never produced is NOT one of them: the mint pre-pass
-    covers it too, so that operator survives — pinned by
-    `test_a_mitigates_target_pair_the_emitter_never_produced_is_the_mint_residual`.
+    * ABSENT pair — nothing to mint, so `_mitigation_target_warning` returns the
+      drop for `not (t_src and t_dst)` and the pass `continue`s before the payload
+      append: the whole operator goes, its own edge included.
+    * RESOLVED self-pair — dropped too, same clause, so nothing it names wires.
+    * PRESENT but UNRESOLVABLE pair — ⛔ NOT a drop: the #2552 mint pre-pass
+      (`extractor_v2.py:14124-14147`) materializes the target_edge endpoints as
+      statement Points BEFORE that check, so the operator and its own `src`→`dst`
+      edge are KEPT. Treating it as a drop scored the mitigation — and the claim
+      it mitigates — as unlinked, an under-count in the direction this probe exists
+      to remove.
     """
     rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
     points = [{"content": "retention is ninety days", "pointKind": "statement"},
               {"content": "the schema freeze", "pointKind": "statement"}]
+    base = {"src": "retention is ninety days", "dst": "the schema freeze",
+            "op_type": "MITIGATES"}
 
     for operator in (
-        # no target pair at all
-        {"src": "retention is ninety days", "dst": "the schema freeze",
-         "op_type": "MITIGATES"},
-        # a target pair that resolves to ONE node on both sides
-        {"src": "retention is ninety days", "dst": "the schema freeze",
-         "op_type": "MITIGATES",
-         "target_edge": {"src": "retention is ninety days",
-                         "dst": "retention is ninety days", "op_type": "IMPL"}},
+        # no target pair at all — nothing to mint, the operator is dropped
+        dict(base),
+        # a target pair that resolves to ONE node on both sides — dropped
+        {**base, "target_edge": {"src": "retention is ninety days",
+                                 "dst": "retention is ninety days", "op_type": "IMPL"}},
     ):
         item = probe.score(rows, {"points": points, "operators": [operator]},
                            0.45, menu=MENU)["items"][0]
         assert item["matched"], (operator, item)
         assert item["linked"] is False, (operator, item)
 
-
-def test_a_mitigates_target_pair_the_emitter_never_produced_is_the_mint_residual():
-    """An unresolved TARGET pair is minted, not dropped — same rule as `src`/`dst`.
-
-    The mint pre-pass covers `target_edge` too (`_mint_endpoint(..., "MITIGATES
-    target_edge …")`), so an operator whose target names claims this emission never
-    produced survives with its own edge in the graph. Treating it as a drop modelled
-    the SAME mint as succeeding for `src`/`dst` and failing for the target — two
-    writers in one file — and suppressed the end-goal numerator on exactly the
-    mitigation shape `OUTPUT_CONTRACT` asks for.
-    """
-    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
-    embed = {
-        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
-                   {"content": "the schema freeze", "pointKind": "statement"}],
-        "operators": [{"src": "retention is ninety days", "dst": "the schema freeze",
-                       "op_type": "MITIGATES",
-                       "target_edge": {"src": "ghost one", "dst": "ghost two",
-                                       "op_type": "IMPL"}}],
-    }
-
-    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
-
+    # ...but a pair naming nothing this emission produced is MINTED, so it is kept
+    minted = {**base, "target_edge": {"src": "ghost one", "dst": "ghost two",
+                                       "op_type": "IMPL"}}
+    item = probe.score(rows, {"points": points, "operators": [minted]},
+                       0.45, menu=MENU)["items"][0]
     assert item["matched"] and item["linked"] is True, item
 
 

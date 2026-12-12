@@ -201,7 +201,7 @@ def _fold(name: str) -> str:
     return " ".join(str(name).split()).casefold()
 
 
-def _resolver(names: list[str]):
+def _resolver(names: list[str], *, ambiguous_refuses: bool = True):
     """Map an endpoint spelling to the EMITTED spelling it resolves to, or None.
 
     Exact first, then the case/whitespace fold — the writer's own order
@@ -230,11 +230,18 @@ def _resolver(names: list[str]):
         if name in exact:
             return exact[name]
         hits = folded.get(_fold(name)) or []
-        # 2+ fold hits is AMBIGUOUS, and the writer refuses it rather than guessing
-        # (`_resolve_relation_endpoint`: "an ambiguous match — two entities
-        # differing only by a fold — resolves to None … guessing which one the
-        # story meant would attribute an edge to the wrong node").
-        return hits[0] if len(hits) == 1 else None
+        if not hits:
+            return None
+        if len(hits) == 1 or not ambiguous_refuses:
+            return hits[0]
+        # 2+ fold hits is AMBIGUOUS for the RELATIONS leg, and the writer refuses it
+        # rather than guessing (`_resolve_relation_endpoint`: "an ambiguous match —
+        # two entities differing only by a fold — resolves to None … guessing which
+        # one the story meant would attribute an edge to the wrong node").
+        # ⛔ That rule does NOT apply to the operator leg: it resolves through the
+        # `point_ids`/`event_ids` DICTS, keyed on `_norm`, so two spellings that fold
+        # together are ONE node there and the operator is wired. Hence the flag.
+        return None
 
     return resolve
 
@@ -275,19 +282,24 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
       `target_edge` pair (which the writer wires as its own edge). ⛔ NOT
       `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
       path, so reading them can only invent connectivity;
-    * an operator whose endpoint folds to an emitted ENTITY is skipped — the writer
-      drops it (an entity is wired through `about_entities`, not an operator);
+    * an operator whose endpoint folds to an emitted ENTITY **and does not resolve to
+      an emitted point/event** is skipped — the writer resolves first
+      (`_resolve`, which consults `point_ids`/`event_ids`) and its entity guard
+      lives in the mint, reached only when the ref did NOT resolve, so an endpoint
+      that names an emitted claim is wired even when it also folds to an entity;
     * a resolved self-edge is skipped, as the writer skips it;
-    * a `MITIGATES` with NO target pair, a degraded one, or one whose two sides
-      resolve to a single node is skipped ENTIRELY — the writer drops the whole
-      operator, its own edge included (`_mitigation_target_warning` returns the drop
-      for `not (t_src and t_dst)`, then `continue`s before the payload append);
+    * a `MITIGATES` whose target pair is ABSENT is skipped ENTIRELY — with nothing
+      to mint, the writer drops the whole operator, its own edge included
+      (`_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`,
+      then `continue`s before the payload append); a target pair that is PRESENT but
+      does not resolve is not dropped (see the mint arm below), and a resolved
+      self-pair is dropped;
     * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
-      mint-before-wire) — the operator's own `src`/`dst` AND a `MITIGATES` target
-      pair — so an operator naming claims this emission never produced IS kept by
-      the product; this credits only the sides that resolve rather than modelling
-      the mint (which additionally depends on the store's identity lookup, i.e. on
-      state a single emission does not carry);
+      mint-before-wire, including a `MITIGATES` `target_edge`'s src/dst), so an
+      operator naming one emitted claim and one never-emitted claim IS kept by the
+      product — this credits only the emitted side rather than modelling the mint
+      (a minted name is not an emitted item, so it could not be credited as a row
+      anyway);
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
       cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
       and deciding that needs the whole `emitted_edges` set — so such an operator's
@@ -295,7 +307,7 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     """
     atoms = (_as_dicts(embed_list.get("points") or [])
              + _as_dicts(embed_list.get("events") or []))
-    resolve = _resolver([_name_of(a) for a in atoms])
+    resolve = _resolver([_name_of(a) for a in atoms], ambiguous_refuses=False)
     entities = {_fold(n) for n in entity_names if n}
 
     out: set[str] = set()
@@ -305,31 +317,31 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
             continue
         src = str(op.get("src") or "").strip()
         dst = str(op.get("dst") or "").strip()
-        if not src or not dst or _fold(src) in entities or _fold(dst) in entities:
+        if not src or not dst:
             continue
         left, right = resolve(src), resolve(dst)
+        # the writer resolves FIRST and refuses an entity only through the mint,
+        # which a resolved ref never reaches — so the entity test keys on the
+        # UNRESOLVED side (#15960 review)
+        if ((left is None and _fold(src) in entities)
+                or (right is None and _fold(dst) in entities)):
+            continue
         if left is not None and left == right:
             continue
         if op_type == "MITIGATES":
             target = op.get("target") or op.get("target_edge") or {}
             if not isinstance(target, dict):
                 continue
-            t_raw = (str(target.get("src") or "").strip(),
-                     str(target.get("dst") or "").strip())
-            if not all(t_raw):
-                # NO target pair: nothing is materialised, `_mitigation_target_warning`
-                # returns its drop for `not (t_src and t_dst)`, and the pass
-                # `continue`s BEFORE the payload append — so the operator's OWN edge
-                # is dropped with it.
+            raw_src = str(target.get("src") or "").strip()
+            raw_dst = str(target.get("dst") or "").strip()
+            # an ABSENT pair leaves nothing to mint, so the writer drops the whole
+            # operator; a present-but-unresolvable pair is MINTED (#2552 pre-pass),
+            # so the operator and its own edge survive
+            if not raw_src or not raw_dst:
                 continue
-            t_src, t_dst = resolve(t_raw[0]), resolve(t_raw[1])
-            if t_src and t_dst and t_src == t_dst:
+            t_src, t_dst = resolve(raw_src), resolve(raw_dst)
+            if t_src is not None and t_src == t_dst:
                 continue
-            # ⛔ An UNRESOLVED target pair is NOT a drop: the same mint pre-pass that
-            # covers `src`/`dst` covers the target (`_mint_endpoint(..., "MITIGATES
-            # target_edge …")`), and the identity lookup then materialises the pair —
-            # so the operator survives and its own edge IS in the graph. Credit only
-            # what resolves; the mint itself is the stated residual below.
             out |= {_fold(n) for n in (t_src, t_dst) if n}
         out |= {_fold(n) for n in (left, right) if n}
     return out
@@ -418,7 +430,9 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     * participation in ``relations`` — an entity that is an endpoint of a relation
       the write path KEEPS (see `_kept_relations`);
     * participation in ``operators`` — a point/event named by an IMPL/NAND/
-      coherence edge (a LOWER BOUND; see `_operator_endpoints`).
+      coherence edge. ⛔ This one errs in BOTH directions and is APPROXIMATE — see
+      `_operator_endpoints` for the mint (#2552, under-count) and mechanism
+      (over-count) arms.
 
     The sets are passed in pre-collected by :func:`score` so each section is
     walked once for the whole arm rather than once per row.
