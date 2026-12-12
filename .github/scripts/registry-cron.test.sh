@@ -5226,23 +5226,72 @@ assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
 assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
   "141. the log names the age and the app's window"
 
-# ── 142. #3412: a deferral OLDER than the window resolves it ──────────────────
+# ── 142. #3412: a deferral OLDER than the window resolves it — on the SECOND ──
 # The recovery evidence is the app's OWN measurement: no deferred filing within
 # its published window. It rides the #3146 hysteresis, so the close needs
 # DR_RECOVERY_STREAK consecutive healthy readings.
+# ⛔ `STUB_GET_BODY` seeds the incident's own sentinel, and that is what makes the
+# window ENFORCEABLE: `alert_streak_set` writes nothing to an object with no
+# `issue_number`, and `resolve_global` then falls through its documented
+# "count could NOT be persisted" arm and closes on ONE reading. Without the seed
+# this case passed for a reason unrelated to the property it claims — it stayed
+# green under a deleted hysteresis (#15957 review).
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
 export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321}'
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
 run_driver
 assert_eq "$RC" 0 "142. a stale deferral stays green"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues .*ALERTER_DOWN" \
   "142. a deferral older than the window files nothing"
+assert_contains "$OUT" "ALERTER_DOWN healthy reading 1/2" \
+  "142. the FIRST healthy reading does not clear the incident"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142. one healthy reading never resolves (no close)"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"healthy_streak":1' \
+  "142. the recovery count is persisted on the incident object"
+
+# …the SECOND consecutive healthy reading DOES clear it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 1800)"
+run_driver
+assert_eq "$RC" 0 "142. the second consecutive healthy run stays green"
 assert_contains "$(cat "$LOG")" \
   "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
-  "142. a stale deferral self-heals the open incident"
+  "142. a stale deferral self-heals the open incident once the window is reached"
+
+# ── 142b. #3412: an OCTAL-leading window knob must not RESOLVE a live deferral ─
+# `$((08 * 60))` is a hard error, and the string left behind then compares as 8 —
+# so a 120s-old deferral (well inside the 1800s window) resolved the incident and
+# closed it while the alert path was still deaf. `030` silently became 24 minutes.
+# Both are the fail-OPEN direction on the one arm whose job is to page.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export ALERT_DEFERRED_WINDOW_MIN=08
+# The app publishes NO usable window, so the driver's own knob is the fallback.
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 null)"
+run_driver
+# The seeded incident means `file_alert` ADOPTS it rather than POSTing a second
+# one, so the proof that the FILE arm (not resolve) was taken is the arm's own
+# log line — plus the absence of the close asserted below.
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "142b. a leading-zero knob still takes the FILE arm for a 120s-old deferral"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "142b. a leading-zero knob never closes the incident"
+assert_contains "$OUT" "window 480s" \
+  "142b. \"08\" is read as 8 MINUTES (480s), never as a hard error that leaves 8 SECONDS"
 
 # ── 143. #3412: an ABSENT block / unmeasured age changes NOTHING ──────────────
 # `unknown` is not `fresh`. An older app during a rolling deploy carries no
