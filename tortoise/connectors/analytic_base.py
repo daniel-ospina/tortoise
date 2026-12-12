@@ -551,9 +551,14 @@ def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     The slug IS the identity: a provider that re-derives the same metric must
     land on the same indicator, so a rename of the display name does not fork
     the reading history.
+
+    ⛔ ANCHORED ON ``:Object``: the label IS what makes this a lookup rather than
+    a whole-graph scan, and it is the label the creator writes (``_create_object``
+    below). An unlabelled ``MATCH (o)`` was measurably slower and could not use
+    the label index.
     """
     rows = sdk._get_proj().g.query(
-        "MATCH (o) WHERE o.objectKind = 'indicator' AND o.slug = $slug "
+        "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $slug "
         "RETURN o.id LIMIT 1",
         params={"slug": spec.indicator_slug},
     ).result_set
@@ -857,20 +862,20 @@ class AnalyticFeedConnector:
         A caller that already holds the old event id can drive that explicitly
         through :meth:`supersede_reading_event`.
         """
-        existing = self.find_live_reading_for_key(reading.snapshot_key)
-        if existing is not None and existing.get("event_id"):
-            stored_hash = (self._live_reading_props(
-                reading.snapshot_key.coordinate()) or {}).get("payloadHash")
+        existing = self._live_reading_props(reading.snapshot_key.coordinate())
+        if existing is not None and existing.get("id"):
+            old_event_id = str(existing["id"])
+            stored_hash = existing.get("payloadHash")
             if stored_hash is not None and stored_hash == reading.payload_hash:
                 return {
-                    "event_id": existing["event_id"],
-                    "indicator_id": existing["indicator_id"],
-                    "revision": existing["revision"],
+                    "event_id": old_event_id,
+                    "indicator_id": self._indicator_of(old_event_id),
+                    "revision": int(existing.get("revision") or 1),
                     "created": False,
                 }
             return self.supersede_reading_event(
-                old_event_id=str(existing["event_id"]),
-                old_revision=int(existing["revision"]),
+                old_event_id=old_event_id,
+                old_revision=int(existing.get("revision") or 1),
                 reading=reading,
                 snapshot_run_id=snapshot_run_id,
             )
@@ -944,10 +949,17 @@ def _erase_tokens(external_coordinate: str,
 
 
 def _scrub(value: Any, tokens: set[str]) -> Any:
-    """Recursively replace every token occurrence with :data:`ERASED_MARKER`."""
+    """Recursively replace every token occurrence with :data:`ERASED_MARKER`.
+
+    Tokens are applied LONGEST-FIRST so the result is deterministic: the full
+    coordinate contains its own trailing resource id, and a set iteration order
+    would otherwise decide which spelling is replaced first (either way nothing
+    survives, but a fixed order is what makes the scrubbed value reproducible).
+    """
+    ordered = sorted(tokens, key=len, reverse=True)
     if isinstance(value, str):
         out = value
-        for token in tokens:
+        for token in ordered:
             if token and token in out:
                 out = out.replace(token, ERASED_MARKER)
         return out
