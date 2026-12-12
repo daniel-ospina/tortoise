@@ -118,8 +118,9 @@ Exit status — four cases, and the last two are different QUESTIONS:
     not be MEASURED (no record leg, no tenant, no verdict taken). ⚠️ It used to read "some
     label's write gate is open, so the next write would re-add what we removed": the writer
     census is EMPTY for every label now (`#14552` closed the last two), so that is no longer a
-    cause. (The graph-only block and a key-rendering collision are PARITY failures — they exit
-    4 through the flag above, not through this one.)
+    cause. A parity failure also exits 4 here, because `ready` is
+    `all(at_parity and blocked_reason is None)` — its graph-only or collision block is one of
+    the sentences this flag's `blocked_reason` carries. It is simply not the only cause.
 ``4`` — either flag on a NARROWED run
     The run measured a SUBSET of the population (`--label`), so it cannot certify the
     whole retirement. It exits 4 and names the labels it did not look at, rather than

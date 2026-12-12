@@ -2244,8 +2244,9 @@ def test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask(stores, monkeypatc
     — see `test_13610_graph_vector_copy.py::
     test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
     and `tests/test_14560_operator_vectors.py`). ⚠️ This docstring used to say the tool
-    called that half unreachable; it does not, and has not since `#14560` made the
-    denominator kind-aware.
+    called that half unreachable. It no longer does — but NOT because `#14560` silently fixed
+    the prose: the tool's header kept saying it on `main` after the denominator became
+    kind-aware, and this change is what corrected it.
     On a deployment where `operator` is the only blocker the plan refuses and NAMES it;
     that is the tool's verdict to return, not this pin's to fake.
     """
@@ -2442,9 +2443,8 @@ def test_the_census_cli_hands_the_gate_its_own_projection_and_tenant(
     (every declared writer asks). What this docstring used to say — that `ready` stayed False
     because the writers refused — described an earlier tree. The property it pins is
     unchanged: an unwired gate answers "not proved" and carries no counts, a wired one
-    carries them. (The two module objects
-    are also why this test cannot simply force the writer half closed the way the sibling
-    does — the census resolves the stripper by its top-level name.)
+    carries them. (This is also why the test cannot simply force the writer half closed the
+    way the sibling does — the census resolves the stripper by its top-level name.)
     """
     graph, record = stores
     # ⛔ TWO nodes, for the same reason as the preview sibling: one node lets a CONSTANT
