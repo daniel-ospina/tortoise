@@ -695,7 +695,7 @@ def test_the_master_list_is_threaded_into_the_slot_cleaning():
 
 
 def test_a_carrier_or_a_subject_name_the_write_path_drops_credits_nothing():
-    """Five shapes where the probe used to credit an edge the graph never receives.
+    """Shapes where the probe used to credit an edge the graph never receives — or miss one it does.
 
     Every arm is measured on the writer, and the two failure MODES stay separate:
     a reference Layer 1 cannot resolve refuses the whole SESSION; everything else
@@ -707,12 +707,16 @@ def test_a_carrier_or_a_subject_name_the_write_path_drops_credits_nothing():
     * an `about_entities` entry naming a §5 SUBJECT-kind entity buys NO edge: the
       writer skips the topic channel there (`subject_entity_names`) because the binder
       owns that edge and the binder reads `slots` — so a team named by a claim is
-      connected only if a subject slot names it too;
-    * a reference carried by a POINT whose content is empty credits nothing — the
-      writer drops that point whole (#9906);
-    * a reference carried by an INTRA-BATCH DUPLICATE point is not a session refusal —
-      the duplicate is skipped before the payload, so the surviving session commits.
-      Reporting it as `dangling_entity_refs` claimed the graph receives NOTHING when
+      connected only if a subject slot names it too. ⛔ `is_subject_kind` is a RAW
+      comparison, so a CASE VARIANT of a subject kind is NOT one and keeps the edge;
+    * a reference carried by a carrier whose content is EMPTY credits nothing — the
+      writer drops that carrier whole (#9906) — and a carrier whose content is
+      falsy-but-PRESENT (`None`, `0`, `False`) is WRITTEN as its coerced text (#5060),
+      so its reference must still credit;
+    * a reference carried by an INTRA-BATCH DUPLICATE is not a session refusal —
+      points AND events dedupe on `_norm(content)` and the duplicate is skipped before
+      the payload, so the surviving session commits and the duplicate's refs die.
+      Reporting one as `dangling_entity_refs` claimed the graph receives NOTHING when
       it receives the survivor.
     """
     row = _row(1, "A", "The Retention policy is ninety days", "`agent-ops:rule`")
@@ -742,7 +746,14 @@ def test_a_carrier_or_a_subject_name_the_write_path_drops_credits_nothing():
                     {"name": "Acme", "kind": "core:team", "confidence": 0.9}]}}]})
     assert res["items"][0]["linked"] is True, res["items"][0]
 
-    # ── a carrier the writer DROPS WHOLE credits nothing ───────────────────────
+    # ── …but a CASE VARIANT is not a Subject kind, so the edge IS created ──────
+    for spelled in ("Core:Team", "core:TEAM"):
+        res = _run({"entities": [{"name": "Acme", "kind": spelled}],
+                    "points": [{**claim, "about_entities": ["Acme"]}]})
+        assert res["items"][0]["linked"] is True, (spelled, res["items"][0])
+        assert res["unbound_refs"] == [], (spelled, res)
+
+    # ── a carrier the writer DROPS WHOLE credits nothing … ─────────────────────
     res = _run({"entities": [entity],
                 "points": [{"content": "", "pointKind": "statement",
                             "about_entities": ["Retention policy"]}]})
@@ -750,14 +761,27 @@ def test_a_carrier_or_a_subject_name_the_write_path_drops_credits_nothing():
         res["items"][0]
     assert res["dangling_entity_refs"] == [], res
 
-    # ── …and a DUPLICATE carrier does not turn into a session refusal ──────────
-    dup = _run({"entities": [entity],
-                "points": [{"content": "retention is ninety days",
-                            "pointKind": "statement"},
-                           {"content": "retention is ninety days",
-                            "pointKind": "statement",
-                            "about_entities": ["Ghost gate"]}]})
-    assert dup["dangling_entity_refs"] == [], dup
+    # ── … while a FALSY-but-present content is written as its coerced text ─────
+    for falsy in (None, 0, False):
+        res = _run({"entities": [entity],
+                    "points": [{"content": falsy, "pointKind": "statement",
+                                "about_entities": ["Retention policy"]}]})
+        assert res["items"][0]["linked"] is True, (falsy, res["items"][0])
+        assert res["dangling_entity_refs"] == [], (falsy, res)
+
+    # ── … and a DUPLICATE carrier never turns into a session refusal ───────────
+    for section, kind_key in (("points", "pointKind"), ("events", "eventKind")):
+        dup = _run({"entities": [entity], section: [
+            {"content": "retention is ninety days", kind_key: "statement"},
+            {"content": "retention is ninety days", kind_key: "statement",
+             "about_entities": ["Ghost gate"]}]})
+        assert dup["dangling_entity_refs"] == [], (section, dup)
+    # …and the entity a dropped duplicate event named is NOT credited
+    dup_event = _run({"entities": [entity], "points": [], "events": [
+        {"content": "retention is ninety days", "eventKind": "core:decision"},
+        {"content": "retention is ninety days", "eventKind": "core:decision",
+         "about_entities": ["Retention policy"]}]})
+    assert dup_event["items"][0]["linked"] is False, dup_event["items"][0]
 
 
 def test_a_refused_slot_does_not_block_the_other_routes():

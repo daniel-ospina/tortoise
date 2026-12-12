@@ -81,7 +81,7 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. Nine residuals remain, all stated at their source rather than
+  gate can drift. TEN residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; a
   relation naming an entity S3 **HELD** is dropped by the write path and counted
@@ -89,7 +89,13 @@ WHAT IT DOES NOT DO
   (the writer resolves against `payload_entities`, which is POST-hold); a claim
   connected only through an `about_entities`/`subject`/`object` surface that S3
   held is counted connected here while the writer STRIPS that surface from the
-  carrier (#11653), so the graph receives a less-connected claim; a reference
+  carrier (#11653), so the graph receives a less-connected claim; the TOPIC CHANNEL
+  itself is store-gated (`sdk.commit_session` attaches `about_entities` only inside
+  `if dedup == DEDUP_NEW:`, and "a dedup hit … writes no edge"), so re-capturing a
+  claim the graph already holds — this tool's own repeated use — credits an edge
+  that only the FIRST capture created, or that NO capture created when the canonical
+  came from a minted `statement` Point (a false pass, not just an unattributable
+  one); a reference
   Layer 1 cannot resolve refuses the WHOLE session rather than one item
   (`commit_schema` + `sdk.commit_session`'s `ok=False` before the POST), which is
   disclosed as `dangling_entity_refs` because it cannot be expressed per row —
@@ -361,38 +367,62 @@ def _cleaned_slots(item: dict, master: dict | None = None) -> dict:
     return _clean_slots(raw, [], "", master) or {}
 
 
-def _entity_slot_key(item: dict) -> tuple[str, str]:
-    """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
-    name = item.get("name")
-    # ⛔ `kind` ONLY: `execute_embed` builds the key from `e.get("kind")` and defaults
-    # anything else, so reading `objectKind`/`subjectKind` here would key a stored-row
-    # shape differently from the writer (round-4 review).
+def _entity_payload_kind(item: dict) -> str:
+    """An emitted entity's kind as the PAYLOAD carries it — stripped, never bare.
+
+    ⛔ `kind` ONLY: `execute_embed` builds both the Layer-1 key and the payload from
+    `e.get("kind")` and defaults anything else, so reading
+    `objectKind`/`subjectKind` here would key a stored-row shape differently from the
+    writer (round-4 review).
+
+    ⛔ And the SPELLING is kept: `is_subject_kind` is a RAW comparison
+    (`kind_layers.declares_subject` rejects a case variant by design), and both write
+    doors call it on this payload kind (`sdk.py`: `is_subject_kind(_payload_entity_kind(e))`).
+    Lower-casing it first — which `_bare_kind` does — answered `True` for `Core:Team`
+    where the writer answers `False`, so the probe suppressed an edge the topic channel
+    DOES create and disclosed a reason that was false (round-6 review P2).
+    """
     kind = item.get("kind")
     if not str(kind or "").strip():
-        # ⛔ the writer DEFAULTS a missing entity kind before the key set
+        # ⛔ the writer DEFAULTS a missing entity kind before either use
         # (`execute_embed`: `kind = str(e.get("kind", "")).strip() or "core:other"`),
         # so a slot naming `core:other` resolves against it. Reading the raw absent
         # kind instead scored that slot unbound (round-3 review).
         from tortoise.extractor_v2 import _ENTITY_FALLBACK
 
         kind = _ENTITY_FALLBACK["kind"]
-    return (str(name or "").strip(), _bare_kind(kind))
+    return str(kind).strip()
+
+
+def _entity_slot_key(item: dict) -> tuple[str, str]:
+    """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
+    return (str(item.get("name") or "").strip(), _bare_kind(_entity_payload_kind(item)))
 
 
 def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     """The items `execute_embed` actually PUTS on the payload, in its own order.
 
     ⛔ A carrier the write path DROPS WHOLE contributes no reference, so crediting one
-    through it invents an edge (round-5 review). Two of those drops are decidable on
-    the emission and modelled here:
+    through it invents an edge. THREE of those drops are decidable on the emission and
+    modelled here — all three are `execute_embed`'s own:
 
     * an item whose content is EMPTY after the writer's ``str(...).strip()`` is dropped
-      whole — points and events both (#9906) — so the reference it carried dies with
-      it; and
+      whole — points AND events (#9906) — so the reference it carried dies with it;
     * a POINT whose ``_norm``-ed content already appeared EARLIER in the same list is an
       intra-batch duplicate and is SKIPPED (``point_ids`` keeps the first occurrence,
-      and the duplicate's own refs are never forwarded). Events have no such map, so
-      an event duplicate is written twice and its refs survive.
+      and the duplicate's own refs are never forwarded); and
+    * an EVENT duplicate is skipped the same way, on the same key —
+      ``event_contents`` (`extractor_v2`, `n = _norm(content); if n in
+      event_contents: continue`), which is a `set`, not an id map, so the FIRST
+      occurrence survives and the duplicate's refs die with it. (Modelling events as
+      written twice credited an edge and raised a session-failure alarm for a
+      reference Layer 1 never sees — round-6 review P1.)
+
+    ⛔ The content is read as ``str(item.get("content", ""))`` — with NO ``or ""`` —
+    because that is the writer's own form (`_raw_content = str(p.get("content",
+    "")).strip()`) and the #5060 contract depends on it: a falsy-but-PRESENT content
+    (`None`, `0`, `False`, `[]`) is WRITABLE as its coerced text ("None", "0", …), so
+    collapsing it to "" here dropped a carrier the graph receives (round-6 review P2).
 
     NOT modelled, and stated rather than hidden: the writer's ``_write_span`` clamp can
     truncate a long content, so two long contents that differ only past the cut are ONE
@@ -405,14 +435,15 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
     for item in items:
-        content = str(item.get("content") or "").strip()
+        content = str(item.get("content", "")).strip()
         if not content:
             continue
-        if label == "point":
-            folded = _fold(content)
-            if folded in seen:
-                continue
-            seen.add(folded)
+        # both sections dedupe intra-batch on `_norm(content)` — points via
+        # `point_ids`, events via `event_contents`; the FIRST occurrence survives.
+        folded = _fold(content)
+        if folded in seen:
+            continue
+        seen.add(folded)
         out.append(item)
     return out
 
@@ -978,12 +1009,13 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # ⛔ The entities whose kind is a §5 SUBJECT kind. The writer routes their edge
     # through the BINDER (`is_subject_kind` → `subject_entity_names`, `sdk.py`), which
     # reads the point's `slots` — so an `about_entities` entry naming one creates NO
-    # edge and must not credit connectivity (round-5 review).
+    # edge and must not credit connectivity (round-5 review). The predicate is fed the
+    # PAYLOAD spelling, because `is_subject_kind` is a RAW comparison: the bare/lowered
+    # form answered True for `Core:Team`, where both write doors answer False.
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
 
-    subject_names = {name for name, kind in
-                     (_entity_slot_key(e) for e in entity_items)
-                     if name and _is_subject_kind(kind)}
+    subject_names = {str(e.get("name") or "").strip() for e in entity_items
+                     if _is_subject_kind(_entity_payload_kind(e))} - {""}
     referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
     unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys, master,
