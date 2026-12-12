@@ -1951,8 +1951,8 @@ def test_label_write_gate_requires_every_entity_type_addressing_the_label(monkey
 class _Projection:
     """The projection's graph-side vector count for a WHOLE-LABEL entity type.
 
-    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does — for the
-    one type that is a slice rather than its own label. `tortoise.projection.
+    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does — for the one
+    slice whose discriminator it declares, `operator`. `tortoise.projection.
     _label_vector_count` is the ONE aggregate `#13610` added for this denominator, and it is
     a full-label count of nodes carrying an `embedding` for the types that ARE their own
     label (`point`, `object`, `subject`, `event`); for `operator` (a slice of `:Point`) it
@@ -1967,9 +1967,9 @@ class _Projection:
     denominator is NOT representable here — this `FakeGraph` counts by label and discards
     the predicate — so citing one of these tests as evidence about the `operator` conjunct
     is wrong. That arm is asserted against the real SQL in
-    `tests/test_13610_graph_vector_copy.py::
-    test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
-    and in `tests/test_14560_operator_vectors.py`. What this double still buys is the
+    `tests/test_13610_graph_vector_copy.py` (its operator-denominator pin, cited in full on
+    that test's own docstring) and against a real engine in
+    `tests/test_14560_operator_vectors.py`. What this double still buys is the
     statement SHAPE (one label-scoped count carrying an `embedding` filter), so a supplier
     that asked a different question would red here instead of passing on a constant.
     """

@@ -197,7 +197,7 @@ CensusError = census_mod.CensusError
 #: one. ⚠️ The measured 59-vector shortfall above is a 2026-11-19 figure, NOT a standing
 #: verdict: `#14552`'s 2026-11-24 production run read the record far AHEAD of the graph
 #: (record 94,937 vs graph 39,662), i.e. coverage satisfied — that run was refused on the
-#: WRITER arm alone, which `#14567` then closed. Read the counts off your own run; a
+#: WRITER arm alone, which `#14552`'s PR `#14567` then closed. Read the counts off your own run; a
 #: `strip_ready: True` is only ever this process's measurement.
 #:
 #: ⛔ AND THE WRITER HALF IS CLOSED (`#14552`), WITHOUT REVERSING THE FINDING THAT CLOSED IT

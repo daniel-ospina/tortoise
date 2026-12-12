@@ -67,8 +67,10 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     call, so the requirement this gate enforces is **every declared writer of the label
     asks the gate** — not "the fold does". The gate therefore refused all four entity
     labels until `#13854` closed them, and it refused `:Point` on TWO INDEPENDENT arms until
-    `#14552` closed the WRITER one (the COVERAGE arm still refuses — see below): the coverage
-    verdict (which measured a shortfall when this paragraph was written, and is measured
+    `#14552` (PR `#14567`) closed the WRITER one; the COVERAGE arm refused too at the time,
+    and since `#14560` it is a MEASUREMENT rather than an impossibility — ⛔ do not read it
+    as a standing refusal (the coverage-prong note below states the mechanism and its pins):
+    the coverage verdict (which measured a shortfall when this paragraph was written, and is measured
     afresh on every run: `#14560` has since made the `operator` conjunct satisfiable, and
     `point`'s own count is whatever that run measures) and the writer census, which named two
     of its four declared writers that had to keep the copy —
@@ -105,8 +107,9 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     TO THE `operator` CONJUNCT, and stated that way on purpose: `label_write_gate('Point')`
     ANDs every entity type addressing the label (`point` and `operator`), so this change
     removes ONE of the two reasons the coverage arm could refuse — what still refuses
-    `:Point` is whatever the OTHER conjunct and the writer census answer on the run in front
-    of you, measured per run and never assumed from this paragraph. The writer half is
+    `:Point` is whatever the `point` conjunct MEASURES on the run in front of you (the writer
+    census no longer refuses this label at all: it is EMPTY, `#14552`), measured per run and
+    never assumed from this paragraph. The writer half is
     `#14552`'s subject: two declared `:Point` writers must keep the copy on the lanes where it
     is the sole carrier (`tortoise.sdk::_write_capture_turns`,
     `tortoise.projection::_rebuild_all_replay`).
@@ -403,7 +406,8 @@ there rather than from a second copy here. And do NOT cite
 test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
 pin reaches `strip_ready: True` over a stubbed `_record_vector_count` and a graph double
 that applies no kind predicate, so it cannot represent the `operator` slice — it pins the
-WRITER census. The sibling census's header carried the same stale sentence and was corrected
+WRITER census and the `point` conjunct, never the `operator` one. The sibling census's
+header carried the same stale sentence and was corrected
 with this one.
 
 What refuses `:Point` on ANY GIVEN RUN is that run's own measured counts — and the plan says
