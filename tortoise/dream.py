@@ -41,7 +41,10 @@ import os
 import threading
 from collections.abc import Callable
 
-from .live import epistemic_label_queries  # #7853: id-anchored label sweep
+from .live import (
+    _live_only,  # #11935 L4: the ONE live predicate (draft + terminal)
+    epistemic_label_queries,  # #7853: id-anchored label sweep
+)
 
 _log = logging.getLogger(__name__)
 
@@ -185,9 +188,17 @@ EMBEDDED_LATENCY_BUDGET_S = 0.5
 # The block keeps deriving its own number because the negated pattern is a
 # production cost and that test's handful of nodes is the only place it is
 # affordable.
+#
+# #11935 L4: the status conjunct is NO LONGER spelled here — it is
+# `live._live_only('n.status')`, the ONE live predicate, so this population
+# excludes the terminal vocabulary (`TERMINAL_EXCLUDED_STATUSES`) as well as
+# drafts. Before it, a RETRACTED claim whose operator edge stayed attached (the
+# #11926 target-revision shape) was trivially stamped as if EP could reach it,
+# while the census's own denominator counted it too — both halves now agree with
+# EP's liveness rule instead of a private draft-only spelling.
 TRIVIAL_STAMP_PREDICATE = (
     "(n.is_operator IS NULL OR n.is_operator = false) "
-    "AND (n.status IS NULL OR n.status <> 'draft') "
+    f"AND {_live_only('n.status')} "
     "AND NOT (n)-[:IMPL|NAND]-()"
 )
 
