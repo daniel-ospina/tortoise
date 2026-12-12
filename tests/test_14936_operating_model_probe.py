@@ -485,13 +485,18 @@ def test_an_operator_the_writer_never_receives_does_not_connect():
 
 
 def test_a_mitigates_without_a_useable_target_pair_does_not_connect():
-    """The writer drops the WHOLE MITIGATES when its target pair is unusable.
+    """The writer drops the WHOLE MITIGATES when NO target pair is stated.
 
     `_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`, and
     the pass `continue`s before the payload append — so the operator's OWN edge is
     dropped with it and nothing it names reaches the graph. Crediting its `src`/
     `dst` anyway reported connectivity that does not exist: a false pass in the
     direction the relation arm had already closed.
+
+    ⛔ Only the arms that are decidable from the emission are here. A target pair
+    naming claims the emission never produced is NOT one of them: the mint pre-pass
+    covers it too, so that operator survives — pinned by
+    `test_a_mitigates_target_pair_the_emitter_never_produced_is_the_mint_residual`.
     """
     rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
     points = [{"content": "retention is ninety days", "pointKind": "statement"},
@@ -506,15 +511,36 @@ def test_a_mitigates_without_a_useable_target_pair_does_not_connect():
          "op_type": "MITIGATES",
          "target_edge": {"src": "retention is ninety days",
                          "dst": "retention is ninety days", "op_type": "IMPL"}},
-        # a target pair naming nothing this emission produced
-        {"src": "retention is ninety days", "dst": "the schema freeze",
-         "op_type": "MITIGATES",
-         "target_edge": {"src": "ghost one", "dst": "ghost two", "op_type": "IMPL"}},
     ):
         item = probe.score(rows, {"points": points, "operators": [operator]},
                            0.45, menu=MENU)["items"][0]
         assert item["matched"], (operator, item)
         assert item["linked"] is False, (operator, item)
+
+
+def test_a_mitigates_target_pair_the_emitter_never_produced_is_the_mint_residual():
+    """An unresolved TARGET pair is minted, not dropped — same rule as `src`/`dst`.
+
+    The mint pre-pass covers `target_edge` too (`_mint_endpoint(..., "MITIGATES
+    target_edge …")`), so an operator whose target names claims this emission never
+    produced survives with its own edge in the graph. Treating it as a drop modelled
+    the SAME mint as succeeding for `src`/`dst` and failing for the target — two
+    writers in one file — and suppressed the end-goal numerator on exactly the
+    mitigation shape `OUTPUT_CONTRACT` asks for.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"src": "retention is ninety days", "dst": "the schema freeze",
+                       "op_type": "MITIGATES",
+                       "target_edge": {"src": "ghost one", "dst": "ghost two",
+                                       "op_type": "IMPL"}}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is True, item
 
 
 def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():

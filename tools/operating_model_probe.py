@@ -278,14 +278,16 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     * an operator whose endpoint folds to an emitted ENTITY is skipped — the writer
       drops it (an entity is wired through `about_entities`, not an operator);
     * a resolved self-edge is skipped, as the writer skips it;
-    * a `MITIGATES` whose target pair is absent, degraded or a self-edge is skipped
-      ENTIRELY — the writer drops the whole operator, its own edge included
-      (`_mitigation_target_warning` returns the drop for `not (t_src and t_dst)`,
-      then `continue`s before the payload append);
+    * a `MITIGATES` with NO target pair, a degraded one, or one whose two sides
+      resolve to a single node is skipped ENTIRELY — the writer drops the whole
+      operator, its own edge included (`_mitigation_target_warning` returns the drop
+      for `not (t_src and t_dst)`, then `continue`s before the payload append);
     * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
-      mint-before-wire), so an operator naming one emitted claim and one
-      never-emitted claim IS kept by the product — this credits only the emitted
-      side rather than modelling the mint;
+      mint-before-wire) — the operator's own `src`/`dst` AND a `MITIGATES` target
+      pair — so an operator naming claims this emission never produced IS kept by
+      the product; this credits only the sides that resolve rather than modelling
+      the mint (which additionally depends on the store's identity lookup, i.e. on
+      state a single emission does not carry);
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
       cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
       and deciding that needs the whole `emitted_edges` set — so such an operator's
@@ -312,11 +314,23 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
             target = op.get("target") or op.get("target_edge") or {}
             if not isinstance(target, dict):
                 continue
-            t_src = resolve(str(target.get("src") or "").strip())
-            t_dst = resolve(str(target.get("dst") or "").strip())
-            if not t_src or not t_dst or t_src == t_dst:
+            t_raw = (str(target.get("src") or "").strip(),
+                     str(target.get("dst") or "").strip())
+            if not all(t_raw):
+                # NO target pair: nothing is materialised, `_mitigation_target_warning`
+                # returns its drop for `not (t_src and t_dst)`, and the pass
+                # `continue`s BEFORE the payload append — so the operator's OWN edge
+                # is dropped with it.
                 continue
-            out |= {_fold(t_src), _fold(t_dst)}
+            t_src, t_dst = resolve(t_raw[0]), resolve(t_raw[1])
+            if t_src and t_dst and t_src == t_dst:
+                continue
+            # ⛔ An UNRESOLVED target pair is NOT a drop: the same mint pre-pass that
+            # covers `src`/`dst` covers the target (`_mint_endpoint(..., "MITIGATES
+            # target_edge …")`), and the identity lookup then materialises the pair —
+            # so the operator survives and its own edge IS in the graph. Credit only
+            # what resolves; the mint itself is the stated residual below.
+            out |= {_fold(n) for n in (t_src, t_dst) if n}
         out |= {_fold(n) for n in (left, right) if n}
     return out
 
