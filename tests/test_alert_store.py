@@ -298,6 +298,20 @@ def test_the_deferred_filing_publishes_the_http_status_not_only_the_type():
     reset_alert_path_health_for_tests()
     record_deferred_filing("STALE", error=_Odd("x"))
     assert alert_path_health()["last_error_status"] is None
+
+    # ⛔ The PAIR moves together. A status-less fault AFTER a status-bearing one
+    # must CLEAR the status, or `/status` publishes two different faults at once
+    # and the driver files the previous fault's remedy — an expired-PAT
+    # instruction for a JSON decode error (#15957 review). Deliberately no
+    # `reset` between the two calls: the transition IS the behaviour.
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+    assert alert_path_health()["last_error_status"] == 401
+    record_deferred_filing("NEVER_BACKED_UP", error=RuntimeError("no status"))
+    block = alert_path_health()
+    assert block["last_error"] == "RuntimeError"
+    assert block["last_error_status"] is None, (
+        "the new fault carries no status, so the OLD fault's 401 must not survive it")
     reset_alert_path_health_for_tests()
 
 

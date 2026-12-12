@@ -407,8 +407,16 @@ def record_deferred_filing(
         if error is not None:
             _alert_deferred["last_error"] = type(error).__name__
             status = getattr(error, "status", None)
-            if isinstance(status, int) and not isinstance(status, bool):
-                _alert_deferred["last_error_status"] = status
+            # ⛔ The PAIR is written together (#15957 review). Writing the status
+            # only when it is an int let a status-less fault INHERIT the
+            # previous one, so `/status` published `RuntimeError` beside `401`
+            # and the driver filed the expired-PAT remedy for a JSON decode
+            # error. `None` means "this fault carried no HTTP status" — and a
+            # real producer does emit that shape (`github_issue._request` lets a
+            # non-JSON 200 raise `JSONDecodeError`, and a missing `number` key
+            # raises `KeyError`, both outside the HTTPError/URLError handlers).
+            _alert_deferred["last_error_status"] = (
+                status if isinstance(status, int) and not isinstance(status, bool) else None)
 
 
 def alert_path_health(

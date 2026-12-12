@@ -5387,9 +5387,13 @@ assert_eq "$RC" 0 "143b. a null age (no deferral since boot) stays healthy"
 # `GH PATCH …/issues/N`, and NEITHER line names the kind — so the original
 # `GH (POST|PATCH) .*/issues(/[0-9]+)? .*ALERTER_DOWN` regex could not fail on the
 # one arm it claimed to guard (measured: it does not match a real resolve log),
-# leaving "a null age must not resolve" unguarded. The seeded search body plus
-# `healthy_streak` = DR_RECOVERY_STREAK-1 mean a resolve reached from here WOULD
-# close 321 on this very poll, so the PATCH is the discriminating evidence.
+# leaving "a null age must not resolve" unguarded. What makes a resolve VISIBLE
+# from here is the absence of a dedup object: this case does NOT seed
+# `STUB_GET_BODY` (unlike 142/143/145b/146/147/148/150/151), so `alert_streak_set`
+# skips it, returns 1, and `resolve_global` falls through its documented
+# "recovery window could NOT be persisted" arm and CLOSES ON ONE READING — hence
+# the PATCH is the discriminating evidence (#15957 review: the earlier comment
+# credited a `healthy_streak` seed this case does not export).
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "143b. a null age must not resolve an open incident"
 assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
@@ -5537,6 +5541,25 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "151. a young process must NOT clear the incident on a null age"
 assert_contains "$OUT" "alert path NOT MEASURED" \
   "151. … and the run says so instead of silently doing nothing"
+
+# ── 153. …and a DRIFTED rendering of `count: 0` must still clear ─────────────
+# `count` was the one numeric field compared as a raw STRING (`= "0"`), so a
+# `/status` rendering it `0.0` never matched and the uptime escape hatch — the
+# only clear available on a null-age shape — went permanently inert, which is the
+# alert-rot direction case 150 exists to close. Latent rather than live today
+# (the producer emits `0`), which is why it is pinned as a rendering.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0.0 7200)"
+run_driver
+assert_eq "$RC" 0 "153. a drifted count rendering stays green"
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "153. count=\"0.0\" is still read as ZERO deferrals, so the uptime clear fires"
 
 # ── 149. #3412: the observation cycle tracks the SCHEDULE, not a feeling ─────
 # `ALERT_DEFERRED_OBSERVATION_S` is one run interval, and the run interval is the
