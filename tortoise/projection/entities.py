@@ -6233,7 +6233,8 @@ class _EntityHandlers:
             clear_stale_embedding(
                 self.g, "(s:Source {url:$id})", "s", {"id": did, "st": st},
                 embedding,
-                moved="coalesce($st, '') <> coalesce(s._searchText, '')")
+                moved="coalesce($st, s._searchText, s.title) "
+                      "<> coalesce(s._searchText, s.title, '')")
         # #125 capture fields — use ev.get(field) with NO default so None →
         # Cypher null, letting coalesce fall through to existing on partial
         # updates. CRITICAL: "" is non-null in Cypher — coalesce("", d.f, ...)
@@ -6641,9 +6642,22 @@ class _EntityHandlers:
             # this dict) while the guard's SUFFIX branch did not — see
             # `_event_guarded_merge`.
             "eventId": eid,
-            "eventKind": inner.get("eventKind", ""),
-            "subject": inner.get("subject", ""),
-            "object": inner.get("object", ""),
+            # ⛔ THE THREE COMPOSED PARTS NEVER WRITE CYPHER NULL (`or ""`, not
+            # `get(k, "")`). A payload carrying an explicit `None` passes through
+            # `get(k, "")` as None, and `SET e += $props` then REMOVES the property —
+            # so a moved `subject: None` left the node `subject IS NULL`, and
+            # `backfill_embeddings.py`'s Event "other" branch gates on
+            # `n.subject IS NOT NULL`. The #13451 clear would then land the row at
+            # `embedding IS NULL` while its composed text ('review', say) is
+            # non-empty, and the shipped repair could never collect it — the exact
+            # false PASS this fold's clear exists to close (measured, #15942 review).
+            # `""` is non-null in Cypher, so the composition still drops it and the
+            # repair still sees the row. Absent and None were already the same thing
+            # to `event_content`'s `filter(None, …)`; this makes them the same to the
+            # PROPERTY too.
+            "eventKind": inner.get("eventKind") or "",
+            "subject": inner.get("subject") or "",
+            "object": inner.get("object") or "",
             "startedAt": inner.get("startedAt", ""),
             "endedAt": inner.get("endedAt"),
             "parentEvent": inner.get("parentEvent"),
@@ -7203,6 +7217,14 @@ class _EntityHandlers:
         # text and never leaves a stale vector. The opposite bias — missing a move — is the
         # defect, so the coalesce makes a NULL stored part compare equal to an empty one
         # (the composition drops both) rather than dropping out of the test.
+        # ⛔ AND COMPARE AGAINST THE EXPRESSION THE REPAIR READS, not the raw property:
+        # `backfill_embeddings.py`'s Document surface embeds
+        # `coalesce(n._searchText, n.title)` (the same `title` fallback this fold writes),
+        # so on a PRE-#125 `:Source` — `_searchText` NULL, vector encoded from the title — a
+        # re-write carrying that same title used to look like a MOVE against the NULL
+        # property and cleared a vector that still described the row exactly (#15942 review).
+        # The reachability of this block already guarantees `$st` is truthy (see above), so
+        # the post-write text IS `$st`; the right-hand side is the text BEFORE the write.
         # ⛔ EMITTED ONLY when an encode was ATTEMPTED (see `encode_attempted`), so the
         # `#13610` retirement arm is untouched, and only on the plain path — the guarded
         # (meeting) merge writes NO embedding clause at all (`_event_guarded_merge` is a

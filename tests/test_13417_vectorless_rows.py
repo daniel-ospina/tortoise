@@ -694,6 +694,55 @@ def test_a_cold_rewrite_that_MOVES_the_text_leaves_no_stale_vector_and_the_repai
         f"which is {moved!r}")
 
 
+def test_a_cold_rewrite_whose_moved_part_is_None_lands_where_the_repair_COLLECTS(
+        proj, monkeypatch):
+    """⛔ #15942 review: a moved part that arrives as ``None`` must not strand the row.
+
+    ``props`` passed an explicit ``None`` straight through, and ``SET e += $props``
+    REMOVES a property written as Cypher null — so a moved ``subject: None`` left the
+    node ``subject IS NULL``, while ``backfill_embeddings.py``'s Event "other" branch
+    gates on ``n.subject IS NOT NULL``. The clear then landed the row at
+    ``embedding IS NULL`` with non-empty composed text (``'review'``, from the kind
+    alone) that no sweep could ever collect: the false PASS this clear exists to
+    close, on a shape INSIDE its own boundary. The fold now writes ``""`` for an
+    absent-or-None part (``""`` is non-null in Cypher and the composition drops
+    both), so the row stays in the population the repair reads.
+
+    MUTATION: reverting the three ``or ""`` normalisations to ``get(k, "")`` reds
+    the repair assertion here and nothing else in the file.
+    """
+    g = proj.db.select_graph(proj.graph_name)
+    fake = _FakeEmbed()
+    monkeypatch.setattr(embeddings, "compute_embedding", fake)
+
+    def _cold(cls, budget):
+        return "budget_expired"
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    proj._upsert_event({"event": {"id": "e-none", "eventId": "e-none",
+                                  "eventKind": "review", "subject": "alpha"}})
+    assert _event_vector(g, "e-none") is not None, "precondition: warm vector"
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(_cold))
+    proj._upsert_event({"event": {"id": "e-none", "eventId": "e-none",
+                                  "eventKind": "review", "subject": None}})
+    assert _event_vector(g, "e-none") is None, (
+        "the moved text must not keep the vector encoded from `alpha`")
+
+    mod = _load_backfill()
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding", fake)
+    stats = mod._backfill_graph(proj.db, proj.graph_name, ["Event"],
+                               0, 500, required_dim=None)
+    assert stats["updated"] >= 1, (
+        f"a null `subject` must not hide the row from the repair: {stats}")
+    repaired = _event_vector(g, "e-none")
+    assert repaired is not None and _componentwise(repaired, fake("review")), (
+        "the repaired row must encode the text it NOW holds, composed from the "
+        f"kind alone — expected 'review', got {repaired}")
+
+
 def test_a_cold_rewrite_that_does_NOT_move_the_text_keeps_its_vector(
         proj, monkeypatch):
     """The other side of #13451, and the one a careless fix breaks.
