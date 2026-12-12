@@ -331,6 +331,71 @@ def test_an_authored_point_claim_parity_is_the_service_answer():
         assert d.outcome is DedupOutcome.NEW, mode
 
 
+#: Rung 3a's lexical band admits these two pairs (a bare overlap ratio does),
+#: and NEITHER is one claim: the first ABSORBS a time bound the general wording
+#: does not carry, the second is the same words in a different binding. #5329 is
+#: the capture lane's tracked residual for the first; the authored lane may not
+#: spend it, because a fold there silently retires what the caller wrote.
+BAND_ONLY_PAIRS = (
+    ("the expansion is funded through next spring", "the expansion is funded"),
+    ("vector embedding cache invalidation strategy",
+     "cache strategy invalidation vector embedding"),
+)
+
+
+@pytest.mark.parametrize("prior_text,candidate", BAND_ONLY_PAIRS)
+def test_an_authored_band_only_match_is_not_a_fold(prior_text, candidate):
+    """The authored lane folds on the HIGH-CONFIDENCE arm, not on the band.
+
+    ⛔ The property: a fold retires the caller's own claim, so the authored door
+    may only take it when the pair clears ``value_anchored_paraphrase`` — the arm
+    that carries the refusals #15700 added after measuring them (a single-slot
+    substitution, a pure reorder, an anchor permutation). A pair the band admits
+    and that arm refuses is two claims: it MINTS, and the caller keeps both.
+
+    The capture lane is deliberately unchanged and asserted here in the same
+    test: the band IS its long-standing answer, so a change that also narrowed
+    capture would be visible as a failure of the second assertion rather than
+    sliding in unnoticed.
+    """
+    authored = resolve_claim(
+        {"content": candidate}, [_prior(prior_text)], mode=CallerMode.AUTHORED)
+    assert authored.outcome is DedupOutcome.NEW, (
+        "an authored band-only match must mint, not fold: " + repr(authored))
+    assert authored.outcome not in svc.FOLD_OUTCOMES, authored
+
+    capture = resolve_claim(
+        {"content": candidate}, [_prior(prior_text)],
+        mode=CallerMode.EXTRACTION)
+    assert capture.outcome in svc.FOLD_OUTCOMES, (
+        "the capture lane's band must not have moved: " + repr(capture))
+
+
+def test_the_authored_door_mints_a_second_claim_when_only_the_band_matches(
+        sdk_factory):
+    """End to end at the door: the general claim is NOT absorbed.
+
+    The prior carries a time bound the second write does not. Folding would
+    leave one claim and no trace of the difference, so the second write mints
+    its own Point and reports no ``folded_into``.
+    """
+    sdk = sdk_factory()
+    try:
+        specific = sdk.create_entity(
+            type="point", name="the expansion is funded through next spring")
+        specific_id = specific["node"]["id"]
+        general = sdk.create_entity(type="point", name="the expansion is funded")
+        assert general["node"]["id"] != specific_id, (
+            "a general claim folded onto the specific one it does not "
+            "contradict but does not restate: " + repr(general))
+        assert general.get("folded_into") is None, general
+        assert general["identity"]["outcome"] != "merged", general
+        assert sdk._get_point(specific_id)["content"] == (
+            "the expansion is funded through next spring")
+    finally:
+        sdk.close()
+
+
 # ── Rung 0: the document fingerprint fast-path ─────────────────────────────
 
 def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(

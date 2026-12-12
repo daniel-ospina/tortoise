@@ -400,6 +400,50 @@ def retrieve_claim_candidates(
     return [row for _score, _rank, row in scored[:max(0, int(budget))]]
 
 
+def _authored_band_fold_refused(
+    record: Any, priors: Iterable[Mapping[str, Any]], content: str
+) -> bool:
+    """True when an AUTHORED ``NOOP`` from rung 3a's lexical band must NOT fold.
+
+    ⛔ WHY THE BAND IS NOT ENOUGH ON THE AUTHORED LANE. Rung 3a is the
+    pre-#15700 capture classifier: a token-overlap ratio over
+    ``NOOP_MIN_OVERLAP``, and its KNOWN residual (#5329) is a fold that absorbs
+    one-sided tokens which reach no identity dimension. Two shapes it therefore
+    folds that are not one claim at all:
+
+      * a *more specific* statement and the general one it specialises
+        ("the expansion is funded through next spring" / "the expansion is
+        funded") — the absorbed detail is discarded, so the general claim can
+        never be asked about again; and
+      * a pure token REORDER ("vector embedding cache invalidation strategy" /
+        "cache strategy invalidation vector embedding"), which is a different
+        binding of the same words.
+
+    On the CAPTURE lane that residual is the classifier's own long-standing
+    answer (#5329 is tracked there). On the AUTHORED lane it is not acceptable:
+    the caller wrote a claim and a fold SILENTLY retires what they wrote, which
+    is the same class of loss ``allow_supersede=False`` already refuses for a
+    value revision ("never silently retire a live authored belief on a guess").
+    The high-confidence arm, ``value_anchored_paraphrase``, exists for exactly
+    this question and carries the refusals #15700 added after measuring them
+    (``_pure_single_slot_substitution``, ``_reordered_content``, the
+    anchor-permutation check) — so if it does not admit the pair, the authored
+    door MINTS and the caller keeps their claim. Rung 3b still runs, which is
+    how a genuine paraphrase (equal values, shared content anchor) keeps folding.
+
+    Fail-closed toward KEEP: a prior this cannot read is NOT folded onto.
+    """
+    pid = str(getattr(record, "prior_id", "") or "")
+    prior = next(
+        (row for row in priors if str(row.get("id") or "") == pid), None)
+    if prior is None:
+        return True
+    prior_content = str(prior.get("content") or "")
+    if not prior_content:
+        return True
+    return value_anchored_paraphrase(prior_content, content) is None
+
+
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float | None:
     """Cosine similarity, or ``None`` when the vectors cannot be compared."""
     try:
@@ -575,7 +619,10 @@ def resolve_claim(
         current_date=current_date,
         merge_flagged=merge_flagged,
     )
-    if record.decision == "NOOP":
+    if record.decision == "NOOP" and not (
+        mode is CallerMode.AUTHORED
+        and _authored_band_fold_refused(record, priors, content)
+    ):
         outcome, state = _source_outcome(
             record.prior_id, prior_sources=prior_sources, source=source,
             mode=mode)
