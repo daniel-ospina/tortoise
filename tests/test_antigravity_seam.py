@@ -24,16 +24,22 @@ CAPTURE half:
 4. **Fail-open.** Nothing resolved, no transcript, a non-idle Stop, a refused
    document: the hook still exits 0, files nothing, and leaves evidence in the
    capture-errors breadcrumb rather than silence.
-5. **The parser.** ``parse_antigravity`` is deliberately TOLERANT (the real
-   transcript schema is #15607 unknown 1), so what is pinned is that tolerance:
-   it reads the union of the shapes the sibling parsers read, skips noise, and
-   returns an empty list — never a wrong transcript — for a shape it cannot.
+5. **The parser.** ``parse_antigravity`` reads the live ``type`` shape
+   (``USER_INPUT`` / ``PLANNER_RESPONSE``; #16011 resolved the record-schema
+   unknown) and keeps our canonical ``role``+``content`` shape and the sibling
+   shapes as fallback. What is pinned is that behaviour: it reads the live
+   shape AND the union, and skips noise. (Returning an empty list — never a wrong transcript — for a shape it
+   cannot read is ``parse_antigravity``'s design, not something asserted here.)
 
 ⛔ WHAT IS NOT PROVEN HERE, AND MUST NOT BE READ AS PROVEN: no Antigravity
 binary or account exists on the machine this was written on, so nothing below
 shows that a live client loads ``hooks.json`` from that path, delivers that
-payload, or accepts our OAuth against the hosted endpoint. Those stay the four
-unverified unknowns on #15607.
+payload, or accepts our OAuth against the hosted endpoint. The record schema is
+what this PR settles, and #16011 settles it from transcript files read off-box
+— this suite reproduces neither those files nor the hook payload or hook
+loading, which stay unverified on #15607. (#16011 additionally records its
+unknowns 2 — OAuth — and 4 — namespacing — as confirmed on macOS; nothing in
+this suite exercises either.)
 """
 from __future__ import annotations
 
@@ -235,10 +241,25 @@ def _stop_payload(transcript: Path, *, fully_idle: bool = True,
 
 
 def _transcript(tmp_path: Path) -> Path:
+    """The LIVE record shape (#16011): ``type`` discriminates, not ``role``.
+
+    Kept on the live shape so the fixtures describe what a real Antigravity
+    conversation writes. No test here ever PARSES this fixture — wherever a
+    ``tortoise`` runs it is a stub (``_fake_tortoise``) — so its shape buys no
+    capture coverage: the live-shape COVERAGE is
+    ``test_the_parser_reads_live_antigravity_transcript_shape``. The fixture no
+    longer mis-describes the live shape, but reshaping it does not close the
+    #16022 gap (which recorded that no test proves a live-shaped file is filed
+    end-to-end): the chain stays untested because the capture step is stubbed.
+    The sibling
+    shapes stay covered by
+    ``test_the_parser_reads_the_union_of_the_sibling_shapes``.
+    """
     path = tmp_path / "transcript.jsonl"
     path.write_text("\n".join([
-        json.dumps({"role": "user", "content": "we decided to use FalkorDB"}),
-        json.dumps({"role": "assistant", "content": "noted"}),
+        json.dumps({"type": "USER_INPUT",
+                    "content": "we decided to use FalkorDB"}),
+        json.dumps({"type": "PLANNER_RESPONSE", "content": "noted"}),
     ]) + "\n", encoding="utf-8")
     return path
 
@@ -319,9 +340,12 @@ def test_a_non_idle_stop_files_nothing(tmp_path):
 
 def test_a_payload_without_a_transcript_leaves_evidence_and_files_nothing(
         tmp_path):
-    """#15607 unknown 1 in code: the transcript path is the one thing the hook
-    cannot guess. Absent/unreadable, it files nothing AND leaves a breadcrumb —
-    a hook that captures nothing must leave evidence, never silence (#4314).
+    """#15607: the transcript PATH is the one thing the hook cannot guess — it
+    is read from the payload and never derived. #16011 read the schema and the
+    location off real transcripts; this suite reproduces neither, so what
+    follows proves the hook's behaviour, not the on-disk format. Absent or
+    unreadable, it files nothing AND leaves a breadcrumb — a hook that captures
+    nothing must leave evidence, never silence (#4314).
 
     Mutation: drop the breadcrumb call — the install becomes silently inert,
     which is exactly what `session verify` reads as INERT rather than healthy.
@@ -1136,12 +1160,14 @@ def test_removal_leaves_the_document_as_it_found_it(tmp_path):
 
 
 def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
-    """`parse_antigravity` is TOLERANT on purpose (#15607 unknown 1): the real
-    transcript schema is undocumented, so it accepts the shapes the sibling
-    parsers already read and skips everything else.
+    """`parse_antigravity` keeps the sibling shapes as FALLBACK (#16011 resolved
+    the live record schema): a transcript whose records name ``role`` (or nest
+    one under ``message``) must still parse rather than silently filing
+    nothing. The fallback is insurance — #16011's evidence is one macOS
+    install's transcripts, so no shipped shape is known to use it.
 
-    Mutation: tighten it to one shape — a real Antigravity transcript of the
-    other shape then parses to 0 turns and every capture silently files nothing.
+    Mutation: drop the fallback — a transcript naming ``role`` then parses to 0
+    turns and every capture silently files nothing.
     """
     path = tmp_path / "t.jsonl"
     path.write_text("\n".join([
@@ -1167,8 +1193,10 @@ def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
 def test_the_parser_reads_live_antigravity_transcript_shape(tmp_path):
     """Live Antigravity `transcript.jsonl` records use `type` (`USER_INPUT` and
     `PLANNER_RESPONSE`) rather than `role` (#16011). Tool-only
-    `PLANNER_RESPONSE` steps (`content: null` or omitted) and `GENERIC` /
-    `SYSTEM_MESSAGE` / `CHECKPOINT` records must be skipped.
+    `PLANNER_RESPONSE` steps (`content: null` or omitted) are skipped, and so
+    are `GENERIC` / `SYSTEM_MESSAGE` / `CHECKPOINT` records that name no
+    `role` — a noise-typed record carrying a kept `role` is still filed by the
+    fallback (`parsers.py::_antigravity_role_content`).
     """
     path = tmp_path / "transcript.jsonl"
     path.write_text("\n".join([

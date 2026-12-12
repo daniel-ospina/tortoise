@@ -50,14 +50,25 @@ Supported stores:
   - ``antigravity``: Google Antigravity's per-conversation transcript
     (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
     transcript.jsonl``, the path its hook payload hands us as
-    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
-    Antigravity's docs name the file and its location but not its schema, and
-    no live install exists on the machine this was written on. The reader is
-    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
-    two shapes every other harness in this family uses (a record-level
-    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
-    and skips anything else. A schema this cannot read yields 0 turns and a
-    recorded parse failure, never a wrong transcript.
+    ``transcriptPath``). The record shape is VERIFIED against real transcripts
+    (#16011, resolving #15607 unknown 1): records carry a ``type``
+    discriminator — ``USER_INPUT`` → user, ``PLANNER_RESPONSE`` → assistant
+    (tool-only steps carry ``content: null`` or omit it and are skipped).
+    Any OTHER ``type`` — the noise values observed were ``GENERIC`` /
+    ``SYSTEM_MESSAGE`` / ``CHECKPOINT`` — falls through to the fallback
+    below, which keeps it only if it names a ``role`` (or a ``message.role``)
+    this reader keeps; #16011's evidence names those ``type`` values, not the
+    absence of a ``role``. The reader is ALSO deliberately TOLERANT: it keeps
+    the union of the shapes listed in :func:`parse_antigravity` as fallback —
+    our canonical turn shape (record-level ``role`` + ``content``, which no
+    sibling parser reads), the nested ``{"message": {"role", "content"}}``
+    that ``claude-desktop`` reads, and the Pi ``type: "message"`` form — so a
+    record that still names a kept ``role`` / ``message.role`` keeps parsing
+    even if the discriminator changes; a NEW ``type`` value carrying only
+    ``content`` still yields 0 turns, which the CLI reports as a parse failure.
+    (The Cursor hybrid — top-level ``role`` with ``message.content`` — is NOT
+    read here.) A schema this cannot read yields 0 turns and a recorded parse
+    failure, never a wrong transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent
@@ -621,9 +632,12 @@ def parse_antigravity(path: str | Path) -> list[dict]:
     * ``{"type": "PLANNER_RESPONSE", "content": <str | null>, ...}`` →
       ``assistant`` (tool-only steps carry ``content: null`` or omit it and are
       skipped)
-    * ``GENERIC``, ``SYSTEM_MESSAGE``, ``CHECKPOINT`` → skipped as noise
+    * any other ``type`` — ``GENERIC`` / ``SYSTEM_MESSAGE`` / ``CHECKPOINT``
+      were the values OBSERVED — is not skipped by ``type``: it falls through
+      to the fallback below and is kept only if it names a ``role`` /
+      ``message.role`` this reader keeps
 
-    The union of sibling shapes is also kept as fallback:
+    The union of shapes below is also kept as fallback:
 
     * ``{"role": "user"|"assistant", "content": <str | parts>}``
     * ``{"message": {"role": …, "content": <str | parts>}}``
