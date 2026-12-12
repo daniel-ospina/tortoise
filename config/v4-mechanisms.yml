@@ -8,12 +8,13 @@
 # deleted gate asserted, not a live enforcement claim, and a new mechanism no
 # longer has to be declared here to be shipped. The ROW TEXT is still read as
 # documentation by two surviving suites — `tests/test_state_value_verbatim_10360.py`
-# (sixteen of its tests read this file at the time of writing: e.g.
+# (many of its tests read this file and assert row text, not just one: e.g.
 # `test_the_registry_row_declares_the_off_switch`,
 # `test_the_registry_row_names_the_residual_that_still_stands`,
 # `test_the_residual_region_is_scanned_WHERE_a_lane_appends`, and the
-# falsifier / over-block-ledger / apostrophe tests beside them — re-derive the set
-# rather than trusting this count) and
+# falsifier / over-block-ledger / apostrophe tests beside them — ⛔ NO FIGURE IS
+# PUBLISHED HERE, because a count of readers is a measurement with its own reasons
+# to drift; re-derive it from the file's own reads) and
 # `tests/test_embed_decision_step_11086.py` (`test_the_surfaces_that_described_the_flag_as_off_state_the_arming`)
 # — so editing a row they quote can still red a gate; editing a `tests:` path or a
 # `pins:` id cannot. The file is KEPT (not deleted) because
@@ -229,14 +230,19 @@
 
 version: 1
 
-# The declared set is CLOSED, and the tuple below is pinned in THIS order, so a
-# mechanism can neither be silently dropped from nor reordered within the
-# registry without the gate saying so. ⚠️ It is NOT "pipeline order": `vet`
+# The declared set WAS CLOSED, and the tuple below WAS pinned in THIS order, so a
+# mechanism could neither be silently dropped from nor reordered within the
+# registry without the gate saying so. ⛔ Both are UNPINNED now (#14948): the
+# `DECLARED_IDS` tuple and the order pin were `tests/test_v4_declared_mechanisms.py`'s
+# and are deleted, so a row CAN be dropped or reordered here with nothing reding
+# — the list below is a record of the declared set, not a checked one. ⚠️ It is
+# NOT "pipeline order": `vet`
 # (S2.2b) sits before `source_dedup` (S0b), and `state_value_carve_out` (a
 # prompt-side guarantee) sits after the read-path router. The order is
-# provenance + insertion, and the gate pins it as such — do not read an ordering
-# invariant into it, and do not use it to decide what to build first (that is
-# what `preconditions:` is for, and it is enforced).
+# provenance + insertion, and the retired gate pinned it as such — do not read an
+# ordering invariant into it, and do not use it to decide what to build first
+# (that is what `preconditions:` is for; it was enforced by the same retired gate
+# and is UNPINNED too).
 #
 # ⭐ IT GREW FROM EIGHT TO THIRTEEN BY READING THE DESIGN'S OWN ENUMERATIONS, and
 # that is the enumeration deliverable (#5064 Scope: *"enumerate every mechanism
@@ -387,8 +393,9 @@ mechanisms:
       it cannot be a `symbols:` anchor;
       (3) `D-c` against-store — `sdk._find_point_by_content` via
       `_resolve_dedup_hit`, a METHOD, likewise unanchorable.
-      ⚠️ So a change that deleted (2) or (3) would leave this row `implemented`
-      and the gate green. That is a stated residual of the symbol anchor, NOT a
+      ⚠️ So a change that deleted (2) or (3) would have left this row `implemented`
+      with the gate green (that gate is RETIRED in #14948, so nothing watches
+      this now). That was a stated residual of the symbol anchor, NOT a
       claim that either leg is absent.
       ⚠️ `implemented` also does NOT mean the mechanism is CLOSED: §4.2 states
       the against-store exact dedup has FOUR preconditions and that the FOURTH —
@@ -551,8 +558,9 @@ mechanisms:
       verdict generator: if `exact_dedup` were ever honestly re-marked
       `not-implemented`, this row would be forced to `not-implemented` although
       it does not depend on it, and the real prerequisite would stay unrecorded.
-      The ordering is therefore recorded as prose here, and the gate keeps
-      checking the edges that ARE real (`near_dup_merge` → `fanout_cap`).
+      The ordering is therefore recorded as prose here, and the gate checked the
+      edges that ARE real (`near_dup_merge` → `fanout_cap`) until it was RETIRED
+      in #14948 — with it gone, no edge here is checked.
       ⚠️ It is a DIFFERENT mechanism from `near_dup_merge`, not a second home for
       the same one: this classifier DECIDES a candidate's disposition against its
       priors (no LLM, no graph I/O, unit-testable in isolation); the fusion
@@ -1686,7 +1694,9 @@ mechanisms:
       the empty-conversation early return precedes it, so it emits none — and the
       three are different facts).
       ⛔ **WHAT IS STILL ABSENT — and this is why the row stays
-      `not-implemented`:** the gate covers the MINTED candidate only. `#10997`
+      `not-implemented`:** the retired gate covered the MINTED candidate only
+      (past tense: it is gone since #14948, so this row is a reading of the code,
+      not a watched one). `#10997`
       landed that half: `extractor_v2._mint_endpoint` no longer fabricates a
       `statement` Point from a ref on an `unresolved`/`partial` lookup — it HOLDS
       the edge WITH its endpoint (`#2552`) in `tortoise/identity_hold.py`, a

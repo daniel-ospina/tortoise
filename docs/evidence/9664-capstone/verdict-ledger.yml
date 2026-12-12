@@ -216,7 +216,9 @@
 #         refused as a declared known-open FALSE BLOCK (#11520), not as a
 #         non-runnability claim. An earlier head deferred the whitespace form as prose
 #         and let a later artifact token clear it, so `bash -c'NOT RUN - see
-#         tools/capstone_ledger.py' <tracked path>` exited 0 — fixed and pinned.
+#         tools/capstone_ledger.py' <tracked path>` exited 0 — fixed; its pin
+#         (`test_prose_wrapped_in_a_shell_script_is_refused`) was RETIRED with the
+#         suite in #14948, so the refusal is disclosed and UNPINNED.
 #       - a control builtin that FAILS at script level (`return 0`, `shift 5`) is
 #         refused anywhere but last, because a `&&` after it short-circuits. The
 #         guard is SEPARATOR-BLIND, so the `;`/`||` spelling — which bash really
@@ -438,6 +440,11 @@ measured_at:
 #         runs (a `pytest`/script invocation whose own output is quoted, not a report).
 #
 #       $ env -u TORTOISE_API_KEY uv run python tools/test_lane.py run -- tests/test_9664_capstone_verdict_ledger.py tests/test_9340_graph_tool_argument.py tests/test_pack_selection_by_graph.py tests/test_cross_tenant_read_isolation.py tests/test_onboarding_auto_complete.py tests/test_oauth_consent_page_step4.py tests/test_oauth_consent_bff_routes.py -q
+#       ⛔ THIS COMMAND NO LONGER RUNS: the first file was DELETED in #14948
+#       (`pytest tests/test_9664_capstone_verdict_ledger.py --collect-only` →
+#       `ERROR: file or directory not found`). The SIX surviving contract files are the
+#       check today; the counts quoted below are a RECORD of a tree that no longer exists
+#       — re-collect, and do not carry these figures forward as this head's.
 #       456 passed, 5 failed                       # 461 collected AT THE HEAD OF THAT RUN,
 #                                                   # which PREDATES this branch's merge of
 #                                                   # `origin/main`. A DIRECT
