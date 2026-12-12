@@ -383,6 +383,8 @@ def _head_text(path: Path) -> str | None:
 #: escape (see :func:`evaluate`'s step 6).
 GUARD_KEYS = frozenset({"audience", "confidential", "type"})
 BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
+#: Sentinel for a frontmatter line this parser cannot read at all (a flow mapping).
+UNREADABLE_FLOW = "__flow_mapping__"
 
 
 def _key_name(raw_key: str) -> str:
@@ -441,15 +443,36 @@ def frontmatter(text: str) -> dict[str, str]:
     if start >= len(lines) or lines[start].strip() != "---":
         return {}
     fields: dict[str, str] = {}
-    for line in lines[start + 1 :]:
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
         if line.strip() in {"---", "..."}:
             break
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
             continue
+        # A FLOW collection (`{confidential: true}`) has no `key:` line at all, so every
+        # declaration inside it is invisible to this parser — recorded as unreadable rather
+        # than skipped, because skipping it is the fail-open direction.
+        if line[:1] in {"{", "["}:
+            fields[UNREADABLE_FLOW] = ">"
+            continue
         key, sep, value = line.partition(":")
         if not sep:
             continue
-        fields[_key_name(key)] = _scalar(value)
+        name = _key_name(key)
+        scalar = _scalar(value)
+        if not scalar:
+            # An EMPTY inline value whose next non-blank line is INDENTED is a YAML block
+            # (`audience:` then `  private`), and the value lives on a line this parser
+            # skips. Recorded as unreadable, not as absent: `yaml.safe_load` reads
+            # `audience:\n  private` as `private`, and treating it as no declaration
+            # published the document (measured at #15921 review).
+            for look in lines[index + 1 :]:
+                if not look.strip():
+                    continue
+                if look[:1] in {" ", "\t"}:
+                    scalar = ">"
+                break
+        fields[name] = scalar
     return fields
 
 
@@ -507,7 +530,19 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     4. a private-only path              → refuse (fixtures exempt, see FIXTURE_ROOTS)
     5. a commercial `type:`             → refuse
     """
-    text = (read or _filesystem_reader(root))(path)
+    raw = (read or _filesystem_reader(root))(path)
+    text = _decode(raw) if raw is not None else None
+    # ⛔ The marker is scanned in a LENIENT decode when the file is not text. A binary (a
+    # chart named for a private class) cannot carry frontmatter, but `render()` prints
+    # `# public-repo-ok:` as the universal escape — scanning only strict text made that
+    # escape unreachable for the one file class with no other: measured at #15921 review, a
+    # PNG whose first bytes carried the marker was refused with advice it could not follow,
+    # leaving rename-or-`--no-verify`.
+    lenient = (
+        text
+        if text is not None
+        else (raw.decode("utf-8-sig", errors="replace") if raw is not None else None)
+    )
     fields = frontmatter(text) if text is not None else {}
 
     declared = _hard_private_declaration(fields)
@@ -519,7 +554,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             reason=declared,
         )
 
-    if text is not None and override_reason(text) is not None:
+    if lenient is not None and override_reason(lenient) is not None:
         return None
 
     if _declares_public(fields):
@@ -556,6 +591,8 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     unreadable = sorted(
         key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
     )
+    if fields.get(UNREADABLE_FLOW, ""):
+        unreadable.append("a flow mapping (`{…}` / `[…]`)")
     if unreadable:
         return Finding(
             path=path,
@@ -563,10 +600,12 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             rule="unparsed-frontmatter-block",
             reason=(
                 "the frontmatter writes "
-                + ", ".join(f"`{key}:`" for key in unreadable)
-                + " as a YAML block scalar (`>`/`|`), which this parser does not read — state "
-                "the value inline, or declare the file publishable with a "
-                "`public-repo-ok` marker"
+                + ", ".join(
+                    part if part.startswith("a flow") else f"`{part}:`" for part in unreadable
+                )
+                + " as a block scalar (`>`/`|`, or an indented value), or as a flow mapping, "
+                "which this parser does not read — state the value inline and flat, or "
+                "declare the file publishable with a `public-repo-ok` marker"
             ),
         )
     return None
@@ -575,16 +614,25 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
 # ── target sets ────────────────────────────────────────────────────────────
 
 
-#: What the guard reads for one repo-relative path: its text, or None when it is not
-#: text. The MODE chooses it (see the module docstring) — the working tree is only the
-#: source for the modes that grade the working tree.
-Reader = Callable[[str], str | None]
+#: What the guard reads for one repo-relative path: its first HEAD_BYTES as RAW BYTES, or
+#: None when the object does not exist. Raw, not text, because the two questions this guard
+#: asks of the same bytes need different decodings: `frontmatter()` must refuse to parse a
+#: binary, while the `public-repo-ok` scan must still work on one (a chart named for a
+#: private class is a legitimate binary with a legitimate override). The MODE chooses the
+#: source — see the module docstring.
+Reader = Callable[[str], bytes | None]
 
 
 def _filesystem_reader(root: Path) -> Reader:
-    def read(path: str) -> str | None:
+    def read(path: str) -> bytes | None:
         full = root / path
-        return _head_text(full) if full.is_file() else None
+        if not full.is_file():
+            return None
+        try:
+            with full.open("rb") as handle:
+                return handle.read(HEAD_BYTES)
+        except OSError:
+            return None
 
     return read
 
@@ -623,7 +671,7 @@ def _git_blob_reader(root: Path, spec: str) -> Reader:
     None: it is not part of the artifact this mode grades, so there is nothing to grade.
     """
 
-    def read(path: str) -> str | None:
+    def read(path: str) -> bytes | None:
         try:
             proc = subprocess.run(
                 ["git", "-C", str(root), "show", f"{spec}{path}"],
@@ -634,7 +682,7 @@ def _git_blob_reader(root: Path, spec: str) -> Reader:
             raise UsageError(f"cannot run git: {exc}") from exc
         if proc.returncode != 0:
             return None
-        return _decode(proc.stdout[:HEAD_BYTES])
+        return proc.stdout[:HEAD_BYTES]
 
     return read
 
@@ -713,19 +761,48 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
     commits, so an uncommitted edit is neither graded nor counted."""
     _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
     _git(root, "rev-parse", "--verify", f"{at}^{{commit}}")
+    degraded = False
     try:
         base = _git(root, "merge-base", ref, at).strip() or ref
     except UsageError:
+        degraded = True
         base = ref
     out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, at)
     changed = [line for line in out.split("\0") if line]
+    # ⛔ Only files PRESENT at `at` are graded, plus — when the range is TRUSTWORTHY — every
+    # path ADDED inside it. A path that exists at `base` and not at `at` was deleted by this
+    # push: its content is already in the base's public history, so the push publishes
+    # nothing new about it, and refusing it sends an author to edit a file that is not in
+    # the tree. The add-then-delete case — the one this population exists for — is carried
+    # by `added`.
+    present = {
+        line for line in _git(root, "ls-tree", "-r", "--name-only", "-z", at).split("\0") if line
+    }
+    published = set(changed) & present
+    if degraded:
+        # ⛔ A DEGRADED BASE IS ANNOUNCED AND BOUNDED, never absorbed. `merge-base` also
+        # fails on a SHALLOW clone, and then `base = ref` makes the range the whole visible
+        # history: `git log base..at` lists every path ever added, so the add-then-delete arm
+        # fires on documents that were deleted long before this push. Measured at #15921
+        # review on a shallow worktree: `--diff origin/main` (the command CONTRIBUTING.md and
+        # `.husky/pre-push` both tell an author to run) took 69 s and refused 21 paths absent
+        # at the pushed commit, each advising an override on a file that does not exist in
+        # it. With no merge base the range cannot answer "what did this push add", so the arm
+        # is not run and that is said out loud rather than counted as clean.
+        _warn(
+            f"cannot find a merge base between {ref} and {at} (a shallow clone, or a "
+            "force-pushed base): grading only the paths that DIFFER and still exist at the "
+            "pushed commit. The add-then-delete arm is NOT measured here — run "
+            "`git fetch --unshallow` (or fetch the base branch) for the precise population"
+        )
+        return sorted(published)
     # `--pretty=format:` keeps the sha/date noise out; every path here was ADDED in
     # `base..at`, so a file removed later in the same range is still listed.
     added_out = _git(
         root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..{at}"
     )
     added = [line for line in added_out.split("\0") if line.strip()]
-    return sorted(set(changed) | set(added))
+    return sorted(published | set(added))
 
 
 # ── the refusal (AX) ───────────────────────────────────────────────────────
@@ -938,7 +1015,8 @@ def semantic_findings(
     for path in paths:
         if not path.lower().endswith(".md") or path in deterministic or _is_fixture(path):
             continue
-        text = read_one(path)
+        raw = read_one(path)
+        text = _decode(raw) if raw is not None else None
         if text is None:
             continue
         fields = frontmatter(text)
@@ -1119,6 +1197,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.paths:
             targets = [_repo_relative(path, root) for path in args.paths]
+            missing = [path for path in targets if not (root / path).is_file()]
+            if missing:
+                raise UsageError(
+                    "does not name a file in the working tree: "
+                    + ", ".join(missing)
+                    + " — an explicit path is graded as it is on disk, and reporting a "
+                    "directory or a missing path as `checked` is a pass over nothing"
+                )
             reader: Reader = _filesystem_reader(root)
         elif args.all:
             targets = paths_all(root)

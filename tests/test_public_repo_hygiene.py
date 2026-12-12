@@ -123,6 +123,13 @@ def test_a_private_location_or_declaration_is_refused_with_advice(
         _write(repo, "docs/notes/quoted-key-sq.md", "---\n'confidential': true\n---\n"),
         _write(repo, "docs/notes/tagged.md", "---\naudience: !!str private\n---\n"),
         _write(repo, "docs/notes/block-scalar.md", "---\naudience: >\n  private\n---\n"),
+        # The value on its OWN indented line — `yaml.safe_load` reads these as the
+        # declaration they are, and the parser skipped them as "an empty value".
+        _write(repo, "docs/notes/indented-value.md", "---\naudience:\n  private\n---\n"),
+        _write(repo, "docs/notes/indented-bool.md", "---\nconfidential:\n  true\n---\n"),
+        # A flow mapping has no `key:` line at all, so every declaration inside it is
+        # invisible to this parser — unreadable rather than skipped.
+        _write(repo, "docs/notes/flow.md", "---\n{confidential: true}\n---\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
@@ -191,6 +198,21 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             "docs/gtm/marked-code.ts",
             "// public-repo-ok: published SDK example\nexport {};\n",
         ),
+        # A BINARY at a blocked path, with the marker in its first bytes. `render()` prints
+        # `# public-repo-ok:` as the universal escape, and the strict-text-only scan made it
+        # unreachable for the one file class that cannot carry frontmatter (#15921 review).
+        _write_bytes(
+            repo,
+            "docs/benchmarks/marked-cost-basis-chart.png",
+            b"# public-repo-ok: published benchmark chart\n\x89PNG\x00\x00",
+        ),
+        # An unrelated key with an indented value must not be read as a declaration: the
+        # unreadable-value rule is for GUARD keys, or every `title:` block would refuse.
+        _write(
+            repo,
+            "docs/architecture/blocked-title.md",
+            "---\ntitle:\n  A wrapped title\naudience: public\n---\n",
+        ),
     ]
     refused = [
         # An empty reason is not an override: the file is graded as if the marker were absent.
@@ -207,6 +229,12 @@ def test_an_explicit_override_publishes_and_never_beats_a_private_declaration(
             repo,
             "docs/notes/declared-private.md",
             "---\naudience: private\n---\n# public-repo-ok: someone tried it\n",
+        ),
+        # A binary named for a private class with NO marker: the path rule still applies.
+        _write_bytes(
+            repo,
+            "docs/benchmarks/cost-basis-chart.png",
+            b"\x89PNG\r\n\x1a\n" + b"\x00" * 64,
         ),
     ]
 
@@ -582,6 +610,39 @@ def test_diff_at_grades_the_ref_being_pushed_not_this_checkout(
     code, out, _ = _run(capsys, "--root", str(repo), "--diff", base, "--at", pushed)
     assert code == 1, out
     assert "product/strategy/launch.md" in out
+
+
+def test_a_missing_merge_base_is_announced_and_bounded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A degraded base is SAID OUT LOUD and does not invent paths to refuse.
+
+    `merge-base` also fails on a SHALLOW clone, and the old fallback set the base to `ref`,
+    which made the range the whole visible history: on this repo's own shallow worktree that
+    was 5,608 targets, 69 s, and 21 refusals for documents absent at the pushed commit —
+    each advising an override on a file that is not in the tree, which is the shape that
+    teaches `--no-verify` (#15921 review). With no merge base the add-then-delete arm cannot
+    be answered at all, so it is not run and that is warned about rather than counted as
+    clean."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+
+    # An UNRELATED history: `merge-base` between main and this tip cannot exist.
+    _git(repo, "checkout", "-q", "--orphan", "orphan")
+    _write(repo, "docs/orphan.md", "# Orphan\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "orphan")
+    unrelated = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "main")
+
+    code, out, err = _run(capsys, "--root", str(repo), "--diff", unrelated)
+    assert code == 0, out + err
+    assert "cannot find a merge base" in err
+    assert "unshallow" in err
+    # Bounded: the orphan tree's files are not part of what this checkout publishes, so the
+    # run is a handful of paths (the differing ones present at HEAD), not the whole history.
+    assert "checked" in out
+    assert int(out.split("OK — ")[1].split(" ")[0]) <= 3, out
 
 
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(
