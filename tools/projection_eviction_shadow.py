@@ -215,10 +215,17 @@ class FakeRecord:
 def _row_for(label: str, key: str) -> dict[str, Any]:
     """A `public.<table>` row — the schema's columns, not the graph's names.
 
-    The KEY COLUMN differs per label and that is the point of this fixture: `Point`
-    and `Object` key on `id`, `Source` on `url` (`record_projection.NODE_TABLES`).
-    A single id-shaped row passed for every label is exactly the defect the
-    policy's own review found, so the fixture must not reproduce it.
+    The KEY COLUMN is per label and that is the point of this fixture: `Point`,
+    `Object` and — since `#15735` (`#15702` slice 2) — `Source` key on `id`
+    (`record_projection.NODE_TABLES`). A single id-shaped row passed for every
+    label is exactly the defect the policy's own review found, so the fixture
+    must not reproduce it.
+
+    ⛔ A `Source` row carries BOTH columns the schema pins NOT NULL: `id` is the
+    key (`node_key = id`, `chk_source_node_key_is_contract_key`) and `url` is the
+    lookup property. They hold the SAME value here because that is the pre-slice-2
+    population — which the `20261212000001` migration backfills only for rows with
+    NO id, so such a row is exactly what a real database still holds.
     """
     # ⛔ ONLY THE RECORD'S OWN COLUMNS (review round 14, P1-1). This used to add
     # `sourceKind` / `objectKind` — the GRAPH's property names, which are not
@@ -232,7 +239,7 @@ def _row_for(label: str, key: str) -> dict[str, Any]:
     # to be a plausible ROW, not to mirror the graph.
     base = {"node_key": key, "org_id": "", "graph_id": "", "props": {}}
     if label == "Source":
-        return {**base, "url": key}
+        return {**base, "id": key, "url": key}
     if label == "Object":
         return {**base, "id": key, "name": f"hub {key}"}
     return {

@@ -3273,6 +3273,12 @@ def connector_by_id(cp, org_id: str, connector_id: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def _cp_rows(cp, table: str, **kwargs) -> list[dict]:
+    """Read/write control-plane rows through ``query_with_total`` (#15910)."""
+    rows, _total = cp.query_with_total(table, **kwargs)
+    return rows
+
+
 def connector_by_id_with_secret(cp, org_id: str, connector_id: str) -> dict | None:
     """Read a single connector INCLUDING ``credential_enc``, org-scoped.
 
@@ -3286,7 +3292,7 @@ def connector_by_id_with_secret(cp, org_id: str, connector_id: str) -> dict | No
     Not reachable from an HTTP handler; ``_CONNECTOR_SYNC_SELECT`` is the
     constant that names this audience.
     """
-    rows = cp.query(
+    rows = _cp_rows(cp, 
         "connectors",
         select=_CONNECTOR_SYNC_SELECT,
         filters=[("org_id", "eq", org_id), ("id", "eq", connector_id)],
@@ -3351,7 +3357,7 @@ def connector_update(cp, org_id: str, connector_id: str, *,
     if expected_config_generation is not None:
         filters.append(("config_generation", "eq", expected_config_generation))
     if not body:
-        return bool(cp.query(
+        return bool(_cp_rows(cp, 
             "connectors",
             select=["id"],
             filters=filters,
@@ -3474,7 +3480,7 @@ def snapshot_run_create(cp, *, org_id: str, graph_id: str, connector_id: str,
         body["observed_at"] = observed_at
     if watermark_cursor_snapshot is not None:
         body["watermark_cursor_snapshot"] = watermark_cursor_snapshot
-    rows = cp.query(
+    rows = _cp_rows(cp, 
         "connector_snapshot_runs",
         select=_SNAPSHOT_RUN_SELECT,
         method="POST",
@@ -3496,9 +3502,9 @@ def snapshot_run_update(cp, run_id: str, *, org_id: str, **fields) -> bool:
         ("run_id", "eq", run_id), ("org_id", "eq", org_id),
     ]
     if not body:
-        return bool(cp.query("connector_snapshot_runs", select=["run_id"],
+        return bool(_cp_rows(cp, "connector_snapshot_runs", select=["run_id"],
                              filters=filters))
-    return bool(cp.query(
+    return bool(_cp_rows(cp, 
         "connector_snapshot_runs",
         select=["run_id"],
         method="PATCH",
@@ -3510,7 +3516,7 @@ def snapshot_run_update(cp, run_id: str, *, org_id: str, **fields) -> bool:
 def snapshot_runs_list(cp, *, org_id: str, connector_id: str,
                        limit: int = 20) -> list[dict]:
     """The most recent snapshot runs for one connector, newest first."""
-    return cp.query(
+    return _cp_rows(cp, 
         "connector_snapshot_runs",
         select=_SNAPSHOT_RUN_SELECT,
         filters=[("org_id", "eq", org_id),
@@ -3543,7 +3549,7 @@ def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
     }
     if expires_at is not None:
         body["expires_at"] = expires_at
-    rows = cp.query(
+    rows = _cp_rows(cp, 
         "connector_snapshot_rows",
         select=_SNAPSHOT_ROW_SELECT,
         method="POST",
@@ -3555,7 +3561,7 @@ def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
 def snapshot_rows_by_coordinate(cp, *, org_id: str, connector_id: str,
                                 external_coordinate: str) -> list[dict]:
     """Every staging row for one external coordinate in one connector."""
-    return cp.query(
+    return _cp_rows(cp, 
         "connector_snapshot_rows",
         select=_SNAPSHOT_ROW_SELECT,
         filters=[("org_id", "eq", org_id),
@@ -3577,18 +3583,18 @@ def snapshot_rows_delete_by_coordinate(cp, *, org_id: str, connector_id: str,
         ("connector_id", "eq", connector_id),
         ("external_coordinate", "eq", external_coordinate),
     ]
-    matched = cp.query("connector_snapshot_rows", select=["row_id"],
+    matched = _cp_rows(cp, "connector_snapshot_rows", select=["row_id"],
                        filters=filters)
     if not matched:
         return 0
-    cp.query("connector_snapshot_rows", method="DELETE", filters=filters)
+    _cp_rows(cp, "connector_snapshot_rows", method="DELETE", filters=filters)
     return len(matched)
 
 
 def erasure_tombstones_for_connector(cp, *, org_id: str,
                                      connector_id: str) -> list[dict]:
     """The durable erasure markers one connector must honour on every poll."""
-    return cp.query(
+    return _cp_rows(cp, 
         "connector_erasure_tombstones",
         select=_TOMBSTONE_SELECT,
         filters=[("org_id", "eq", org_id),
@@ -3647,7 +3653,7 @@ def erasure_tombstone_add(cp, *, org_id: str, connector_id: str,
     recorded") for an erasure that left NO durable marker at all.
     """
     try:
-        cp.query(
+        _cp_rows(cp, 
             "connector_erasure_tombstones",
             method="POST",
             json_body={

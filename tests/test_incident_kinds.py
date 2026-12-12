@@ -660,6 +660,12 @@ DR_RECOVERY_KINDS_3146 = frozenset({
     # re-armed delivery, so a rule flapping at its threshold produced an
     # issue open/close pair and a 🚨/✅ pair per crossing.
     "ABUSE_FLAG_RAISED", "abuse_review_needed",
+    # #3412: the app-side ALERT PATH. Its recovery condition is "the app's last
+    # deferred filing is older than its own published window" — an AGE against a
+    # THRESHOLD, i.e. the same bounded measurement as the plane above, so one
+    # lucky run must not clear it. (The hysteresis can only ever DELAY a clear,
+    # never the alert: the file side is unaffected.)
+    "ALERTER_DOWN",
 })
 
 

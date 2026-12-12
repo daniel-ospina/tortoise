@@ -58,8 +58,9 @@ test beside ``test_kind_owner_contract_with_driver``).
 
 The boundary is deliberate: the threshold-driven DR plane listed under
 :data:`DR_RECOVERY_KINDS` (reachability probes, an archive's age against the
-staleness threshold, a heartbeat against its window, a whole-pool freshness
-reading) carries a window; every other kind keeps 1 and is unchanged. A
+staleness threshold, a heartbeat against its window, the alert path's deferral
+age against its window (#3412), a whole-pool freshness reading) carries a
+window; every other kind keeps 1 and is unchanged. A
 human-triggered resolve (``SIZE_GUARD_ABORT`` / ``DATA_LOSS_CANDIDATE`` at
 re-baseline) must NOT need the operator to act twice, and an app-owned trigger
 that already carries its own threshold on the trigger side
@@ -213,9 +214,12 @@ KIND_P0_GUARD_FAIL = "P0_GUARD_FAIL"
 KIND_NO_ELIGIBLE_TEAMS = "NO_ELIGIBLE_TEAMS"
 KIND_ENUM_DELTA = "ENUM_DELTA"
 KIND_GRAPH_NAME_RESOLUTION_FAIL = "GRAPH_NAME_RESOLUTION_FAIL"
-#: NOT EMITTED — no writer exists. ``gh_ok`` is not on ``/status``, so the
-#: driver has nothing to read; the condition surfaces only as a red workflow
-#: run. The writer is tracked as #3412 (deferred from #3033).
+#: Driver-owned, and EMITTED as of #3412. ``_become_filer`` DEFERS a filing when
+#: its GitHub search fails (#3029), and the app publishes each deferral as
+#: ``/status.alert_deferred``; the DR driver is the reader that files. The app
+#: cannot be the writer — the process that defers is the process whose channel is
+#: deaf, so its silence is not evidence of recovery. Recovery is an AGE against
+#: the app's published window, hence the #3146 hysteresis above.
 KIND_ALERTER_DOWN = "ALERTER_DOWN"
 
 # App-owned: the drill resolves on its own success signal.
@@ -384,8 +388,17 @@ SPECS: dict[str, KindSpec] = {
     KIND_GRAPH_NAME_RESOLUTION_FAIL: _spec(
         WRITER_UNSPECIFIED, meaning="every team failed graph-name resolution"),
     KIND_ALERTER_DOWN: _spec(
-        WRITER_UNSPECIFIED, emitted=False,
-        meaning="daemon PAT dead; NOT EMITTED, writer tracked as #3412"),
+        # #3412: the app's alert path DEFERRED a filing (its GitHub search
+        # failed) within its own published window. Driver-owned: the driver is
+        # the surface that reads `/status.alert_deferred`, so its probe is the
+        # one covering the recovery condition — the app that deferred cannot
+        # evidence its own channel's recovery while it is the thing that is
+        # deaf. The window is the same bounded-measurement shape as the rest of
+        # the DR plane (an AGE against a THRESHOLD), so it carries the #3146
+        # hysteresis.
+        WRITER_DRIVER, resolve_streak=DR_RECOVERY_STREAK,
+        meaning="the app's alert path deferred filing (its GitHub search "
+                "failed) — read from /status.alert_deferred (#3412)"),
     # app: the drill resolves on its own success signal.
     KIND_RESTORE_DRILL_FAILED: _spec(
         WRITER_APP, meaning="scheduled restore drill failed or breached the RTO"),

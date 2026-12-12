@@ -28671,25 +28671,41 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # producer below (2b) is the `SessionNarrated` carrier — unchanged, and the
     # only PRODUCER this path contributes. `summary`/`title` stay: they are §4.6
     # metadata, not the prose.
-    proj.g.query(
-        "MERGE (s:Source {url:$did}) "
-        "SET s.id=coalesce(s.id, $did), "
-        "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-        "    s.documentKind=CASE "
-        "        WHEN s.documentKind IS NOT NULL "
-        "             AND s.documentKind <> 'transcript' "
-        "        THEN s.documentKind "
-        "        ELSE 'transcript' END, "
-        "    s.title=$title, s.summary=$summary, "
-        "    s.sessionId=$sid, s.eventId=$eid, "
-        "    s.sourcePath=$srcpath, s.is_episodic=true, "
-        "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
-        "    s.updatedAt=$now",
-        params={"did": doc_id, "title": payload.summary or session_id,
-                "summary": payload.summary,
-                "sid": session_id, "eid": event_id,
-                "srcpath": document_basename, "now": now},
-    )
+    # #15702 slice 2: keyed on the canonical ID; `did` is the `url` LOOKUP
+    # property. ⛔ THE ID IS RESOLVED, NEVER ASSUMED (measured on #15735's
+    # `tests/test_quota.py::TestDocumentsQuota`): keying this MERGE on `$did`
+    # directly minted a SECOND `:Source` beside any node an authoritative writer
+    # had already registered at that url — the duplicate-`:Source` class #5012
+    # closed for url variants, reopened from the id side — and the visible
+    # symptom was the commit's `s.title` landing on the new node while
+    # `MATCH (s:Source {url:$did})` returned the registered one first. The
+    # resolver hands back the EXISTING node's identity when there is one, so
+    # this stays a MINT only for a session whose transcript is genuinely new (it
+    # also heals an id-less pre-#15735 node instead of minting beside it).
+    from tortoise.sdk import _source_merge_lock_for
+    from tortoise.source_identity import resolve_source
+    with _source_merge_lock_for(doc_id):
+        _doc_src = resolve_source(proj.g, doc_id)
+        proj.g.query(
+            "MERGE (s:Source {id:$src_id}) "
+            "SET s.url=coalesce(s.url, $url), "
+            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.documentKind=CASE "
+            "        WHEN s.documentKind IS NOT NULL "
+            "             AND s.documentKind <> 'transcript' "
+            "        THEN s.documentKind "
+            "        ELSE 'transcript' END, "
+            "    s.title=$title, s.summary=$summary, "
+            "    s.sessionId=$sid, s.eventId=$eid, "
+            "    s.sourcePath=$srcpath, s.is_episodic=true, "
+            "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
+            "    s.updatedAt=$now",
+            params={"src_id": _doc_src.id, "url": _doc_src.url or doc_id,
+                    "title": payload.summary or session_id,
+                    "summary": payload.summary,
+                    "sid": session_id, "eid": event_id,
+                    "srcpath": document_basename, "now": now},
+        )
 
     # ── 2b. THE NARRATIVE'S JOURNAL CARRIER (#9555 / R7, §9.1). ──────────────
     # This carrier is now the narrative's only PRODUCER on the commit path
@@ -28796,9 +28812,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                 "kw": [session_id], "now": now},
     )
     proj.g.query(
-        "MATCH (e:Event {eventId:$eid}), (s:Source {url:$did}) "
+        "MATCH (e:Event {eventId:$eid}), (s:Source {id:$src_id}) "
         "MERGE (e)-[:produces]->(s)",
-        params={"eid": event_id, "did": doc_id},
+        params={"eid": event_id, "src_id": _doc_src.id},
     )
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points
@@ -48932,6 +48948,39 @@ def _telemetry_drop_block() -> dict:
     }
 
 
+def _alert_deferred_block(cfg=None) -> dict:
+    """#3412: the app's ALERT-PATH health, published for the DR driver.
+
+    Rides the SAME internal endpoint the driver and an operator already read, so
+    a deaf alert path is observable without a scrape and without tailing logs.
+
+    This is the signal the #3033 disposition said was missing ("implement only
+    with a real app-side health signal"): `AlertStore._become_filer` DEFERS a
+    filing when its GitHub search fails (#3029 fail-closed) and nothing
+    human-visible fired, so a persistent search failure left the entire app-side
+    alert path silent while the watcher heartbeat stayed perfectly healthy.
+
+    ``age_s`` is the driver's measurement and ``window_s`` the app's own "how
+    recent is still degraded" window — published together so the two sides
+    cannot drift (`_analytics_heartbeat_block` publishes `silent_threshold_s`
+    for the same reason), and ``uptime_s`` is how long this process has been up —
+    the same device that block uses, because ``age_s: null`` alone cannot tell a
+    fresh boot from a healthy process that has simply never had to defer.
+    Fields are counts, timestamps, kind NAMES and an exception TYPE name: nothing
+    here is caller-supplied text.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The WINDOW is derived from the LIVE watcher cadence, never from a second
+    # copy of it: `BACKUP_WATCHER_POLL_SECONDS` is operator-settable, and the
+    # window exists to exceed the gap between recordings, so a constant here
+    # would stop covering that gap as soon as the knob moved — and the driver
+    # would read a still-deaf channel as RECOVERED (#15957 review). `cfg` is
+    # None on a ConfigError deployment; `alert_path_health` falls back to the
+    # declared default for an unusable cadence.
+    return alert_path_health(watcher_poll_seconds=getattr(cfg, "watcher_poll_seconds", None))
+
+
 _ANALYTICS_FALLBACK_PATH = None
 
 # #3820: the CLOSED outcome vocabulary of an analytics write. Every exit of
@@ -54385,7 +54434,11 @@ async def backups_status(request: Request):
                 # in-process state, and an unusable object store must not hide
                 # the "always counts" guarantee of `_report_unregistered`.
                 "analytics": _analytics_heartbeat_block(),
-                "telemetry": _telemetry_drop_block()}
+                "telemetry": _telemetry_drop_block(),
+                # #3412: and the same rule for the ALERT PATH's own health. A
+                # storage error is exactly the moment an operator needs to know
+                # whether the alert channel can still file anything.
+                "alert_deferred": _alert_deferred_block(cfg)}
     lock_block = _lock_status_block(cfg)
     watcher = _WATCHER
     now = datetime.now(UTC)
@@ -54531,6 +54584,11 @@ async def backups_status(request: Request):
         # read, so a drop is observable without a scrape (the hosted app serves
         # no `/metrics`) and without waiting for a test run.
         "telemetry": _telemetry_drop_block(),
+        # #3412: the app-side alert path's own health — the writer's input for
+        # ALERTER_DOWN (#3033). Read by the DR driver on EVERY run, before the
+        # sweep switch gate, so a deliberate backups pause cannot hide a deaf
+        # alert channel.
+        "alert_deferred": _alert_deferred_block(cfg),
     }
 
 @app.post("/v1/internal/driver/heartbeat")

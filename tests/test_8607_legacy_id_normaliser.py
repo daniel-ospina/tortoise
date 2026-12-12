@@ -543,18 +543,28 @@ def test_a_co_label_cannot_suppress_a_missing_in_scope_key_in_either_order():
         assert any("no `id`" in p for p in exc.value.problems), (labels, exc.value.problems)
 
 
-def test_an_ambiguous_multi_label_identity_is_refused():
+def test_a_multi_label_identity_shares_one_contract_key():
+    """Every in-scope label now keys on `id`, so a multi-label node is
+    unambiguous BY CONSTRUCTION — the ambiguity refusal is unreachable from the
+    shipped contract and must not fire on a shape that is legitimately one
+    identity.
+
+    History, kept because it is why the fixture changed twice: `Point` + `Event`
+    stopped exercising the refusal when #15734 moved `:Event` onto `id`, and
+    `Point` + `Source` stopped when `#15735` (`#15702` slice 2) moved `:Source`
+    off its mutable `url`. Both times the old fixture would have kept asserting
+    a refusal whose failing state no longer exists — a test that cannot fail for
+    the reason it names.
+    """
     dump = _dump()
-    # Two in-scope labels with DISTINCT contract keys (`Point.id` vs `Source.url`).
-    # `Point` + `Event` no longer exercises this: #15734 moved `:Event` onto the
-    # canonical `id`, so a node carrying both labels claims ONE key property and
-    # is unambiguous by construction — the old fixture would pass without the
-    # refusal it names being reachable at all.
-    dump["nodes"].append(_node(10_004, ["Point", "Source"], id="p-0000999", url="https://example.test/9999"))
+    dump["nodes"].append(_node(10_004, ["Point", "Source"],
+                               id="p-0000999",
+                               url="https://example.test/9999"))
     dump["node_count"] = len(dump["nodes"])
-    with pytest.raises(LegacyIdError) as exc:
-        build_plan(dump)
-    assert any("ambiguous" in p for p in exc.value.problems)
+    plan = build_plan(dump)  # must NOT raise: one key property, no ambiguity
+    assert [r for r in plan.renames if r.dump_id == 10_004] == [], (
+        "a canonical-shaped multi-label identity was treated as a rename "
+        "candidate — it is ONE identity whose labels agree on the key")
 
 
 @pytest.mark.parametrize("labels", [["Point", "Session"], ["Session", "Point"]])
@@ -840,12 +850,18 @@ def test_the_ledger_holds_for_a_malformed_snapshot_too():
     dump["nodes"].append("not a node")  # a row that is not an object at all
     # Two in-scope labels with distinct contract keys (`Point.id` vs `Source.url`;
     # `Event` moved onto canonical `id` in #15734 so Point+Event shares one key).
-    dump["nodes"].append(_node(10_020, ["Point", "Source"], id="p-0000777", url="https://example.test/7777"))
+    # ⛔ `#15735`: a `Point:Source` node is no longer UNRESOLVED — both labels
+    # key on `id` now, so its canonical id resolves. The two remaining
+    # unresolved rows are the malformed one and the keyless Point; the ledger
+    # must still balance over exactly those.
+    dump["nodes"].append(_node(10_020, ["Point", "Source"],
+                               id="p-0000777",
+                               url="https://example.test/7777"))
     dump["nodes"].append(_node(10_021, ["Point"]))  # in scope, no key
     dump["node_count"] = len(dump["nodes"])
     found = census(dump)
     assert found.ledger()["balanced"] is True, found.ledger()
-    assert sum(found.unresolved.values()) == 3
+    assert sum(found.unresolved.values()) == 2, found.unresolved
     with pytest.raises(LegacyIdError):
         build_plan(dump)
 

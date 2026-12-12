@@ -1,0 +1,221 @@
+{
+  "header": {
+    "backend": "embedded",
+    "generated_at": "2026-12-12T14:59:38.306229+00:00",
+    "network_keys_used": false,
+    "work_dir": "/tmp/capstone-11935-xlbj8923"
+  },
+  "prereg": {
+    "document_sha256": "28bfb2ae72555daa69d52fbc682f68611bbad882d6e31f63f18e5b7670a92bce",
+    "sha": "57d4984fa66a049623c38b205d0c83dcf755616a"
+  },
+  "run": {
+    "sha": "57d4984fa66a049623c38b205d0c83dcf755616a",
+    "status": "COMPLETED"
+  },
+  "schema": "capstone-reasoning-loop-v1",
+  "verdicts": [
+    {
+      "blocked_by": null,
+      "comparator": ">=",
+      "criterion": "L1",
+      "denominator": 2,
+      "details": {
+        "impl": {
+          "delta": 0.150167,
+          "post": 0.650167,
+          "pre": 0.5
+        },
+        "nand": {
+          "drop": 0.358499,
+          "post": 0.141501,
+          "pre": 0.5
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "impl_up_and_nand_down_delta",
+      "numerator": 2,
+      "threshold": 0.1,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L2",
+      "denominator": 576,
+      "details": {
+        "abstract_cells": 36,
+        "ambiguous": 0,
+        "live_cells": 540,
+        "unhandled": 0
+      },
+      "evidence_kind": "measurement",
+      "metric": "decision_table_total_cells",
+      "numerator": 576,
+      "threshold": 576,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L3",
+      "denominator": 5,
+      "details": {
+        "audit": {
+          "issues": 1,
+          "naming_retired": 0
+        },
+        "ep_factors": {
+          "contains_live": true,
+          "size": 2
+        },
+        "old": {
+          "goalState": "unmet",
+          "id": "1a26ac40ed0-0259989b441d",
+          "status": "superseded",
+          "validTo": "2026-11-11T11:00:00Z"
+        },
+        "ranking": {
+          "new_rank": 1,
+          "non_participating": [
+            "1a26ac40ed0-0259989b441d"
+          ],
+          "old_confidence": null,
+          "old_rank": null
+        },
+        "retrieval": {
+          "latest": "1a26ac40f48-0895bddb6a12",
+          "listed": 1,
+          "live": 1
+        },
+        "search": {
+          "live_successor": true,
+          "returned": 1
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "read_legs_excluding_retired",
+      "numerator": 5,
+      "threshold": 5,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L4",
+      "denominator": 3,
+      "details": {
+        "cascade_4": {
+          "met": 0.507701,
+          "unmet": 0.492288
+        },
+        "census_6": {
+          "ep_reachable_claims": 7,
+          "graph_ep_reachable": 7,
+          "graph_live_claims": 7,
+          "max_hops": 2,
+          "no_belief": 3
+        },
+        "retired_exclusion": {
+          "live_after": 2,
+          "live_before": 2,
+          "reachable_after": 2,
+          "reachable_before": 2
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "cascade_and_honest_denominator_invariants",
+      "numerator": 3,
+      "threshold": 3,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L5",
+      "denominator": 3,
+      "details": {
+        "invalidate": {
+          "goalState": null,
+          "reason": "target-revised",
+          "retired": 1,
+          "status": "retracted",
+          "validTo": "2026-12-12T14:59:27.870478+00:00"
+        },
+        "posterior": 0.349833,
+        "rederive": {
+          "goalState": "unmet",
+          "state": "unmet",
+          "threshold": 8.0
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "target_revision_invalidation_and_rederivation",
+      "numerator": 3,
+      "threshold": 3,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L6",
+      "denominator": 4,
+      "details": {
+        "L1": {
+          "parity": "exact"
+        },
+        "L3": {
+          "parity": "exact",
+          "pre_existing_divergence": {
+            "divergence": "content",
+            "divergent_points": [
+              {
+                "fields": [
+                  "confidence"
+                ],
+                "id": "1a26ac42978-2f78020e5f90"
+              }
+            ],
+            "note": "reported, not introduced by this rebuild (#15985)"
+          }
+        },
+        "L4": {
+          "parity": "exact"
+        },
+        "L5": {
+          "parity": "exact"
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "rebuild_all_derived_prop_parity_rows",
+      "numerator": 4,
+      "threshold": 4,
+      "verdict": "GREEN"
+    },
+    {
+      "blocked_by": null,
+      "comparator": "==",
+      "criterion": "L7",
+      "denominator": 4,
+      "details": {
+        "l1-green": {
+          "ok": true
+        },
+        "l3-flipped": {
+          "ok": true
+        },
+        "l5-rederived": {
+          "ok": true
+        },
+        "l6-rebuilt": {
+          "ok": true
+        }
+      },
+      "evidence_kind": "measurement",
+      "metric": "explain_surface_names_reading_target_comparison",
+      "numerator": 4,
+      "threshold": 4,
+      "verdict": "GREEN"
+    }
+  ]
+}

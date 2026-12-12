@@ -606,7 +606,7 @@ def test_analytic_source_types_and_new_columns_exclude_credential_enc() -> None:
     assert "config_generation" in sc._CONNECTOR_PUBLIC_SELECT
     assert "credential_enc" not in sc._CONNECTOR_PUBLIC_SELECT
 
-    mig = _MIGRATIONS / "20261212000001_analytic_feed_connectors_staging.sql"
+    mig = _MIGRATIONS / "20261212000002_analytic_feed_connectors_staging.sql"
     assert mig.exists(), "shared analytic-feed migration must exist"
     sql = mig.read_text()
     for tbl in (

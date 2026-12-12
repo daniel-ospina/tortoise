@@ -793,35 +793,42 @@ def test_an_unwritable_out_keeps_the_verdict_and_the_exit_code(
     assert "could not write" in captured.err
 
 
-def test_pin_resolves_the_labels_CONTRACT_key_not_id(wired, capsys):
+def test_pin_resolves_the_labels_CONTRACT_key(wired, capsys):
     """The `--key-prop` help promises the contract key AND a refusal; `pin` did neither.
 
-    ⛔ MEASURED on a `:Source` population the record keys by `url`: `pin --label Source`
-    defaulted to `id`, found nothing under it, and refused with code `unknown-node` —
-    "1 key(s) are not in the fast layer at all" — a remedy (check indexing, re-ingest)
-    that cannot clear the state, because the KEY was there and the PROPERTY was wrong.
-    The silent half is worse: on a graph that happened to carry `id`, the declaration was
-    written and reported `written: true` into a key space nobody reads, so `pin` and
+    ⛔ MEASURED on a `:Source` population the record keyed by `url` before
+    `#15735`: `pin --label Source` defaulted to `id`, found nothing under it, and
+    refused with code `unknown-node` — "1 key(s) are not in the fast layer at
+    all" — a remedy (check indexing, re-ingest) that cannot clear the state,
+    because the KEY was there and the PROPERTY was wrong. The silent half is
+    worse: on a graph that happened to carry `id`, the declaration was written
+    and reported `written: true` into a key space nobody reads, so `pin` and
     `outside` disagreed about the same flag.
+
+    ⛔ `#15735` (`#15702` slice 2) made `id` the contract key for `:Source` too,
+    so the property `pin` must default to AND the property an explicit
+    `--key-prop` must be refused for have traded places. `url` is the LOOKUP
+    property now — the non-contract one.
     """
-    wired.nodes = {"https://a.example/x": []}
-    code = resident.main(["pin", *BASE, "--key", "https://a.example/x",
+    source_id = "src_test_pin_0001"
+    wired.nodes = {source_id: []}
+    code = resident.main(["pin", *BASE, "--key", source_id,
                           "--label", "Source", "--window-nodes", "1000"])
     assert code == resident.EXIT_OK, (
-        "pin refused a key that IS in the fast layer, because it looked under `id` "
-        "instead of the label's contract key `url`"
+        "pin refused a key that IS in the fast layer, because it did not default "
+        "to the label's contract key"
     )
-    assert wired.meta[PINS_META_KEY]["key_prop"] == "url"
+    assert wired.meta[PINS_META_KEY]["key_prop"] == "id"
 
     # And an EXPLICIT non-contract property is refused, matching the help text.
     capsys.readouterr()
-    code = resident.main(["pin", *BASE, "--key", "https://a.example/x",
-                          "--label", "Source", "--key-prop", "id",
+    code = resident.main(["pin", *BASE, "--key", source_id,
+                          "--label", "Source", "--key-prop", "url",
                           "--window-nodes", "1000"])
     assert code == resident.EXIT_REFUSED
     out = json.loads(capsys.readouterr().out)
     assert out["code"] == "config"
-    assert "url" in out["reason"]
+    assert "'id'" in out["reason"], out["reason"]
 
 
 def test_unpin_needs_no_budget_even_when_the_cap_cannot_be_checked(

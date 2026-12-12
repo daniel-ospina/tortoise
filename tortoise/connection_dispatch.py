@@ -54,7 +54,8 @@ type                    candidate search / constraint / decision
    **question-scoped** candidate set, and the two DETERMINISTIC guards decide only
    what is decidable without language understanding: (a) **exact ordered identity**
    — the two statements are the same statement once case, whitespace and
-   punctuation are folded, IN THE SAME ORDER (:func:`_ordered_identity`), which is
+   punctuation are folded and every meaning-bearing symbol is kept IN PLACE, in
+   the same ORDER (:func:`_ordered_identity`), which is
    an entailment and costs no call; and (b) **the arithmetic leg** — a declared
    incompatibility that makes both impossible together
    (:mod:`constraint_incompatibility`, ``#14924``). Everything else — including two
@@ -96,7 +97,6 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
-import functools
 import logging
 import math
 import re
@@ -2658,128 +2658,87 @@ _CROSS_SOURCE_PROVENANCE = (
 )
 
 
-#: A number, with its sign and decimal point: stashed WHOLE before punctuation folding so
-#: that ``-5``/``5`` and ``1.5``/``15`` cannot collide (see :func:`_ordered_identity`).
-#: ⛔ A NUMBER IS ONE TOKEN — every spelling of one, and nothing that is not one.
+#: The MINUS SIGNS outside the ``Pd`` category (#15808 gate review, measured). Unicode has
+#: no property for "is a minus", and widening to every name-matching glyph pulls in
+#: ``∖``/``⊖``/``❖`` (measured: 50 chars, most of them not minus signs at all), so the
+#: non-``Pd`` members are listed here and the arbitrary mathematical ones are deliberately
+#: excluded. ⛔ The ``Pd`` category itself is DERIVED (:func:`_is_dash`), never enumerated: a
+#: seven-glyph literal had already outlived NINE review rounds, because a glyph nobody tests
+#: cannot fail — ``－`` (U+FF0D) and ``﹣`` (U+FE63) were absent while their siblings
+#: ``％``/``﹪``/``＋``/``﹢`` were added one round at a time, so ``－5`` folded onto ``5``.
+_EXTRA_MINUS_SIGNS = frozenset("\u2212\u207b\u208b\u02d7\u2796")
+
+#: The general categories that are prose punctuation, and therefore fold to a SEPARATOR.
+#: ``Pd`` is NOT here: a dash is a SIGN, not a joiner, and :func:`_is_dash` owns it. ``Pc``
+#: is not here either — its one common member is ``_``, which :func:`_is_word_char` keeps.
+#: ⛔ ``Po`` is NOT here, and that closedness is the whole point (#15866): ``Po`` holds
+#: ``%``, ``‰``, ``°``, ``§``, ``✓``-adjacent noise and the Arabic magnitude signs — glyphs
+#: that CARRY MEANING — so the ``Po`` members that really are separators are ENUMERATED in
+#: :data:`_PROSE_PUNCT_CHARS` and every other ``Po`` glyph stays CONTENT.
+_PROSE_PUNCT_CATEGORIES = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
+
+#: The glyphs that fold to a SEPARATOR without being prose punctuation by category.
+#: ⛔ CLOSED on purpose, and the direction of the error is why it is safe: a glyph that is NOT
+#: listed stays in the folded string as its own token, so two statements differing in it stay
+#: DISTINCT and the pair reaches the rung. A glyph wrongly LISTED would erase a difference —
+#: the silent-agreement direction — so this holds only glyphs that are punctuation in every
+#: script that uses them. ⚠️ Named residue: ``\u2024`` (ONE DOT LEADER) is deliberately
+#: omitted even though ``\u2025``/``\u2026`` are listed, because a single dot leader is a
+#: decimal spelling in some layouts and erasing it would merge ``1`` and ``15``.
+_PROSE_PUNCT_CHARS = frozenset(
+    ".,;:!?\x27\""
+    "\u00a1\u00bf\u00b7"              # ¡ ¿ ·
+    "\u037e\u0387"                    # ; (NFC -> ;) · (NFC -> ·)
+    "\u2022\u2023\u2025\u2026\u2027"  # • ‣ ‥ … ‧  (intentionally omits U+2024 ONE DOT LEADER)
+    "\u3001\u3002\u30fb"              # 、 。 ・
+    "\u060c\u061b\u061f\u06d4"        # ، ؛ ؟ ۔
+    "\ufe10\ufe11\ufe12\ufe13\ufe14\ufe15\ufe16\ufe19"
+    "\ufe50\ufe51\ufe52\ufe54\ufe55\ufe56\ufe57"
+    "\uff01\uff02\uff07\uff0c\uff0e\uff1a\uff1b\uff1f"
+    "\uff61\uff64\uff65"
+)
+
+#: The EXCLAMATION family — the ONE glyph whose fold depends on its NEIGHBOUR. ``!`` before an
+#: ``Sm`` glyph is half of ``!=``/``!<``/``!>``, an INEQUALITY whose entire meaning is the
+#: pair, so it is preserved as its own token there; everywhere else it folds to a separator
+#: (*"the build is done!"* is the same statement as *"the build is done"*).
+_EXCLAM_CHARS = frozenset("!\uff01\ufe57\ufe15")
+
+#: The NUMERIC CORE — the digits and the separators INSIDE a number, and NOTHING else.
+#: ⛔ MINIMAL on purpose, and that minimality is the fix (#15866). The previous cut stashed a
+#: WHOLE VALUE — modifier, currency, sign, percent, unit — as one opaque token, which made the
+#: token's POSITION invisible: a stash is a bag, so ``✓ task A`` and ``task A ✓`` folded equal
+#: and so did ``$−5`` and ``−$5``. Only the characters that must not become separators are
+#: stashed (``60.5`` must not fold to ``605``); every glyph AROUND the core keeps its own
+#: position and is emitted as its own token by :func:`_ordered_identity`.
 #: The integer part is OPTIONAL before the point (``.5`` is a number; rendering it as ``5``
-#: made ``5 units`` and ``.5 units`` the same statement, measured), the sign may be followed
-#: by ANY whitespace (``-  5`` from a justified PDF kept only one space and lost its sign,
-#: measured), a currency glyph and a percent sign RIDE WITH the value (``5%`` is not ``5``
-#: and ``$5`` is not ``5``), and a decimal comma is a point.
-#: A quantity MODIFIER — the family, declared once, like :data:`_DASHES`. `~5` (about five),
-#: `±5` (give or take), `>=60%` (at least) and `5+` (more than) are NOT `5`, and every one of
-#: them folded onto `5` when its glyph was left to the punctuation fold: Guard 1 then answered
-#: `entailment` — a positive claim of EQUALITY — over an inequality, with the rung never asked.
-#: ⛔ A family, not the spellings someone happened to test: the ASCII digraphs come first so
-#: `<=` is not read as a bare `<`, and the Unicode siblings (`∼` U+223C, `⩽`/`⩾` U+2A7D/2A7E,
-#: `≦`/`≧`, `≲`/`≳`, `≅`, `∓`) are the same concept in the glyph a PDF or a model emits.
-_QTY_MODIFIER = (
-    r"(?:[<>!]=|~=|"
-    r"[~\u00b1\u2213\u2248\u2245\u2243\u2252\u223c\u2244\u2249"
-    r"\u2260\u2262\u2264\u2265\u2266\u2267\u226e\u226f\u2270\u2271\u2272\u2273"
-    r"\u2a7d\u2a7e<>\uff1c\uff1e\uff5e])"
+#: made ``5 units`` and ``.5 units`` the same statement, measured), a decimal comma and the
+#: fullwidth/CJK/small forms are points (``1．5``, ``1﹐5``, ``1﹒5``), and a trailing ATTACHED
+#: minus is the accounting negative (``1,200-``) — ``(?!\d)`` keeps ``5-10`` two numbers.
+_NUMERIC_CORE = re.compile(
+    r"(?:\d+(?:[.,\uff0e\uff0c\ufe52\ufe50]\d+)*|[.,\uff0e\uff0c\ufe52\ufe50]\d+)"
+    r"(?:-(?!\d))?"
 )
 
-#: The PERCENT / PER-MILLE family, declared once like :data:`_QTY_MODIFIER`. The ASCII
-#: ``%`` was the only spelling that rode with the value, so ``5％`` (U+FF05), ``5﹪``
-#: (U+FE6A), ``5٪`` (U+066A), ``5‰`` (U+2030) and ``5‱`` (U+2031) fell to the punctuation
-#: fold and became ``5`` — Guard 1 then answered ``entailment``, a positive claim of
-#: EQUALITY, over a 100×/1000× difference, before Guard 2 and before the rung was ever
-#: asked (#15808 gate review, measured). The fullwidth and Arabic copies are what
-#: PDF/OCR extraction and CJK model output emit; the per-mille signs are ordinary
-#: business data. ⛔ A family, not the spellings someone happened to test.
-#: ``\u0609``/``\u060a`` are the ARABIC-INDIC per-mille / per-ten-thousand signs and they
-#: folded too: ``5؉`` vs ``5`` was answered ``band="identity"`` on the review head. Unicode
-#: has no general category for the ``%`` family (they are all ``Po``), so this one IS
-#: enumerated — and that residue is named rather than hidden: an unlisted MAGNITUDE glyph
-#: folds to nothing instead of erroring the safe way, so the enumeration must be complete
-#: (follow-up filed rather than grown one glyph per review round).
-_PERCENT = r"[%\uff05\ufe6a\u066a\u2030\u2031\u0609\u060a]"
 
-#: The CURRENCY family — DERIVED from Unicode, never enumerated. Every code point whose
-#: general category is ``Sc`` (Currency Symbol) rides with the value.
-#: ⛔ TWO enumerations already failed here, and the second failed the same way as the first:
-#: the list held 4 ASCII glyphs, then 9, while the category holds **63** — the 54 unlisted
-#: ones (``＄`` U+FF04, ``﹩`` U+FE69, ``₪``, ``₱``, ``฿``, ``¢`` …) all folded to nothing, so
-#: Guard 1 answered ``entailment`` over a different currency. Derived from the category it
-#: cannot go stale, which is the whole point: *"a family, not the spellings someone happened
-#: to test"* is a claim this file makes about the neighbouring constant, and an enumeration
-#: is exactly "the spellings someone happened to test".
-#: ⛔ BUILT LAZILY, NOT AT IMPORT. The scan is bounded (0x110000 code points) and measured at
-#: **~105 ms**; `tortoise/sdk.py` imports this module at module scope, so an eager build taxed
-#: EVERY `import tortoise.sdk` — CLI verbs, the MCP server's start, every test process — by
-#: about a third of its fixed cost, for a pattern only :func:`_ordered_identity` ever uses.
-#: "Pay it once at import" was never the choice: the alternative to lazy is nothing at all,
-#: since :func:`_currency_class` is the same derivation, evaluated on first use and cached.
-@functools.lru_cache(maxsize=1)
-def _currency_class() -> str:
-    return "[" + re.escape("".join(
-        chr(_cp) for _cp in range(0x110000)
-        if unicodedata.category(chr(_cp)) == "Sc")) + "]"
+def _is_dash(ch: str) -> bool:
+    """Is ``ch`` a MINUS SIGN? The whole ``Pd`` category plus the non-``Pd`` minus glyphs."""
+    return ch in _EXTRA_MINUS_SIGNS or unicodedata.category(ch) == "Pd"
 
 
-#: The value, with an optional modifier on EITHER side (``~5``/``>=60%`` prefix, ``5+``/``60%+``
-#: postfix), a currency glyph and a unit marker riding inside it.
-#: ⛔ COMPILED LAZILY for the reason :func:`_currency_class` records: the pattern needs the
-#: derived family, and building it here would pay the scan on import. Cached, so a process that
-#: folds statements pays once and a process that never folds pays nothing.
-@functools.lru_cache(maxsize=1)
-def _number_pattern() -> re.Pattern[str]:
-    currency = _currency_class()
-    return re.compile(
-        r"(?:" + _QTY_MODIFIER + r"\s*)?"
-        # ⛔ A UNIT GLYPH RIDES WITH THE VALUE IN EVERY POSITION, like ``%`` does:
-        # ``$5``/``$ 5`` prefix and ``5$``/``5 €`` postfix. The attached prefix alone left
-        # ``$ 5`` and ``5 €`` folding onto the bare value — the spelling European and OCR text
-        # emits most — so Guard 1 answered ``entailment`` over a statement carrying a unit
-        # marker and the rung was never asked (#15808 gate review).
-        r"[-+]?\s*(?:" + currency + r"\s*[-+]?|" + _PERCENT + r"\s*[-+]?)?"
-        # ⛔ THE SIGN MAY FOLLOW THE UNIT: ``$-5``/``$+5`` are how European and OCR text place
-        # it, and with the sign slot only BEFORE the unit the match backtracked off the unit,
-        # the ``$`` was orphaned into the punctuation fold, and ``$-5`` folded onto ``-5`` — a
-        # money statement equal to a dimensionless number (#15808 gate review, measured).
-        r"(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:-(?!\d))?\s?(?:" + _PERCENT + r")?\s?"
-        # ⛔ A TRAILING ATTACHED MINUS IS THE ACCOUNTING NEGATIVE (``1,200-``), and it folded
-        # away: two statements differing in SIGN were the same statement. It must be ATTACHED —
-        # ``(?!\d)`` keeps ``5-10`` two numbers, and the attached requirement keeps ``5 —`` (a
-        # dangling dash, punctuation) folding onto ``5`` as it does today. ``_DASHES`` has
-        # already normalised every minus glyph to ``-`` by the time this runs.
-        r"(?:" + currency + r")?"
-        r"(?:" + _QTY_MODIFIER + r"|[+\uff0b\ufe62]|~)?"
-        # ⛔ THE POSTFIX "MORE THAN" GLYPH IS A FAMILY TOO: ``＋`` U+FF0B and ``﹢`` U+FE62 are
-        # what CJK/OCR text emits, and the postfix branch was ASCII-only while the SIBLINGS of
-        # ``<``/``>`` were declared two lines up — so ``5＋`` folded onto ``5`` and a bound was
-        # recorded as an equality (#15808 gate review, measured).
-    )
+def _is_prose_punct(ch: str) -> bool:
+    """Is ``ch`` PROSE PUNCTUATION — the only class that folds to a SEPARATOR?
 
-#: ⛔ EVERY MINUS GLYPH IS A SIGN, not punctuation (#15808 gate review, measured). PDF/OCR
-#: extraction and model output emit ``\u2212`` for a negation, and an en/em dash is a sign
-#: in copy too. Left to the ``[^\w\s]`` fold they became the same separator as a space, so
-#: ``−5``/``–5``/``—5``/``- 5`` all folded onto ``5`` — the silent-agreement defect the number
-#: stash exists to close, on the spelling a lot of real text actually uses.
-#: ⛔ THE LIST IS THE WHOLE ``Pd`` CATEGORY plus the minus signs outside it, and that is
-#: pinned by a test (:func:`test_every_DASH_PUNCTUATION_glyph_is_a_SIGN`), not left to be
-#: re-derived: a 7-glyph literal here had already outlived NINE review rounds, because a
-#: glyph nobody tests cannot fail — ``\uff0d`` (FULLWIDTH HYPHEN-MINUS) and ``\ufe63`` (SMALL
-#: HYPHEN-MINUS) were absent while their siblings ``％``/``﹪``/``＋``/``﹢`` were added one
-#: round at a time, so ``－5`` folded onto ``5``.
-#: ⚠️ This repo had already been taught the same lesson ONE MODULE OVER: ``extractor_v2``'s
-#: sign read was a four-literal tuple until ``#10513`` review cycle 16 measured exactly this
-#: drift and derived it from the ``Pd`` predicate ("two lists that must agree, so read one of
-#: them"). The five extras are the minus signs that are NOT ``Pd`` — there is no Unicode
-#: property for "is a minus", and widening to every name-matching glyph pulls in ``∖``/``⊖``/
-#: ``❖`` (measured: 50 chars, most of them not minus signs at all), so the non-``Pd`` members
-#: are listed and the arbitrary mathematical ones are deliberately excluded.
-_DASHES = re.compile(
-    "[\u002d\u058a\u05be\u1400\u1806\u2010\u2011\u2012\u2013\u2014\u2015\u2e17\u2e1a"
-    "\u2e3a\u2e3b\u2e40\u2e5d\u301c\u3030\u30a0\ufe31\ufe32\ufe58\ufe63\uff0d\U00010ead"
-    "\u2212\u207b\u208b\u02d7\u2796]"
-)
+    ⛔ ``Po`` is content UNLESS the glyph is named in :data:`_PROSE_PUNCT_CHARS`: the
+    category is far wider than punctuation, and treating it as punctuation is exactly how
+    ``%``/``‰``/``°``/``✓`` were folded away into a silent claim of agreement.
+    """
+    return ch in _PROSE_PUNCT_CHARS or unicodedata.category(ch) in _PROSE_PUNCT_CATEGORIES
 
-#: The placeholder :func:`_ordered_identity` restores — alphanumeric only, so it survives
-#: the ``[^\w\s]`` fold it is placed inside, and space-padded so two stashed numbers never
-#: merge across the punctuation that separated them (``10-20`` stays two numbers).
-_STASHED = re.compile(r"zk(\d+)z")
+
+def _is_word_char(ch: str) -> bool:
+    """Is ``ch`` part of a word? ``_`` counts — it is a ``Pc``, and not prose punctuation."""
+    return ch == "_" or ch.isalnum()
 
 
 def _ordered_identity(text: object) -> str:
@@ -2793,8 +2752,9 @@ def _ordered_identity(text: object) -> str:
     and set equality was silently discarding it.
 
     What survives is what is genuinely the same statement said twice: case, whitespace
-    and punctuation folded, the word order kept. Two statements that differ in ANY word
-    reach the seam — which is where "different" is distinguished from "competing".
+    and PUNCTUATION folded, the word order kept. Two statements that differ in ANY word —
+    or in any MEANING-BEARING SYMBOL, and its position — reach the seam, which is where
+    "different" is distinguished from "competing".
 
     ⛔ **PUNCTUATION FOLDS TO A SEPARATOR, NEVER TO NOTHING** (#15808 gate review, measured).
     Deleting it merges the characters AROUND it, so two statements that state DIFFERENT
@@ -2805,41 +2765,110 @@ def _ordered_identity(text: object) -> str:
     ``"Fund A takes 60.5% of the 2027 budget."`` / ``"…605%…"`` → ``verdict="entailment",
     band="identity"``. A decimal, a percentage or a sign is ordinary product data, and this
     is the one guard whose wrong answer is silent agreement.
+
+    ⛔ **ONE IN-PLACE FOLD, NOT A FOLD PLUS A POSITIONLESS SIDE-CHANNEL** (#15866). The
+    previous cut answered the symbol axis with a SECOND read —
+    ``_content_symbols(a) == _content_symbols(b)``, a tuple in order — bolted onto the fold
+    as an extra condition. Two reads of one statement is two chances to disagree, and the
+    symbol read was blind to everything the numeric stash had already absorbed: the stash
+    made a whole VALUE one opaque token, so a sign or a currency glyph riding inside it had
+    no position to keep. Hence ``✓ task A`` == ``task A ✓`` and ``$−5`` == ``−$5`` on the
+    measured head, and the ONLY thing that kept them distinct was a side-channel whose
+    own loss mode was silent. There is one reading here now — the fold — so a glyph is
+    either separated (punctuation), absorbed (a dash as a sign, an attached minus), or kept
+    as its own positioned token (everything else), and nothing is read twice.
+
+    ⛔ **A DASH IS A SIGN BY CONTEXT, RESOLVED IN ONE BACKWARD PASS** (#15866). ``-5`` is
+    negative and ``5 —`` is a value followed by punctuation: the same glyph, opposite
+    meanings, decided by whether an OPERAND is reachable to its RIGHT. The pass walks the
+    marked string right to left carrying ``reach`` (an operand is reachable across spaces
+    and non-prose symbols) and ``reach_ps`` (an operand is reachable only THROUGH an opening
+    bracket, which is what makes the attached ``-(5)``/``-($5)``/``-(-5)`` a sign while the
+    spaced ``- (5)`` is not). One pass, so the fold stays linear in the statement's length
+    rather than rescanning per dash.
     """
-    # ⛔ A NUMBER IS ONE TOKEN, sign and decimal point included: folding punctuation into
-    # a SEPARATOR is not enough on its own, because a leading ``-`` would become the same
-    # separator as a space and ``delta is -5`` would still fold onto ``delta is 5``.
     kept: list[str] = []
 
-    def _stash(m: re.Match[str]) -> str:
-        # ⛔ WHITESPACE INSIDE THE TOKEN IS NOT PART OF THE NUMBER: ``-  5`` and ``-5`` are
-        # the same value spelled differently, so they must fold equal to each other — and
-        # both must stay different from ``5``.
-        kept.append(re.sub(r"\s+", "", m.group(0)))
-        return f" zk{len(kept) - 1}z "
+    def _stash(match: re.Match[str]) -> str:
+        kept.append(match.group(0))
+        return f"\x00{len(kept) - 1}\x01"
 
-    marked = _number_pattern().sub(_stash, _DASHES.sub("-", str(text or "").lower()))
-    folded = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", marked)).strip()
-    return _STASHED.sub(lambda m: kept[int(m.group(1))], folded)
+    # ⛔ 1. NORMALISE FIRST, so NFC-equivalent spellings (``é``/``e\u0301``, ``;``/``;``,
+    # ``·``/``·``) are the same text before anything is classified — a fold that classifies
+    # first and normalises second compares two different classifications of one statement.
+    normalized = unicodedata.normalize("NFC", str(text or "")).lower()
+    # ⛔ 2. ONE CLASSIFICATION PASS. A dash glyph becomes ``-`` (so the sign pass sees one
+    # spelling of it); whitespace, ``Cf`` (soft hyphen, ZWSP, ZWNJ) and ``Cc`` become a
+    # SPACE, never nothing. ⛔ ``Cc`` IS LOAD-BEARING FOR THE SENTINELS BELOW: ``\x00`` and
+    # ``\x01`` are this function's own stash markers, and a content string can contain them
+    # (an OCR pass emits them), so neutralising them here is what makes a marker unforgeable.
+    cleaned = "".join(
+        "-" if _is_dash(ch)
+        else " " if (ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"))
+        else ch
+        for ch in normalized
+    )
+    marked = _NUMERIC_CORE.sub(_stash, cleaned)
+    n = len(marked)
 
+    # ⛔ 3. ONE BACKWARD PASS: which dashes are SIGNS. A numeric core is an OPERAND, so the
+    # sentinel for one is what turns ``reach`` on; an opening bracket carries that reach one
+    # step further LEFT without requiring a space, which is the attached-vs-spaced rule.
+    dash_is_sign: set[int] = set()
+    reach = False
+    reach_ps = False
+    i = n - 1
+    while i >= 0:
+        ch = marked[i]
+        if ch == "\x01":
+            i = marked.rfind("\x00", 0, i)
+            reach, reach_ps = True, False
+        elif ch == "-":
+            is_sign = reach or reach_ps
+            if is_sign:
+                dash_is_sign.add(i)
+            reach, reach_ps = is_sign, False
+        elif ch == " ":
+            # A space does not break an already-reached operand (``- 5`` keeps its sign)
+            # but it DOES break the bracket bridge (``- (5)`` drops its dash).
+            reach_ps = False
+        elif unicodedata.category(ch) == "Ps":
+            reach_ps = reach or reach_ps
+            reach = False
+        elif _is_word_char(ch) or _is_prose_punct(ch):
+            reach, reach_ps = False, False
+        else:
+            # A non-prose SYMBOL is content but not an operand: it keeps ``reach`` and
+            # breaks the bracket bridge, exactly like a space.
+            reach_ps = False
+        i -= 1
 
-def _content_symbols(text: object) -> tuple[str, ...]:
-    """The CONTENT symbols in a statement, in order: the glyphs that carry meaning and are
-    NOT punctuation.
-
-    Every code point whose general category starts with ``S`` — ``Sm`` (math/arrows,
-    ``↑``/``↓``/``<``/``>``), ``Sc`` (currency, when it is not attached to a value),
-    ``Sk`` (modifiers) and ``So`` (the check/cross/star family, ``✓``/``✗``/``✅``/``❌``/
-    ``★``). ⛔ DERIVED, never enumerated, for the reason :func:`_currency_class` records one
-    constant up: an enumeration is "the spellings someone happened to test".
-
-    ⛔ THE DASH FAMILY IS EXCLUDED BY CONSTRUCTION, not by a list: the text is passed
-    through :data:`_DASHES` first, exactly as :func:`_ordered_identity` does, so ``−``/``➖``
-    normalise to ``-`` (``Pd``, punctuation) and are graded as SIGNS by their own rows
-    instead of appearing here as two different symbols.
-    """
-    marked = _DASHES.sub("-", str(text or "").lower())
-    return tuple(ch for ch in marked if unicodedata.category(ch)[0] == "S")
+    # ⛔ 4. ONE FORWARD PASS, emitting tokens. Everything here is a POSITIONED token or a
+    # separator; nothing is dropped, and nothing is a bag.
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = marked[i]
+        if ch == "\x00":
+            end = marked.index("\x01", i + 1)
+            out.append(f" {kept[int(marked[i + 1:end])]} ")
+            i = end + 1
+            continue
+        if _is_word_char(ch):
+            out.append(ch)
+        elif ch == " ":
+            out.append(" ")
+        elif ch == "-":
+            out.append(" - " if i in dash_is_sign else " ")
+        elif ch in _EXCLAM_CHARS:
+            out.append(f" {ch} " if i + 1 < n
+                       and unicodedata.category(marked[i + 1]) == "Sm" else " ")
+        elif _is_prose_punct(ch):
+            out.append(" ")
+        else:
+            out.append(f" {ch} ")
+        i += 1
+    return " ".join("".join(out).split())
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
@@ -2973,28 +3002,31 @@ def _triage_one(
             pass
 
     # ── Guard 1: exact ordered identity — the same statement, said twice ──────
-    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION (#15808 gate review, measured).
-    # `_ordered_identity` folds every `[^\w\s]` character to a SEPARATOR, so a meaning-bearing
-    # glyph that is not punctuation — `✓`/`✗`, `✅`/`❌`, `↑`/`↓`, `★★★`/`★`, `priced in $` vs
-    # `priced in €` — folded to NOTHING and two opposite statements became the SAME string:
+    # ⛔ A SYMBOL IS CONTENT, NOT PUNCTUATION, AND ONE READ DECIDES BOTH (#15866).
+    # The defect this closes was a fold plus a POSITIONLESS side-channel: the fold turned
+    # every `[^\w\s]` glyph into a SEPARATOR, so a meaning-bearing symbol — `✓`/`✗`,
+    # `✅`/`❌`, `↑`/`↓`, `priced in $` vs `priced in €` — folded away and two opposite
+    # statements became the SAME string:
     #   "The build is ✓." / "The build is ✗."  -> verdict="entailment", band="identity",
     #                                             rung="identity", model_calls=0
-    # That is this guard's one silent answer, and it is the defect class the rest of the
-    # PR closes on the numeric axis: a family, not the spellings someone happened to test
-    # (`_PERCENT`/`_currency_class`/`_DASHES` are each derived from a Unicode category for exactly
-    # this reason). The symbol families are Sm/Sc/Sk/So, derived the same way.
-    # ⛔ A PRECONDITION, NOT PART OF THE FOLD: the fold's contract is "punctuation becomes a
-    # separator", and a symbol is not punctuation. Expressing it as an extra condition keeps
-    # the ONLY possible effect a refusal to claim identity — the pair falls through to Guard 2
-    # and then the seam — so a wrong answer here costs a call, never a false agreement.
-    if (_ordered_identity(a.get("content")) == _ordered_identity(b.get("content"))
-            and _content_symbols(a.get("content")) == _content_symbols(b.get("content"))):
+    # That is this guard's one silent answer. The first answer to it was a second read
+    # (`_content_symbols(a) == _content_symbols(b)`), and a second read of one statement is
+    # a second chance to disagree: it was blind to whatever the numeric stash had absorbed,
+    # so `✓ task A` == `task A ✓` and `$-5` == `-$5` still held. `_ordered_identity` now
+    # emits every glyph as a POSITIONED token (punctuation separated, a sign absorbed, a
+    # symbol kept in place), so `==` on the one fold decides the whole axis and a glyph
+    # cannot be read two ways.
+    # ⛔ The direction of a wrong answer here is still a REFUSAL, never an agreement: a
+    # glyph that does not fold identically keeps the pair apart, the pair falls through to
+    # Guard 2 and then the seam, and a wrong answer costs a call rather than a false
+    # entailment.
+    if _ordered_identity(a.get("content")) == _ordered_identity(b.get("content")):
         record |= {
             "verdict": NLI_ENTAILMENT, "label": NLI_ENTAILMENT,
             "band": "identity", "rung": "identity",
             "evidence": ("the two statements are the same statement once case, "
                          "whitespace and punctuation are folded, in the same ORDER, "
-                         "with the same meaning-bearing symbols"
+                         "with the same meaning-bearing symbols IN THE SAME POSITIONS"
                          " — an entailment, not a contradiction"),
         }
         stats["identity"] = stats.get("identity", 0) + 1

@@ -544,7 +544,7 @@ def _terminal_params() -> dict[str, Any]:
 
 def _find_live_event_id(sdk: Any, prop: str, value: str) -> str | None:
     """The newest LIVE ``:Event`` carrying ``prop == value``, or ``None``."""
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         f"MATCH (e:Event) WHERE e.{prop} = $value "
         "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
         "RETURN e.id ORDER BY id(e) DESC LIMIT 1",
@@ -589,7 +589,7 @@ def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     below). An unlabelled ``MATCH (o)`` was measurably slower and could not use
     the label index.
     """
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $slug "
         "RETURN o.id LIMIT 1",
         params={"slug": spec.indicator_slug},
@@ -852,7 +852,7 @@ class AnalyticFeedConnector:
         }
 
     def _live_reading_props(self, coordinate: str) -> dict | None:
-        rows = self.sdk._get_proj().g.query(
+        rows = self.sdk._get_proj().g.ro_query(
             "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
             "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
             "RETURN properties(e) ORDER BY id(e) DESC LIMIT 1",
@@ -864,7 +864,7 @@ class AnalyticFeedConnector:
         return dict(props) if isinstance(props, Mapping) else None
 
     def _indicator_of(self, event_id: str) -> str | None:
-        rows = self.sdk._get_proj().g.query(
+        rows = self.sdk._get_proj().g.ro_query(
             "MATCH (e:Event)-[:aboutObject]->(o) WHERE e.id = $eid "
             "RETURN o.id LIMIT 1",
             params={"eid": event_id},
@@ -890,7 +890,7 @@ class AnalyticFeedConnector:
         }
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
-        props.update(dict(reading.value_props))
+        props = {**props, **dict(reading.value_props)}
         event = self.sdk._create_event(
             f"{reading.indicator_slug} reading",
             "measurement",
@@ -1016,7 +1016,7 @@ def _erase_tokens(external_coordinate: str,
     _, sep, suffix = external_coordinate.rpartition(":")
     if sep and len(suffix) >= 4:
         tokens.add(suffix)
-    tokens.update(t for t in scrub_tokens if t)
+    tokens |= {t for t in scrub_tokens if t}
     return tokens
 
 
@@ -1118,11 +1118,11 @@ def erase_customer_pii(
     # ── surface 3: graph entities (journaled delete) ────────────────────
     entity_ids = {str(eid) for eid in graph_entity_ids if eid}
     if sdk is not None:
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             _ERASURE_COORDINATE_SWEEP,
             params={"coord": external_coordinate},
         ).result_set
-        entity_ids.update(str(row[0]) for row in rows if row and row[0])
+        entity_ids |= {str(row[0]) for row in rows if row and row[0]}
         # ``_delete_entity`` JOURNALS the delete, so a later ``rebuild_all``
         # cannot resurrect the node from an earlier snapshot record.
         for entity_id in sorted(entity_ids):

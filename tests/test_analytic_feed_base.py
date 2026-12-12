@@ -100,7 +100,7 @@ def _spec(**overrides) -> SnapshotRunSpec:
         period_end="2026-12-12T00:00:00Z",
         payload_hash="sha256:run1",
     )
-    kwargs.update(overrides)
+    kwargs = {**kwargs, **overrides}
     return SnapshotRunSpec(**kwargs)
 
 
@@ -118,7 +118,7 @@ def _reading_spec(**overrides) -> ReadingSpec:
         origin_key="stripe:acct_test:commercial_net_mrr_usd:2026-12-12T00:00:00Z:v1",
         admission_scope="finance:billing",
     )
-    kwargs.update(overrides)
+    kwargs = {**kwargs, **overrides}
     return ReadingSpec(**kwargs)
 
 
@@ -145,7 +145,7 @@ def _reading(**overrides) -> AnalyticReading:
         payload_hash="sha256:reading-1",
         admission_scope="finance:billing",
     )
-    kwargs.update(overrides)
+    kwargs = {**kwargs, **overrides}
     return AnalyticReading(**kwargs)
 
 
@@ -260,11 +260,11 @@ def test_idempotent_reading_projection_and_zero_numeric_points(sdk):
     assert first["event_id"] == second["event_id"]
 
     # Zero numeric :Point nodes created
-    pts = sdk._get_proj().g.query("MATCH (p:Point) RETURN count(p)").result_set[0][0]
+    pts = sdk._get_proj().g.ro_query("MATCH (p:Point) RETURN count(p)").result_set[0][0]
     assert pts == 0
 
     # The reading carries ONE structural value (money), not a bare number.
-    props = sdk._get_proj().g.query(
+    props = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.originKey = $k RETURN properties(e)",
         params={"k": spec.origin_key},
     ).result_set
@@ -292,7 +292,7 @@ def test_indicator_identity_is_the_slug_not_the_display_name(sdk):
     assert renamed["created"] is True
     assert first["event_id"] != renamed["event_id"]
     assert first["indicator_id"] == renamed["indicator_id"]
-    indicators = sdk._get_proj().g.query(
+    indicators = sdk._get_proj().g.ro_query(
         "MATCH (o:Object) WHERE o.objectKind = 'indicator' RETURN count(o)",
     ).result_set[0][0]
     assert indicators == 1
@@ -382,7 +382,7 @@ def test_connector_contract_round_trip(sdk):
         reading=revised, snapshot_run_id=run_id)
     assert superseded["revision"] == 2
 
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.snapshotCoordinate = $c "
         "RETURN e.id, e.status, e.revision ORDER BY id(e)",
         params={"c": key.coordinate()},
@@ -396,7 +396,7 @@ def test_connector_contract_round_trip(sdk):
     # it a rebuild keeps the retired reading's status but loses WHICH reading
     # replaced it. Deleting the ``link_entities("aboutEvent", …)`` call left the
     # status assertions above green, so the edge itself is asserted here.
-    edge = sdk._get_proj().g.query(
+    edge = sdk._get_proj().g.ro_query(
         "MATCH (n:Event)-[:aboutEvent]->(o:Event) WHERE n.id = $new "
         "RETURN o.id",
         params={"new": superseded["event_id"]},
@@ -454,7 +454,7 @@ def test_reading_projection_is_refused_after_a_mid_pass_rotation(sdk):
     cp.tables["connectors"][0]["config_generation"] = 2  # rotated mid-pass
     with pytest.raises(StaleConfigGenerationError):
         conn.project_reading_event(reading=_reading(), snapshot_run_id=run_id)
-    events = sdk._get_proj().g.query(
+    events = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) RETURN count(e)",
     ).result_set[0][0]
     assert events == 0
@@ -650,13 +650,13 @@ def test_erasure_deletes_a_stale_cursor_delivery_completely(sdk):
         cp, sdk=sdk, org_id=ORG_ID, connector_id=CONN_ID,
         external_coordinate=COORD)
     assert report.graph_entities_deleted == 1
-    remaining = sdk._get_proj().g.query(
+    remaining = sdk._get_proj().g.ro_query(
         "MATCH (n) WHERE n.externalCoordinate = $c RETURN count(n)",
         params={"c": COORD},
     ).result_set[0][0]
     assert remaining == 0
     # The delete was JOURNALED, so a rebuild replays it rather than restoring.
-    journal = sdk._get_proj().g.query(
+    journal = sdk._get_proj().g.ro_query(
         "MATCH (n) WHERE n.id = $i RETURN count(n)",
         params={"i": entity["id"]},
     ).result_set[0][0]
@@ -725,15 +725,15 @@ def test_erasure_tombstone_insert_is_arbitrated_by_the_unique_index():
         cp, org_id=ORG_ID, connector_id=CONN_ID,
         external_coordinate=COORD) is True
 
-    live_query = cp.query
+    live_query_with_total = cp.query_with_total
 
-    def racing_query(table: str, **kwargs: object) -> list[dict]:
+    def racing_query_with_total(table: str, **kwargs: object) -> tuple[list[dict], int | None]:
         if table == "connector_erasure_tombstones" and (
                 kwargs.get("method") or "GET") == "GET":
-            return []  # the loser read BEFORE the winner's row committed
-        return live_query(table, **kwargs)  # type: ignore[arg-type]
+            return [], None  # the loser read BEFORE the winner's row committed
+        return live_query_with_total(table, **kwargs)  # type: ignore[arg-type]
 
-    cp.query = racing_query  # type: ignore[method-assign]
+    cp.query_with_total = racing_query_with_total  # type: ignore[method-assign]
     assert sc.erasure_tombstone_add(
         cp, org_id=ORG_ID, connector_id=CONN_ID,
         external_coordinate=COORD) is False
@@ -849,7 +849,7 @@ def test_erasure_searches_every_canonical_label(sdk):
         cp, sdk=sdk, org_id=ORG_ID, connector_id=CONN_ID,
         external_coordinate=COORD)
     assert report.graph_entities_deleted == 2
-    remaining = sdk._get_proj().g.query(
+    remaining = sdk._get_proj().g.ro_query(
         "MATCH (n) WHERE n.externalCoordinate = $c RETURN count(n)",
         params={"c": COORD},
     ).result_set[0][0]

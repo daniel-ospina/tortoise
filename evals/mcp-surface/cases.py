@@ -252,8 +252,8 @@ CASES = [
     {
         "tool": "tortoise_register_source",
         "args": {"url": "https://surface-eval.test/a", "sourceKind": "web"},
-        "expect": {"id": "https://surface-eval.test/a", "version": 1, "urlAliases.#": 1},
-        "why": "the url IS the identity — the registered node carries it as its id, not an unrelated mint — and the answer is a SERVER-SHAPED source record: `version` and `urlAliases` are fields the write produces, so the bare echo this line used to accept (the request's own `id`/`url`/`sourceKind`, MEASURED green) now reds. ⛔ what that does NOT prove: `version` is `coalesce(s.version, 1)` on a first write and `urlAliases` is `[url]`, so a stub that also fabricates those two passes; the registration itself is not read back here — V2 owns the write.",
+        "expect": {"url": "https://surface-eval.test/a", "version": 1, "urlAliases.#": 1},
+        "why": "the answer is a SERVER-SHAPED source record: `version` and `urlAliases` are fields the write produces, so the bare echo this line used to accept (the request's own `id`/`url`/`sourceKind`, MEASURED green) reds. ⛔ `#15735` (`#15702` slice 2) — `id` is the node's IMMUTABLE canonical key (`src_…`, minted at the door) and `url` is the mutable LOOKUP property, so the url is no longer its own identity and this line asserts the url the caller supplied, not `id == url`. The canonical id's own stability is a graph property (`tests/test_15735_source_canonical_id.py`), not a value this table can state. ⛔ what this does NOT prove either: `version` is `coalesce(s.version, 1)` on a first write and `urlAliases` is `[url]`, so a stub that also fabricates those two passes; the registration itself is not read back here — V2 owns the write.",
     },
     {
         "tool": "tortoise_manage_source_trust",
