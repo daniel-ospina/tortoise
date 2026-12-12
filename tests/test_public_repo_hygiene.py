@@ -409,6 +409,11 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         ),
         # An ANCHOR before the key is still the key.
         _write(repo, "docs/notes/flow-anchor-key.md", "---\n{&x confidential: true}\n---\n"),
+        # …inside a QUOTED key too: the node property keeps scalar position, and reading only
+        # the previous character published all three (#15929 review, P0).
+        _write(repo, "docs/notes/flow-anchor-quoted.md", '---\n{&a "confidential": true}\n---\n'),
+        _write(repo, "docs/notes/flow-tag-quoted.md", '---\n{!!str "confidential": true}\n---\n'),
+        _write(repo, "docs/notes/flow-explicit-quoted.md", '---\n{? "confidential": true}\n---\n'),
         # A flow spelling of the PUBLIC declaration is still a form we cannot read: refused
         # with the escape that works, rather than silently trusted on a form we do not parse.
         _write(
@@ -473,6 +478,9 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # …and a QUOTED `*v` is the plain string `*v`, not a YAML alias (the alias arm must
         # read the RAW value, not the already-unquoted scalar).
         _write(repo, "docs/notes/quoted-star.md", '---\nconfidential: "*v"\n---\n'),
+        # …including on the line BELOW the key: a quoted `"*v"` there is a plain string, and
+        # the alias test must read the raw line, not the parsed scalar.
+        _write(repo, "docs/notes/block-quoted-star.md", '---\nconfidential:\n  "*v"\n---\n'),
         _write(
             repo,
             "docs/notes/flow-note.md",
@@ -874,6 +882,13 @@ def test_a_positional_path_is_normalised_before_it_is_graded(
     for positional in ("docs/notes", "docs/notes/", "docs/notes/nope.md", "docs\\notes\\x.md"):
         code, out, err = _run(capsys, "--root", str(repo), positional)
         assert code == 2, f"{positional}: {out}{err}"
+
+    # …and neither may a MODE be silently dropped by a positional: `--all <path>` grades one
+    # file and exits 0, which a caller reading only the exit code reads as "the tree is clean".
+    for flag in ("--all", "--staged"):
+        with pytest.raises(SystemExit) as caught:
+            guard.main(["--root", str(repo), flag, "product/strategy/x.md"])
+        assert caught.value.code == 2
 
     # `--diff` and positional paths are different target sets; silently letting the
     # positional branch win would grade the working tree with both flags ignored.

@@ -576,7 +576,10 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
             # as mid-scalar — so `{\n  # generated\n  "confidential": true\n}` stopped
             # being refused (#15929 review).
             previous = "".join(visible).rstrip()
-            starts_scalar = not previous or previous[-1] in "{[,:"
+            # …and a NODE PROPERTY keeps scalar position: `{&a "confidential": true}`,
+            # `{!!str "…"}`, `{? "…"}` all wrap a scalar, and reading only the last
+            # character published all three (#15929 review, P0).
+            starts_scalar = bool(re.search(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$", previous))
             end = _quoted_span_end(text, index) if starts_scalar else -1
             if end < 0:
                 visible.append(char)
@@ -605,6 +608,21 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     # written, not what it is — strip it and the key is where it was (#15929 review).
     joined = re.sub(r"([{,\[])\s*(?:[?&!]\S*\s+)+", r"\1 ", joined)
     return bool(_GUARD_KEY_IN_FLOW.search(joined))
+
+
+def _block_is_alias(lines: Sequence[str], index: int) -> bool:
+    """Is the value on the following indented line written as an ALIAS (`*v`)?
+
+    The RAW line decides: `_scalar` strips quotes, so `"*v"` and `*v` are the same string by
+    the time a caller sees it — but only the second is an alias (#15929 review)."""
+    for look in lines[index + 1 :]:
+        stripped = look.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if look[:1] not in {" ", "\t"}:
+            return False
+        return stripped.startswith("*")
+    return False
 
 
 def _block_value(lines: Sequence[str], index: int) -> str:
@@ -748,9 +766,11 @@ def frontmatter(text: str) -> Frontmatter:
             value_block = _block_value(block, index)
             if value_block:
                 scalar = value_block
-                if name in GUARD_KEYS and scalar.strip().startswith("*"):
-                    # `confidential:` then `  *v` is an alias too, and it lives one line
-                    # below the key — the same UNKNOWN (#15929 review).
+                if name in GUARD_KEYS and _block_is_alias(block, index):
+                    # `confidential:` then an UNQUOTED `*v` is an alias too, and it lives one
+                    # line below the key — the same UNKNOWN. The test reads the RAW line:
+                    # a quoted `"*v"` there is the plain string `*v`, which published once
+                    # the test ran on the parsed scalar (#15929 review).
                     fields.unreadable_flow = True
                     continue
         fields[name] = scalar
@@ -1568,6 +1588,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "looking like it honoured the request"
         )
 
+    if args.paths and (args.all or args.staged):
+        parser.error(
+            "--all / --staged and explicit paths are different target sets, and the positional "
+            "branch wins: `--all <path>` would grade ONE working-tree file and exit 0 while the "
+            "caller reads the exit code as 'the whole tree is clean'. Pass either the mode or "
+            "the paths"
+        )
+
     if args.paths and args.diff:
         parser.error(
             "--diff and explicit paths are two different target sets, and the positional branch "
@@ -1629,15 +1657,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     findings = list(deterministic.values())
     if args.semantic:
-        findings.extend(
-            semantic_findings(
-                targets,
-                deterministic=deterministic,
-                timeout=args.semantic_timeout,
-                root=root,
-                read=reader,
+        try:
+            findings.extend(
+                semantic_findings(
+                    targets,
+                    deterministic=deterministic,
+                    timeout=args.semantic_timeout,
+                    root=root,
+                    read=reader,
+                )
             )
-        )
+        except UsageError as exc:
+            # The reader can fail on the SECOND pass over the same paths (it raises on an
+            # OSError now), and an uncaught one exits 1 — the code this tool defines as
+            # "refused". It is the third state (#15929 review).
+            _warn(f"cannot grade {exc}")
+            return 2
 
     if findings:
         print(render(findings))
