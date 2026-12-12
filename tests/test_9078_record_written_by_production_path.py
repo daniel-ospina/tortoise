@@ -489,6 +489,24 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `DROP … IF EXISTS` + `ADD` in one statement.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261212000001_record_source_id_key.sql", None),
+    # #15781 (#15705 Phase 1) — the SKOS substrate. It adds COLUMNS the readers
+    # parse from the FILES (`public.concept.*`, `public.concept_scheme.*`) and
+    # extends `node_identity`'s label CHECK + generated `key_property` with
+    # `'Concept' -> 'id'`, so a container that never applied it is read as richer
+    # than it is: `table_columns()` would emit `concept` columns the container
+    # lacks (#2782's row-loss class), and `key_properties()` would bind a label the
+    # container's CHECK refuses — which is why this is LISTED rather than
+    # excluded, and why it must also re-apply cleanly. Re-apply safe by
+    # construction: every relation is `CREATE TABLE IF NOT EXISTS`, every index
+    # `CREATE INDEX IF NOT EXISTS`, the trigger is `DROP TRIGGER IF EXISTS` +
+    # `CREATE`, the function is `CREATE OR REPLACE`, the policies are
+    # `DROP POLICY IF EXISTS` + `CREATE POLICY`, the pgvector column is
+    # `ADD COLUMN IF NOT EXISTS` behind its `to_regprocedure` guard, and both the
+    # `node_identity` label CHECK and its generated `key_property` are re-declared
+    # with `DROP … IF EXISTS` + `ADD` in one statement (the generated column's
+    # value is derived, so dropping and re-adding it loses nothing).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261212000010_record_skos_concept_foundation.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
