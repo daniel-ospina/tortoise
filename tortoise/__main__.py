@@ -7244,12 +7244,14 @@ def _cmd_install_antigravity(args) -> int:
     it gone. (`tortoise record off --harness antigravity` is the narrower verb
     that stops recording and leaves the tools alone.)
 
-    ⚠️ NOTHING HERE IS VERIFIED AGAINST A LIVE ANTIGRAVITY INSTALL (#15607):
-    no ``agy`` binary and no Antigravity account exist on the machine this was
-    written on. The file shapes are the documented ones; whether Antigravity's
-    OAuth completes against our hosted endpoint (unknown #2) is a capstone's
-    work, and this command therefore claims only what it wrote — never that
-    the client connected.
+    ✅ THE OAUTH LEG IS NOW LIVE-VERIFIED (#16011 / #16022): against a macOS
+    Google Antigravity install the hosted ``https://api.premiselabs.co/mcp``
+    endpoint completed OAuth on the first attempt, lazy tool loading works via
+    ``call_mcp_tool(ServerName="tortoise", …)``, and cached schemas land under
+    ``~/.gemini/antigravity/mcp/tortoise/`` (App/IDE) or
+    ``~/.gemini/antigravity-cli/mcp/tortoise/`` (CLI). The ``Stop`` hook stdin
+    payload is the leg not yet observed on every surface, so this command still
+    claims only what it wrote — never that the client connected.
     """
     from tortoise import antigravity_config as _ag
     from tortoise.capture_consent import CAPTURE_OPT_IN_ENV

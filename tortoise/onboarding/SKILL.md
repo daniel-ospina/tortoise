@@ -141,9 +141,9 @@ mode → teach-human fallback).
 >
 > **#15607 / #16022 — Antigravity is the sixth config-writing harness.** Google
 > Antigravity (App / CLI / standalone IDE) is a local agent with its own shell
-> and filesystem, and it reads ONE customization tree: workspace `.agents/`
-> (project — highest priority) or `~/.gemini/config/` (global — applies to all
-> workspaces for the current OS user). Your global MCP entry is
+> and filesystem, and it reads customization from two scopes: workspace
+> `.agents/` (project — highest priority) and `~/.gemini/config/` (global —
+> applies to all workspaces for the current OS user). Your global MCP entry is
 > `mcpServers.tortoise` in `~/.gemini/config/mcp_config.json` (using `"url"` or
 > legacy `"serverUrl"` set to `https://api.premiselabs.co/mcp` — OAuth works
 > out of the box with no API key required; CLI and IDE also support workspace
@@ -489,8 +489,8 @@ disconnecting the tools).
 
 ### Antigravity (self-install)
 
-Google Antigravity reads a single customization tree — workspace `.agents/`
-(project, highest priority) or `~/.gemini/config/` (global, applies to all
+Google Antigravity reads customization from two scopes — workspace `.agents/`
+(project, highest priority) and `~/.gemini/config/` (global, applies to all
 projects for the current OS user only; note that older Antigravity builds used
 `~/.gemini/antigravity/mcp_config.json`, which migrated to
 `~/.gemini/config/mcp_config.json`).
@@ -534,12 +534,15 @@ tortoise record on --harness antigravity
 ```
 
 `--scope global|workspace|both` picks which `mcp_config.json` files the entry
-goes into. Loading precedence in Antigravity is **workspace (`.agents/`) →
-declared configs → global (`~/.gemini/config/`) → built-in**. **The workspace
-file never carries a token**: `.agents/mcp_config.json` lives in a project that
-may be committed, and Antigravity documents no `${VAR}` indirection for
-`headers` — so `--api-key` requires `--scope global`, which writes the bearer
-form into `~/.gemini/config/mcp_config.json` and leaves the project untouched.
+goes into. The default is `both`, writing the SAME entry to each: Antigravity
+documents customization precedence for **skills and custom agents**
+(`customization-discovery`), but documents **no** precedence between the two
+`mcp_config.json` files for `mcpServers` — so identical entries are the only
+shape where that question cannot change the answer. **The workspace file never
+carries a token**: `.agents/mcp_config.json` lives in a project that may be
+committed, and Antigravity documents no `${VAR}` indirection for `headers` — so
+`--api-key` requires `--scope global`, which writes the bearer form into
+`~/.gemini/config/mcp_config.json` and leaves the project untouched.
 
 The installer **merges, never overwrites**: an `mcpServers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
