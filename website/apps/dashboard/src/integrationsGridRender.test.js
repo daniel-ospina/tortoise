@@ -1000,7 +1000,12 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
     'the tile <button> carries its OWN onClick handler — the click IS the demand signal, '
     + 'so a handler on a child does not satisfy this row')
   const handlerSrc = mainCode.slice(tileHandler.start, tileHandler.end)
-  assert.match(handlerSrc, /isComingSoon[\s\S]*openComingSoon\(t\.key, e\.currentTarget\)/,
+  // ⛔ ANCHORED ON THE TERNARY'S OPENING PAREN, never `[\s\S]*` (#16013 review P2): the
+  // loose form also passed `!isComingSoon ? openComingSoon(…)` and
+  // `isComingSoon ? (someGuard ? openComingSoon(…) : null)`, so the row stayed green
+  // while every shipped tile filed a bogus demand click and no coming-soon tile
+  // opened anything. The newline is satisfied by `\s*`, which is all the reflow needs.
+  assert.match(handlerSrc, /\(\s*isComingSoon\s*\?\s*openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
   assert.match(handlerSrc, /isSourceModal \? openSourceModal\(t\.source, e\.currentTarget\) : setOpenTile\(t\.source\)/,
     'shipped GitHub tiles open the source modal; sessions expands inline')
