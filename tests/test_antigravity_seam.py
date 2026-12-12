@@ -322,8 +322,9 @@ def test_a_non_idle_stop_files_nothing(tmp_path):
 
 def test_a_payload_without_a_transcript_leaves_evidence_and_files_nothing(
         tmp_path):
-    """#15607 unknown 1 in code: the transcript path is the one thing the hook
-    cannot guess. Absent/unreadable, it files nothing AND leaves a breadcrumb —
+    """The payload leg (#15607 unknown 3) in code: the transcript path is the one
+    thing the hook cannot guess. Absent/unreadable, it files nothing AND leaves a
+    breadcrumb —
     a hook that captures nothing must leave evidence, never silence (#4314).
 
     Mutation: drop the breadcrumb call — the install becomes silently inert,
