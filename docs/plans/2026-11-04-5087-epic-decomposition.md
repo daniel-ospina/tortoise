@@ -46,7 +46,7 @@ aboutObjects: "#5087, #7949, EXTRACTOR-V4-ARCHITECTURE.md, config/v4-mechanisms.
 
 1. **The step** (S0 · S1 · S2.1 · S2.2 · S2.3 · S3 · S5 · S6) — which decision the child changes. §4.0's *purpose test* is the authority: a child must state its step's purpose in one clause no other step shares.
 2. **The door** — which write path it changes: hosted `/v1/sessions`, SDK `capture_session`, `commit_session`, documents/`ingest`, MCP + SDK primitives. A child that does not touch the fleet's capture door must say why it is still in scope — the brief's constraint, kept.
-3. **The proof** — the artifact that reds if the behaviour is removed. For most children that is a capstone row (`#7949`) or a registry pin (`tests/test_v4_declared_mechanisms.py`); where a row is owner-gated or foreclosed, the child's proof is its own pin and **the row is not claimed**.
+3. **The proof** — the artifact that reds if the behaviour is removed. For most children that is a capstone row (`#7949`) — ⛔ **a registry pin is NO LONGER an available proof**: `tests/test_v4_declared_mechanisms.py` was deleted in `#14948` and `config/v4-mechanisms.yml` is an unvalidated design record, so a child that names it as its proof has named nothing; where a row is owner-gated or foreclosed, the child's proof is its own pin and **the row is not claimed**.
 
 ---
 
