@@ -195,6 +195,117 @@ class TestMasterList:
         assert "INCIDENTAL process logistics" in v2.STATE_VALUE_CARVE_OUT
         assert "ids, hashes" in v2.STATE_VALUE_CARVE_OUT
 
+    def test_the_declared_guarantee_rides_every_prompt_render_path(self, monkeypatch):
+        """#9775 / #10360 E2: the carve-out is a GUARANTEE, not string presence.
+
+        §7 of `EXTRACTOR-V4-ARCHITECTURE.md` declares it: *"any mechanical filter
+        MUST carry this carve-out"*. The compact render
+        (`TORTOISE_EXTRACTOR_PROMPT=compact`) once appended nothing — no
+        `STATE_VALUE_CARVE_OUT`, no user-personal-state vocabulary — so a
+        documented render toggle silently removed a declared guarantee on the
+        S2/S4 write path (measured on the capstone corpus: 8 of 14 value-bearing
+        planted units survived, against a bar of 13 — `#10610`).
+
+        ONE test for ONE functionality, at the coarsest sensible grain, because
+        the guarantee is only a guarantee if it holds on EVERY path: the S1
+        granularity slot, the three master renders, and the S2/S4 dispatcher
+        prompts, each asserted the same way. Two assertions are what make that
+        true rather than decorative:
+
+        * the BOUNDARY SENTENCE as a literal, not through the constant — an edit
+          to the sentence moves both sides of `STATE_VALUE_CARVE_OUT in rendered`
+          together, so the constant alone cannot see it go (measured);
+        * the compact render in THREE story shapes — a matched story, `None`, and
+          a story matching no trigger. A carve-out appended INSIDE the render's
+          `if story:` gate passes the first and reds the other two, which is the
+          regression that would re-open #9775 in a form a single-case assertion
+          cannot see.
+
+        `core_only=False` is passed EXPLICITLY on the dispatcher calls:
+        `render_s2_prompt`/`render_s4_prompt` resolve it from
+        `TORTOISE_CLASSIFY_LATER` when `None`, and with that flag on the assertions
+        would silently test the CORE-ONLY render instead of the compact one.
+        """
+        boundary = "Only INCIDENTAL process logistics remain droppable"
+        ups_header = "USER-PERSONAL-STATE VOCABULARY (Tier-A classification"
+        master = v2.build_master_list()
+        assert master.get("user_personal_state"), (
+            "the master carries no user-personal-state vocabulary, so the "
+            "vocabulary half of this guard would prove nothing")
+
+        def assert_guarantee(where: str, rendered: str, *,
+                             vocabulary: bool = True) -> None:
+            assert v2.STATE_VALUE_CARVE_OUT in rendered, (
+                f"{where} dropped the declared state-value carve-out (~#9775): "
+                "the guarantee is the constant rendered whole, not a header")
+            assert boundary in rendered, (
+                f"{where} carries the carve-out but not its boundary sentence "
+                f"({boundary!r}) — what may still be dropped is unpinned by the "
+                "constant alone")
+            if vocabulary:
+                assert ups_header in rendered, (
+                    f"{where} dropped the user-personal-state vocabulary the "
+                    "carve-out names — S2's Tier-A rule points the mapper at "
+                    "that block")
+
+        # S1 renders granularity, not the master list, and its template never
+        # points at the vocabulary block — so that half is asserted only where a
+        # master render exists.
+        assert_guarantee("S1 (`_granularity_text`)", v2._granularity_text(master),
+                         vocabulary=False)
+        assert_guarantee("the core-only master render",
+                         v2._render_master_core_only(master))
+        assert_guarantee("the verbose master render",
+                         v2._render_master_verbose(master))
+
+        matched_story = "we shipped the dev: extractor change"
+        assert "MEMORY GRANULARITY" in v2._render_master_compact(master, matched_story), (
+            "the compact render no longer emits its granularity hint for a "
+            "dev:-matched story, so the story-gate half of this guard is vacuous")
+        for story in (matched_story, None, "lunch was fine"):
+            assert_guarantee(f"the compact render (story={story!r})",
+                             v2._render_master_compact(master, story))
+
+        # …and through the dispatcher the S2/S4 write path actually CALLS: a fix
+        # that only touched `_render_master_compact` while the prompt path
+        # bypassed it cannot pass. Exactly ONCE per prompt — the seam rule is
+        # single-render.
+        monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
+        compact_header = "from this list. Do NOT mint kinds."
+        for name, prompt in (
+            ("S2 (`render_s2_prompt`)",
+             v2.render_s2_prompt(master=master, story=matched_story,
+                                 core_only=False)),
+            ("S4 (`render_s4_prompt`)",
+             v2.render_s4_prompt(matched_story, {"results": []}, {},
+                                 master=master, core_only=False)),
+        ):
+            assert compact_header in prompt, (
+                f"{name} does not carry the compact master header, so it "
+                "rendered the VERBOSE master and the compact path is unpinned")
+            assert_guarantee(name, prompt)
+            assert prompt.count("STATE-VALUE CARVE-OUT") == 1, (
+                f"{name} renders the carve-out "
+                f"{prompt.count('STATE-VALUE CARVE-OUT')} times — one prompt, "
+                "one copy of the guarantee")
+
+        # `VALUE_FIDELITY_RULE` rides the S2/S4 `{anti_routine}` slot ONLY. Both
+        # directions: present-if-moved, absent-if-duplicated — a lane appending it
+        # to a master render would ship the same instruction twice in one prompt
+        # with every gate green (measured: 484 passed).
+        assert v2.VALUE_FIDELITY_RULE in v2._s2s4_rules(master), (
+            "the S2/S4 rules block no longer carries VALUE_FIDELITY_RULE at the "
+            "`{anti_routine}` slot — that slot is the only place it rides")
+        for where, render in (
+            ("S1 (`_granularity_text`)", v2._granularity_text),
+            ("the core-only master render", v2._render_master_core_only),
+            ("the verbose master render", v2._render_master_verbose),
+        ):
+            assert v2.VALUE_FIDELITY_RULE not in render(master), (
+                f"{where} now carries VALUE_FIDELITY_RULE — it is already "
+                "emitted by `_s2s4_rules()`, so that is the same instruction "
+                "twice in one prompt")
+
 
 # ── Chunker + compiler ─────────────────────────────────────────────────────
 

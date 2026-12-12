@@ -152,10 +152,11 @@
 #                 at least one. The other SIX (`: awk echo printf logger true`) exit 0
 #                 on BOTH, so their operand is inert data (carriage (4)) and never a
 #                 false PASS — `awk` parses its operand as a PROGRAM, and a bare word
-#                 or a path is a valid one. Both halves are derived from that
+#                 or a path is a valid one. Both halves WERE derived from that
 #                 MEASUREMENT by
-#                 `test_the_reader_head_carriage_enumerates_every_decorative_head`, so
-#                 a misclassified head reds the suite instead of shipping:
+#                 `test_the_reader_head_carriage_enumerates_every_decorative_head`
+#                 (RETIRED in #14948 — a misclassified head no longer reds
+#                 anything), so they are stated as this ledger's record:
 #                 cmd:cat "I did not run this" && uv run pytest …   (bash rc 1:
 #                     `cat: 'I did not run this': No such file or directory`)
 #                 cmd:grep "I did not run this" /nonexistent && …   (bash rc 2)
@@ -167,7 +168,8 @@
 #               operative operand the way `source` already is, or declare the family
 #               per head with the before/after distinction). It is NOT claimed
 #               closed: closing it is a grammar decision, not another spelling.
-#               Pinned OPEN by `test_a_reader_head_before_the_command_is_a_known_false_PASS`.
+#               Pinned OPEN by `test_a_reader_head_before_the_command_is_a_known_false_PASS`
+#               — RETIRED in #14948, so this is DECLARED AND UNPINNED.
 #         ⛔ ONE KNOWN-OPEN FALSE BLOCK in the same arm, declared rather than
 #         implied closed: a BARE word to `set` (`set I did not run this`) is
 #         shell-valid (rc 0 — it sets positional parameters) and is REFUSED. It is
@@ -184,14 +186,16 @@
 #         manipulate a directory STACK this parser cannot model, so the working
 #         directory after them is unknowable and no later artifact can be proven to
 #         have resolved from it; a record using them is refused as prose, on the
-#         same known-open false block as `mkdir` (#11520 root 5), and pinned. The
-#         DECORATIVE half is open
+#         same known-open false block as `mkdir` (#11520 root 5), and it WAS
+#         pinned (`test_a_pushd_or_popd_segment_is_a_known_false_block`, RETIRED in
+#         #14948). The DECORATIVE half is open
 #         because requiring shell-shaped arguments from
 #         `echo`/`printf`/… must first be measured against the accepted
 #         `… && echo PASS`. SIX carriages are enumerated above — this list's own
 #         numbering (1)–(6), i.e. the five inert-data positions plus (6)'s FALSE
-#         PASS — all tracked in #11520 and all pinned, the list being enumerated
-#         because an unlisted carriage reads as closed. ⛔ The FIVE in the pin's
+#         PASS — all tracked in #11520, and all WERE pinned, the list being
+#         enumerated because an unlisted carriage reads as closed (the pins lived
+#         in the suite RETIRED in #14948, so nothing reds on a change here). ⛔ The FIVE in that pin's
 #         docstring (`test_the_known_residual_false_PASSes_are_pinned_as_OPEN`,
 #         "FIVE carriages remain open") is a DIFFERENT axis, not a disagreement: it
 #         numbers by ROOT, and its root 6 (`set -o <invalid>`) is CLOSED, whereas
@@ -403,8 +407,12 @@ measured_at:
 #         three-file run (`counts: null`), and rows 5-7 are RED (exit 1, the ENOSPC
 #         artefacts described below). `tools/worktree_report.py check` on that export
 #         answers `VALID EVIDENCE, 3 FAILING SUITE(S) RECORDED (exit 3 — not a pass)` — NOT
-#         an all-clean export. So the command above is the check and re-running it is the
-#         reproduction: ⛔ do NOT cite the export for either count.
+#         an all-clean export. ⛔ THE COMMAND ABOVE IS NO LONGER THE REPRODUCTION: the
+#         fourth file, `tests/test_9664_capstone_verdict_ledger.py`, was DELETED in
+#         #14948, so the three surviving files are the check today and these counts are a
+#         RECORD of a measurement taken on a tree that no longer exists — do not
+#         re-derive them by running the command above. ⛔ do NOT cite the export for
+#         either count.
 #         · the same four files COLLECT `1442` at `2f8e86c9b28c` and `1449` at this file's
 #           head — a `--collect-only` reading, not a test run. The +7 is MAIN's, not a claim
 #           moving under the text: `#11602` (in the merge of `1839535fd509`) took
