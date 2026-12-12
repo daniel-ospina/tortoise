@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import datetime, timezone
+from typing import Any
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
 # projection at module top, so the sdk-private `_content_hash` is NOT
@@ -2243,6 +2244,21 @@ def revise_identifier_aliases(*, new_content, old_content, old_search_keys,
         if alias and alias not in tokens:
             tokens.append(alias)
     return " ".join(tokens) or None
+
+
+def _or_absent(value: Any, default: Any) -> Any:
+    """``value`` unless it is ``None`` — the ONLY shape this fold treats as silence.
+
+    `#9721` review cycles 2 and 9. ``dict.get(k, default)`` fires on an ABSENT key
+    only, so a producer that sends an explicit ``null`` used to put ``None`` in
+    the Event ``props`` map, and ``SET e += $props`` REMOVES a null-valued key —
+    one record shape (a ``NULL`` column) produced two different live nodes. But a
+    bare ``value or default`` over-corrects in the OTHER direction: ``""`` is
+    falsy, so an explicit empty ``classificationLevel``/``format`` would be
+    rewritten to ``'internal'``/``'jsonl'`` while the record stores ``''``, which
+    is a STATED value and therefore a warm/cold divergence of its own.
+    """
+    return default if value is None else value
 
 
 class _EntityHandlers:
@@ -6611,27 +6627,33 @@ class _EntityHandlers:
             # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on: this name is
             # ONTOLOGY §4.5-REQUIRED, and it is now `''` in every case the record
             # can express as silence.
-            # ⛔ EVERY DEFAULT BELOW IS `or`, NOT `inner.get(k, default)` (#9721
-            # review cycle 5, P3-1). `dict.get`'s default fires on an ABSENT key
-            # only, so a producer that sends an explicit `null` put `None` in the
-            # map — and `SET e += $props` REMOVES a null-valued key, so the live
-            # node differed from the one built by a producer that omitted the key
+            # ⛔ `_or_absent`, NOT `inner.get(k, default)` (#9721 review cycle 2,
+            # P2). `dict.get`'s default fires on an ABSENT key only, so a
+            # producer that sends an explicit `null` put `None` in the map — and
+            # `SET e += $props` REMOVES a null-valued key, so the live node
+            # differed from the one built by a producer that omitted the key
             # while the journaled record landed identically (`NULL` column) in
             # BOTH cases. One shape the record calls silence therefore produced
             # two different nodes, which is the absent-vs-present-null split
-            # #9572/`#7936` removed for `:Subject`. `or` makes every one of them
-            # write the default for `None` exactly as for an absent key.
-            "eventKind": inner.get("eventKind") or "",
-            "subject": inner.get("subject") or "",
-            "object": inner.get("object") or "",
-            "startedAt": inner.get("startedAt") or "",
+            # #9572/`#7936` removed for `:Subject`.
+            # ⛔ AND `_or_absent`, NOT `value or default` (#9721 review cycle 9,
+            # P3-2): `""` is falsy, so an `or` sweep ALSO coerced an explicit
+            # EMPTY `classificationLevel`/`format` to `'internal'`/`'jsonl'` while
+            # the record stored `''` — a stated value, not silence — recreating
+            # the warm/cold divergence one shape over. `None` is the only thing
+            # this fold treats as silence.
+            "eventKind": _or_absent(inner.get("eventKind"), ""),
+            "subject": _or_absent(inner.get("subject"), ""),
+            "object": _or_absent(inner.get("object"), ""),
+            "startedAt": _or_absent(inner.get("startedAt"), ""),
             # These two carry NO default on purpose: a null map value REMOVES the
             # property, which is the same node an omitted key builds.
             "endedAt": inner.get("endedAt"),
             "parentEvent": inner.get("parentEvent"),
-            "participants": inner.get("participants") or [],
-            "classificationLevel": inner.get("classificationLevel") or "internal",
-            "format": inner.get("format") or "jsonl",
+            "participants": _or_absent(inner.get("participants"), []),
+            "classificationLevel": _or_absent(
+                inner.get("classificationLevel"), "internal"),
+            "format": _or_absent(inner.get("format"), "jsonl"),
         }
         if not guard:
             # ── PLAIN path — legacy/replay calls, byte-identical (SC4) ──

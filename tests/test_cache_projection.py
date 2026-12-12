@@ -785,12 +785,14 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         # NOT DECLARED and are pinned ABSENT below: `:Event` has other writers
         # that never set them, so a NULL column cannot decide which writer made
         # the row (#15940).
-        # ⛔ `or ""`, not `inner.get(..., "")` (#15937 review cycle 2, finding 1):
-        # a PRODUCER THAT SENDS `eventKind: null` must write the same value as one
-        # that omits the key, or the record (where both land as NULL) cannot
-        # decide the name — the #9572/#7936 rule this table lives by.
+        # ⛔ `_or_absent(...)`, not `inner.get(..., "")` (#15937 review cycle 2,
+        # finding 1): a PRODUCER THAT SENDS `eventKind: null` must write the same
+        # value as one that omits the key, or the record (where both land as
+        # NULL) cannot decide the name — the #9572/#7936 rule this table lives
+        # by. ⛔ And not a bare `or` either (cycle 9, P3-2): `""` is falsy, so
+        # `value or default` would coerce an explicit EMPTY enum value.
         ("Event", "eventKind"): (
-            r'"eventKind":\s*inner\.get\("eventKind"\)\s*or\s*""',),
+            r'"eventKind":\s*_or_absent\(inner\.get\("eventKind"\),\s*""\)',),
     }
     declared = {
         (label, prop): value
@@ -901,10 +903,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             "corpus writers, which leave the name BARE — filling it would "
             "fabricate on their nodes and make a record-sourced read disagree "
             "with a cache read of the same id (#15940)")
-        assert re.search(rf'"{undecidable}":\s*inner\.get\("{undecidable}"',
-                         fold), (
-            f"the fold no longer reads `{undecidable}` from the payload — "
-            "re-derive the residual (#15940) before moving this pin")
+        assert re.search(
+            rf'"{undecidable}":\s*_or_absent\(inner\.get\("{undecidable}"\)',
+            fold), (
+            f"the fold no longer reads `{undecidable}` from the payload through "
+            "`_or_absent` — re-derive the residual (#15940) before moving this "
+            "pin")
     # ⛔ `classificationLevel` IS DECIDABLE since the fold's `or` sweep, and it
     # is held out for a DIFFERENT reason than the five above (#15937 review
     # cycle 6, P3-2 — this pin used to share their message and so stated the
@@ -919,10 +923,12 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         "the rest of the residual — it IS decidable, so re-opening this pin is a "
         "legitimate change, but it belongs with the five still-undecidable "
         "names, not before them (#15940)")
-    assert re.search(r'"classificationLevel":\s*inner\.get\("classificationLevel"',
-                     fold), (
-        "the fold no longer reads `classificationLevel` from the payload — "
-        "re-derive the residual (#15940) before moving this pin")
+    assert re.search(
+        r'"classificationLevel":\s*_or_absent\(\s*\n?\s*inner\.get\('
+        r'"classificationLevel"', fold), (
+        "the fold no longer reads `classificationLevel` from the payload "
+        "through `_or_absent` — re-derive the residual (#15940) before moving "
+        "this pin")
     # ⛔ AND EVERY `:Event` WRITER MUST STILL SUPPLY `eventKind`, or the one
     # declared name stops being decidable: a writer that omitted it would make a
     # NULL column mean "absent on the live node" instead of "the fold wrote ''".
@@ -959,6 +965,39 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             f"{key[0]}.{key[1]} is MUTABLE ({type(value).__name__}) — the table's "
             "value is shared by every node built from a row, so a list/dict here "
             "is one object two nodes can mutate (#9721)")
+
+
+def test_the_folds_silence_helper_treats_ONLY_none_as_silence():
+    """`_or_absent` — `None` is silence, `""` is a STATED value (#9721 cycle 9).
+
+    Two over-corrections were measured on `_upsert_event`'s `props` map, in
+    OPPOSITE directions, and this helper is the one shape that satisfies both:
+
+    * `inner.get(k, default)` fires on an ABSENT key only, so an explicit `null`
+      put `None` in the map and `SET e += $props` REMOVED the property — one
+      record shape (NULL column) built two different live nodes (#15937 cycle 2);
+    * `value or default` fixes that but coerces an explicit **empty**
+      `classificationLevel`/`format` to `'internal'`/`'jsonl'` while the record
+      stores `''` — a stated value, so a warm/cold divergence one shape over
+      (#15937 cycle 9, P3-2).
+
+    Pinned on the helper's own contract rather than through the fold, so the
+    invariant survives any re-spelling of the dict.
+    """
+    from tortoise.projection.entities import _or_absent
+
+    assert _or_absent(None, "") == "", "an absent/null key must take the default"
+    assert _or_absent(None, "internal") == "internal"
+    assert _or_absent(None, []) == []
+    assert _or_absent("", "internal") == "", (
+        "an EXPLICIT empty value was coerced to the default — the record stores "
+        "a stated `''` and would then disagree with the live node")
+    assert _or_absent("", "") == ""
+    assert _or_absent("public", "internal") == "public"
+    # Mutable defaults are not echoed back by identity: a caller-supplied list
+    # must win over the default, and the default must not be mutated in place.
+    supplied = ["alice"]
+    assert _or_absent(supplied, []) is supplied
 
 
 def test_a_record_sourced_event_carries_the_one_name_the_record_can_decide():
