@@ -173,6 +173,21 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     "meeting_summary": None,
     "meeting_transcript": None,
     "meeting_minutes": None,
+    # #15910/#15899: the direct-SaaS analytic feeds. A connector row is a
+    # MACHINE-READ operational feed, exactly like the connector kinds above, so
+    # every one of these is registered NEUTRAL (``None``) — it inherits no
+    # credibility tier from its carrier and, being machine-supplied, never
+    # carries a ``verbatim``. A tier question for a commercial reading (is a
+    # vendor's own MRR figure first-hand?) is deliberately NOT answered here;
+    # ``stripe_account`` / ``tortoise_app_db`` / … name the ORIGIN, and tier is
+    # a judgement made where evidence is weighed.
+    "stripe_account": None,
+    "tortoise_app_db": None,
+    "tortoise_waitlist_db": None,
+    "posthog_project": None,
+    "posthog_insight": None,
+    "posthog_hogql": None,
+    "analytic_snapshot": None,
 }
 
 # Assessment-factor constants (pinned in scoping resolution C / plan Task 5)

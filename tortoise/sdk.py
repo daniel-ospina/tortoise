@@ -110,6 +110,15 @@ from .percent import (
     refuse_malformed_percent,
     refuse_shared_evidence,
 )
+# #15910: the QUANTITY value's write gate — the same one-intake rule money and
+# percent use. Sibling module again: a quantity's invariant is an explicit unit
+# token at a bounded scale, which neither the ISO 4217 table nor the 0–10000
+# bound can express.
+from .quantity import (
+    QUANTITY_VALUE_FIELDS,
+    quantity_view_after_update,
+    refuse_malformed_quantity,
+)
 # #2817: the S5 money derivation (prose → typed value). Module scope because the
 # capture seam's `warn_on` narrowing below is derived from the CLOSED
 # `DROP_REASONS` vocabulary at import time, so a renamed reason fails here
@@ -9724,6 +9733,7 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
                     reject_belief_props: bool = False,
                     reject_claim_class: bool = False,
                     money_views: list[dict] | None = None,
+                    quantity_views: list[dict] | None = None,
                     value_shapes: frozenset[str] | None = None,
                     goal_ending=None,
                     status_lands: bool | None = None) -> dict:
@@ -9934,6 +9944,18 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
     # `targetPct(percent, required)` and nothing in the tree could hold it
     # (#11915).
     refuse_malformed_percent(props, door="props")
+    # #15910: the QUANTITY shape at the same one intake. Like money (and unlike
+    # percent's single scalar) the scale triple is a GROUP, so an UPDATE is
+    # graded on the state it LEAVES — the two update doors pass the merge built
+    # by `_quantity_views_for_update` (`stored` ∪ `props`, a `None` deleting),
+    # one view per matching node. On a CREATE no views are passed and the bag IS
+    # the state, on purpose: an empty list is graded the same way, so a caller
+    # passing `[]` can never turn the gate off.
+    if not quantity_views:
+        refuse_malformed_quantity(props, door="props")
+    else:
+        for _view in quantity_views:
+            refuse_malformed_quantity(_view, door="props")
     # #11827 review P1: `verbatim` is ONE property on the carrier, so it can be
     # ONE value's evidence — `percent.refuse_shared_evidence` refuses a bag that
     # would give it to two values. `value_shapes` is the shapes the TARGET node
@@ -14447,21 +14469,77 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
     return views
 
 
-#: The union of the VALUE shapes' declared field names (#11827/#11915). Used by
-#: the capture seam to tell "this point carries a value" from "this point is
-#: prose" — the question §4.7's absent-start REPORT turns on. A union, not one
+def _quantity_views_for_update(g, props: dict, *, node_id: str,
+                               label: str = "",
+                               keys: tuple[tuple[str, str], ...] | None = None,
+                               ) -> list[dict] | None:
+    """#15910: the quantity views an UPDATE leaves behind, for ``_sanitize_props``.
+
+    The exact twin of :func:`_money_views_for_update`, one shape over: returns
+    ``None`` when the caller's bag names no quantity member (no read is spent),
+    and otherwise one merged view per matching node (``stored`` ∪ ``props``, a
+    ``None`` value DELETING, the ``SET n += $props`` contract) so the door grades
+    what the node will actually hold.
+
+    ⚠️ ENGAGEMENT INCLUDES ``unit``, which money has no equivalent of: a bag that
+    names only ``unit`` still triggers the probe, because on a node that carries
+    a quantity it is one third of the value. The false-positive direction is
+    closed by the PREDICATE, not here: ``quantity.read_quantity_value`` engages
+    on the mantissa or the scale, so a ``unit`` beside a legacy ``value``
+    reading (a ``#11822`` fixture) merges to ``{unit}``, reads as "no quantity",
+    and is admitted — which is the correct, backward-compatible answer.
+
+    ⛔ Same identity discipline as the money probe, for the same measured reason
+    (#11836 review Finding 1): it is handed the WRITE'S OWN ``(label,
+    match_prop)`` enumeration, so an ``:Event`` keyed by ``eventId`` — which the
+    writes reach — is probed too. A ``{id:$id}``-only read would be inert exactly
+    where the write is not.
+    """
+    if not any(key in props for key in QUANTITY_VALUE_FIELDS):
+        return None
+    # Project the THREE group members, never `properties(n)` — the whole-node
+    # form drags `content` and any embedding across the wire for three keys.
+    probe = ("MATCH (n{label} {{{match_prop}:$id}}) "
+             "RETURN n.quantityMinor, n.quantityExponent, n.unit")
+    group = ("quantityMinor", "quantityExponent", "unit")
+    views: list[dict] = []
+    for probe_label, match_prop in (keys or ((label, "id"),)):
+        rows = g.query(
+            probe.format(label=probe_label, match_prop=match_prop),
+            params={"id": node_id},
+        ).result_set
+        for row in rows:
+            # `strict=True`: the projection lists exactly three columns, so a
+            # length mismatch can only mean the two drifted apart — fail closed
+            # rather than shift a value into the wrong member.
+            views.append(quantity_view_after_update(
+                {key: value for key, value in zip(group, row, strict=True)
+                 if value is not None},
+                props))
+    if not views:
+        return [quantity_view_after_update({}, props)]
+    return views
+
+
+#: The union of the VALUE shapes' declared field names (#11827/#11915/#15910).
+#: Used by the capture seam to tell "this point carries a value" from "this point
+#: is prose" — the question §4.7's absent-start REPORT turns on. A union, not one
 #: shape's tuple: the report is about the CARRIER, and a new value shape must not
 #: silently fall out of it.
-_VALUE_FIELDS: frozenset[str] = frozenset(MONEY_VALUE_FIELDS) | frozenset(
-    PERCENT_VALUE_FIELDS)
+_VALUE_FIELDS: frozenset[str] = (
+    frozenset(MONEY_VALUE_FIELDS)
+    | frozenset(PERCENT_VALUE_FIELDS)
+    | frozenset(QUANTITY_VALUE_FIELDS)
+)
 
 #: Which VALUE SHAPES a node carries — the projection of the one probe below.
 #: Only the members that identify a shape (money's three GROUP fields, percent's
-#: one), never `verbatim`: the question is "is a value here", and `verbatim`
-#: alone is ordinary quoting metadata.
+#: one, quantity's two scale fields), never `verbatim`: the question is "is a
+#: value here", and `verbatim` alone is ordinary quoting metadata.
 _STORED_VALUE_SHAPES_PROBE = (
     "MATCH (n{label} {{{match_prop}:$id}}) "
-    "RETURN n.amountMinor, n.currency, n.minorUnitExponent, n.basisPoints"
+    "RETURN n.amountMinor, n.currency, n.minorUnitExponent, n.basisPoints, "
+    "       n.quantityMinor, n.quantityExponent"
 )
 
 
@@ -14491,12 +14569,14 @@ def _stored_value_shapes(g, props: dict, *, node_id: str, label: str = "",
                 label=probe_label, match_prop=match_prop),
             params={"id": node_id},
         ).result_set
-        for amount, currency, exponent, basis_points in rows:
+        for amount, currency, exponent, basis_points, q_minor, q_exponent in rows:
             if any(value is not None
                    for value in (amount, currency, exponent)):
                 shapes.add("money")
             if basis_points is not None:
                 shapes.add("percent")
+            if q_minor is not None or q_exponent is not None:
+                shapes.add("quantity")
     return frozenset(shapes)
 
 
@@ -19858,6 +19938,14 @@ class TortoiseSDK:
                 for _money_field in MONEY_VALUE_FIELDS:
                     if _money_field in props and props[_money_field] is None:
                         props.pop(_money_field, None)
+                # #15910: the same "a CREATE never DELETES" rule for the
+                # quantity members — `quantity_view_after_update` reads a null as
+                # a delete, so forwarding one would make the retry of an
+                # idempotent create drop a member the first run installed.
+                for _quantity_field in QUANTITY_VALUE_FIELDS:
+                    if (_quantity_field in props
+                            and props[_quantity_field] is None):
+                        props.pop(_quantity_field, None)
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -25973,6 +26061,9 @@ class TortoiseSDK:
                                 reject_belief_props=True,
                                 reject_claim_class=True,
                                 money_views=_money_views_for_update(
+                                    proj.g, props, node_id=id,
+                                    label=":Point"),
+                                quantity_views=_quantity_views_for_update(
                                     proj.g, props, node_id=id,
                                     label=":Point"),
                                 value_shapes=_stored_value_shapes(
@@ -61016,6 +61107,10 @@ class TortoiseSDK:
                                 reject_belief_props=True,
                                 reject_claim_class=True,
                                 money_views=_money_views_for_update(
+                                    self._get_proj().g, props,
+                                    node_id=id_val,
+                                    keys=_entity_identity_probes()),
+                                quantity_views=_quantity_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
                                     keys=_entity_identity_probes()),

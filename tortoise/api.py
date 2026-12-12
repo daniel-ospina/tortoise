@@ -52,6 +52,11 @@ from .projection import (
     fold,
 )
 
+# #15910: the quantity shape's gate at the same seam, same walk. A count with an
+# explicit unit is a third structural value shape; without this the Point door
+# could land `quantityMinor` with no scale or unit beside it.
+from .quantity import refuse_malformed_quantity_in_payload
+
 # #5140: the `documents` METER KEY's defender for THIS producer. `quota` is a
 # leaf module (stdlib-only at import time), so this adds no cycle.
 from .quota import refuse_document_writer_demotion
@@ -2295,6 +2300,8 @@ class EventAPI:
         # basisPoints=20000)` must not land a 200% ratio on a node, for the same
         # reason `amountMinor` without a currency must not land.
         refuse_malformed_percent_in_payload(event, door=f"EventAPI.{type_}")
+        # #15910: …and the quantity family, same walk, same seam.
+        refuse_malformed_quantity_in_payload(event, door=f"EventAPI.{type_}")
         # #9190: the append REPORTS the record's journal position, and that
         # number is the record's `journal_event.seq`.
         #
@@ -2394,6 +2401,13 @@ class EventAPI:
         # raised `PercentValueError` on the identical payload. Pure walk of the
         # same shape as the money one, so it belongs on this side of the arm.
         refuse_malformed_percent_in_payload(
+            payload, door="EventAPI.emit_belief")
+        # …and the QUANTITY family, the fourth time this divergence class was
+        # found one family over (#15910): `emit_belief(..., quantityMinor=10)`
+        # must not be swallowed while `add_point` raises on the identical
+        # payload. Pure walk of the same shape, so it belongs on this side of
+        # the arm.
+        refuse_malformed_quantity_in_payload(
             payload, door="EventAPI.emit_belief")
         # …and the KIND family, the last gate `_emit` runs before its commit
         # point. Found by the review of the money fix one family over AGAIN,
