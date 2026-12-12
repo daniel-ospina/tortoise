@@ -9975,7 +9975,7 @@ function claimIntentInFlight() {
                         )
                       } else if (leaf === 'codexDesktop') {
                         // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "give your agent this prompt"
+                        // the HUMAN pastes, so the "Paste this into your agent"
                         // caption would lie there — and there is no agent-facing
                         // verify to order against a restart. #3232: it is the ONE
                         // config-writing leaf that stays single-block.

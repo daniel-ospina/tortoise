@@ -158,8 +158,10 @@ test('#16016: the existing-key paragraph tells the user how to reuse their saved
 })
 
 // #16038 review: the two key-mode pills are a LIVE surface (they render on every
-// connect step once a key is in hand, under `keyModeToggleable && harnessKey`, and
-// carry the whole argument for the safer mode), and nothing else
+// SELF-INSTALL connect step once a key is in hand, under `keyModeToggleable &&
+// harnessKey`; the Codex Desktop arm renders the key but no pills, so "every
+// connect step" was wrong). They carry the whole argument for the safer mode, and
+// nothing else
 // pinned their subtitles — a future edit would ship with no diff and no failing
 // test, which is the #4885 class this PR fixed for the Antigravity prompt.
 test('#16016: the key-mode pills state the trade-off in plain words', () => {

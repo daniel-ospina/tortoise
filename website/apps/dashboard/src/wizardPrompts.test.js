@@ -261,6 +261,11 @@ test('#16038: Antigravity included mode creates the entry WITH the key in one st
     'which would create the entry first and let the installer drop the key')
   assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
     'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
+  // #16038 review (cycle 14): "remove it first" without a re-install leaves a user
+  // who already had an entry with NO entry at all, because the uninstall also
+  // removes the capture hooks (measured). The sequence must close.
+  assert.match(prompt, /Then re-run the install command above/,
+    'the removal must be followed by the re-install, or it deletes the entry it exists to refresh')
   assert.doesNotMatch(prompt, /--uninstall --scope global/,
     'the uninstall must keep its default scope so it covers BOTH config files: removing ' +
     'only the global one leaves a project entry the installer will NOT correct (it accepts ' +
