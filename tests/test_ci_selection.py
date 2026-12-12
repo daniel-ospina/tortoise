@@ -223,11 +223,14 @@ def test_docs_scanning_gates_stay_in_tier1():
 def test_narrative_carrier_pin_runs_on_the_doc_diffs_it_guards():
     """#10980 review (P2): the §9.4/§12.1b doc pins must run on a docs-only diff.
 
-    Both subjects are DOCUMENTS — `docs/architecture/STORAGE-ARCHITECTURE.md` and
-    its CHANGELOG — and `docs/` is in NON_PYTHON_PREFIXES, so a docs-only diff
-    takes `select()`'s early return and runs `tier1` ONLY. The assertions below
-    pin that SELECTION instead of trusting the rows' own comments (the
-    #9778/#4309 silent-drop class).
+    Both subjects are DOCUMENTS and `docs/` is in NON_PYTHON_PREFIXES, but they
+    reach `tier1` by DIFFERENT routes — which is the whole point of pinning the
+    selection rather than the manifest string: `STORAGE-ARCHITECTURE.md` matches
+    the `onboarding` SOURCE_PATTERNS entry (`surfaces == ["onboarding"]`), while
+    its CHANGELOG takes `select()`'s early return (`surfaces == []`). NEITHER
+    surface carries this module, so the `tier1` row is the only arm that reaches
+    it from a docs-only diff. The assertions below pin that SELECTION instead of
+    trusting the rows' own comments (the #9778/#4309 silent-drop class).
     """
     storage = _sel(["docs/architecture/STORAGE-ARCHITECTURE.md"])
     assert storage["surfaces"] == ["onboarding"], storage["surfaces"]

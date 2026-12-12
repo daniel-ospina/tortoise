@@ -31,7 +31,14 @@
 # mechanism read exactly like a shipped one.**
 #
 # This file was the ONE PLACE the declared set lived (#5064 indicator 1). The
-# (now deleted, #14948) gate `tests/test_v4_declared_mechanisms.py` enforced:
+# (now deleted, #14948) gate `tests/test_v4_declared_mechanisms.py` enforced —
+# ⛔ EVERYTHING BELOW DESCRIBES THAT RETIRED GATE, in past tense where it is
+# marked, and in the present where the sentence was written before it died: read
+# every enforcement claim in this header block (`state:` rules, the marker /
+# membership rules, `preconditions:`, `symbols:`, `declaration_state_errors`,
+# `membership_errors`) as WHAT IT USED TO DO, not as a live check. A cycle, a
+# self-reference, an unimplemented precondition, a missing marker or an
+# unreadable source is checked by NOTHING today.
 #
 #   state: implemented      -> `code:`, `tests:` and `symbols:` are non-empty,
 #                              EVERY declared path exists on disk, every declared
@@ -65,10 +72,11 @@
 # implementation time"*. The field is OPTIONAL (omit it when a mechanism is not
 # ordered) and it is declarable on a `not-implemented` row on purpose: that is
 # where the ordering matters most, because the absent mechanism records what it
-# waits for instead of the next lane meeting a surprise. The gate fails closed
+# waits for instead of the next lane meeting a surprise. The gate failed closed
 # on an unknown id, a self-reference, a cycle, and an `implemented` row on top
-# of a precondition that is not implemented — so an ordering can neither be
-# skipped nor satisfied by construction.
+# of a precondition that is not implemented — so an ordering could neither be
+# skipped nor satisfied by construction (that gate is RETIRED, #14948: all four
+# are UNPINNED now).
 #
 # ⭐ `symbols:` is the CODE ANCHOR (#5064 indicator (1), the "a code path with a
 # test" half). `code:` alone proved a FILE existed, so a mechanism whose symbol

@@ -29,10 +29,12 @@
 #         `"ChatGPT: <Do> — <Observe>"`, because the step is the one that runs in a
 #         different product and the row is unreadable without saying so. The `Do`
 #         and `Observe` halves are still verbatim and complete.
-#     `tests/test_9664_
-#     capstone_verdict_ledger.py::EXPECTED_TEXT_NEEDLES` pins a distinctive fragment
-#     of each row's source cell, so a truncated or rewritten cell fails the suite
-#     (this is how the S2 row was caught dropping its `Observe` half).
+#     `tests/test_9664_capstone_verdict_ledger.py::EXPECTED_TEXT_NEEDLES` USED TO pin
+#     a distinctive fragment of each row's source cell, so a truncated or rewritten
+#     cell failed that suite (this is how the S2 row was caught dropping its
+#     `Observe` half). ⛔ That suite was DELETED in #14948, so nothing reds on a
+#     rewritten cell now — the cell text is UNPINNED, and `tools/capstone_ledger.py`
+#     grades only the shape it parses, never verbatim agreement with the issue.
 #   * `verdict` is one of verified | failed | blocked | not-covered. There is no
 #     `partial`: every pass that invented one measured the same rows differently.
 #   * `verified` requires at least one evidence entry that is a file **TRACKED by
