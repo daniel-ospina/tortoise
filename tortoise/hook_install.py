@@ -928,11 +928,13 @@ def _antigravity_layout() -> HarnessLayout:
       content): the only SERVER-VISIBLE signal that the seam is installed on
       this machine, since the browser cannot stat the user's filesystem.
 
-    ⚠️ UNVERIFIED AGAINST A LIVE CLIENT (#15607): no Antigravity install exists
-    on the machine this was written on. The event names, the file locations and
-    the payload field names are read from the docs; the transcript SCHEMA is
-    undocumented, which is why the parser is tolerant rather than
-    shape-claiming.
+    ⚠️ MIXED VERIFICATION (#15607 / #16011 / #16022): the transcript's record
+    types (``USER_INPUT`` / ``PLANNER_RESPONSE``), the OAuth leg and lazy tool
+    loading were verified on a live macOS session, and ``session_import.parsers``
+    maps those records (#16012). The event names, file locations and payload
+    field names below come from ``antigravity.google/docs/hooks``, and the
+    ``Stop`` stdin payload itself has not been observed on a live run — so the
+    seam still reports what it wrote rather than claiming the client connected.
     """
     return HarnessLayout(
         harness="antigravity",

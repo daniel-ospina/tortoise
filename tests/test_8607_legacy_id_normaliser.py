@@ -197,7 +197,9 @@ def test_census_counts_the_measured_population():
 def test_the_scope_is_a_declared_label_map_not_a_property_name():
     """`:Session` and `:Event` must never be re-keyed by this pass."""
     assert set(REKEY_SCOPE) == {"Point"}
-    assert set(DECLARED_OUT_OF_SCOPE) == {"Event", "Session", "Subject", "Object", "Source"}
+    assert set(DECLARED_OUT_OF_SCOPE) == {
+        "Event", "Session", "Subject", "Object", "Source", "Concept",
+    }
     for label in ("Event", "Session"):
         assert DECLARED_OUT_OF_SCOPE[label].strip()
     plan = build_plan(_dump())

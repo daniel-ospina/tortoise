@@ -123,6 +123,8 @@ CLIENT_IMAGES = ("mirror.gcr.io/postgres:16", "postgres:16")
 #: is here because D8 restores the record: a dump without the counter returns a
 #: populated `journal_event` and an allocator that restarts at 1 (round-1 B3).
 RECORD_TABLES_DECLARED = (
+    "concept",
+    "concept_scheme",
     "event",
     # #13094 steps 1–2: the change feed's record home, and D8's own reason for
     # including it is the `record_cursor` reason one level over — a dump without
