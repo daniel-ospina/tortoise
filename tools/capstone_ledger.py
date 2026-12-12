@@ -656,9 +656,14 @@ def _wrapper_argument_defect(head: str, args: list[str], cwd: Path, root: Path) 
         return None
     # ⛔ `source` is graded on EXISTENCE only, and the limit is named rather than
     # implied closed. `is_file()` proves the target is there, NOT that sourcing it
-    # SUCCEEDS — a real `.py` carrying a `from __future__` import is a syntax error
-    # to bash (exit 2), so the `&&` short-circuits and the graded command provably
-    # never ran. ⚠️ That residual is now UNPINNED: the case that recorded it
+    # SUCCEEDS — and `source <a real .py>` is not a syntax error to bash at all:
+    # `from` and `x = 1` are ordinary command words there, so the source exits
+    # **127** (`from: command not found`), the `&&` short-circuits and the graded
+    # command provably never ran. (Measured: `bash -c 'source ./t.py'` over
+    # `from __future__ import annotations` + `x = 1` -> rc 127. An earlier
+    # revision of this comment claimed "a syntax error, exit 2", which bash does
+    # not do.) ⚠️ That residual is now UNPINNED: the case that
+    # recorded it
     # (`test_source_of_an_existing_but_unsourceable_file_is_a_known_gap`) lived in
     # `tests/test_9664_capstone_verdict_ledger.py`, DELETED in #14948 under the
     # owner ruling. It stays stated here — and tracked on #11520 — so it is
