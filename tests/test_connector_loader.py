@@ -92,3 +92,19 @@ connectors:
     finally:
         os.unlink(path)
         monkeypatch.delenv("GITHUB_REPO", raising=False)
+
+
+def test_default_repo_manifest_loads_without_missing_module_error():
+    """#15910: the default config/connector_manifest.yaml must not declare an
+    ACTIVE connector whose Python module does not exist.
+
+    Measured before this fix: `supabase_org` was `active: true` with
+    `module: "connectors.supabase_org"`, a module that has never existed in this
+    tree, so `load_connectors()` against the real manifest raised
+    `ModuleNotFoundError` for every caller — the whole manifest was unusable,
+    not just that one entry. `supabase_org` is retired to an INACTIVE demand
+    key: the loader skips it before importing, and the dashboard tile stays.
+    """
+    result = cl.load_connectors()
+    assert "github" in result
+    assert "supabase_org" not in result

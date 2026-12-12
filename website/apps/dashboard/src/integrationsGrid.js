@@ -104,10 +104,13 @@ export const INTEGRATION_TILES = Object.freeze([
     mark: 'Gd',
   },
   // Coming-soon: every remaining key of the demand inventory that has no
-  // shipped, user-facing setup path in this product. `supabase_org` is an
-  // ACTIVE connector in the manifest but has no dashboard source path, so it is
-  // coming-soon to the user — the tile states what the product offers, not what
-  // a backend module happens to be loaded.
+  // shipped, user-facing setup path in this product. `supabase_org` has no
+  // dashboard source path AND no backend module — since #15910 it is kept in
+  // `config/connector_manifest.yaml` as an INACTIVE entry precisely so this
+  // tile stays registered (`tortoise.demand.demand_tile_inventory()` reads that
+  // file's keys), and its replacement feeds are the control-plane
+  // `supabase_app` / `supabase_waitlist` rows. The tile states what the product
+  // offers, not what a backend module happens to be loaded.
   {
     key: 'supabase_org',
     name: 'Supabase',

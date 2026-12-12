@@ -54,14 +54,23 @@ connectors:
       limit: 100
       days: 30
 
+  # Retired legacy active entry (#15910): `connectors.supabase_org` never
+  # existed as a module and is superseded by the control-plane `supabase_app`
+  # and `supabase_waitlist` analytic feeds. It is kept INACTIVE here so the
+  # dashboard's coming-soon `supabase_org` demand tile stays registered in
+  # `tortoise.demand.demand_tile_inventory()` (and so
+  # tests/test_integrations_grid_inventory.py keeps asserting the grid the
+  # customer sees). ⛔ `active: false` is LOAD-BEARING: the loader skips an
+  # inactive entry BEFORE importing it, which is what makes `module: ""` inert.
+  # Deleting the key instead would drop a demand tile; flipping it back to
+  # `active: true` fails loudly at load, which is the right failure — the entry
+  # records demand, it does not claim a connector.
   supabase_org:
-    name: "Supabase Org Data → Tortoise"
-    module: "connectors.supabase_org"
-    class: "SupabaseOrgConnector"
-    active: true
-    config:
-      supabase_url: ""   # SUPABASE_URL_ORG_DATA env var
-      supabase_key: ""   # Set SUPABASE_SERVICE_KEY env var (#324)
+    name: "Supabase"
+    module: ""
+    class: ""
+    active: false
+    config: {}
 
   # ── #14907: tiles the dashboard grid was missing ──────────────────────────
   # These three have NO connector module yet: they are the dashboard's
