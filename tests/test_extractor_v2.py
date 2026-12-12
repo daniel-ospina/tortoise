@@ -285,6 +285,11 @@ class TestMasterList:
              v2.render_s4_prompt(matched_story, {"results": []}, {},
                                  master=master, core_only=False)),
         ):
+            assert "PACK KINDS" in prompt, (
+                f"{name} carries no PACK KINDS section, so it rendered the "
+                "CORE-ONLY master and this guard is not testing the compact "
+                "path at all (pass `core_only=False` explicitly — the flag "
+                "default is `TORTOISE_CLASSIFY_LATER`)")
             assert compact_header in prompt, (
                 f"{name} does not carry the compact master header, so it "
                 "rendered the VERBOSE master and the compact path is unpinned")

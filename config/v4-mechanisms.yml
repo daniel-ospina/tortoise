@@ -8,8 +8,12 @@
 # deleted gate asserted, not a live enforcement claim, and a new mechanism no
 # longer has to be declared here to be shipped. The ROW TEXT is still read as
 # documentation by two surviving suites — `tests/test_state_value_verbatim_10360.py`
-# (`test_the_registry_row_declares_the_off_switch` asserts the row names the
-# switch, its default and its rollback target) and
+# (sixteen of its tests read this file at the time of writing: e.g.
+# `test_the_registry_row_declares_the_off_switch`,
+# `test_the_registry_row_names_the_residual_that_still_stands`,
+# `test_the_residual_region_is_scanned_WHERE_a_lane_appends`, and the
+# falsifier / over-block-ledger / apostrophe tests beside them — re-derive the set
+# rather than trusting this count) and
 # `tests/test_embed_decision_step_11086.py` (`test_the_surfaces_that_described_the_flag_as_off_state_the_arming`)
 # — so editing a row they quote can still red a gate; editing a `tests:` path or a
 # `pins:` id cannot. The file is KEPT (not deleted) because

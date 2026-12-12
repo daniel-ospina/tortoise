@@ -90,7 +90,7 @@
 #         bash and each is admitted DELIBERATELY, because bash executes nothing in
 #         that position and refusing the record would be a false block. The sixth,
 #         (6), sits in the same ungraded ARGUMENT POSITION but carries the OPPOSITE
-#         harm — a measured FALSE PASS — so it is declared and pinned rather than
+#         harm — a measured FALSE PASS — so it WAS declared and pinned rather than
 #         closed. All six are tracked on #11520. ⛔ NONE of the six carries a pin any
 #         more — the suite that held them (`tests/test_9664_capstone_verdict_ledger.py`)
 #         was DELETED in #14948, so these are DECLARED AND UNPINNED, stated here so
