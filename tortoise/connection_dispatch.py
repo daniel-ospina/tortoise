@@ -101,7 +101,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -762,8 +762,10 @@ def _raw_token_seq(text: object) -> list[str]:
 
 
 #: The batch sections :func:`dispatch_connections` reads. They are materialised ONCE, at
-#: the entry point — see :func:`_materialised_sections`.
-_BATCH_SECTIONS = ("points", "events", "edus")
+#: the entry point — see :func:`_materialised_sections`. ⛔ `edus` is NOT here: this
+#: function never walks it, so materialising it would claim a read it does not do (the
+#: stamper owns that section, #15999).
+_BATCH_SECTIONS = ("points", "events")
 
 
 def _materialised_sections(embed_list: Mapping) -> Mapping:
@@ -780,11 +782,22 @@ def _materialised_sections(embed_list: Mapping) -> Mapping:
 
     The caller's mapping is never mutated: a shallow copy is made only when there is
     something to materialise.
+
+    ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
+    round). An object whose ``__iter__`` returns one already-started iterator has no
+    ``__next__`` of its own, so an `isinstance(value, Iterator)` check left it unmaterialised
+    and the caller got the very receipt this function exists to prevent: measured, the same
+    three rows gave 3 NAND verdicts as a list, a generator and a ``map``, and **0** for a
+    ``__iter__``-only one-shot, with no warning. Skipping the containers whose iteration is
+    REPEATABLE (a ``Sequence``, a ``Mapping``, text) and materialising everything else covers
+    generators, ``map``/``filter`` and that custom shape in one rule — the same
+    unconditional ``list(...)`` the stamper in ``extractor_v2`` already applies to its own
+    sections.
     """
     copied: dict | None = None
     for section in _BATCH_SECTIONS:
         value = embed_list.get(section)
-        if not isinstance(value, Iterator):
+        if isinstance(value, (Sequence, Mapping, str, bytes)) or value is None:
             continue
         if copied is None:
             copied = dict(embed_list)
@@ -2797,7 +2810,9 @@ _CROSS_SOURCE_PROVENANCE = (
 #: the same case.
 _ONE_SIDED_PROVENANCE = (
     "One side states no source, so sameness cannot be shown between them — a replacement "
-    "needs a standing source on BOTH sides, and an unstated side is not the same source."
+    "needs a standing source on BOTH sides, and an unstated side is not the same source. "
+    "Two IMPERSONAL standing records disagreeing on one factual slot is `contradiction`; "
+    "a person's report, or a record set against an unattributed statement, is `neutral`."
 )
 
 

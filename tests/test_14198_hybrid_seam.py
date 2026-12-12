@@ -1416,6 +1416,13 @@ class TestCaptureProvenanceThreading15892:
             "operators": [], "relations": [],
         }
         mixed = dispatch_connections(spelled, escalate=stub_label("replacement"))
+        #: ⛔ NAME THE PAIR THIS ARM PROTECTS. `supersede_pairs == []` is also true when no
+        #: candidate pair was formed at all, so a candidate builder that stopped producing
+        #: the unstated↔unstated pair would leave this arm green over an unexamined batch —
+        #: the vacuity class this PR exists to remove (#16005 review).
+        assert any("NEITHER side states a source" in (v.get("evidence") or "")
+                   for v in mixed["nand"]), (
+            f"no unstated pair reached the provenance gate: {mixed['nand']}")
         assert mixed["supersede_pairs"] == [], (
             "a batch that spells its two sources as `doc_id`/`source_id` was read as "
             f"single-source, so its unstated pair replaced; got {mixed['supersede_pairs']}")
@@ -1464,6 +1471,13 @@ class TestCaptureProvenanceThreading15892:
         one_sided_hint = _provenance_line(one_sided, unstated, {"multi_source": True})
         assert "no source" in one_sided_hint and "DIFFERENT" not in one_sided_hint, (
             f"a one-sided pair was told it states a difference it does not carry: {one_sided_hint}")
+        #: ⛔ …AND IT KEEPS THE RULING'S BOUNDARY. `_CROSS_SOURCE_PROVENANCE` carries the
+        #: classification the `#14924` audit measured a model into violating, and an
+        #: "unattributed" side is exactly what a one-sided pair is — so the sentence that
+        #: names `neutral` for that class must survive the split, or the fix for the false
+        #: premise trades it for a fabricated NAND (`contradiction` writes one).
+        assert "`neutral`" in one_sided_hint, (
+            f"the one-sided hint dropped the ruling's class boundary: {one_sided_hint}")
         #: …and the BOTH-stated control still gets the ruling's sentence verbatim, so the
         #: fix cannot be "stop telling the model about provenance at all".
         assert "DIFFERENT" in _provenance_line(
@@ -1525,6 +1539,26 @@ class TestCaptureProvenanceThreading15892:
         #: …and the caller's own mapping is the caller's: the batch is copied, not rewritten.
         assert gen_batch["points"] is rows_gen, (
             "dispatch_connections materialised INTO the caller's batch instead of a copy")
+
+        # ── ⛔ AND "ONE-SHOT" IS NOT THE SAME TEST AS "IS AN Iterator". An object whose
+        #: `__iter__` returns one already-started iterator has no `__next__`, so an
+        #: `isinstance(…, Iterator)` guard left it unmaterialised and produced the very
+        #: silent-empty receipt the fix exists to prevent: measured, the same rows gave 3
+        #: NAND verdicts as a list and 0 for this shape (#16005 review, second round).
+        class _OneShot:
+            def __init__(self, rows):
+                self._it = iter(rows)
+
+            def __iter__(self):
+                return self._it
+
+        one_shot_batch = {**list_batch, "points": _OneShot(gen_rows)}
+        from_one_shot = dispatch_connections(
+            one_shot_batch, escalate=stub_label("contradiction"))
+        assert len(from_one_shot["nand"]) == len(from_list["nand"]), (
+            "an `__iter__`-only one-shot was not materialised, so the later readers saw an "
+            f"empty batch: list={len(from_list['nand'])} "
+            f"one-shot={len(from_one_shot['nand'])} verdicts")
 
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.
