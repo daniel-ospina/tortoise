@@ -811,6 +811,23 @@ def test_the_fulltext_probe_reads_EVERY_row_for_the_label():
     """
     from tortoise.projection import FalkorProjection
 
+    class _PointProbe:
+        """The Point FTS probe over a fake catalogue.
+
+        `_point_fts_field_missing` asks its question THROUGH
+        `_label_fts_index_is_current` (#15708 review P3), so the stand-in
+        carries only what that path reaches: `g`, the helper it calls by name,
+        and the declaration it reads.
+        """
+
+        _label_fts_index_is_current = (
+            FalkorProjection._label_fts_index_is_current)
+        _point_fts_field_missing = FalkorProjection._point_fts_field_missing
+        _POINT_FTS_TARGET_FIELDS = FalkorProjection._POINT_FTS_TARGET_FIELDS
+
+        def __init__(self, rows: list[list]) -> None:
+            self.g = _FakeCatalogue(rows)
+
     rows: list[list] = []
     for label in ("Object", "Subject"):
         for field in ("id", "name", "canonical_name", "resolved_from"):
@@ -835,6 +852,20 @@ def test_the_fulltext_probe_reads_EVERY_row_for_the_label():
     assert FalkorProjection._label_fts_index_is_current(
         SimpleNamespace(g=_FakeCatalogue(narrow)), "Object",
         FalkorProjection._entity_fts_target_fields("Object")) is False
+
+    # …and `Point` asks the SAME question through that helper (#15708 review P3),
+    # in the repair polarity the drop→recreate gate reads: a RANGE row leading the
+    # FULLTEXT row must NOT read as missing, and a genuinely narrow index must.
+    point: list[list] = [
+        _index_row("Point", {field: ["RANGE"]})
+        for field in ("id", "name", "search_keys")]
+    point.append(_index_row(
+        "Point", {field: ["FULLTEXT"]
+                  for field in FalkorProjection._POINT_FTS_TARGET_FIELDS}))
+    assert _PointProbe(point)._point_fts_field_missing() is False
+    assert _PointProbe(
+        [_index_row("Point", {"id": ["RANGE"]})]
+    )._point_fts_field_missing() is True
 
 
 def test_a_bare_string_point_alias_is_not_manufactured_on_the_record():

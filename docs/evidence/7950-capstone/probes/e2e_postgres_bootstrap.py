@@ -188,6 +188,12 @@ MIGRATIONS = [
     # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses` on
     # `main` (#15644) — the list stood one migration short of the registry.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15708 — the alias MIRROR's record-side GIN index over `props->>'_aliasText'`.
+    # Since #15597 `record_lexical.LABEL_SERVED` names that expression as the
+    # record's answering surface, so a probe one migration short stands up a
+    # record whose text leg has NO index at all. Listed for the registry reason
+    # every entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261211000001_record_text_aliases.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

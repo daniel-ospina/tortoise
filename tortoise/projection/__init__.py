@@ -22311,16 +22311,23 @@ class FalkorProjection(
         (declared ⊆ required) that makes that a red instead of a silent no-op.
 
         A probe that cannot run returns True (repair, never assume done).
+
+        ⛔ ``#15708`` review (P3): this used to answer from the FIRST
+        ``CALL db.indexes()`` row whose label is ``Point`` — the exact first-match
+        reading ``_label_fts_index_is_current`` was generalised to remove. It is
+        the same hazard one label over: the catalogue is a per-INDEX listing, so
+        where a label answers several rows (the shape
+        ``tests/test_indexes.py::_range_indexes`` already normalises) a RANGE row
+        leading a FULLTEXT row read *missing* for an index that WAS current — and
+        this probe's ``True`` is the gate on the UNCONDITIONAL drop→recreate in
+        ``_fix_point_array_fts_props``. So the question is asked through that
+        helper, over EVERY row for the label MERGED, with the polarity inverted
+        (``is_current`` False ⇒ missing True). That also makes the FULLTEXT
+        requirement explicit: a RANGE index on a field cannot answer
+        ``queryNodes``, so it is not coverage.
         """
-        try:
-            for row in self.g.query("CALL db.indexes()").result_set:
-                if row and row[0] == "Point":
-                    kinds = row[2] or {}
-                    return any(f not in kinds
-                               for f in self._POINT_FTS_TARGET_FIELDS)
-            return True
-        except Exception:
-            return True
+        return not self._label_fts_index_is_current(
+            "Point", self._POINT_FTS_TARGET_FIELDS)
 
     #: The fields the Event FULLTEXT index is SUPPOSED to carry (#244) — the
     #: SAME list the sweep CREATES it with, so the migration's target cannot
