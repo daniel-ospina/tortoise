@@ -19241,6 +19241,18 @@ class TortoiseSDK:
         # dedup=True).
         explicit_id = props.pop("id", None)
         # Idempotency guard: dedup by content hash when requested
+        # ⛔ #15700 — WHETHER THE CALLER ASKED, versus whether the default did.
+        # The two are not the same instruction, and the difference decides what an
+        # explicit `id` outranks (see the dedup branch below):
+        #   * `dedup=True` SPELLED OUT is an ingest caller saying "fold onto
+        #     whatever holds this content, wherever it lives — I will follow the
+        #     id you resolved" (the commit endpoint's re-key machinery, #4654/
+        #     #4970: `create_point(kind, content, dedup=True, id=pid)` and then
+        #     `point_resolved_ids` remaps every downstream ref).
+        #   * the DEFAULT is not that instruction, and must not overrule an id a
+        #     caller named (measured: a caller-minted point vanished,
+        #     `test_prior_bound_4509`).
+        _dedup_asked = "dedup" in props
         dedup = props.pop("dedup", True)
         # ⛔ A JOURNAL KIND NEVER FOLDS, whatever the default is and whatever the
         # caller asks for. `diary` is the kind `tortoise_diary_write` writes, and
@@ -19361,22 +19373,26 @@ class TortoiseSDK:
             existing_id, _key_hits = self._resolve_dedup_hit(
                 content, pointKind=kind,
                 key=_supplied_key if _has_key else None)
-            # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, NOT A HINT.
-            # Every fold below RETURNS a different node than the caller named:
-            # the reply's id is the survivor's, the caller's id is never minted,
-            # and the write lands somewhere the caller did not point at. That is
-            # the #6110 "a dedup hit never silently reassigns a key" rule one
-            # level up (an id is the stronger address of the two), and it is
-            # measured: `create_point('statement', X, id='s1_t9')` followed by
-            # `create_point('statement', X, id='pt_real')` minted NOTHING for the
-            # second id (`test_prior_bound_4509.py::
-            # test_caller_minted_point_in_the_turn_namespace_survives`), and a
-            # deterministic-id corpus collapsed 3 of its 140 derived points
-            # (`test_battery_setup.py::TestEquivalence::test_batch_equals_naive`,
-            # whose batch writer addresses every point by id). Folding onto the
-            # node that ALREADY carries the caller's own id is untouched — that
-            # is what keeps a re-run idempotent.
-            if explicit_id is not None and existing_id != explicit_id:
+            # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, and the DEFAULT
+            # dedup does not outrank it. An IMPLICIT fold here RETURNS a different
+            # node than the caller named: the reply's id is the survivor's, the
+            # caller's id is never minted, and the write lands somewhere the
+            # caller did not point at — the #6110 "a dedup hit never silently
+            # reassigns a key" rule one level up (an id is the stronger address of
+            # the two). Measured: `create_point('statement', X, id='s1_t9')`
+            # followed by `create_point('statement', X, id='pt_real')` minted
+            # NOTHING for the second id (`test_prior_bound_4509.py::
+            # test_caller_minted_point_in_the_turn_namespace_survives`, GREEN on
+            # `origin/main`, where the default was False).
+            # ⛔ AN EXPLICIT `dedup=True` IS UNAFFECTED, and that is load-bearing:
+            # the commit endpoint writes deterministic `pt_<sha>` ids WITH
+            # `dedup=True` and depends on folding onto an existing-content node —
+            # `test_commit_endpoint.py::TestRekeyedPointResolvedIds` is that
+            # contract, and a blanket rule here broke all six of its rows.
+            # Folding onto the node that ALREADY carries the caller's own id is
+            # untouched either way, which is what keeps a re-run idempotent.
+            if (explicit_id is not None and existing_id != explicit_id
+                    and not _dedup_asked):
                 existing_id = None
             if _key_hits and len(_key_hits) > 1:
                 # A graph written before #6110 can already hold several points
@@ -19407,12 +19423,17 @@ class TortoiseSDK:
             #: True only when the SERVICE resolved this fold (a paraphrase), so
             #: the AX `dedup_folded` note is not added to every exact repeat.
             _service_fold = False
-            # ⛔ The paraphrase arm is an ADDRESS-IGNORING fold by construction
-            # (it resolves the prior by meaning, from anywhere in the window), so
-            # it is skipped when the caller NAMED the node: `exclude_id` already
-            # told it the caller's own id, and a hit on any OTHER id would land
-            # the write away from that address. An id-bearing re-write is the
-            # idempotency case, and the exact leg above already serves it.
+            # ⛔ The paraphrase arm never folds a write that NAMED its node. It
+            # resolves the prior by MEANING, from anywhere in the window, so a hit
+            # would land the write away from the id the caller gave — and unlike the
+            # exact leg there is no caller instruction that could authorise it (the
+            # arm is NEW in #15700, so no ingest caller predates it and none can be
+            # relying on it). Measured: a deterministic-id corpus (`naive_setup`
+            # writes EVERY point with `dedup=True, id=<derived>`) lost 3 of its 140
+            # derived points to paraphrase folds and stopped matching its own batch
+            # writer (`test_battery_setup.py::
+            # TestEquivalence::test_batch_equals_naive`). An id-bearing re-write is
+            # the idempotency case, and the exact leg above already serves it.
             if not existing_id and explicit_id is None:
                 _paraphrase = self._resolve_authored_paraphrase(
                     content, kind, exclude_id=explicit_id)
