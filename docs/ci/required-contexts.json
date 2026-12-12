@@ -1,5 +1,17 @@
 {
   "emitters": {
+    "Cadenced E1 Multi-Agent Coordination Rung (Nightly / Milestone)": [
+      [
+        "injection-eval-ladder.yml",
+        "e1-multi-agent-coordination"
+      ]
+    ],
+    "Speed-2 L2/L3 Counterfactuals &": [
+      [
+        "injection-eval-ladder.yml",
+        "speed2-counterfactual-and-reopen-gate"
+      ]
+    ],
     "agent-infra-ci": [
       [
         "ci.yml",
@@ -613,7 +625,7 @@
       ]
     ]
   },
-  "gate_digest": "9b7f534bb9e4474965991640c5e8b72fe2ef1f1c9f59cd7af6da6dae099a6f8c",
+  "gate_digest": "3031bf91c2e4c053ef9ce2ad69dd63cc0bf7642639ecc708883519924f8c6832",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -641,5 +653,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-11T23:34:50Z"
+  "verified_at": "2026-12-12T14:52:08Z"
 }
