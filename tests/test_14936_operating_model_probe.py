@@ -461,6 +461,8 @@ def test_the_alias_population_is_disclosed_because_it_raises_the_score():
 
     assert res["alias_gold_kinds"] == {"core:rule -> agent-ops:rule": 1}
     assert res["all"]["alias"] == 1
+    # the report carries the alias it resolved — the DATA, not the sentence
+    assert "core:rule -> agent-ops:rule" in probe.render("raw", res, "x.md")
 
 
 def test_an_object_named_by_a_claim_is_connected():
@@ -1245,6 +1247,98 @@ def test_mapping_shaped_non_relation_sections_rejected_by_matcher_and_referenced
     # ⛔ no private-helper assertion here: `_referenced_names` was deleted with the
     # refactor (dead code), and a pin on the replacement's NAME would be the shape
     # pin AGENTS.md refuses. `matched`/`linked` on the OUTPUT is the behaviour.
+
+
+def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
+    """Six arms where credit, disclosure and the COUNTS must follow the write path.
+
+    Each was reproduced against `execute_embed` / `sdk.commit_session`, and each one
+    reddens if its fix is reverted — the point of pinning them on the OUTPUT rather
+    than on the helper that implements them.
+
+    * a #10360-REFUSED point must not occupy the dedupe key (the writer registers
+      `point_ids` at the END of its loop body), so a later same-content point is still
+      written and the row still credits;
+    * an ENTITY carries no `about_entities` in the payload (`execute_embed` builds
+      `{name, kind, passes_frequency_gate}`) and Layer 1 reads the field only on points
+      and events — so an entity's own entry can neither buy nor refuse anything;
+    * the `about_entities` topic channel is points-only (#8653), so an Event's entry
+      buys no edge — and it is disclosed in ONE mode, not two;
+    * the binder's target lookup is LABEL-scoped (`_ROLE_TARGET` → `(n:{label})`), so an
+      `object` slot naming a Subject-kind entity cannot bind;
+    * a guard REDIRECT changes the landed label, so a redirect-away-from-subject name
+      keeps its topic-channel edge (and must not be disclosed as binder-owned);
+    * the three `emitted_*` counts are the same population as the rows.
+    """
+    row = _row(1, "A", "The p95 hit 4.0 seconds", "`agent-ops:rule`")
+
+    # ── a refused point does not claim the dedupe key ─────────────────────────
+    survivor = probe.score([row], {"points": [
+        {"content": "The p95 hit 4.0 seconds", "quote": "The p95 hit 5.5 seconds",
+         "pointKind": "statement"},
+        {"content": "The p95 hit 4.0 seconds", "quote": "The p95 hit 4.0 seconds",
+         "pointKind": "statement"}]}, 0.45, menu=MENU)
+    assert survivor["items"][0]["matched"] is True, survivor["items"][0]
+    assert survivor["emitted_points"] == 1, survivor
+
+    # ── an ENTITY's own about_entities neither buys nor refuses ───────────────
+    gate_row = _row(2, "A", "Release Gate governs Approvals", "`core:target`")
+    ent_about = probe.score([gate_row], {
+        "entities": [{"name": "Release Gate", "kind": "core:target",
+                      "about_entities": ["Ghost gate"]},
+                     {"name": "Approval Policy", "kind": "core:policy"}],
+        "relations": [{"src": "Release Gate", "dst": "Approval Policy",
+                       "predicate": "dependsOn"}]}, 0.45, menu=MENU)
+    assert ent_about["dangling_entity_refs"] == [], ent_about
+    assert ent_about["items"][0]["linked"] is True, ent_about["items"][0]
+
+    # ── an EVENT's about_entities buys no edge, disclosed exactly once ────────
+    ev_row = _row(3, "A", "the freeze was approved", "`core:decision`")
+    ev = probe.score([ev_row], {
+        "entities": [{"name": "Freeze", "kind": "core:target"}],
+        "events": [{"content": "the freeze was approved", "eventKind": "core:decision",
+                    "about_entities": ["Freeze"]},
+                   {"content": "another claim entirely", "eventKind": "core:decision",
+                    "about_entities": ["Ghost gate"]}]}, 0.45, menu=MENU)
+    assert ev["items"][0]["linked"] is False, ev["items"][0]
+    assert any("Freeze" in x and "points-only" in x for x in ev["unbound_refs"]), ev
+    # …and the unresolvable one is a SESSION refusal, not also an unbound ref
+    assert ev["dangling_entity_refs"] == ["Ghost gate"], ev
+    assert not any("Ghost gate" in x for x in ev["unbound_refs"]), ev
+
+    # ── an `object` slot naming a Subject-kind entity cannot bind ─────────────
+    obj_row = _row(4, "A", "acme ships widgets", "`agent-ops:rule`")
+    obj = probe.score([obj_row], {"entities": [{"name": "Acme", "kind": "core:team"}],
+                                  "points": [{"content": "acme ships widgets",
+                                              "pointKind": "statement",
+                                              "slots": {"object": [
+                                                  {"name": "Acme", "kind": "core:team",
+                                                   "confidence": 0.9}]}}]},
+                      0.45, menu=MENU)
+    assert obj["items"][0]["linked"] is False, obj["items"][0]
+    assert any(":Subject node" in x for x in obj["unbound_refs"]), obj
+
+    # ── a guard REDIRECT away from the subject label keeps the edge ───────────
+    # `acme/repo` declared `core:naturalPerson` LANDs as an Object (`core:Project`),
+    # so `subject_entity_names` discards it and the topic channel does write the edge.
+    red_row = _row(5, "A", "acme/repo ships retention", "`core:target`")
+    red = probe.score([red_row], {"entities": [{"name": "acme/repo",
+                                                "kind": "core:naturalPerson"}],
+                                  "points": [{"content": "acme/repo ships retention policy",
+                                              "pointKind": "statement",
+                                              "about_entities": ["acme/repo"]}]},
+                      0.45, menu=MENU)
+    assert red["items"][0]["linked"] is True, red["items"][0]
+    assert red["unbound_refs"] == [], red
+
+    # ── the counts are the same population as the rows ────────────────────────
+    counted = probe.score([row], {"points": [{"content": "", "pointKind": "statement"}],
+                                  "entities": [{"name": "Ok", "kind": "core:target"},
+                                               {"note": "nameless"}]},
+                          0.45, menu=MENU)
+    assert counted["emitted_points"] == 0, counted
+    assert counted["emitted_entities"] == 1, counted
+
 
 
 if __name__ == "__main__":  # pragma: no cover

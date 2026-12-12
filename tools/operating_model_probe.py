@@ -81,7 +81,7 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. TEN residuals remain, all stated at their source rather than
+  gate can drift. ELEVEN residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; a
   relation naming an entity S3 **HELD** is dropped by the write path and counted
@@ -108,7 +108,11 @@ WHAT IT DOES NOT DO
   the cut are one node to the writer and two here; a name the writer routes through
   the BINDER rather than the topic channel — a §5 SUBJECT-kind entity named by
   `about_entities` — credits nothing here, because the binder reads the claim's
-  `slots` (#1370/#4934); the writer's KIND REPAIRS are modelled only
+  `slots` (#1370/#4934), and the LANDED label comes from `kind_guards.resolve`, whose
+  PACK half is called with an empty install set (a pack guard whose premise needs the
+  graph's installed packs ABSTAINS here and the declared layer stands, so a
+  pack-redirected name is judged by its declared layer — under- AND over-count
+  depending on the direction of the redirect); the writer's KIND REPAIRS are modelled only
   where the caller supplies the master list — `score(master=…)` (which `main()`
   does) runs `_clean_slots` with the real vocabulary, so a minted slot kind is
   repaired exactly as the writer repairs it, while a caller that passes no master
@@ -528,7 +532,6 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
         folded = W["norm"](content)
         if folded in seen:
             continue
-        seen.add(folded)
         if label == "point":
             # ⛔ the #10360 value-fidelity refusal drops the point WHOLE, and it is
             # ARM-guarded plus `elif`-gated on the hard cut (`_hard_cut` fail-opens the
@@ -544,7 +547,14 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
                     str(item.get("quote") or "").strip(), W["MAX_QUOTE"]))
             if not hard_cut and W["refuse_rewritten_value"](
                     content, quote, warnings=[], armed=armed):
+                # ⛔ REGISTER AFTER the refusal, never before: the writer's
+                # `point_ids[n] = pid` runs at the END of its loop body
+                # (`extractor_v2`), so a REFUSED point never occupies the key — a
+                # later same-content point is still emitted. Registering first made
+                # that survivor look like a duplicate and scored its row
+                # `matched=False` for a claim the graph holds (round-8 review P1).
                 continue
+        seen.add(folded)
         out.append(item)
     return out
 
@@ -600,7 +610,14 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
     # ⛔ only the carriers that reach the payload: a reference on a dropped item never
     # meets Layer 1, so reporting it as a session refusal would claim the graph
     # receives nothing when the session commits (round-5 review).
+    # ⛔ and only the carriers Layer 1 READS it on — `commit_schema` iterates
+    # `payload.events` and `payload.points` for referential integrity, and
+    # `execute_embed` builds an entity as `{name, kind, passes_frequency_gate}` with no
+    # `about_entities` at all. So an ENTITY's own `about_entities` can never refuse a
+    # session, and reporting one as the loudest alarm was a false claim (round-8 review).
     for label, key, *_rest in BUCKETS:
+        if label == "entity":
+            continue
         for item in _payload_items(embed_list, label, key):
             about, _ignored = _about_entity_names(item)
             out |= {n for n in about if n not in entity_names}
@@ -610,7 +627,8 @@ def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str
 def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
                        master: dict | None = None,
                        subject_names: set[str] | None = None,
-                       subject_keys: set[tuple[str, str]] | None = None) -> list[str]:
+                       subject_keys: set[tuple[str, str]] | None = None,
+                       entity_names: set[str] | None = None) -> list[str]:
     """References that buy no edge but refuse nothing — the session still commits.
 
     Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
@@ -626,11 +644,18 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
     * an ``about_entities`` entry naming a §5 SUBJECT-kind entity — the writer skips
       the topic channel for those (the binder owns that edge and reads `slots`), so
       no `aboutObject` edge is created (#1370/#4934); and
-    * any ``about_entities`` entry on an EVENT — the topic channel is points-only, so
-      an event's entries materialize no `about*` edge at all (#8653).
+    * any RESOLVING ``about_entities`` entry on an EVENT — the topic channel is
+      points-only, so an event's entries materialize no `about*` edge at all (#8653).
+      ⛔ only the RESOLVING ones: an entry that names no emitted entity is a Layer-1
+      refusal and belongs to `_unresolved_about_refs` alone, and reporting it in BOTH
+      lists put one reference in two mutually exclusive modes (round-8 review).
     """
     out: set[str] = set()
     for label, key, *_rest in BUCKETS:
+        if label == "entity":
+            # `execute_embed` carries no `about_entities` on an entity, so nothing
+            # there can buy an edge — or refuse one (round-8 review).
+            continue
         for item in _payload_items(embed_list, label, key):
             about, ignored = _about_entity_names(item)
             out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
@@ -639,7 +664,8 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]],
                 # the topic channel is points-only (#8653) — disclosed, not silently
                 # ignored, so a reader does not read the entry as connectivity.
                 out |= {f"{n} (an EVENT's about_entities materializes no edge — the "
-                        f"topic channel is points-only, #8653)" for n in about}
+                        f"topic channel is points-only, #8653)"
+                        for n in about if n in (entity_names or set())}
                 slot_keys, unbound = _bound_slot_keys(item, label, entity_keys, master,
                                                       subject_keys)
                 out |= set(unbound)
@@ -978,7 +1004,7 @@ def _is_linked(p: dict, bucket: str = "",
     endpoints) and FOLDED where the writer's is `_norm` (operator endpoints) — see
     each set's own note below.
     """
-    about, _ignored = _about_entity_names(p)
+    about, _ignored = _about_entity_names(p) if bucket in ("point", "event") else (set(), [])
     names = entity_names or set()
     if about - names:
         # ⛔ The item names something the emission never produced. Layer 1 refuses the
@@ -1147,19 +1173,40 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # edge and must not credit connectivity (round-5 review). The predicate is fed the
     # PAYLOAD spelling, because `is_subject_kind` is a RAW comparison: the bare/lowered
     # form answered True for `Core:Team`, where both write doors answer False.
+    from tortoise.kind_guards import resolve as _guard_resolve
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
 
+    # ⛔ The label a name ends up with is what LANDED, not what the payload declared:
+    # `kind_guards.resolve` REDIRECTS (a repo-slug name declared `core:naturalPerson`
+    # lands as an Object / `core:Project`), and `sdk.commit_session` re-derives
+    # `subject_entity_names` from the landed layers — discarding a name whose only
+    # write was redirected away from the subject label. Deciding from the payload kind
+    # therefore claimed the binder owned an edge the topic channel DOES create, and
+    # printed that false reason to the reader (round-8 review). `resolve` is pure on
+    # the CORE path (no graph read); a pack guard whose premise needs the graph's
+    # install set is a declared residual, taken here as ABSTAIN (which `resolve` yields
+    # for an empty installed set: no redirect, the declared layer stands).
+    def _landed_is_subject(name: str, payload_kind: str) -> bool:
+        declared_layer = "subject" if _is_subject_kind(payload_kind) else "object"
+        try:
+            return _guard_resolve(name, declared_layer, payload_kind,
+                                  installed=frozenset()).layer == "subject"
+        except Exception:
+            return declared_layer == "subject"
+
     subject_names = {str(e.get("name") or "").strip() for e in entity_items
-                     if _is_subject_kind(_entity_payload_kind(e))} - {""}
+                     if _landed_is_subject(str(e.get("name") or "").strip(),
+                                           _entity_payload_kind(e))} - {""}
     # …and their SLOT keys, for the object-role label gate: the write door created
     # these as :Subject, and the binder's object lookup is scoped to :Object.
     subject_keys = {_entity_slot_key(e) for e in entity_items
-                    if _is_subject_kind(_entity_payload_kind(e))}
+                    if _landed_is_subject(str(e.get("name") or "").strip(),
+                                          _entity_payload_kind(e))}
     referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
                                   subject_keys)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
     unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys, master,
-                                      subject_names, subject_keys)
+                                      subject_names, subject_keys, emitted_names)
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
@@ -1248,9 +1295,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         x["gold_kind"] for x in results if x["population"] == "ambiguous")
     return {
         "threshold": threshold,
-        "emitted_points": len(_as_dicts(embed_list.get("points") or [], mapping_ok=False)),
-        "emitted_entities": len(_as_dicts(embed_list.get("entities") or [], mapping_ok=False)),
-        "emitted_events": len(_as_dicts(embed_list.get("events") or [], mapping_ok=False)),
+        # ⛔ the ONE population, for the counts as well as the rows: a report that
+        # says "2 points" while the graph receives 1 is two readers for one quantity,
+        # which is the defect this module's docstring names (round-8 review).
+        "emitted_points": len(_payload_items(embed_list, "point", "points")),
+        "emitted_entities": len(_payload_items(embed_list, "entity", "entities")),
+        "emitted_events": len(_payload_items(embed_list, "event", "events")),
         "emitted_relations": _relation_count(embed_list),
         # the writer's own answer, not the emission's claim: a relation it drops is
         # not an edge, so it cannot be what connects a row.
