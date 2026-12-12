@@ -14,10 +14,14 @@ name: Injection Eval Ladder (Speed 2 & Loop 3)
 
 on:
   schedule:
-    # Weekly Sunday 04:00 UTC
+    # Weekly Sunday 04:00 UTC (Speed-2 L2/L3 + #15816 reopen gate)
     - cron: '0 4 * * 0'
+    # Nightly 06:00 UTC (Cadenced E1 shared-graph multi-agent coordination rung)
+    - cron: '0 6 * * *'
   release:
     types: [published]
+  milestone:
+    types: [closed]
   push:
     branches: [main]
     paths:
@@ -46,6 +50,11 @@ on:
         required: false
         default: false
         type: boolean
+      run_e1:
+        description: 'Also execute the cadenced E1 multi-agent coordination job'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -64,6 +73,7 @@ env:
 jobs:
   speed2-counterfactual-and-reopen-gate:
     name: Speed-2 L2/L3 Counterfactuals & #15816 Reopen Gate
+    if: github.event_name != 'milestone' && (github.event_name != 'schedule' || github.event.schedule == '0 4 * * 0')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -115,14 +125,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p prev_verdicts
-          RUN_IDS=$(gh run list \
-            --repo "${{ github.repository }}" \
-            --workflow "injection-eval-ladder.yml" \
-            --branch main \
-            --status success \
-            --limit 5 \
-            --json databaseId \
-            --jq '.[].databaseId' || true)
+          # Query the Actions Artifacts API directly by artifact name so nightly E1 runs
+          # (which upload `injection-eval-e1`, not `injection-eval-verdict`) can NEVER starve
+          # lookup of the previous weekly Speed-2 `injection-eval-verdict` artifact on `main`.
+          RUN_IDS=$(gh api \
+            "repos/${{ github.repository }}/actions/artifacts?name=injection-eval-verdict&per_page=20" \
+            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | .workflow_run.id' || true)
           for RUN_ID in $RUN_IDS; do
             if gh run download "$RUN_ID" \
               --repo "${{ github.repository }}" \
@@ -202,4 +210,62 @@ jobs:
         run: |
           echo "::error::Speed-2 injection eval ladder did not produce a complete valid verdict (see verdict.json artifact)."
           cat verdict.json || true
+          exit 1
+
+  e1-multi-agent-coordination:
+    name: Cadenced E1 Multi-Agent Coordination Rung (Nightly / Milestone)
+    if: >-
+      github.event_name == 'milestone' ||
+      github.event_name == 'release' ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_e1 != false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev || uv sync
+
+      - name: Run E1 shared-graph 2-agent coordination rung (fail-closed)
+        id: e1
+        env:
+          TRANSPORT: ${{ github.event.inputs.transport || 'pi' }}
+          MODEL: ${{ github.event.inputs.model || '' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          MODEL_ARGS=()
+          if [ -n "$MODEL" ]; then
+            MODEL_ARGS=(--model="$MODEL")
+          fi
+          echo "transport=$TRANSPORT" >> "$GITHUB_OUTPUT"
+          set +e
+          uv run python evals/injection-ax/e1_coordination.py --check --transport "$TRANSPORT" "${MODEL_ARGS[@]}" --json > e1_receipt.json
+          E1_RC=$?
+          set -e
+          echo "e1_rc=$E1_RC" >> "$GITHUB_OUTPUT"
+          COMPLETE=$(uv run python -c 'import json; d=json.load(open("e1_receipt.json")); print("true" if d.get("complete") else "false")' 2>/dev/null || echo "false")
+          echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload E1 coordination receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.e1.outputs.transport == 'pi' && 'injection-eval-e1' || 'injection-eval-e1-scripted' }}
+          path: e1_receipt.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Fail closed if E1 run was incomplete
+        if: steps.e1.outputs.e1_rc != '0' || steps.e1.outputs.complete != 'true'
+        run: |
+          echo "::error::Cadenced E1 coordination run did not produce a complete receipt."
+          cat e1_receipt.json || true
           exit 1

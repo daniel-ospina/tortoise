@@ -50,7 +50,7 @@ Two conventions are not optional:
 | [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
 | [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
 | [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
-| [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 items × ≥2 wordings | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, preserve continuity/Arm 1, and route pull-vs-abstain accurately? |
+| [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 + 60 L3 + 9 E1 items | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, beat Arm 1 on coding/planning/coordination, and route accurately? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
