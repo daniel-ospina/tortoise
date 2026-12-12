@@ -1173,7 +1173,12 @@ def test_the_raw_arm_keeps_every_relation_it_emitted(monkeypatch, tmp_path):
     res = json.loads((out_dir / "raw.json").read_text())
     assert res["emitted_relations"] == len(calls), (
         "every piece emitted one relation; a merge that drops the section loses them all")
-    assert res["emitted_entities"] == 2 * len(calls)
+    assert res["emitted_entities"] == 2
+    # ⛔ ONE per unique `(name, kind)`, not one per PIECE: the raw arm extends
+    # `entities` once per piece, and `execute_embed` dedupes on `(name, kind)`
+    # (`key = (name, kind); if key in seen_entities: continue`), so the graph receives
+    # the two Objects once each. Counting per piece said "6 entities" where the writer
+    # writes 2 — the over-count this assertion used to PIN (round-10 review).
     # and the relation is what makes the recovered row connected
     first = next(r for r in res["items"] if r["id"] == 1)
     assert first["matched"] and first["linked"], first
@@ -1365,6 +1370,66 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
                           0.45, menu=MENU)
     assert counted["emitted_points"] == 0, counted
     assert counted["emitted_entities"] == 1, counted
+
+
+
+def test_the_writer_transforms_are_applied_PER_SECTION_not_uniformly():
+    """Three more arms where a writer transform was applied to some sections only.
+
+    * a POINT/EVENT kind is never written verbatim: the writer lands
+      `pkind or "statement"` and repairs `unclassified` (and, given the vocabulary, any
+      out-of-vocabulary kind) to `_POINT_FALLBACK`; an Event likewise lands
+      `core:occurrence`. Reading the raw field scored `kind_match=False` for a graph
+      that CARRIES the declared kind — a false miss by construction on the rows that
+      declare `core:statement`;
+    * an ENTITY is deduped on `(name, kind)`, so the `raw` arm's per-piece `extend` is
+      ONE node per unique pair, not one per piece;
+    * an operator is dropped on MORE than its mechanism: `if not src or not dst or
+      src == dst: continue` runs before any endpoint work, so a missing side or a
+      self-edge buys nothing and must not be counted as an operator the graph receives.
+    """
+    row = _row(1, "A", "retention is ninety days", "`core:statement`")
+
+    # ── the point/event KIND the graph lands ──────────────────────────────────
+    for declared in (None, "unclassified", "statement"):
+        point = {"content": "retention is ninety days"}
+        if declared is not None:
+            point["pointKind"] = declared
+        res = probe.score([row], {"points": [point]}, 0.45, menu=MENU)
+        assert res["items"][0]["emitted_kind"] == "statement", (declared, res["items"][0])
+        assert res["items"][0]["kind_match"] is True, (declared, res["items"][0])
+
+    # ⛔ the emitted kind, not the score: an EVENT kind is outside the claim-kind
+    # vocabulary the gold is resolved against, so only the LANDED default is asserted.
+    ev_row = _row(2, "A", "the freeze was approved", "`core:occurrence`")
+    ev = probe.score([ev_row], {"events": [{"content": "the freeze was approved"}]},
+                     0.45, menu=MENU)
+    assert ev["items"][0]["emitted_kind"] == "core:occurrence", ev["items"][0]
+
+    # ── an ENTITY is deduped on (name, kind) ─────────────────────────────────
+    ent_row = _row(3, "A", "Retention Policy owns this", "`core:team`")
+    dup = probe.score([ent_row], {"entities": [
+        {"name": "Retention Policy", "kind": "core:team"}] * 3}, 0.45, menu=MENU)
+    assert dup["emitted_entities"] == 1, dup
+    # …and a DIFFERENT kind is a different node, exactly as the writer's key says
+    two = probe.score([ent_row], {"entities": [
+        {"name": "Retention Policy", "kind": "core:team"},
+        {"name": "Retention Policy", "kind": "core:organization"}]}, 0.45, menu=MENU)
+    assert two["emitted_entities"] == 2, two
+
+    # ── an operator is admitted on its SIDES too, not only its mechanism ─────
+    op_row = _row(4, "A", "claim one", "`agent-ops:rule`")
+    claim = {"content": "claim one", "pointKind": "statement"}
+    for op in ({"op_type": "IMPL", "src": "claim one", "dst": ""},
+               {"op_type": "IMPL", "src": "claim one", "dst": "claim one"},
+               {"op_type": "SUPPORTS", "src": "claim one", "dst": "claim two"}):
+        res = probe.score([op_row], {"points": [claim], "operators": [op]},
+                          0.45, menu=MENU)
+        assert res["emitted_operators"] == 0, (op, res)
+    ok = probe.score([op_row], {"points": [claim],
+                                "operators": [{"op_type": "IMPL", "src": "claim one",
+                                               "dst": "claim two"}]}, 0.45, menu=MENU)
+    assert ok["emitted_operators"] == 1, ok
 
 
 

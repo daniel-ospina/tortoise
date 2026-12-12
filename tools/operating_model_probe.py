@@ -517,8 +517,22 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     if label == "entity":
         # ⛔ `execute_embed` drops a NAMELESS entity whole (`name = str(e.get("name",
         # "")).strip()`; `if not name: continue`), so one credited here is an item the
-        # graph never receives (round-7 review).
-        return [i for i in items if str(i.get("name") or "").strip()]
+        # graph never receives (round-7 review) — and then dedupes on `(name, kind)`
+        # (`key = (name, kind); if key in seen_entities: continue`), so an Object
+        # re-emitted by several pieces of the `raw` arm is ONE node. Counting it once per
+        # piece said "2 entities" where the graph receives 1 (round-10 review).
+        out: list[dict] = []
+        seen_entities: set[tuple[str, str]] = set()
+        for item in items:
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            key = (name, _entity_payload_kind(item))
+            if key in seen_entities:
+                continue
+            seen_entities.add(key)
+            out.append(item)
+        return out
     W = _writer_population()
     out: list[dict] = []
     seen: set[str] = set()
@@ -785,6 +799,26 @@ def _relation_count(embed_list: dict) -> int:
         # ABSENT, not falsy — the same distinction the writer draws (#11333).
         return 0
     return len(_relation_candidates(raw))
+
+
+def _operator_admitted(op: dict) -> bool:
+    """Does `execute_embed` put this operator on the payload AT ALL?
+
+    The two statically decidable gates, in the writer's order: the mechanism must be
+    one of `OPERATOR_TYPES` ("operator with unknown op_type … dropped") and BOTH sides
+    must be present and distinct (`if not src or not dst or src == dst: continue`). The
+    remaining arms — an endpoint the mint REFUSES or HOLDS — are the approximation
+    `_operator_endpoints` documents, and stay declared there.
+
+    ⛔ Without this the count and the leg beside it were two readers for one quantity:
+    the report printed `1 operators` while every operator named was credited nothing
+    (round-10 review).
+    """
+    if str(op.get("op_type") or "").upper() not in OPERATOR_TYPES:
+        return False
+    src = str(op.get("src") or "").strip()
+    dst = str(op.get("dst") or "").strip()
+    return bool(src) and bool(dst) and src != dst
 
 
 def _operator_endpoints(embed_list: dict,
@@ -1074,13 +1108,53 @@ def _is_linked(p: dict, bucket: str = "",
     return False
 
 
-def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
-    """The item's OWN declared kind, read from the bucket's kind field(s)."""
+def _emitted_kind(item: dict, fields: tuple[str, ...], label: str = "",
+                  master: dict | None = None) -> str:
+    """The kind the WRITE PATH lands for this item — its own default and repair.
+
+    ⛔ `execute_embed` never writes the declared spelling verbatim: a POINT lands as
+    `pkind or "statement"`, with `unclassified` and any kind outside the vocabulary
+    repaired to `_POINT_FALLBACK` ("statement"); an EVENT lands as
+    `ekind or "core:occurrence"` with the same two repairs to `_EVENT_FALLBACK`. Reading
+    the RAW field reported an EMPTY or `unclassified` kind for a graph that carries
+    `statement` — a false MISS by construction on the 25 ladder rows declaring
+    `core:statement`, which is the exact class #15960 exists to remove (round-10 review).
+
+    The vocabulary half needs ``master``; without it the default + `unclassified`
+    repair still applies and the OOV repair is NOT modelled — declared at the module
+    level, exactly as the entity arm is.
+    """
+    raw = ""
     for field in fields:
         v = item.get(field)
         if isinstance(v, str) and v.strip():
-            return v.strip()
-    return ""
+            raw = v.strip()
+            break
+    if label not in ("point", "event"):
+        return raw
+    from tortoise.extractor_v2 import (
+        _EVENT_FALLBACK,
+        _POINT_FALLBACK,
+        _event_kind_forms,
+    )
+    from tortoise.extractor_v2 import (
+        UNCLASSIFIED as _UNCLASSIFIED,
+    )
+
+    if label == "point":
+        kind = raw or _POINT_FALLBACK["kind"]
+        if kind.lower() == _UNCLASSIFIED:
+            return _POINT_FALLBACK["kind"]
+        if master is not None and kind.lower() not in {k.lower()
+                                                       for k in (master.get("points") or {})}:
+            return _POINT_FALLBACK["kind"]
+        return kind
+    kind = raw or _EVENT_FALLBACK["kind"]
+    if kind.lower() == _UNCLASSIFIED:
+        return _EVENT_FALLBACK["kind"]
+    if master is not None and kind.lower() not in _event_kind_forms(master):
+        return _EVENT_FALLBACK["kind"]
+    return kind
 
 
 def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...], bool]]:
@@ -1135,7 +1209,7 @@ def _default_menu() -> dict[str, str]:
 
 
 def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
-              index: dict[str, list[str]]):
+              index: dict[str, list[str]], master: dict | None = None):
     """The ONE item a row is credited to: the item carrying the gold kind first,
     then the best text overlap.
 
@@ -1145,8 +1219,8 @@ def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
     kind that WAS emitted — a false zero of exactly the class this repair is for.
     """
     def key(hit):
-        _ratio, _how, _label, item, fields = hit
-        k = oracle.resolve_kind(_emitted_kind(item, fields), menu, index)[0]
+        _ratio, _how, label, item, fields = hit
+        k = oracle.resolve_kind(_emitted_kind(item, fields, label, master), menu, index)[0]
         return (1 if gold_key is not None and k == gold_key else 0, _ratio)
 
     return max(hits, key=key)
@@ -1247,8 +1321,8 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         linked = False
         if matched:
             overlap, matched_by, bucket, item, kind_fields = _credited(
-                hits, gold_key, menu, index)
-            emitted_kind = _emitted_kind(item, kind_fields)
+                hits, gold_key, menu, index, master)
+            emitted_kind = _emitted_kind(item, kind_fields, bucket, master)
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
             linked = _is_linked(item, bucket, relations, operators, referenced,
@@ -1336,7 +1410,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # (round-9 review).
         "emitted_operators": sum(
             1 for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
-            if str(op.get("op_type") or "").upper() in OPERATOR_TYPES),
+            if _operator_admitted(op)),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),
