@@ -58,7 +58,9 @@ explicit `audience: private` / `confidential: true` in the same file: an explici
 private declaration wins over any override, because the failure that matters is
 publishing, not blocking.
 
-Exit codes: 0 clean (including Layer 1.5 fail-open) · 1 refusals · 2 usage or git.
+Exit codes: 0 clean (including Layer 1.5 fail-open) · 1 refusals · 2 usage or git ·
+3 PARTIAL, a `--diff` range whose merge base is missing (a shallow clone), so the
+add-then-delete arm was not measured — never a claim that the push is clean.
 """
 
 from __future__ import annotations
@@ -473,9 +475,11 @@ def _flow_depth(line: str) -> int:
     depth = 0
     quote = ""
     escaped = False
+    previous = ""
     for char in line:
         if escaped:
             escaped = False
+            previous = char
             continue
         if quote:
             if char == "\\" and quote == '"':
@@ -484,12 +488,13 @@ def _flow_depth(line: str) -> int:
                 quote = ""
         elif char in {'"', "'"}:
             quote = char
-        elif char == "#":
-            break
+        elif char == "#" and (previous == "" or previous.isspace()):
+            break  # a comment runs to end of line — but only where YAML says one starts
         elif char in "{[":
             depth += 1
         elif char in "}]":
             depth -= 1
+        previous = char
     return depth
 
 
@@ -523,7 +528,11 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     # leaving it in broke the scan on its first-class YAML token: `{\n  # generated\n
     #  "confidential": true\n}` published while the block spelling was refused (#15929
     # review). `_flow_depth` already ends a line at `#`; this is the same rule for the scan.
-    visible = re.sub(r"#[^\n]*", "", _QUOTED_SPAN.sub(swap, text))
+    # A `#` starts a comment only at the start of a line or after whitespace (YAML's rule).
+    # Stripping EVERY `#` ate the comma after a URL fragment (`…/page/#intro,`) and the scan
+    # then missed the declaration that followed it — a fail-open this PR introduced and a
+    # fresh review caught (#15929 review).
+    visible = re.sub(r"(?:^|(?<=\s))#[^\n]*", "", _QUOTED_SPAN.sub(swap, text))
     # A NODE PREFIX between the delimiter and the key (`{? confidential: true}`,
     # `{!!str confidential: true}`, `{&a confidential: true}`) names how the node is
     # written, not what it is — strip it and the key is where it was (#15929 review).
@@ -756,8 +765,31 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             overrides="marker",
             reason=(
                 "the frontmatter declares `audience` / `confidential` / `type` in a flow "
-                "collection (`{…}` / `[…]`, including JSON frontmatter), a form this "
+                "collection (`{…}` / `[…]`, as fenced JSON frontmatter does), a form this "
                 "parser does not read. State that value inline at the top level"
+            ),
+        )
+
+    # 2c. a guard key whose value is a block this parser cannot REDUCE (a nested mapping, a
+    #     sequence, a multi-line `>`/`|`) is the same UNKNOWN as 2b, so it gets the same
+    #     placing: a readable `audience: public` must not outbid it, and the marker above is
+    #     the escape. (It used to sit after step 3, which let `confidential: >` + a public
+    #     claim publish — measured at #15929 review.)
+    unreadable = sorted(
+        key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
+    )
+    if unreadable:
+        return Finding(
+            path=path,
+            layer="path/frontmatter",
+            rule="unparsed-frontmatter-block",
+            overrides="marker",
+            reason=(
+                "the frontmatter writes "
+                + ", ".join(f"`{part}:`" for part in unreadable)
+                + " as a value this parser does not read — a `>`/`|` block with more than "
+                "one line, a nested mapping or sequence. State the value inline and flat, "
+                "or declare the file publishable with a `public-repo-ok` marker"
             ),
         )
 
@@ -787,32 +819,6 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             ),
         )
 
-    # 6. a guard key whose value this parser cannot READ → refuse. A block whose value is
-    #    a nested mapping, a sequence, or more than one line is a declaration the guard
-    #    cannot reduce, and ignoring a declaration is the fail-open direction. (A value on
-    #    ONE indented line IS read — `_block_value` — so it never reaches here.)
-    #    A `public-repo-ok` marker still lifts it, because it is not a known-private
-    #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
-    #    (`unreadable_flow` is NOT here: a flow collection that names a guard key is refused
-    #    at step 2b, as an UNKNOWN whose marker still lifts it — earlier than this arm, so
-    #    appending it here again would be dead code behind that return.)
-    unreadable = sorted(
-        key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
-    )
-    if unreadable:
-        return Finding(
-            path=path,
-            layer="path/frontmatter",
-            rule="unparsed-frontmatter-block",
-            reason=(
-                "the frontmatter writes "
-                + ", ".join(f"`{part}:`" for part in unreadable)
-                + " as a value this parser does not read — a `>`/`|` block with more than "
-                "one line, a nested mapping or sequence, or a flow mapping. State the "
-                "value inline and flat, or declare the file publishable with a "
-                "`public-repo-ok` marker"
-            ),
-        )
     return None
 
 
@@ -1372,7 +1378,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Refuse to publish private company material in a public repository. "
             "Deterministic by default; `--semantic` adds the local-only jev pass."
         ),
-        epilog=("Exit codes: 0 clean (including a Layer 1.5 fail-open), 1 refused, 2 usage/git."),
+        epilog=(
+            "Exit codes: 0 clean (including a Layer 1.5 fail-open), 1 refused, "
+            "2 usage/git, 3 PARTIAL (no merge base: the add-then-delete arm was not "
+            "measured)."
+        ),
     )
     target = parser.add_mutually_exclusive_group()
     target.add_argument(

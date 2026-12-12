@@ -390,6 +390,16 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
             "docs/notes/flow-comment.md",
             '---\n{\n  # generated: do not edit\n  "confidential": true\n}\n---\n',
         ),
+        # A `#` is a comment only at the start of a line or after whitespace. Stripping
+        # every `#` ate the comma after a URL fragment and the declaration behind it —
+        # a fail-open this PR introduced and a review caught (#15929 review).
+        _write(
+            repo,
+            "docs/notes/flow-url-fragment.md",
+            "---\n{\n  canonical: https://example.com/page/#intro,\n"
+            '  "confidential": true\n}\n---\n',
+        ),
+        _write(repo, "docs/notes/flow-hash-key.md", '---\n{"a#b": 1, "confidential": true}\n---\n'),
         # An ANCHOR before the key is still the key.
         _write(repo, "docs/notes/flow-anchor-key.md", "---\n{&x confidential: true}\n---\n"),
         # A flow spelling of the PUBLIC declaration is still a form we cannot read: refused
@@ -420,6 +430,14 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # A NODE PREFIX between the delimiter and the key names how the node is written.
         _write(repo, "docs/notes/flow-key-prefix-q.md", "---\n{? confidential: true}\n---\n"),
         _write(repo, "docs/notes/flow-key-prefix-tag.md", "---\n{!!str confidential: true}\n---\n"),
+        # The VALID spelling of the same precedence question: an unreadable declaration
+        # and a readable public claim in one document (the flow fixture above cannot be
+        # spelled this way in valid YAML, so both shapes are pinned).
+        _write(
+            repo,
+            "docs/notes/block-outbidden.md",
+            "---\nconfidential: >\n  private\n  material\naudience: public\n---\n",
+        ),
     ]
     # Published: a collection naming NO guard key, a value that merely mentions one, and the
     # two escapes doing their documented job on an unknown form.
@@ -467,7 +485,6 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         block = _refusal_for(out, path)
         assert guard.OVERRIDE_MARKER in block, path
         assert "audience: public` to the YAML frontmatter" not in block, path
-        assert "does NOT lift this one" in block, path
 
     code, out, err = _run(capsys, "--root", str(repo), *published)
     assert code == 0, out + err

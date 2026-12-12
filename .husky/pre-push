@@ -89,20 +89,18 @@ fi
 # 1 is a refusal (from either layer — the semantic arm only returns 1 on
 # `private_strategy_or_commercial`, because every failure inside it prints a warning and
 # returns 0), 2 is "the check could not be run at all" (a bad `--diff`/`--at` ref, git
-# absent), 3 is "PARTIAL: measured, but one arm could not be derived on a shallow clone".
-# 1 and 2 may not be swallowed: a hook that exits 0 on a refusal is decoration. 3 is
-# downgraded to a warning by `_hook_exit` — the hook cannot fix the clone, and blocking
-# every push on a shallow checkout is how the local layer gets `--no-verify`d.
-# 3 is the tool's "PARTIAL" verdict: no merge base (a shallow clone), so the
-# add-then-delete arm could not be run. It is NOT a refusal (a refused path still exits 1
-# and blocks), and this hook cannot fix the clone — blocking here would turn every push on a
-# shallow checkout into `--no-verify`, which is the failure the local layer exists to
-# prevent. The remedy is printed by the tool and repeated here.
+# absent), 3 is the tool's PARTIAL verdict: no merge base — a shallow clone, or a
+# force-pushed base — so the add-then-delete arm could not be run. 1 and 2 may not be
+# swallowed: a hook that exits 0 on a refusal is decoration. 3 is downgraded to a warning by
+# `_hook_exit`, because it is NOT a refusal (a refused path still exits 1) and this hook
+# cannot fix the clone — blocking every push on a shallow checkout is how the local layer
+# gets `--no-verify`d, which is the failure it exists to prevent.
 _hook_exit() {
   if [ "$1" -eq 3 ]; then
-    echo "[public-repo-hygiene] PARTIAL: this clone is SHALLOW, so the check could not" >&2
-    echo "   measure the commits the push publishes. Run \`git fetch --unshallow\`" >&2
-    echo "   (or fetch the base branch) to grade the full population. Not blocking." >&2
+    echo "[public-repo-hygiene] PARTIAL: no merge base (a shallow clone, or a" >&2
+    echo "   force-pushed base), so the check could not measure the commits the push" >&2
+    echo "   publishes. Run \`git fetch --unshallow\` (or fetch the base branch) to grade" >&2
+    echo "   the full population. Not blocking." >&2
     return 0
   fi
   exit "$1"
