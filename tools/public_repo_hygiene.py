@@ -58,7 +58,9 @@ explicit `audience: private` / `confidential: true` in the same file: an explici
 private declaration wins over any override, because the failure that matters is
 publishing, not blocking.
 
-Exit codes: 0 clean (including Layer 1.5 fail-open) · 1 refusals · 2 usage or git.
+Exit codes: 0 clean (including Layer 1.5 fail-open) · 1 refusals · 2 usage or git ·
+3 PARTIAL, a `--diff` range whose merge base is missing (a shallow clone), so the
+add-then-delete arm was not measured — never a claim that the push is clean.
 """
 
 from __future__ import annotations
@@ -236,6 +238,12 @@ class Finding:
     layer: str
     rule: str
     reason: str
+    #: WHICH escape can lift this finding: "both" (the two documented recipes), "marker"
+    #: (a `public-repo-ok` line only — a readable `audience: public` cannot answer a form
+    #: this parser does not read, because step 2b runs BEFORE that arm), or "none" (an
+    #: explicit private declaration: the module docstring states it is never overridden).
+    #: Printing a recipe that cannot work is what teaches `--no-verify` (#15929 review).
+    overrides: str = "both"
 
     @property
     def destination(self) -> str:
@@ -346,8 +354,8 @@ def _decode(raw: bytes) -> str | None:
     bytes, so the binary test classified it as unreadable and EVERY content arm was
     skipped — the path rules were the only layer left, and the overrides the refusal
     prints did not work either. Measured at #15921 review: `\ufeff---\nconfidential:
-    true\n---` encoded UTF-16LE and UTF-16BE both returned None from `_head_text` (so
-    `--all`, `--staged` and `--diff` all reported OK) while the byte-equivalent
+    true\n---` encoded UTF-16LE and UTF-16BE both returned None from the then-file-head
+    reader (so `--all`, `--staged` and `--diff` all reported OK) while the byte-equivalent
     UTF-8-BOM twin was refused. `Out-File`/`>` in PowerShell 5.1 and Notepad's
     "Unicode" produce exactly those bytes, so the population is the same one the
     `utf-8-sig` comment below names."""
@@ -367,22 +375,42 @@ def _decode(raw: bytes) -> str | None:
     return raw.decode("utf-8-sig", errors="replace")
 
 
-def _head_text(path: Path) -> str | None:
-    """The first :data:`HEAD_BYTES` of a file as text, or None when it is not text."""
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(HEAD_BYTES)
-    except OSError:
-        return None
-    return _decode(head)
-
-
-#: Frontmatter keys this guard reads. A value written as a YAML BLOCK SCALAR
-#: (`type: >` then an indented value) is not read by the subset parser, so it is refused
-#: rather than silently ignored — the fail-closed direction, with `public-repo-ok` as the
-#: escape (see :func:`evaluate`'s step 6).
+#: Frontmatter keys this guard reads. A value this parser cannot reduce to a flat scalar
+#: (a multi-line `>`/`|` block, a nested mapping, a sequence) is refused rather than
+#: silently ignored — the fail-closed direction, with `public-repo-ok` as the escape (see
+#: :func:`evaluate`'s step 2c).
 GUARD_KEYS = frozenset({"audience", "confidential", "type"})
+#: A guard key named inside a FLOW collection (`{confidential: true}`, JSON frontmatter
+#: `{"confidential": true}`), where the value is in a form this parser does not read.
+#: Built FROM :data:`GUARD_KEYS` so a key added there cannot leave this arm blind, and
+#: tolerant of quotes (JSON keys) and of the collection spanning several lines.
+#: A flow collection that names none of them (`{tags: [public, docs]}`) is not a privacy
+#: declaration and is ignored.
+_GUARD_KEY_IN_FLOW = re.compile(
+    r"(?:^|[{,\[])\s*(?:&\S+\s+)?(?:" + "|".join(sorted(GUARD_KEYS)) + r")\s*:",
+    re.IGNORECASE,
+)
+#: One double- or single-quoted span — the unit a flow scan has to tell a KEY from a VALUE by.
+_QUOTED_SPAN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+#: A YAML/JSON escape inside a quoted key — `"\u0063onfidential"` IS `confidential`.
+_ESCAPED_CHAR = re.compile(r"\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+#: A leading tag or anchor on a node (`!!map {…}`, `&anchor {…}`) names its type, not its
+#: content — the collection still starts after it.
+_NODE_PREFIX = re.compile(r"^(?:[!&]\S+\s+)+")
 BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
+
+
+class Frontmatter(dict[str, str]):
+    """Top-level `key: value` pairs, plus whether a FLOW collection was seen.
+
+    The flow flag is an ATTRIBUTE, not a dict key, because a dict key lives in the
+    namespace the guarded document writes: a `__flow_mapping__:` line both SPOOFED the
+    sentinel and **cleared** a detection that had already fired (`fields.get(...)` on the
+    empty value it wrote), re-publishing `{confidential: true}` (#15929 review).
+    `_key_name()` always returns a `str`, so nothing a document writes can reach this.
+    """
+
+    unreadable_flow: bool = False
 
 
 def _key_name(raw_key: str) -> str:
@@ -403,14 +431,24 @@ def _scalar(value: str) -> str:
     `#`. A QUOTED value keeps its content verbatim — `audience: "public # really"` is one
     string, and cutting inside it would invent an override the file does not have.
 
+    A value that is ONLY a comment, or only a TAG (`audience: !!str`, whose scalar is on
+    the next line), is EMPTY — the caller then reads the block below it. Returning the
+    comment or the tag as if it were the value is how `confidential:  # do not publish`
+    followed by `  true` published: the lookahead for an indented value was gated on the
+    scalar being empty, and a comment is not empty (#15929 review).
+
     Measured before this (#15921 review): `confidential: true  # do not publish, NDA terms`
     was ALLOWED while the same line without the comment was refused — a fail-open on the
     only check that catches a private document at a public path."""
     value = value.strip()
-    # `!!str private` / `!!bool true` — a tag names the type, not part of the value.
-    tagged = re.match(r"!!\w+\s+", value)
+    # `!!str private` / `!<tag> true` / `&x true` — a node PROPERTY names how the value is
+    # written, not what it is, and leaving it in made `confidential: &x true` publish while
+    # the bare spelling was refused (#15929 review).
+    tagged = re.match(r"(?:[!&]\S*\s*)+", value)
     if tagged:
         value = value[tagged.end() :].strip()
+    if not value or value.startswith("#"):
+        return ""
     if value[:1] in {'"', "'"}:
         quote = value[0]
         end = value.find(quote, 1)
@@ -418,15 +456,217 @@ def _scalar(value: str) -> str:
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 
-def frontmatter(text: str) -> dict[str, str]:
+#: One indented line that is a VALUE rather than the start of a nested structure:
+#: `owner: x` is a mapping, `- x` a sequence, `{…}`/`[…]` a flow collection.
+_NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
+
+
+def _flow_depth(line: str) -> int:
+    """How many flow collections this line OPENS (negative when it closes more).
+
+    Quotes, ESCAPES and a `#` comment are respected, because `{"a: b"}` opens one
+    collection and a `#` after a value opens nothing. `(`/`)` are not YAML flow delimiters
+    and are ignored.
+
+    ⛔ A backslash escapes the next character INSIDE A DOUBLE-QUOTED span. Without that, an
+    escaped quote closed the quote early and a `}` in the VALUE was counted as the
+    collection's close, so the rest of the collection fell into the "indented line,
+    therefore not a key" branch and its declarations were INVISIBLE: measured at #15929
+    review (P0), `---\n{"title": "a \\" } b",\n "confidential": true}\n---` was accepted
+    while the same mapping written without the quoted value was refused."""
+    depth = 0
+    quote = ""
+    escaped = False
+    previous = ""
+    for char in line:
+        if escaped:
+            escaped = False
+            if not char.isspace():
+                previous = char
+            continue
+        if quote:
+            if char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in {'"', "'"} and (previous == "" or previous in "{[,:"):
+            # A quote opens a span only where a SCALAR can start, as in
+            # `_flow_names_guard_key`: an apostrophe in plain prose (`{note: it's fine}`)
+            # otherwise opened one that never closed, the braces after it stopped counting,
+            # and the collection read as UNTERMINATED — refused over text it does not read
+            # (#15929 review).
+            quote = char
+        elif char == "#" and (previous == "" or previous.isspace()):
+            break  # a comment runs to end of line — but only where YAML says one starts
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+        if not char.isspace():
+            previous = char
+    return depth
+
+
+def _unescape(body: str) -> str:
+    """The character a YAML/JSON escape names, so a quoted KEY compares as itself."""
+
+    def char(match: re.Match[str]) -> str:
+        code = int(next(g for g in match.groups() if g), 16)
+        # An escape may name a code point no platform can represent; the character is then
+        # unknowable, so keep the escape literal rather than raising.
+        return chr(code) if code <= sys.maxunicode else match.group(0)
+
+    return _ESCAPED_CHAR.sub(char, body)
+
+
+def _quoted_span_end(text: str, start: int) -> int:
+    """Index of the quote that CLOSES the span opened at `start`, or -1 when it never does.
+
+    `-1` is the important answer: a lone apostrophe in an unquoted flow scalar is text, not
+    an opener, and treating it as one blanked whatever sat between two of them.
+    """
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return index
+        if char == "\n" and quote == "'":
+            # A single-quoted YAML scalar may span lines; a bare apostrophe may not `-` either
+            # way, the span below is what decides, so keep scanning to the end of the text.
+            pass
+        index += 1
+    return -1
+
+
+def _flow_names_guard_key(flow: Sequence[str]) -> bool:
+    """Does a flow collection (possibly spanning lines) name a key this guard reads?
+
+    ⛔ The `{`/`[` and the key are often on DIFFERENT lines, and a JSON key is QUOTED — a
+    line-local, bare-word scan missed `{\n  "audience": "private"\n}`, which is ordinary
+    Jekyll/Hugo JSON frontmatter and read as no declaration at all (#15929 review).
+
+    A quoted span followed by `:` is a KEY and is unquoted (and unescaped, so
+    `"\u0063onfidential"` reads as `confidential`); anywhere else it is a VALUE and is
+    blanked, because a value that merely MENTIONS a guard key
+    (`{note: "see, audience: private above"}`) declares nothing (#15929 review).
+    """
+    text = "\n".join(flow)
+    # ONE quote-aware pass: quotes protect their content, and a `#` starts a comment only
+    # outside them and only at a line start or after whitespace (YAML's rule). Doing this in
+    # two regex passes cannot work — unquoting first LOSES the protection, and the comment
+    # strip then eats the `,` that separates keys: `{"Note #1": "x", "confidential": true}`
+    # published, and `{"x, type": "y"}` refused a document with no declaration at all
+    # (#15929 review, both directions).
+    visible: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in {'"', "'"}:
+            # A quote opens a span only where a SCALAR CAN START — after `{`, `[`, `,`, `:`
+            # or at the very beginning — and only if it CLOSES. Otherwise an apostrophe in
+            # plain prose opened one: `{a: it's ok, confidential: true, b: ok's}` blanked
+            # everything between the two apostrophes, hiding the key (#15929 review), and
+            # `{note: it's public, tags: [docs]}` was refused over a text it does not read.
+            # The previous VISIBLE character, not the previous raw one: a comment sits in
+            # the raw text, and looking past it made a quoted key after a comment line read
+            # as mid-scalar — so `{\n  # generated\n  "confidential": true\n}` stopped
+            # being refused (#15929 review).
+            previous = "".join(visible).rstrip()
+            # …and a NODE PROPERTY keeps scalar position: `{&a "confidential": true}`,
+            # `{!!str "…"}`, `{? "…"}` all wrap a scalar, and reading only the last
+            # character published all three (#15929 review, P0).
+            starts_scalar = bool(re.search(r"(?:^|[{,\[]|:)\s*(?:(?:[?&!]\S*)\s*)*$", previous))
+            end = _quoted_span_end(text, index) if starts_scalar else -1
+            if end < 0:
+                visible.append(char)
+                index += 1
+                continue
+            rest = text[end + 1 :]
+            body = text[index + 1 : end]
+            # A quoted span followed by `:` is a KEY — unescaped, so a JSON key written with
+            # a `\u` escape still compares as itself. Anywhere else it is a VALUE and is
+            # blanked, because a value that merely MENTIONS a guard key
+            # (`{"x, type": "y"}`) cannot be mistaken for one (#15929 review).
+            key = _unescape(body)
+            is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
+            visible.append(key if is_guard_key else '""')
+            index = end + 1
+            continue
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline
+            continue
+        visible.append(char)
+        index += 1
+    joined = "".join(visible)
+    # A NODE PREFIX between the delimiter and the key (`{? confidential: true}`,
+    # `{!!str confidential: true}`, `{&a confidential: true}`) names how the node is
+    # written, not what it is — strip it and the key is where it was (#15929 review).
+    joined = re.sub(r"([{,\[])\s*(?:[?&!]\S*\s+)+", r"\1 ", joined)
+    return bool(_GUARD_KEY_IN_FLOW.search(joined))
+
+
+def _block_is_alias(lines: Sequence[str], index: int) -> bool:
+    """Is the value on the following indented line written as an ALIAS (`*v`)?
+
+    The RAW line decides: `_scalar` strips quotes, so `"*v"` and `*v` are the same string by
+    the time a caller sees it — but only the second is an alias (#15929 review)."""
+    for look in lines[index + 1 :]:
+        stripped = look.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if look[:1] not in {" ", "\t"}:
+            return False
+        return stripped.startswith("*")
+    return False
+
+
+def _block_value(lines: Sequence[str], index: int) -> str:
+    """The value a `key:` wrote on the FOLLOWING indented line(s).
+
+    `key:` with an empty (or tag-only, or comment-only) inline value is how YAML spells a
+    value on the next line — `audience:` then `  private`, and the explicit block-scalar
+    twin `audience: >` then `  private`. This parser has no grammar, so it reads exactly
+    ONE flat scalar line and refuses to guess otherwise.
+
+    Returns "" when there is no indented block at all (the key genuinely has no value),
+    the value when the block is one flat scalar, and `>` when a block EXISTS this parser
+    cannot reduce — a nested mapping, a sequence, a flow collection, or a multi-line block
+    whose folding is not implemented. The distinction matters: "no value" is the absent
+    answer, and returning it for a block that is there is the fail-open this closes.
+
+    ⛔ `yaml.safe_load` reads `confidential:\n  true` as `True`; skipping the indented line
+    read it as NO declaration and the document published (#15929 review)."""
+    content: list[str] = []
+    for look in lines[index + 1 :]:
+        stripped = look.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if look[:1] not in {" ", "\t"}:
+            break
+        content.append(stripped)
+    if not content:
+        return ""
+    if len(content) == 1 and not _NESTED_VALUE.match(content[0]):
+        return _scalar(content[0])
+    return ">"
+
+
+def frontmatter(text: str) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
-    A deliberately small subset — no lists, no nesting, no anchors — because the
+    A deliberately small subset — no lists, no nesting — because the
     three keys this guard reads are always written as flat scalars, and a
     dependency on a real YAML parser would put a C extension on the pre-commit hot
-    path. Lines that are indented, blank, `#` comments or `-` items are skipped, so
+    path. Lines that are indented, blank, `#` comments or `-` items are skipped as KEYS, so
     a nested `audience:` under some other key can never be misread as the
-    document's own. A trailing `#` comment on a scalar IS understood (:func:`_scalar`),
+    document's own — but a value written on the indented line BELOW its key
+    (`audience:` then `  private`) IS that key's value, and :func:`_block_value` reads it.
+    A trailing `#` comment on a scalar IS understood (:func:`_scalar`),
     because it is ordinary YAML and leaving it in silently disarmed the
     private-declaration arm.
 
@@ -439,17 +679,105 @@ def frontmatter(text: str) -> dict[str, str]:
     while start < len(lines) and not lines[start].strip():
         start += 1
     if start >= len(lines) or lines[start].strip() != "---":
-        return {}
-    fields: dict[str, str] = {}
-    for line in lines[start + 1 :]:
+        return Frontmatter()
+    # The block itself, up to the closing fence (or the end of the head we read).
+    end = len(lines)
+    for probe in range(start + 1, len(lines)):
+        if lines[probe].strip() in {"---", "..."}:
+            end = probe
+            break
+    block = lines[start + 1 : end]
+    # ⛔ A block indented AS A WHOLE (`---\n  audience: private\n---`) is valid YAML — yaml
+    # reads it as the same top-level mapping — but every line was skipped as "indented", so
+    # the declaration vanished and the document published (#15929 review). The COMMON indent
+    # is normalised away, and only when every non-blank line shares it: a mixed block keeps
+    # its nesting, which is what `_block_value` reads.
+    # ⛔ A COMMENT line must not defeat the normalisation. Column-0 comments are what a
+    # generator writes above a block, and including one in the minimum dropped the floor to
+    # 0 — every indented line was then skipped as "the block below a key" and the declaration
+    # vanished: `---\n# generated file\n  confidential: true\n---` published (#15929 review).
+    indents = [
+        len(raw) - len(raw.lstrip())
+        for raw in block
+        if raw.strip() and not raw.lstrip().startswith("#")
+    ]
+    if indents and min(indents) > 0:
+        floor = min(indents)
+        block = [
+            raw[floor:] if raw.strip() and (len(raw) - len(raw.lstrip())) >= floor else raw
+            for raw in block
+        ]
+    fields = Frontmatter()
+    #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
+    flow: list[str] = []
+    flow_depth = 0
+    for index, line in enumerate(block):
         if line.strip() in {"---", "..."}:
             break
+        if flow_depth > 0:
+            flow.append(line)
+            flow_depth += _flow_depth(line)
+            if flow_depth <= 0:
+                if _flow_names_guard_key(flow):
+                    fields.unreadable_flow = True
+                flow, flow_depth = [], 0
+            continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
+            continue
+        # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
+        # `key:` line at all, so every declaration inside it is invisible to this parser.
+        # It is a DECLARATION only if it names a key this guard reads; a collection that
+        # names none of them (`{tags: [public, docs]}`) declares nothing and is ignored. A
+        # leading tag/anchor names the node's type, not its content, so `!!map {…}` is the
+        # same collection (#15929 review).
+        if _NODE_PREFIX.sub("", line)[:1] in {"{", "["}:
+            flow_depth = _flow_depth(line)
+            flow = [line]
+            if flow_depth <= 0:
+                if _flow_names_guard_key(flow):
+                    fields.unreadable_flow = True
+                flow, flow_depth = [], 0
+            continue
+        if line[:1] == "?":
+            # An EXPLICIT KEY (`? confidential` then `: true`) is a mapping this parser does
+            # not read; recording it as absent published the declaration (#15929 review).
+            fields.unreadable_flow = True
             continue
         key, sep, value = line.partition(":")
         if not sep:
             continue
-        fields[_key_name(key)] = _scalar(value)
+        # A node property on the KEY (`&a confidential: true`, `!!str confidential: true`)
+        # names how the key is written; the key is what follows it.
+        name = _key_name(_NODE_PREFIX.sub("", key))
+        # ⛔ The ALIAS test reads the RAW value, before `_scalar` strips quotes: a quoted
+        # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an
+        # unreadable form once the test ran on the parsed scalar (#15929 review).
+        if name in GUARD_KEYS and value.strip().startswith("*"):
+            fields.unreadable_flow = True
+            continue
+        scalar = _scalar(value)
+        # (An alias at the TOP of the value — `a: &v true` then `confidential: *v` — is
+        # caught above: it resolves to a value this parser cannot see, so it takes the same
+        # UNKNOWN arm as a flow collection.)
+        if not scalar or scalar in BLOCK_SCALAR_INDICATORS:
+            # The value, if any, is on the following INDENTED line(s) — `audience:` then
+            # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
+            # when the block cannot be reduced, so the unreadable arm still refuses it.
+            value_block = _block_value(block, index)
+            if value_block:
+                scalar = value_block
+                if name in GUARD_KEYS and _block_is_alias(block, index):
+                    # `confidential:` then an UNQUOTED `*v` is an alias too, and it lives one
+                    # line below the key — the same UNKNOWN. The test reads the RAW line:
+                    # a quoted `"*v"` there is the plain string `*v`, which published once
+                    # the test ran on the parsed scalar (#15929 review).
+                    fields.unreadable_flow = True
+                    continue
+        fields[name] = scalar
+    if flow and flow_depth > 0:
+        # Unterminated inside the frontmatter block: a collection this parser cannot close
+        # is one it cannot read, so it is refused rather than dropped on the floor.
+        fields.unreadable_flow = True
     return fields
 
 
@@ -476,11 +804,13 @@ def override_reason(text: str) -> str | None:
     return None
 
 
-def _hard_private_declaration(fields: dict[str, str]) -> str | None:
+def _hard_private_declaration(fields: Frontmatter) -> str | None:
     """Why the frontmatter declares this document private, or None.
 
-    These two beat every override — see the module docstring — because publishing
-    is the failure that cannot be undone by a later commit."""
+    These TWO beat every override — see the module docstring — because publishing is the
+    failure that cannot be undone by a later commit. A declaration in a form this parser
+    cannot read is NOT one of them: it is an UNKNOWN, refused by :func:`evaluate`'s step 2b,
+    where the marker still lifts it."""
     if fields.get("audience", "").strip().lower() == "private":
         return "the file's YAML frontmatter declares `audience: private`"
     if fields.get("confidential", "").strip().lower() in _TRUE_VALUES:
@@ -498,17 +828,37 @@ def _declares_public(fields: dict[str, str]) -> bool:
 def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Finding | None:
     """Layer 1 for one repo-relative path: a Finding when it must not publish.
 
-    The order of the checks IS the policy, and it is written out here so a
-    reordering is a visible decision rather than a refactor:
+    THE ORDER OF THESE CHECKS IS THE POLICY, and it is written out here so a reordering is
+    a visible decision rather than a refactor:
 
-    1. an explicit private declaration  → refuse (beats every override)
-    2. a `public-repo-ok` marker        → allow (the author declared it, in the file)
-    3. `audience: public`               → allow (same, in frontmatter)
-    4. a private-only path              → refuse (fixtures exempt, see FIXTURE_ROOTS)
-    5. a commercial `type:`             → refuse
+    0. an unreadable source                     → UsageError (exit 2, never a pass)
+    1. an explicit private declaration          → refuse (beats every override)
+    2. a `public-repo-ok` marker                → allow (the author declared it, in the file)
+    2b. a declaration in a form we cannot READ  → refuse, MARKER ONLY may lift it: it is an
+       (a flow collection / JSON frontmatter,       unknown, not a violation, and it must sit
+        an explicit `? key` block, an ALIAS value)    before 3 so `audience: public` cannot
+                                                     outbid an unreadable private declaration
+    2c. a guard-key block we cannot reduce      → refuse, MARKER ONLY may lift it: the SAME
+       (a multi-line `>`/`|`, a nested mapping)      unknown as 2b, for the same reason —
+                                                     which is why it is here and not after 5
+    3. `audience: public`                       → allow (same, in frontmatter)
+    4. a private-only path                      → refuse (fixtures exempt, see FIXTURE_ROOTS)
+    5. a commercial `type:`                     → refuse
     """
-    text = (read or _filesystem_reader(root))(path)
-    fields = frontmatter(text) if text is not None else {}
+    raw = (read or _filesystem_reader(root))(path)
+    text = _decode(raw) if raw is not None else None
+    # ⛔ The marker is scanned in a LENIENT decode when the file is not text. A binary (a
+    # chart named for a private class) cannot carry frontmatter, but `render()` prints
+    # `# public-repo-ok:` as the universal escape — scanning only strict text made that
+    # escape unreachable for the one file class with no other: measured at #15921 review, a
+    # PNG whose first bytes carried the marker was refused with advice it could not follow,
+    # leaving rename-or-`--no-verify`.
+    lenient = (
+        text
+        if text is not None
+        else (raw.decode("utf-8-sig", errors="replace") if raw is not None else None)
+    )
+    fields = frontmatter(text) if text is not None else Frontmatter()
 
     declared = _hard_private_declaration(fields)
     if declared is not None:
@@ -517,10 +867,55 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             layer="path/frontmatter",
             rule="private-frontmatter",
             reason=declared,
+            overrides="none",
         )
 
-    if text is not None and override_reason(text) is not None:
+    if lenient is not None and override_reason(lenient) is not None:
         return None
+
+    # 2b. a declaration written in a form this parser cannot READ — a flow collection
+    #     naming a guard key, an explicit `? key` block, or an ALIAS value — is refused
+    #     rather than skipped.
+    #     It is an UNKNOWN, not a violation: the marker above has already had its chance
+    #     (the documented "the override beats an UNKNOWN"), and it sits BEFORE the
+    #     `audience: public` arm so a readable public claim cannot outbid an unreadable
+    #     declaration (#15929 review, both directions).
+    if fields.unreadable_flow:
+        return Finding(
+            path=path,
+            layer="path/frontmatter",
+            rule="unparsed-frontmatter-form",
+            overrides="marker",
+            reason=(
+                "the frontmatter declares `audience` / `confidential` / `type` in a form "
+                "this parser does not read — a flow collection (`{…}` / `[…]`, as fenced "
+                "JSON frontmatter does), an explicit `? key` block, or a value written as "
+                "an ALIAS (`confidential: *v`). State that value inline at the top level"
+            ),
+        )
+
+    # 2c. a guard key whose value is a block this parser cannot REDUCE (a nested mapping, a
+    #     sequence, a multi-line `>`/`|`) is the same UNKNOWN as 2b, so it gets the same
+    #     placing: a readable `audience: public` must not outbid it, and the marker above is
+    #     the escape. (It used to sit after step 3, which let `confidential: >` + a public
+    #     claim publish — measured at #15929 review.)
+    unreadable = sorted(
+        key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
+    )
+    if unreadable:
+        return Finding(
+            path=path,
+            layer="path/frontmatter",
+            rule="unparsed-frontmatter-block",
+            overrides="marker",
+            reason=(
+                "the frontmatter writes "
+                + ", ".join(f"`{part}:`" for part in unreadable)
+                + " as a value this parser does not read — a `>`/`|` block with more than "
+                "one line, a nested mapping or sequence. State the value inline and flat, "
+                "or declare the file publishable with a `public-repo-ok` marker"
+            ),
+        )
 
     if _declares_public(fields):
         return None
@@ -548,43 +943,41 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             ),
         )
 
-    # 6. a guard key whose value this parser cannot READ → refuse. `type: >` with the
-    #    value on the next (indented, therefore skipped) line is a declaration the guard
-    #    would otherwise ignore, and ignoring a declaration is the fail-open direction.
-    #    A `public-repo-ok` marker still lifts it, because it is not a known-private
-    #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
-    unreadable = sorted(
-        key for key in GUARD_KEYS if fields.get(key, "").strip() in BLOCK_SCALAR_INDICATORS
-    )
-    if unreadable:
-        return Finding(
-            path=path,
-            layer="path/frontmatter",
-            rule="unparsed-frontmatter-block",
-            reason=(
-                "the frontmatter writes "
-                + ", ".join(f"`{key}:`" for key in unreadable)
-                + " as a YAML block scalar (`>`/`|`), which this parser does not read — state "
-                "the value inline, or declare the file publishable with a "
-                "`public-repo-ok` marker"
-            ),
-        )
     return None
 
 
 # ── target sets ────────────────────────────────────────────────────────────
 
 
-#: What the guard reads for one repo-relative path: its text, or None when it is not
-#: text. The MODE chooses it (see the module docstring) — the working tree is only the
-#: source for the modes that grade the working tree.
-Reader = Callable[[str], str | None]
+#: What the guard reads for one repo-relative path: its first HEAD_BYTES as RAW BYTES, or
+#: None when the object does not exist. Raw, not text, because the two questions this guard
+#: asks of the same bytes need different decodings: `frontmatter()` must refuse to parse a
+#: binary, while the `public-repo-ok` scan must still work on one (a chart named for a
+#: private class is a legitimate binary with a legitimate override). The MODE chooses the
+#: source — see the module docstring.
+Reader = Callable[[str], bytes | None]
 
 
 def _filesystem_reader(root: Path) -> Reader:
-    def read(path: str) -> str | None:
+    def read(path: str) -> bytes | None:
         full = root / path
-        return _head_text(full) if full.is_file() else None
+        try:
+            with full.open("rb") as handle:
+                return handle.read(HEAD_BYTES)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            # The answers that mean "there is no OBJECT to grade": absent, a path component
+            # that is not a directory, and the object being a directory (a tracked symlink
+            # that resolves to one). `IsADirectoryError` was left to the arm below, which
+            # turned `--all` — the CI command — into exit 2 on a repo that tracks such a link
+            # (#15929 review).
+            return None
+        except OSError as exc:
+            # ⛔ NOT `None`. `None` is this Reader's "the object does not exist" answer, and
+            # a file that cannot be READ is not a file with nothing to say: `None` graded it
+            # clean (path rules only, no warning, exit 0), so a `chmod 000` document that
+            # declared `confidential: true` reported "OK — nothing private-looking" (#15929
+            # review). "I could not read this" must never read as "this is clean".
+            raise UsageError(f"{path}: {exc}") from exc
 
     return read
 
@@ -623,24 +1016,47 @@ def _git_blob_reader(root: Path, spec: str) -> Reader:
     None: it is not part of the artifact this mode grades, so there is nothing to grade.
     """
 
-    def read(path: str) -> str | None:
+    def read(path: str) -> bytes | None:
         try:
             proc = subprocess.run(
                 ["git", "-C", str(root), "show", f"{spec}{path}"],
                 capture_output=True,
                 check=False,
+                env=_GIT_ENV,
             )
         except OSError as exc:  # git absent
             raise UsageError(f"cannot run git: {exc}") from exc
         if proc.returncode != 0:
-            return None
-        return _decode(proc.stdout[:HEAD_BYTES])
+            # `git show` fails for two different reasons and only ONE of them means "not
+            # part of this artifact": a missing object is an answer, a broken one is not.
+            # The messages below are matched in ENGLISH, which is why every git call runs
+            # with :data:`_GIT_ENV` — git ships gettext translations, and an NLS-enabled
+            # box would otherwise turn "absent" into "cannot grade" (#15929 review).
+            detail = proc.stderr.decode("utf-8", "replace").strip()
+            absent = (
+                "does not exist" in detail
+                or "not in the index" in detail
+                or "exists on disk, but not in" in detail
+                or "unknown revision" in detail
+                or "invalid object name" in detail
+            )
+            if absent:
+                return None
+            raise UsageError(f"cannot read {path} at {spec}: {detail or 'git show failed'}")
+        return proc.stdout[:HEAD_BYTES]
 
     return read
 
 
 class UsageError(RuntimeError):
     """A target set could not be determined (git absent, not a repo, bad ref)."""
+
+
+#: Git runs with a FIXED locale: `_git_blob_reader` distinguishes "this object does not
+#: exist" from "this object cannot be read" by matching git's own message, and git ships
+#: gettext translations — on an NLS-enabled box the absence message is translated and the
+#: answer flips to exit 2 (#15929 review).
+_GIT_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C"}
 
 
 def _git(root: Path, *args: str) -> str:
@@ -650,6 +1066,7 @@ def _git(root: Path, *args: str) -> str:
             capture_output=True,
             text=True,
             check=False,
+            env=_GIT_ENV,
         )
     except OSError as exc:  # git absent
         raise UsageError(f"cannot run git: {exc}") from exc
@@ -671,7 +1088,7 @@ def paths_staged(root: Path = ROOT) -> list[str]:
     return [line for line in out.split("\0") if line]
 
 
-def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
+def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> tuple[list[str], bool]:
     """Files this PUSH publishes: the branch's divergence from `ref`, plus history.
 
     Two properties, and the second is the one that matters:
@@ -687,9 +1104,13 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
       still in the history of the public repo forever (`CONTRIBUTING.md`). A
       tree-shaped population cannot see it, so `--diff` would report clean over the
       one failure that cannot be undone — measured: add `product/strategy/evil.md`
-      then delete it, and a tree diff reports "0 file(s) checked". Paths that no
-      longer exist are graded by the path rules alone (there is no text to read),
-      which is enough: the location IS the disclosure.
+      then delete it, and a tree diff reports "0 file(s) checked". Those paths are
+      graded by the PATH rules alone (there is no text left to read), which is enough:
+      the location IS the disclosure.
+
+    A degraded range (no merge base) returns only the paths that DIFFER, and says so on
+    stderr AND in the verdict: `main()` reports exit 3 for that run, because an arm it
+    could not measure is not a clean result (#15929 review).
 
     ⚠️ STATED RESIDUAL: for a file that was added and deleted inside the range, the
     content-only signals (private frontmatter, a private `type:`) cannot be read — the
@@ -704,8 +1125,12 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
     that does not resolve is a :class:`UsageError` rather than an empty set — an
     unresolvable base that silently checked nothing is the false pass this guard
     exists to prevent. A repository where `ref` is not an ancestor (a force-push,
-    an orphan base) makes `merge-base` fail; that degrades to `ref` itself, which
-    is a wider population, never a narrower one.
+    an orphan base, a SHALLOW clone) makes `merge-base` fail; that is ANNOUNCED on
+    stderr with its remedy, the population is bounded to the paths that DIFFER and
+    still exist at `at`, and the add-then-delete arm is then NOT measured rather than
+    answered from a range that spans the whole visible history — which on a shallow
+    clone meant 5,608 targets, 69 s, and refusals for documents deleted long before the
+    push, each advising an override on a file absent from the tree (#15929 review).
 
     `at` is the commit being published — `HEAD` for an ordinary run, and the ref git
     hands the pre-push hook for `git push origin other-branch` (#15921 review). The
@@ -713,31 +1138,92 @@ def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
     commits, so an uncommitted edit is neither graded nor counted."""
     _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
     _git(root, "rev-parse", "--verify", f"{at}^{{commit}}")
+    degraded = False
     try:
         base = _git(root, "merge-base", ref, at).strip() or ref
     except UsageError:
+        degraded = True
         base = ref
     out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, at)
     changed = [line for line in out.split("\0") if line]
+    if degraded:
+        # ⛔ A DEGRADED BASE IS ANNOUNCED AND BOUNDED, never absorbed. `merge-base` also
+        # fails on a SHALLOW clone, and then `base = ref` makes the range the whole visible
+        # history: `git log base..at` lists every path ever added, so the add-then-delete arm
+        # fires on documents that were deleted long before this push. Measured at #15921
+        # review on a shallow worktree: `--diff origin/main` (the command CONTRIBUTING.md and
+        # `.husky/pre-push` both tell an author to run) took 69 s and refused 21 paths absent
+        # at the pushed commit, each advising an override on a file that does not exist in
+        # it. With no merge base the range cannot answer "what did this push add", so the arm
+        # is not run and that is said out loud rather than counted as clean.
+        _warn(
+            f"cannot find a merge base between {ref} and {at} (a shallow clone, or a "
+            "force-pushed base): grading only the paths that DIFFER at the pushed commit. "
+            "The add-then-delete arm is NOT measured here — run `git fetch --unshallow` "
+            "(or fetch the base branch) for the precise population"
+        )
+        return sorted(changed), True
     # `--pretty=format:` keeps the sha/date noise out; every path here was ADDED in
-    # `base..at`, so a file removed later in the same range is still listed.
+    # `base..at`, so a file removed later in the same range is still listed. It is graded by
+    # the PATH rules only (there is no text at `at` to read), which is enough: the location
+    # IS the disclosure.
     added_out = _git(
         root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..{at}"
     )
     added = [line for line in added_out.split("\0") if line.strip()]
-    return sorted(set(changed) | set(added))
+    return sorted(set(changed) | set(added)), False
 
 
 # ── the refusal (AX) ───────────────────────────────────────────────────────
+
+
+def _remedy_lines(finding: Finding) -> list[str]:
+    """The HOW-TO half of a refusal, limited to the escapes that can ACTUALLY lift it.
+
+    Printing a recipe that cannot work is how a gate teaches `--no-verify`, and each arm
+    still loses to a private declaration stated in a form this parser understands."""
+    marker = [
+        "        any file -> add a line among the first 20, naming WHY it is public:",
+        f"            # {OVERRIDE_MARKER} <one-line reason this is safe to publish>",
+        "",
+    ]
+    if finding.overrides == "none":
+        return [
+            "   HOW TO FIX (this one is not overridable):",
+            "        a private declaration cannot be overridden by a marker or by an",
+            "        `audience: public` line — the destination above is where the",
+            "        content belongs.",
+            "",
+        ]
+    if finding.overrides == "marker":
+        return [
+            "   HOW TO OVERRIDE (only if this file really is safe to publish):",
+            *marker,
+            "        `audience: public` does NOT lift this one — the value is in a form this",
+            "        parser cannot read, so restate it inline (or use the marker above).",
+            "",
+        ]
+    return [
+        "   HOW TO OVERRIDE (only if this file really is safe to publish):",
+        "        markdown -> add `audience: public` to the YAML frontmatter, e.g.",
+        "            ---",
+        "            audience: public",
+        "            ---",
+        *marker,
+        "        An `audience: private` / `confidential: true` in the same file wins over",
+        "        both: an explicit private declaration is never overridden.",
+        "",
+    ]
 
 
 def render(findings: Sequence[Finding]) -> str:
     """The refusal block: WHY, WHERE TO PUT IT INSTEAD, HOW TO OVERRIDE.
 
     Every refusal carries all three, because a gate that only says "no" is a gate
-    an agent works around: it renames the file or moves it one directory over. The
-    override is printed unconditionally (not "contact an admin") because the honest
-    statement is that the author knows something the guard does not."""
+    an agent works around: it renames the file or moves it one directory over. WHICH
+    override is printed is not unconditional — :func:`_remedy_lines` prints only the ones
+    that can actually lift that finding (`Finding.overrides`), because a recipe that cannot
+    work is how a gate teaches `--no-verify`."""
     lines: list[str] = [
         "",
         f"⛔ public-repo hygiene — {len(findings)} file(s) refused "
@@ -758,18 +1244,9 @@ def render(findings: Sequence[Finding]) -> str:
                 "   WHERE TO PUT IT INSTEAD:",
                 f"        {finding.destination}",
                 f"        (in a sibling checkout of the private repo: ../{finding.destination})",
-                "   HOW TO OVERRIDE (only if this file really is safe to publish):",
-                "        markdown -> add `audience: public` to the YAML frontmatter, e.g.",
-                "            ---",
-                "            audience: public",
-                "            ---",
-                "        any file -> add a line among the first 20, naming WHY it is public:",
-                f"            # {OVERRIDE_MARKER} <one-line reason this is safe to publish>",
-                "        An `audience: private` / `confidential: true` in the same file wins over",
-                "        both: an explicit private declaration is never overridden.",
-                "",
             ]
         )
+        lines.extend(_remedy_lines(finding))
     return "\n".join(lines)
 
 
@@ -938,12 +1415,11 @@ def semantic_findings(
     for path in paths:
         if not path.lower().endswith(".md") or path in deterministic or _is_fixture(path):
             continue
-        text = read_one(path)
+        raw = read_one(path)
+        text = _decode(raw) if raw is not None else None
         if text is None:
             continue
         fields = frontmatter(text)
-        if _hard_private_declaration(fields) is not None:
-            continue  # a refusal Layer 1 already produced; never silently skipped
         if _declares_public(fields):
             continue
         # ⛔ The SAME override Layer 1 honours, or a Layer 1.5 refusal would tell an
@@ -1032,7 +1508,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Refuse to publish private company material in a public repository. "
             "Deterministic by default; `--semantic` adds the local-only jev pass."
         ),
-        epilog=("Exit codes: 0 clean (including a Layer 1.5 fail-open), 1 refused, 2 usage/git."),
+        epilog=(
+            "Exit codes: 0 clean (including a Layer 1.5 fail-open), 1 refused, "
+            "2 usage/git, 3 PARTIAL (no merge base: the add-then-delete arm was not "
+            "measured)."
+        ),
     )
     target = parser.add_mutually_exclusive_group()
     target.add_argument(
@@ -1108,6 +1588,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "looking like it honoured the request"
         )
 
+    if args.paths and (args.all or args.staged):
+        parser.error(
+            "--all / --staged and explicit paths are different target sets, and the positional "
+            "branch wins: `--all <path>` would grade ONE working-tree file and exit 0 while the "
+            "caller reads the exit code as 'the whole tree is clean'. Pass either the mode or "
+            "the paths"
+        )
+
     if args.paths and args.diff:
         parser.error(
             "--diff and explicit paths are two different target sets, and the positional branch "
@@ -1116,15 +1604,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             "either --diff/--at, or the paths"
         )
 
+    degraded = False
     try:
         if args.paths:
             targets = [_repo_relative(path, root) for path in args.paths]
+            missing = []
+            for path in targets:
+                try:
+                    if not (root / path).is_file():
+                        missing.append(path)
+                except OSError as exc:
+                    # Same rule as the reader: a stat that could not be performed is a third
+                    # state (exit 2), never "absent, therefore clean" and never a traceback
+                    # whose exit status is 1 — the code this tool defines as "refused".
+                    raise UsageError(f"cannot stat {path}: {exc}") from exc
+            if missing:
+                raise UsageError(
+                    "does not name a file in the working tree: "
+                    + ", ".join(missing)
+                    + " — an explicit path is graded as it is on disk, and reporting a "
+                    "directory or a missing path as `checked` is a pass over nothing"
+                )
             reader: Reader = _filesystem_reader(root)
         elif args.all:
             targets = paths_all(root)
             reader = _filesystem_reader(root)
         elif args.diff:
-            targets = paths_diff(args.diff, root, args.at)
+            targets, degraded = paths_diff(args.diff, root, args.at)
             # `at` — the commit a push publishes (`HEAD` for an ordinary run, the pushed
             # ref for `git push origin other-branch`). NOT the working tree: pre-push runs
             # after the commit, so an unstaged edit is not what leaves the machine.
@@ -1139,27 +1645,51 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     deterministic: dict[str, Finding] = {}
     for path in targets:
-        finding = evaluate(path, root, reader)
+        try:
+            finding = evaluate(path, root, reader)
+        except UsageError as exc:
+            # A file the reader could not read is a file this run could not grade; the
+            # third state is the honest answer, never a pass over it.
+            _warn(f"cannot grade {exc}")
+            return 2
         if finding is not None:
             deterministic[path] = finding
 
     findings = list(deterministic.values())
     if args.semantic:
-        findings.extend(
-            semantic_findings(
-                targets,
-                deterministic=deterministic,
-                timeout=args.semantic_timeout,
-                root=root,
-                read=reader,
+        try:
+            findings.extend(
+                semantic_findings(
+                    targets,
+                    deterministic=deterministic,
+                    timeout=args.semantic_timeout,
+                    root=root,
+                    read=reader,
+                )
             )
-        )
+        except UsageError as exc:
+            # The reader can fail on the SECOND pass over the same paths (it raises on an
+            # OSError now), and an uncaught one exits 1 — the code this tool defines as
+            # "refused". It is the third state (#15929 review).
+            _warn(f"cannot grade {exc}")
+            return 2
 
     if findings:
         print(render(findings))
         return 1
 
     scope = f"explicit paths ({len(targets)})" if args.paths else f"{len(targets)} file(s)"
+    if degraded:
+        # ⛔ A refusal above still wins (1): a known-bad path blocks the push whatever else
+        # could not be measured. But with NOTHING refused, a degraded range is not a clean
+        # result — one arm was not run — so the verdict is the third state, and the OK line
+        # does not claim "nothing private-looking" about a population it could not derive.
+        print(
+            f"public-repo hygiene: PARTIAL — {scope} checked in the paths that differ; "
+            "the add-then-delete arm was NOT measured (no merge base — "
+            "`git fetch --unshallow`)"
+        )
+        return 3
     print(f"public-repo hygiene: OK — {scope} checked, nothing private-looking")
     return 0
 

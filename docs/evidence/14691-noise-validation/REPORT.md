@@ -28,7 +28,7 @@ grows **+81 %** (134 → 243) while the entity layers move far less — **Subjec
 
 | # | test | verdict | the numbers |
 |---|---|---|---|
-| **T1** | duplicate multiplication | **FAIL** | pass 1 → `Point 134 · Event 12 · Subject 10 · Object 25 · Source 6`; pass 2 → `Point 243 · Event 26 · Subject 10 · Object 29 · Source 12`. **+109 Points (+81 %), +14 Events, +4 Objects, +6 Sources, +19 operators, +90 structure rows.** `Subject +0`, `0` same-name entity duplicates. **40 of the 61 Points the write receipt reports for pass 2 (66 %)** re-state a pass-1 Point at ≥ 0.80 content-token overlap (31 of them at 1.00) — and all 40 were written anyway: 28 carry `dedup: "new"` (not recognised at all), and 12 took the `content_hash_hit` path, i.e. recognised as a duplicate and created regardless. Every one of the 12 content-hash hits is a restatement.** Relations did **not** grow: 26 written on pass 1, 21 on pass 2 (−5). |
+| **T1** | duplicate multiplication | **FAIL** | pass 1 → `Point 134 · Event 12 · Subject 10 · Object 25 · Source 6`; pass 2 → `Point 243 · Event 26 · Subject 10 · Object 29 · Source 12`. **+109 Points (+81 %), +14 Events, +4 Objects, +6 Sources, +19 operators, +90 structure rows.** `Subject +0`, `0` same-name entity duplicates. **40 of the 61 Points the write receipt reports for pass 2 (66 %)** re-state a pass-1 Point at ≥ 0.80 content-token overlap (31 of them at 1.00). ⛔ Of those 40, **28 carry `dedup: "new"` (not recognised at all) and were minted anyway**, while **12 took the `content_hash_hit` path — which resolves onto the existing node and mints nothing** (`tortoise/dedup_classify.py:8-9`; 11 of the 12 match a pass-1 `point_id` and the 12th matches a pass-2 one), so those 12 did not grow the graph. Every one of the 12 content-hash hits is a restatement.** Relations did **not** grow: 26 written on pass 1, 21 on pass 2 (−5). |
 | **T2** | same fact, two wordings | **FAIL** | the goal fact ("40 restaurant accounts by December … 18 today, 22 to go") is stated in **doc-03** and restated in **doc-06**. Ingesting doc-06 added **+15 Points, +1 Object, +1 Event, +1 Source** and produced **2 distinct goal Points with no shared id** (`shared: []`) — so the goal leg fails: the goal fact is **two sentences per wording**, and a resolution test is the right bar (a complete merge resolves two ids; a count of shared ids would pass a half merge and fail a complete one), so what fails here is that **both** doc-06 candidates resolve to **none** of doc-03's ids. The entity delta is non-zero too. The retrieval probe's **top hit is `doc-03-replay`** — the pass-2 duplicate outranks the original. ⛔ The rule's *"carrying two sources"* leg is **not graded**: the `sources` door answers per-Source POINT COUNTS, not point→Source links, so the question cannot be put to the committed readback at all (gap **D7**). |
 | **T3** | orphan share | **FAIL** | of the **30 entities the doors can enumerate**, **7 (23.3 %)** have **no entity→entity edge** in either write receipt — so the *share* leg passes (23 % is far from "the majority is orphaned" — graded strictly: at exactly 50 % neither side is a majority, so the clause fails there). **The second conjunct fails**: `RULE_T3` also requires every orphan's name to be stated in the corpus, graded as verbatim or **≥ 0.80** of the name's own content-token overlap (the band `RULE_T1` uses), and **3 of the 7 fall below that** — `the ownership map` (`core:standard`, best 0.500 vs doc-04), `the cold-chain rules as operational preferences` (`core:strategy`, best 0.600) and `chilled-goods operation` (`core:workflow`, best 0.667). Every orphan is named in §5 with its traceability, and §5 states this predicate's two limits. The **door** says **0 of 30 are isolated** — because it counts a Point mention as a neighbour (§7 D4). |
 | **T4** | type collapse | **PASS** | flat distribution `Point 243 · Event 26 · Subject 10 · Object 29 · Source 12`; **13 distinct entity kinds used**: `core:naturalPerson` 3, `core:role` 3, `core:organization` 4, `core:workflow` 3, `core:strategy` 3, `core:agreement` 2, `core:standard` 2, `core:goal` 1, `core:decision` **1**, `core:Project` 1, `agent-ops:rule` 3, `venture:actionItem` 3, `product-strategy:customerSegment` 1. A decision is represented by a **decision-kind entity** (`the delivery partner decision`, `core:decision`), the **3 `core:role` entities are Subject-layer** (Sales Lead, Finance Director, Operations Lead), and documents land as **Sources** (6 per pass). ⛔ Disclosed, not graded: the decision **SENTENCES** are Points and land as `statement` kind — 2 decisions are stated and `decision_point_kinds` is `["statement"]`, with the 80 event-kind Points unrelated to them. The typed representation exists; the decision's own sentence is still a statement. |
@@ -67,11 +67,12 @@ Two different layers behave in two different ways, and the difference is the fin
 
 * **Entity identity holds.** `Subject +0`, `Object +4`, and **0** names that resolve to two ids. The
   dedup that exists works at the *entity/name* layer.
-* **The Point layer does not.** 61 Points were created on pass 2; **40 of them re-state a pass-1
-  Point** at ≥ 0.80 content-token overlap — **31 of the 40 at 1.00** — and **28 of those 40 carry
-  `dedup: "new"`** (not recognised at all) while **12 took the `content_hash_hit` path and were
-  created regardless**; all 12 hash hits in the run are restatements. `merges: 0`, `deletions: 0` on every document
-  in both passes. Examples (full list in `out/t1-t5-score.json` → `tests.T1.restated_points_pass_2`):
+* **The Point layer does not.** Pass 2's write receipt returns **61 point rows — 49 minted and 12 folded**;
+  **40 of the 61 re-state a pass-1 Point** at ≥ 0.80 content-token overlap — **31 of the 40 at 1.00** — and
+  **28 of those 40 carry `dedup: "new"`** (not recognised at all) and were **minted**; the other **12 took the
+  `content_hash_hit` path, which FOLDS onto the node it matched and mints nothing**, so those 12 are
+  not growth (`merges: 0`, `deletions: 0` on every document in both passes). Every one of the 12 hash
+  hits in the run is a restatement. Examples (full list in `out/t1-t5-score.json` → `tests.T1.restated_points_pass_2`):
 
   | overlap | dedup | pass 2 said | pass 1 already held |
   |---|---|---|---|
@@ -223,10 +224,10 @@ The issue forbids changing the extractor in this lane. The measurements point at
 missing rule:
 
 1. **The Point write path needs the rule the entity path already has.** 40 of 61 pass-2 Points restate
-   a pass-1 Point at ≥ 0.80 overlap — 28 tagged `new`, 12 recognised by content hash and written
-   anyway; the writer that reconciles a
-   *name* to an entity has no counterpart that reconciles a *claim* to an existing Point (the
-   `content_hash_hit` path exists and created the row anyway).
+   a pass-1 Point at ≥ 0.80 overlap — 28 tagged `new` and minted, 12 recognised by content hash and
+   FOLDED onto the node they matched (so the hash arm works and is not the defect); the writer that
+   reconciles a
+   *name* to an entity has no counterpart that reconciles a *claim* to an existing Point.
 2. **"Two wordings, one thing" needs a merge, not a dedup verdict.** T2's failure is not a failed hash
    match — it is that no step asks "is this the same fact, said differently", which is the definition of
    the test.
