@@ -5171,7 +5171,10 @@ enumerating one. With it OFF, nothing changes on a graph that has not been cut o
 consequences, both load-bearing:
 
 1. **On a graph that holds a `public.record_cursor` row, the ENUMERATED arm is REFUSED by name** —
-   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:7569`). The cursor
+   `record_projection._refuse_an_enumerated_replay` (`tortoise/record_projection.py:8724`; before
+   `#14948` this read the number 7569 — a line inside `_narrative_statements`, an unrelated §9.1
+   upsert branch. Nothing checks these numbers now, so this one was re-read by hand against the
+   definition rather than trusted from the prose). The cursor
    ROW is the fact, not the mode, which is exactly why the flag must be rolled **after** the seeding.
 2. **The order is `sweep` → `seed --journal <path>` → `arm` (per graph) → THEN the flag for the box.**
    `tortoise/live_write.py:105-109` states that order and names
