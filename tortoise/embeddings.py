@@ -2553,8 +2553,10 @@ def encode_for_row(
             # already-embedded row with the SAME text counts and loses nothing;
             # a CHANGED-text re-write used to leave a stale vector the null-only
             # repair read clean over, and since #13451 the two folds that can
-            # move their text clear the vector instead — so that case is now a
-            # NULL the repair collects); and
+            # move their text clear the vector instead WHEN AN ENCODE WAS
+            # ATTEMPTED — so that case is now a NULL the repair collects, while
+            # an arm that skips the encode still leaves the stale one (`#15945`));
+            # and
             # the line below explains once per process PER CAUSE what the two
             # numbers mean — a bulk write must not storm the log with one line
             # per row, and the cause travels with the line so the one entry an

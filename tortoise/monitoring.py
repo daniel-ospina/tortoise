@@ -1007,8 +1007,9 @@ DERIVED_EMBED_DECLINE_COUNT = Counter(
     "bound skipped a cold embedder (#13417). Unit = a declined WRITE: "
     "graph_fold is an UPPER BOUND on rows the dense leg lost (an ON MATCH "
     "re-write that stores the SAME text preserves a stored vector and loses "
-    "nothing; #13451 made the changed-text case land at NULL instead of leaving "
-    "a stale vector the null-only repair reported clean), record_derivation is "
+    "nothing; #13451 made the ATTEMPTED-encode changed-text case land at "
+    "NULL instead of leaving a stale vector the null-only repair reported clean, "
+    "while an arm that skips the encode still does, #15945), record_derivation is "
     "repaired by tools/record_vector_backfill.py, and one live create can "
     "decline once per leg.",
     ["decline"],
