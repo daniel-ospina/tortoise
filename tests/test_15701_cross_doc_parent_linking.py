@@ -270,6 +270,73 @@ class TestCrossDocumentParentLinking:
             p for p in ()] or out["relations"] == []
         assert out["stats"]["store_partners_used"] == []
 
+    def test_a_later_sentence_in_the_SAME_item_is_not_a_mention(self) -> None:
+        """A capital proves a proper noun only WITHIN a sentence.
+
+        ⛔ Round 3 split on the ITEM boundary, so one prepended sentence re-opened the
+        false write: "…last quarter. Platform teams shipped …" wrote
+        `Platform --supports--> <feature>` for the ordinary word. Multi-sentence item
+        content is a live shape (the `#14911` corpus feeds points like
+        "Tortoise is our product. Tortoise ships …").
+        """
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "Traffic doubled last quarter. Platform teams "
+                                   "shipped hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-p", "name": "Platform",
+                             "kind": "product-strategy:product", "summary": ""}])
+        assert out["relations"] == []
+        assert out["stats"]["store_partners_used"] == []
+
+    def test_a_word_across_a_full_stop_never_forms_a_name(self) -> None:
+        """`We benchmarked Acme. Corp shipped …` is not a mention of `Acme Corp`."""
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "We benchmarked Acme. Corp shipped "
+                                   "hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-acme", "name": "Acme Corp",
+                             "kind": "product-strategy:product",
+                             "summary": ""}])
+        assert out["relations"] == []
+
+    def test_a_mid_sentence_name_is_still_a_mention(self) -> None:
+        """The sentence split must not become a recall hole: mid-sentence names match."""
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "The report says Acme Corp shipped "
+                                   "hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-acme", "name": "Acme Corp",
+                             "kind": "product-strategy:product",
+                             "summary": ""}])
+        assert [r["predicate"] for r in out["relations"]] == ["supports"]
+
     def test_two_items_never_join_into_a_name(self) -> None:
         """`…benchmarked Acme.` + `Corp shipped…` is not a mention of `Acme Corp`."""
         batch = {

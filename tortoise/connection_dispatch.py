@@ -684,6 +684,29 @@ def _cased_tokens(text: object) -> list[str]:
     return _CASED_TOKEN_RE.findall(str(text or ""))
 
 
+#: Sentence terminators + line breaks — the boundary a capital stops being evidence
+#: across. Declared, and deliberately narrow: it splits, it does not parse.
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
+
+
+def _sentence_tokens(text: object) -> list[list[str]]:
+    """The text's tokens, ONE LIST PER SENTENCE — the unit a capital proves anything in.
+
+    ⛔ A capital proves a proper noun only WITHIN a sentence: "…last quarter. Platform
+    teams shipped it" opens a sentence, so that capital is the SENTENCE's, not the
+    name's. Splitting only on the ITEM boundary left every later sentence's first word
+    reading as a name (`#15701` review round 4, measured: one prepended sentence
+    re-opened the false write). The same split stops two words either side of a full
+    stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
+    """
+    out: list[list[str]] = []
+    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
+        tokens = _cased_tokens(chunk)
+        if tokens:
+            out.append(tokens)
+    return out
+
+
 def _mentions_name(tokens: Sequence[str],
                    name_tokens: Sequence[str]) -> bool:
     """Does ONE item's token list NAME this entity? — the cross-document mention test.
@@ -1456,7 +1479,7 @@ def _dispatch_declared(
         declared = declared_relation_pairs() or {}
     emitted = _existing_edges(embed_list)
     batch_folds = {_fold(e.get("name")) for e in entities}
-    # The document's own words, one token list PER ITEM — the mention test a stored
+    # The document's own words, one token list PER SENTENCE — the mention test a stored
     # partner must pass, on BOTH sides in ONE token space (`_cased_tokens`).
     #
     # ⛔ THREE PROPERTIES, each earned by a measured miss (`#15701` review):
@@ -1472,9 +1495,12 @@ def _dispatch_declared(
     # ⛔ PER ITEM, never one joined string: joining the batch's items put a space
     # between two documents' words and manufactured a contiguous run no item stated
     # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
-    item_tokens = [
-        _cased_tokens(item.get("content"))
+    # ⛔ PER SENTENCE, not per item: a capital is proper-noun evidence only where it
+    # is not the opening of a sentence. See `_sentence_tokens`.
+    sentence_tokens = [
+        tokens
         for _index, item in _batch_items(embed_list)
+        for tokens in _sentence_tokens(item.get("content"))
     ]
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
@@ -1492,7 +1518,7 @@ def _dispatch_declared(
         # stand in for the entity the document actually wrote.
         if (not fold or not name_tokens or fold in batch_folds
                 or not any(_mentions_name(tokens, name_tokens)
-                           for tokens in item_tokens)):
+                           for tokens in sentence_tokens)):
             continue
         partners.append((stored, True))
     for a in entities:

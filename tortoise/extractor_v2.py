@@ -20176,8 +20176,12 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         bucket["calls_without_cost"] = unpriced
         bucket["calls_priced_from_table"] = priced_from_table
         bucket["calls_without_usage"] = max(0, calls - succeeded)
-        bucket["usage_present"] = bool(prompt or completion
-                                       or charge_usd is not None)
+        # ⛔ A CHARGE IS NOT A USAGE BLOCK (`#15701` review round 4). `usage_present`
+        # ANDs conservatively across a lane ("any usage-less call ⇒ never silently
+        # priced"), and a rung that materialised `cost_usd: 0.0` with no tokens used to
+        # claim `True` — so a reader keyed on it counted attempts with no meter at all
+        # as METERED, understating `unmetered_attempts`.
+        bucket["usage_present"] = bool(prompt or completion)
         stage_stats = {
             "attempts": calls,
             "cost": {
