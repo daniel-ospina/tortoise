@@ -284,7 +284,15 @@ def _is_fixture(path: str) -> bool:
     test made a fixture's verdict depend on spelling: with the rules case-insensitive and
     this test case-sensitive, `engineering/Experiments/D9-UNIT-ECONOMICS.md` was refused
     (over-block) while `engineering/experiments/...` was exempt. An exemption and a rule
-    that disagree about case is one of them being wrong about the filesystem."""
+    that disagree about case is one of them being wrong about the filesystem.
+
+    ⚠️ STATED CONSEQUENCE of folding the ROOT: on a case-SENSITIVE filesystem (CI is
+    `ubuntu-latest`) `Tests/` is a different directory from `tests/`, so the fold exempts a
+    case-variant of a fixture root too. Accepted rather than special-cased: the canonical
+    spelling is already exempt by design (the fixture exemption is itself a stated residual),
+    only the two unanchored basename globs can be reached from under such a prefix — the
+    anchored directory rules cannot — and the alternative is the over-block this fold fixed.
+    """
     folded = path.lower()
     return any(folded.startswith(root.lower()) for root in FIXTURE_ROOTS)
 

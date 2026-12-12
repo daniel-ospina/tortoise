@@ -498,9 +498,11 @@ A refusal prints **why** (the rule), **where the content belongs** (`premise-lab
 
 ⚠️ **The two hooks run only once husky is installed** — `core.hooksPath` is unset in a fresh
 checkout (`#672`), so on a bare clone `.husky/pre-commit` and `.husky/pre-push` are inert and CI is
-the only enforcement, which is *after* the push. Until they are live, **run the command yourself as
-the last step before pushing** (`--staged`, or `--diff origin/main`), and do not read "the hook is
-in the repo" as "the hook ran". The override is deliberate and takes one of two forms, in the file itself:
+the only enforcement, which is *after* the push — and only over the tree a merge would publish, so a
+document added and then deleted on the same branch is invisible to it. Until the hooks are live,
+**run the command yourself as the last step before pushing**: `--diff origin/main` (`--staged`
+belongs *before the commit* — it is empty after one, and reports `0 file(s) checked`). And do not
+read "the hook is in the repo" as "the hook ran". The override is deliberate and takes one of two forms, in the file itself:
 `audience: public` in YAML frontmatter, or a `# public-repo-ok: <reason>` line among the first 20.
 ⛔ Both LOSE to an `audience: private` / `confidential: true` in the same file, and neither is a
 substitute for asking whether the document should be public at all. `--semantic` (Layer 1.5) asks
