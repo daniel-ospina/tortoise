@@ -15929,8 +15929,14 @@ def stamp_batch_source_identity(
     Stamping one of several sources on an item whose turn could not be resolved would
     be a GUESS, and the guess decides a write: it would assert sameness with a
     document the point may not have come from, letting a cross-source replacement
-    land. Left unstated, ``_same_source``'s one-sided arm refuses the replacement
-    instead — the fail-safe direction the ruling asks for.
+    land. Left unstated in a batch that NAMES more than one source, ``_same_source``
+    refuses the replacement instead — the one-sided arm when the other side states an
+    identity, and its ``multi_source`` arm when it does not. ⛔ That second arm is
+    load-bearing, because unstated is also what an AMBIGUOUS item looks like: without
+    it, a pair of such items read as one source and the cross-document replacement
+    still landed (measured before that arm existed: stamps ``[None, None]``, verdict
+    ``supersedes``, one ``supersede_pairs`` entry — the same write, through a different
+    stamp, as the ``['docA', 'docA']`` case this function exists to prevent).
 
     ⛔ **COPY-ON-WRITE.** Every item and the outer batch are shallow-copied, so
     ``result["s2_embed"]``, ``admission["admitted_*"]`` and every other alias of
@@ -16009,6 +16015,15 @@ def stamp_batch_source_identity(
         return {**item, "source_ref": _resolved} if _resolved else dict(item)
 
     return {**embed_list,
+            #: ⛔ THE BATCH FACT THE DISPATCHER CANNOT DERIVE ON ITS OWN (#16005 review).
+            #: When EVERY item is ambiguous, no item states two sources either — so a
+            #: dispatcher reading the item rows alone sees an unlabelled batch and reads
+            #: two unstated sides as one source. This marker is the evidence: the TURNS
+            #: named more than one source, so absence on an item means "could not be
+            #: anchored", never "same source". `connection_dispatch.dispatch_connections`
+            #: reads it into `triage_pairs(multi_source=...)`, which is what makes
+            #: `_same_source` refuse the replacement.
+            "_multi_source": len(_all_sources) > 1,
             "points": [_stamped(_i) for _i in _points],
             "events": [_stamped(_i) for _i in _events]}
 

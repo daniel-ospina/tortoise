@@ -2358,12 +2358,33 @@ def question_scope(embed_list: Mapping,
     return scopes
 
 
+def _names_more_than_one_source(rows: Iterable[object]) -> bool:
+    """Whether these rows state MORE THAN ONE distinct ``source_ref``.
+
+    ⛔ THE BATCH FACT ``_same_source``'s both-unstated arm needs (#16005 review). Absence
+    of a ``source_ref`` on one row means *unstated*; absence on BOTH rows does not mean
+    *same source* when the batch demonstrably carries two — it means neither side could
+    be anchored, which is exactly the case a replacement must not be permitted to decide
+    (``#14924``: two sources disagreeing is a conflict, never a replacement).
+    """
+    seen: set[str] = set()
+    for row in rows:
+        src = row.get("source_ref") if isinstance(row, Mapping) else None
+        if not src:
+            continue
+        seen.add(str(src))
+        if len(seen) > 1:
+            return True
+    return False
+
+
 def triage_pairs(
     scopes: Sequence[Mapping],
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     constraints: Sequence[Any] | None = None,
+    multi_source: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -2396,12 +2417,22 @@ def triage_pairs(
        comes back as ``contradiction``, enforced here in code whatever the seam said
        (``provenance_downgraded`` on the verdict records it).
 
+    ``multi_source`` is the BATCH fact guard 5's unstated arm needs: when it is ``True``,
+    two sides that each state NO source are not read as one source — an unanchorable or
+    AMBIGUOUS item is unstated by construction (``extractor_v2.stamp_batch_source_identity``
+    refuses to guess), and letting that absence mean *sameness* is the hole this PR's own
+    review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
+    ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
+
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
     eval's ``T-nand`` tier compares the two mechanisms on identical inputs. The
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
+    if multi_source is None:
+        multi_source = _names_more_than_one_source(
+            a for scope in scopes for a in (scope.get("assertions") or ()))
     stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
@@ -2412,6 +2443,10 @@ def triage_pairs(
     # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
     # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
+        if multi_source:
+            #: One construction, on the scope, so BOTH readers (`_provenance_line`'s hint
+            #: and `_same_source`'s gate) see the same fact and cannot drift apart.
+            scope = {**scope, "multi_source": True}
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
         # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
@@ -2476,6 +2511,18 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     caller that labels NONE of its items is indistinguishable from a single capture and
     still replaces across documents — the capture no longer is one, a hand-built batch can
     be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
+
+    ⛔ **THE ASSUMPTION IS NOT TAKEN WHEN THE BATCH CONTRADICTS IT** (``multi_source``,
+    #16005 review). A batch that states two or more sources is a MULTI-source batch even
+    when THIS pair's two sides state none — and a side is unstated for exactly two
+    reasons: its quote could not be anchored, or it was AMBIGUOUS (it matched more than
+    one source, so the stamper refused to pin it). Reading that absence as sameness let
+    the very cross-document replacement this guard exists to refuse land: measured on the
+    two-document batch whose turns share one sentence, the pair stamped `[None, None]` and
+    `supersede_pairs` still held one entry. So in a multi-source batch the both-unstated
+    arm returns ``False`` — the fail-safe direction, since a NAND for two same-source
+    statements over-records a conflict while a CORRECTS edge across two parties is a write
+    the ruling forbids outright.
     """
     if scope.get("same_author") is False:
         return False
@@ -2486,7 +2533,7 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
         # documents — the risky direction — so an unstated side now refuses the
         # replacement rather than assuming it.
         return bool(src_a and src_b and str(src_a) == str(src_b))
-    return True
+    return not scope.get("multi_source")
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
@@ -2926,6 +2973,15 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
         return "SAME standing source/conversation."
     if src_a or src_b:
         return _CROSS_SOURCE_PROVENANCE
+    if scope.get("multi_source"):
+        # ⛔ NEITHER SIDE STATED A SOURCE IN A BATCH THAT NAMES MORE THAN ONE — which is
+        # what an AMBIGUOUS or unanchorable item looks like (`#16005` review). Telling the
+        # model "one conversation" here would state the opposite of what the code then
+        # enforces (:func:`_same_source` refuses the replacement), so the hint says what
+        # the gate does and the model is not invited into a replacement it cannot have.
+        return ("Neither side states a source, and this batch names more than one — an "
+                "unstated side is not the same source, so a replacement is refused and "
+                "recorded as a contradiction.")
     return ("No source identity distinguishes the two sides (treat them as one "
             "conversation; a replacement still needs an explicit update cue).")
 
@@ -3599,7 +3655,17 @@ def dispatch_connections(
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
             scopes, decider=decider, escalate=bounded_escalate,
-            constraints=constraints)
+            constraints=constraints,
+            #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
+            #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
+            #: item is AMBIGUOUS, the turns still named several sources and no item carries
+            #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
+            #: not from `scopes`, because `nand_candidates` drops already-seen assertions
+            #: and could lose the second source (#16005 review).
+            multi_source=(bool(embed_list.get("_multi_source"))
+                          or _names_more_than_one_source(
+                              [*(embed_list.get("points") or ()),
+                               *(embed_list.get("events") or ())])))
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "

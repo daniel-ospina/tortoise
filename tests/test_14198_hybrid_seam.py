@@ -1318,6 +1318,62 @@ class TestCaptureProvenanceThreading15892:
             "the anchoring decision never reached the receipt — the warnings sink is not "
             f"wired; warnings were {warns}")
 
+    def test_an_ambiguous_quote_does_not_let_a_cross_document_replacement_land(self) -> None:
+        """⛔ THE WHOLE POINT OF THE AMBIGUITY ARM: the WRITE is refused, not just the stamp.
+
+        Two documents whose turns contain the SAME sentence make one item's quote match
+        BOTH sources, so the stamper leaves it unstated. That is only a fix if the
+        dispatch then refuses the replacement: an unstated side is ABSENCE, and reading
+        absence as sameness is the both-unstated arm of `_same_source`. Measured before the
+        `multi_source` arm existed: stamps `[None, None]`, verdict `supersedes`, one
+        `supersede_pairs` entry — the cross-document write the `#14924` ruling forbids,
+        landing through the guard that exists to refuse it.
+
+        The second half is the control that keeps the gate from over-blocking: a DEFAULT
+        capture (plain `{"role", "content"}` turns, one source) must still replace, or
+        every single-session update would turn into a fabricated conflict.
+        """
+        from tortoise import extractor_v2 as v2
+
+        def batch(quotes: list[str]) -> dict:
+            return {
+                "points": [{"content": f"claim {i}", "quote": q,
+                            "about_entities": ["the lease"]}
+                           for i, q in enumerate(quotes)],
+                "events": [], "entities": [{"name": "the lease", "kind": ""}],
+                "operators": [], "relations": [],
+            }
+
+        _same = "The lease is annual."
+        two_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _same, "doc_id": "docA"},
+            {"role": "user", "content": _same, "doc_id": "docB"},
+        ])
+        stamped = v2.stamp_batch_source_identity(
+            batch([_same, _same]), two_docs, session_id="S1")
+        assert [p.get("source_ref") for p in stamped["points"]] == [None, None], stamped
+
+        out = dispatch_connections(stamped, escalate=stub_label("replacement"))
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
+        assert out["nand"][0].get("provenance_downgraded") is True, out["nand"][0]
+        assert out["supersede_pairs"] == [], (
+            "an ambiguous quote pinned nothing, and the pair was then read as ONE source, "
+            f"so a cross-document replacement landed; got {out['supersede_pairs']}")
+
+        # ── the control: ONE source still replaces (`session:<id>` on both sides).
+        one_doc = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease says 1000."},
+            {"role": "user", "content": "The lease now says 1200."},
+        ])
+        stamped_one = v2.stamp_batch_source_identity(
+            batch(["The lease says 1000.", "The lease now says 1200."]), one_doc,
+            session_id="S1")
+        assert [p.get("source_ref") for p in stamped_one["points"]] == [
+            "session:S1", "session:S1"], stamped_one
+        ok = dispatch_connections(stamped_one, escalate=stub_label("replacement"))
+        assert ok["nand"][0]["verdict"] == NLI_SUPERSEDE, ok["nand"][0]
+        assert len(ok["supersede_pairs"]) == 1, ok["supersede_pairs"]
+
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.
 

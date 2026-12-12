@@ -368,9 +368,11 @@ def batch_for(case: dict) -> dict:
         {"role": "user", "content": case["b"],
          **(({"doc_id": _doc("b")}) if _doc else {})},
     ]
-    # ⛔ The OUTPUT_CONTRACT fields a real point carries (§`quote` is the anchor E3
-    # resolves against; `source_turn_id` is the model's ADVISORY index), so the stamping is
-    # exercised through `_resolve_source_turn` rather than handed an already-labelled item.
+    # ⛔ The OUTPUT_CONTRACT fields a real point carries (§`quote` is the anchor the
+    # capture's own stamping resolves against; `source_turn_id` is the model's ADVISORY
+    # index, which `stamp_batch_source_identity` never consults), so the item is stamped by
+    # a UNIQUE VERBATIM quote match rather than handed an already-labelled one — and a
+    # quote that matches more than one source is left unstated instead of pinned.
     raw_batch = {
         "points": [
             {"content": case["a"], "about_entities": [entity["name"], *resolved],
