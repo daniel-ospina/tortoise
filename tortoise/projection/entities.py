@@ -6615,33 +6615,25 @@ class _EntityHandlers:
             # this dict) while the guard's SUFFIX branch did not — see
             # `_event_guarded_merge`.
             "eventId": eid,
-            # ⛔ `or ""`, NOT `inner.get("eventKind", "")` (#9721 review cycle 2,
-            # P2). `dict.get`'s default fires on an ABSENT key only: a producer
-            # that sends `eventKind: null` got `None` here, `SET e += $props`
-            # REMOVED the property (Cypher drops a null map value), and the
-            # journaled record still landed as `event_kind IS NULL` — so a
-            # record-sourced rebuild could not tell that producer apart from one
-            # that omitted the key, and the two live nodes genuinely differed
-            # (absent vs `''`). `or ""` makes ABSENT and PRESENT-NULL the same
-            # write, which is the #9572/`#7936` rule the record→cache fill in
-            # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on: this name is
-            # ONTOLOGY §4.5-REQUIRED, and it is now `''` in every case the record
-            # can express as silence.
-            # ⛔ `_or_absent`, NOT `inner.get(k, default)` (#9721 review cycle 2,
-            # P2). `dict.get`'s default fires on an ABSENT key only, so a
-            # producer that sends an explicit `null` put `None` in the map — and
-            # `SET e += $props` REMOVES a null-valued key, so the live node
-            # differed from the one built by a producer that omitted the key
-            # while the journaled record landed identically (`NULL` column) in
-            # BOTH cases. One shape the record calls silence therefore produced
-            # two different nodes, which is the absent-vs-present-null split
-            # #9572/`#7936` removed for `:Subject`.
-            # ⛔ AND `_or_absent`, NOT `value or default` (#9721 review cycle 9,
-            # P3-2): `""` is falsy, so an `or` sweep ALSO coerced an explicit
-            # EMPTY `classificationLevel`/`format` to `'internal'`/`'jsonl'` while
-            # the record stored `''` — a stated value, not silence — recreating
-            # the warm/cold divergence one shape over. `None` is the only thing
-            # this fold treats as silence.
+            # ⛔ ONE IDIOM FOR ALL SEVEN DEFAULTS: `_or_absent(inner.get(k), d)`.
+            # It exists because BOTH simpler spellings were measured wrong here,
+            # in opposite directions (#9721 review cycles 2 and 9):
+            #   * `inner.get(k, d)` fires its default on an ABSENT key only, so a
+            #     producer sending an explicit `null` put `None` in the map and
+            #     `SET e += $props` REMOVED the property — while the journaled
+            #     record landed as `NULL` in BOTH cases. One shape the record
+            #     calls silence produced two different live nodes, the
+            #     absent-vs-present-null split #9572/`#7936` removed for
+            #     `:Subject`.
+            #   * `value or d` fixes that but over-corrects: `""` is falsy, so it
+            #     coerced an explicit EMPTY `classificationLevel`/`format` to
+            #     `'internal'`/`'jsonl'` while the record stored `''` — a STATED
+            #     value, not silence — recreating the same divergence one shape
+            #     over.
+            # `_or_absent` treats `None` — and only `None` — as silence, which is
+            # the #9572/`#7936` rule the record→cache fill in
+            # `cache_projection.FOLD_ON_CREATE_DEFAULTS` depends on. ⛔ Do NOT
+            # "simplify" any of these seven back to either spelling.
             "eventKind": _or_absent(inner.get("eventKind"), ""),
             "subject": _or_absent(inner.get("subject"), ""),
             "object": _or_absent(inner.get("object"), ""),

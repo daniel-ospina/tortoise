@@ -992,7 +992,12 @@ def test_the_folds_silence_helper_treats_ONLY_none_as_silence():
     assert _or_absent("", "internal") == "", (
         "an EXPLICIT empty value was coerced to the default — the record stores "
         "a stated `''` and would then disagree with the live node")
-    assert _or_absent("", "") == ""
+    # ⛔ A FALSY NON-`None` VALUE, which is the row that actually discriminates:
+    # every plausible implementation returns `""` for `_or_absent("", "")`, so
+    # that row could not tell the shipped rule from either over-correction
+    # (#15937 review cycle 12, F2). `0` reds under `return default` AND under
+    # `value or default`, and passes only for `None`-is-silence.
+    assert _or_absent(0, "") == 0
     assert _or_absent("public", "internal") == "public"
     # Mutable defaults are not echoed back by identity: a caller-supplied list
     # must win over the default, and the default must not be mutated in place.
