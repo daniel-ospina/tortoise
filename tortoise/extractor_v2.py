@@ -1339,26 +1339,32 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
-    ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
-    — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
+    ``#14198``'s hybrid seam, **runs of the provenance wording the seam carried BEFORE
+    ``#15835``'s direction slot** — the row the README holds, quoted as it holds it (the README
+    labels it PRE-``#15835`` for this reason): **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
     $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
     ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
     eval's LABELLED batch stamped a ``source_ref`` the capture batch did not carry, so the same
-    command on the unlabelled shape measured ``11/17`` caught with ``report-005`` back in the
+    command on the unlabelled shape measured ``11-12/17`` caught with ``report-005`` back in the
     false-alarm list. The capture now stamps the item's identity at extraction time
     (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
     shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
-    figure for this head is a re-measurement of ``--shape production`` with a live chat-model
-    credential, and no number is claimed here without one.** ⛔ THOSE NUMBERS ARE PER-RUN
+    credentialed ``--shape production`` re-measurement of the combined head is quoted further
+    down with the other numbers, and the two are not interchangeable. ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
     single run produced.
     ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
-    ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
-    false-alarm list and moved recall to ``15-16/17``. ⛔ THE CALL AND COST FIGURES
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm list
+    on the ``labelled`` shape (measured across 3/3 combined
+    ``production`` runs: ``17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms, ``0``
+    held; ``labelled``: ``16-17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms). On
+    ``production`` the drop it is credited with is ``#15892``'s, not the scoping's — the scoped
+    but pre-``#15892`` row still carries ``report-005``.
+    ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
@@ -1367,30 +1373,33 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
-    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES on the `labelled` shape**. It fired on `production` only for as long
-    as that shape was the UNLABELLED one — the two shapes now stamp the same provenance
-    question (#15892), so the same result is expected there, and the row that would confirm it
-    is a re-measurement of `--shape production` with a credential (⛔ no live figure is claimed
-    here without one): it is carried because
-    it is the measurement that
-    SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
-    intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
-    paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
-    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
-    update cue is on A, but the label is positional, so a ``replacement`` there names the
-    FRESH value superseded (⛔ NOT tagged intermittent: it fired in BOTH shipped-wording
-    runs, and the README's own definition of "intermittent" is "fired in one of the two");
+    ruling says ARE correctly recorded as disagreements; ``report-005`` (**CLOSED by
+    ``#15892``**) is record-vs-world and **NO LONGER FIRES** on either ``labelled`` (0/3) or
+    ``production`` (0/3) now that capture threads source identity onto the batch;
+    ``report-015`` is ONE record naming which of two people is
+    paid (a swapped OBJECT, not two witnesses); ``report-014`` is the same passive-report-vs-world
+    class as ``report-005`` and appears only on the PRE-``#15892`` ``production`` shape, i.e. it is
+    the confirm slot's own cost (0/3 before the slot, 2/3 after, 0/3 again once ``#15892`` threads
+    the identity); ``report-021`` (**CLOSED by ``#15835``**) was a
+    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") where the
+    update cue sits on A — Stage 2 now requires an explicit ``NEWER: A|B|NONE`` line and
+    ``_parse_confirm`` vetoes ``NEWER: A`` to ``neutral`` (failing closed on absent/ambiguous
+    directions), removing ``report-021`` from the false-alarm list — ⚠️ **closed where the direction
+    is DECLARED, which is not the whole class**: ``_parse_confirm`` compares the label to the
+    ``NEWER:`` the model stated and never reads the two statements, so a model that declares
+    ``NEWER: B`` on a reversed pair still mints the reversed write. That half stays prompt credit
+    and is what the eval measures (absent in every post-gate run recorded there), so do not read
+    the closure as "the class cannot recur";
     and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
     a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
     to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
     current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
     paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
     on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
+    ``4`` and ``5`` are this row's own pre-gate range, ``6`` is the PRE-FIX ``if incompatible,
+    choose contradiction`` hint's (see below), so neither belongs to the other —
     the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
-    list. ``report-021`` is a measured residual: nothing downstream can see a reversed
-    answer (both points share one session window), and a direction check in the confirm leg
-    is an open product question filed as ``#15835``.
+    list.
 
     The catch figures are runs of one command, not a range invented to cover a miss: the
     slot's TRIAGE asks ONCE per pair, so a non-answer falls closed to ``held``. ⚠️ Earlier
@@ -1401,8 +1410,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
     carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
     per pair and the provider is not deterministic - a missing answer falls closed to
     ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
-    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` measured for
-    the shipped wording; ``6`` was the pre-fix hint's high end).
+    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` was measured for
+    the PRE-``#15835`` wording; ``6`` was the pre-fix hint's high end; the shipped gate's runs
+    sit at ``3`` — see the README's before/after block).
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes

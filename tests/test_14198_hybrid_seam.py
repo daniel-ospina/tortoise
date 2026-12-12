@@ -797,18 +797,16 @@ class TestTheUnifiedQuestion:
         assert [o["op_type"] for o in out["operators"] if o["op_type"] == "NAND"] == []
 
     def test_a_replacement_names_A_as_superseded_and_B_as_its_replacement(self) -> None:
-        """⛔ THE DIRECTION CONTRACT, and the one thing code cannot verify.
+        """⛔ THE DIRECTION CONTRACT for positional `replacement` writes.
 
         The question is asked ``A: … / B: …`` and the label's definition is "B updates
-        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Nothing
-        downstream can see a REVERSED answer: both points share one session window, so a
-        model that answers `replacement` for a pair whose update cue is on A marks the
-        FRESH value superseded and leaves the STALE one live. That residual is measured,
-        not hypothetical — ``report-021`` in ``evals/claim-relations`` ("The lease now
-        says the rent is 1200" / "The lease says the rent is 1000") comes back
-        `replacement` and is counted there as a false alarm. This pins the contract the
-        answer is interpreted under, so a future change to the A/B wiring reds here
-        instead of silently flipping which value the graph treats as current.
+        A", so a `replacement` writes ``superseded = A``, ``supersedes_by = B``. Because
+        both points share one session window, nothing downstream of the judge can see a
+        reversed answer — which is why Stage 2 now gates `replacement` on an explicit
+        ``NEWER: B`` direction line (`#15835`, closing ``report-021``; pinned below in
+        :class:`TestTheReplacementDirectionGate`). This test pins the A/B wiring contract
+        the answer is interpreted under, so a future swap in `dispatch_connections` reds
+        here instead of silently flipping which value the graph treats as current.
         """
         calls: list[dict] = []
         out = dispatch_connections(
@@ -905,10 +903,15 @@ class TestTheTwoStageJudge:
         assert stats["calls"] == 1 and not stats.get("confirm_calls")
         assert model.calls[0]["max_tokens"] == llm_choice.ANSWER_MAX_TOKENS
 
-    @pytest.mark.parametrize("label", [NLI_CONTRADICTION, "replacement"])
-    def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(self, label: str) -> None:
+    @pytest.mark.parametrize("label, newer", [(NLI_CONTRADICTION, ""),
+                                               ("replacement", "NEWER: B\n")])
+    def test_a_PROPOSED_WRITE_is_confirmed_by_a_second_call(
+            self, label: str, newer: str) -> None:
+        # ⛔ #15835: a `replacement` confirmation must also state its DIRECTION. The
+        # `contradiction` row deliberately has NO `NEWER:` line — a non-replacement
+        # label still needs none, which is the backwards-compatibility pin.
         answer, stats, model = self._ask(
-            [label, f"REASON: the second statement denies the first.\nLABEL: {label}"])
+            [label, f"REASON: the second statement denies the first.\n{newer}LABEL: {label}"])
         assert answer == label
         assert len(model.calls) == 2
         assert model.calls[1]["max_tokens"] == llm_choice.CONFIRM_MAX_TOKENS
@@ -916,25 +919,27 @@ class TestTheTwoStageJudge:
         assert stats["calls"] == 2 and stats["confirm_calls"] == 1
 
     @pytest.mark.parametrize(
-        "offered, answer",
+        "offered, answer, newer",
         [
             # The seam's own spelling of the fourth label: the module promises this
             # caller still gets the 2-stage judge, so the confirmation must be asked.
-            (("contradiction", "supersedes", "entailment", "neutral"), "supersedes"),
+            (("contradiction", "supersedes", "entailment", "neutral"), "supersedes",
+             "NEWER: B\n"),
             # A caller that capitalises its offered set: `is_nli_choice` FOLDS, so the
             # four-label fast prompt arms — and the mutating-label test must fold too, or
             # this caller's write is minted with no confirmation at all.
-            (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction"),
+            (("Contradiction", "replacement", "entailment", "neutral"), "Contradiction",
+             ""),
             # The four-way question OFFERED WITH the escape label — `connection_dispatch`'s
             # own "[… candidates …] + [NONE]" convention. Without it the offer fell to the
             # generic prompt and a `contradiction` came back with 1 call, unconfirmed.
             (("contradiction", "replacement", "entailment", "neutral", "none"),
-             "contradiction"),
+             "contradiction", ""),
         ],
         ids=["seam-spelling", "capitalised", "with-escape-label"],
     )
     def test_a_MUTATING_write_is_confirmed_whatever_the_label_SPELLING(
-            self, offered: tuple[str, ...], answer: str) -> None:
+            self, offered: tuple[str, ...], answer: str, newer: str) -> None:
         """⛔ Fail-open regression pin (#15808 review P1).
 
         Two comparisons guard this direction and only one of them folded, so the pair
@@ -943,7 +948,7 @@ class TestTheTwoStageJudge:
         latent only because the seam happens to pass lowercase ``TRIAGE_LABELS`` — a
         future caller reading labels off a record is exactly the shape it protects.
         """
-        model = FakeModel([answer, f"REASON: the second denies the first.\nLABEL: {answer}"])
+        model = FakeModel([answer, f"REASON: the second denies the first.\n{newer}LABEL: {answer}"])
         stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
         got = llm_choice.ask(TestTheTwoStageJudge.TEXT, list(offered), model=model,
                              stats=stats, item_id="nli:points:0-points:1")
@@ -966,7 +971,7 @@ class TestTheTwoStageJudge:
         """⛔ The meter is a product instrument, not a debug counter:
         `connection_dispatch.stats.escalate` folds this dict into the capture receipt.
         `confirm_overrides` counted only the label CHANGES, so a model that never emits
-        the two-line format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
+        the confirmation format reported `confirm_overrides: 0` — i.e. "Stage 2 vetoed
         nothing" for exactly the class where it stopped EVERY write. A HOLD is the
         strongest veto this arm can issue (it writes nothing), so it counts, and
         `confirm_held` names that subset so a broken format stays distinguishable from
@@ -990,6 +995,7 @@ class TestTheTwoStageJudge:
         "I think it is a contradiction.",      # prose, no LABEL line
         "REASON: a contradiction.\nLABEL: maybe",   # an invented label
         "LABEL:",                              # an empty label line
+        "REASON: a contradiction.\nLABEL:\ncontradiction",  # value on next line
     ])
     def test_an_unparseable_confirmation_FAILS_CLOSED(self, reply: str) -> None:
         answer, _stats, model = self._ask([NLI_CONTRADICTION, reply])
@@ -1045,6 +1051,236 @@ class TestTheTwoStageJudge:
         assert answer is None
         assert stats["failed"] == 1
         assert not stats.get("confirm_calls"), "a failed confirm was counted as a call"
+
+
+# ── the replacement DIRECTION gate (#15835) ────────────────────────────────
+
+#: ``report-021``'s exact pair, from ``evals/claim-relations/cases.json``: the update
+#: cue (`now`) sits on the side the question calls **A**, so a bare `replacement` marks
+#: the FRESH value superseded and leaves the STALE one live. It is the measured case the
+#: direction slot exists for, so the end-to-end test below uses its sentences verbatim.
+LEASE_UPDATED = "The lease now says the rent is 1200."
+LEASE_PLAIN = "The lease says the rent is 1000."
+
+
+def two_stage(*replies: str):
+    """An ``escalate`` rung backed by the REAL 2-stage judge, scripted per reply.
+
+    Only ``nli:`` questions are answered — a non-NLI question returns ``None`` without
+    consuming a scripted reply, so the reply list addresses the judge and nothing else.
+    """
+    model = FakeModel(list(replies))
+    inner = llm_choice.as_escalate(model=model)
+
+    def escalate(item_id: str, text: str, offered):
+        if not str(item_id).startswith("nli:"):
+            return None
+        return inner(item_id, text, offered)
+
+    return escalate
+
+
+class TestTheReplacementDirectionGate:
+    """⛔ The `replacement` label is DIRECTIONAL, so Stage 2 must state the direction.
+
+    ``replacement`` means *"B updates A"*: the write marks A superseded and B its
+    replacement. Nothing downstream can see a reversed answer — both points share one
+    session window — so the direction used to be an inference nobody checked, and a
+    model answering `replacement` for an update that sits on A silently retired the
+    CURRENT value. Stage 2 now states it as a bare token (`NEWER: A|B|NONE`) and the
+    gate is enforced in CODE, because an answer cannot be audited for following a
+    prompt instruction (#14924): `NEWER: A` becomes the caller's `neutral`, and a
+    missing/ambiguous direction holds the pair and writes nothing.
+    """
+
+    @staticmethod
+    def _ask(confirm: str, *, stage_one: str = "replacement", offered=None):
+        model = FakeModel([stage_one, confirm])
+        stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
+        answer = llm_choice.ask(
+            f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}", list(offered or TRIAGE_LABELS),
+            model=model, stats=stats, item_id="nli:points:0-points:1")
+        return answer, stats
+
+    @pytest.mark.parametrize("newer_line", [
+        "NEWER: B",
+        "- **NEWER:** B",
+        "**NEWER**: b.",
+        "`NEWER`: B",
+        "NEWER: A\nNEWER: B",
+    ], ids=["plain", "markdown-bold", "bold-colon-stopped", "code-span",
+            "last-line-wins"])
+    def test_a_FORWARD_direction_keeps_the_replacement(self, newer_line: str) -> None:
+        """Markdown dressing and a restated line do not disturb the direction."""
+        answer, stats = self._ask(
+            "REASON: the second statement updates the first.\n"
+            f"{newer_line}\nLABEL: replacement")
+        assert answer == "replacement", f"a forward direction was vetoed ({newer_line!r})"
+        assert not stats.get("confirm_direction_vetoes")
+        assert not stats.get("confirm_overrides")
+
+    def test_a_FORWARD_direction_writes_A_superseded_by_B(self) -> None:
+        old, new = "The office is in Lisbon.", "We moved the office to Porto."
+        out = dispatch_connections(
+            batch(old, new, source_a="capture", source_b="capture", entity="office"),
+            escalate=two_stage(
+                "replacement",
+                "REASON: the second statement moves the office.\n"
+                "NEWER: B\nLABEL: replacement"))
+        pair = out["supersede_pairs"][0]
+        assert pair["superseded_content"] == old, pair
+        assert pair["supersedes_by_content"] == new, pair
+
+    @pytest.mark.parametrize("offered, stage_one, label_line", [
+        (TRIAGE_LABELS, "replacement", "replacement"),
+        (("Contradiction", "Supersedes", "Entailment", "Neutral"),
+         "Supersedes", "Supersedes"),
+        # A Stage-1 `contradiction` corrected to `replacement` at Stage 2 — the
+        # cross-label switch, judged by the same direction rule.
+        (TRIAGE_LABELS, NLI_CONTRADICTION, "replacement"),
+    ], ids=["triage-labels", "capitalised", "cross-label-switch"])
+    def test_a_REVERSED_direction_becomes_the_callers_NEUTRAL(
+            self, offered, stage_one: str, label_line: str) -> None:
+        answer, stats = self._ask(
+            f"REASON: the update cue sits on the first statement.\n"
+            f"NEWER: A\nLABEL: {label_line}",
+            stage_one=stage_one, offered=offered)
+        assert answer is not None, "a reversed direction was HELD instead of corrected"
+        assert answer in offered, (
+            f"returned {answer!r} outside caller's offered set {offered!r}")
+        assert llm_choice._canonical_label(answer) == "neutral", (
+            f"a reversed direction kept the write: {answer!r}")
+        assert stats["confirm_direction_vetoes"] == 1
+        assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_held"), (
+            "a direction correction was counted as a hold")
+
+    def test_report_021_END_TO_END_writes_nothing(self) -> None:
+        """⛔ THE MEASURED CASE, end to end against the real dispatch.
+
+        Before this gate the eval counted this pair as a `replacement` false alarm: the
+        fresh value was marked superseded and the stale one stayed live.
+        """
+        out = dispatch_connections(
+            batch(LEASE_UPDATED, LEASE_PLAIN, source_a="capture", source_b="capture",
+                  entity="lease"),
+            escalate=two_stage(
+                "replacement",
+                "REASON: the update cue sits on the first statement.\n"
+                "NEWER: A\nLABEL: replacement"))
+        assert out["nand"][0]["verdict"] == NLI_NEUTRAL, out["nand"][0]
+        assert out["supersede_pairs"] == [], out["supersede_pairs"]
+        assert out["operators"] == [], out["operators"]
+
+    @pytest.mark.parametrize("confirm", [
+        # No direction line at all — the pre-#15835 two-line format.
+        "REASON: the second statement updates the first.\nLABEL: replacement",
+        # Empty NEWER, with the intended value on the NEXT line: `\s*` around the
+        # colon would capture `B` here and pass the gate with the value off its line.
+        "REASON: the second statement updates the first.\nNEWER:\nB\nLABEL: replacement",
+        # A restated, trailing empty direction: the LAST line wins, and it is empty.
+        "REASON: the second statement updates the first.\nNEWER: B\nNEWER:\n"
+        "LABEL: replacement",
+        "REASON: neither statement updates the other.\nNEWER: NONE\nLABEL: replacement",
+        "REASON: both statements update.\nNEWER: both\nLABEL: replacement",
+        "REASON: both statements update.\nNEWER: A and B\nLABEL: replacement",
+        "REASON: the second statement updates the first.\nNEWER: Statement B\n"
+        "LABEL: replacement",
+        # A direction named inside the REASON prose is not on a NEWER: line.
+        "REASON: NEWER: B.\nLABEL: replacement",
+        # ⛔ Direction AFTER the label: the label is already committed, so the side
+        # reads as a rationalisation of it rather than an independent observation.
+        "REASON: the second statement updates the first.\nLABEL: replacement\nNEWER: B",
+    ], ids=["missing", "empty-then-value", "trailing-empty", "none", "both",
+            "both-words", "statement-b", "prose-embedded", "direction-after-label"])
+    def test_an_ABSENT_or_AMBIGUOUS_direction_FAILS_CLOSED(
+            self, confirm: str) -> None:
+        answer, stats = self._ask(confirm)
+        assert answer is None, f"an unverifiable direction was returned as {answer!r}"
+        assert stats["confirm_direction_vetoes"] == 1
+        assert stats["confirm_overrides"] == 1
+        assert stats["confirm_held"] == 1
+        out = dispatch_connections(
+            batch(LEASE_UPDATED, LEASE_PLAIN, source_a="capture", source_b="capture",
+                  entity="lease"),
+            escalate=two_stage("replacement", confirm))
+        assert out["nand"][0]["verdict"] == "held", out["nand"][0]
+        assert out["supersede_pairs"] == []
+        assert out["operators"] == []
+
+    def test_a_REVERSED_direction_with_NO_neutral_offered_FAILS_CLOSED(self) -> None:
+        """`NEWER: A` becomes `neutral` only when that label is actually on offer.
+
+        An offered set without a `neutral` has no spelling for "the update already
+        happened", so substituting one would return a label the caller never allowed.
+        The pair is held instead. ⚠️ This is a UNIT test on purpose: `ask()` only runs
+        Stage 2 for a set `_is_nli_question` recognises, and every such set contains a
+        `neutral`, so the branch is a defensive guard rather than a reachable path —
+        which is exactly why it needs a test that does not depend on a caller shape.
+        """
+        label, vetoed = llm_choice._parse_confirm(
+            "REASON: the update cue sits on the first statement.\n"
+            "NEWER: A\nLABEL: replacement",
+            ("contradiction", "replacement", "entailment", "none"))
+        assert label is None, f"a label outside the offered set was returned: {label!r}"
+        assert vetoed is True
+
+    @pytest.mark.parametrize("label_line, newer_line", [
+        (NLI_CONTRADICTION, "NEWER: NONE\n"),
+        (NLI_NEUTRAL, "NEWER: NONE\n"),
+        (NLI_ENTAILMENT, "NEWER: A\n"),
+        (NLI_NEUTRAL, ""),
+    ], ids=["contradiction-none", "neutral-none", "entailment-a", "neutral-no-newer"])
+    def test_a_NON_replacement_label_needs_no_direction(
+            self, label_line: str, newer_line: str) -> None:
+        """The direction question belongs to `replacement` alone: every other label is
+        accepted with a direction, without one, or with either side named."""
+        answer, stats = self._ask(f"REASON: the second corrects the first.\n"
+                                  f"{newer_line}LABEL: {label_line}",
+                                  stage_one=NLI_CONTRADICTION)
+        assert answer == label_line, answer
+        assert not stats.get("confirm_direction_vetoes")
+
+    def test_a_SELF_correction_is_not_a_direction_veto(self) -> None:
+        """A measured label CHANGE is counted as an override, never as a direction
+        veto — the two are different events and the receipt reports them apart."""
+        answer, stats = self._ask("REASON: both can hold.\nNEWER: A\nLABEL: neutral",
+                                  stage_one=NLI_CONTRADICTION)
+        assert answer == NLI_NEUTRAL
+        assert stats["confirm_overrides"] == 1
+        assert not stats.get("confirm_direction_vetoes"), (
+            "a self-correction was counted as a direction veto")
+
+    def test_the_confirm_prompts_ASK_for_the_line_the_parser_REQUIRES(self) -> None:
+        """⛔ A PROMPT/PARSER CONTRACT, not wording: the parser requires a `NEWER:`
+        line before a `replacement` may be returned, so if either message stops asking
+        for it, EVERY confirmed replacement silently becomes a HOLD — a fail-closed
+        direction, but one that loses the whole supersession capability with no error.
+        ⛔ It also arms only where Stage 2 runs, so the trigger set must still match
+        (pinned separately above); this pins the other half of the same seam.
+        """
+        for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
+                        llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
+                                                 "replacement")):
+            # ⛔ THE CONTRACT THE PARSER ENFORCES, not the wording: presence alone is not
+            # enough. `_parse_confirm` HOLDS a `NEWER:` that starts AFTER the deciding
+            # `LABEL:`, so a re-cut that merely moved the slot below the label would keep a
+            # presence assertion green while every confirmed replacement silently became a
+            # hold — the exact failure this test exists to catch. Line-start PROSE that
+            # mentions `NEWER:` must not satisfy it either, so the side is read too.
+            # ⛔ LAST match of each, not first: the parser decides on `matches[-1]`, so a
+            # prompt that APPENDS a restatement of the slot after the label parses to a
+            # hold while a `.search()` pair still reads the first, harmless ones. The
+            # assertion has to be about the lines the parser actually consults.
+            newer = list(llm_choice._NEWER_LINE_RE.finditer(message))[-1]
+            label = list(llm_choice._LABEL_LINE_RE.finditer(message))[-1]
+            assert newer.start() < label.start(), (
+                "Stage 2 must elicit NEWER BEFORE the LABEL it decides: a direction "
+                "stated after the label is a hold, so no `replacement` could be confirmed")
+            assert "A" in newer.group("side") and "B" in newer.group("side"), (
+                "the NEWER slot must offer both sides, not merely mention the heading")
+
+    TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"
 
 
 # ── the guards compose: nothing but the guards decides before the model ─────
