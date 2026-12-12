@@ -47,12 +47,24 @@ SYNTHETIC_LADDER = """\
 | # | source § | item text | lane | family | kind |
 |---|---|---|---|---|---|
 | 1 | S1 §1 | the release gate requires a second approval | A | f | `agent-ops:rule` |
-| 2 | S1 §2 | we adopted the release gate on friday | A | f | `core:rule` |
+| 2 | S1 §2 | we adopted the shipping cadence we agreed last quarter on friday | A | f | `core:rule` |
 | 3 | S1 §3 | we decided to freeze the schema | B | f | `core:decision` |
 | 4 | S1 §4 | retention is ninety days | A | f | `core:statement` |
 | 5 | S1 §5 | the team observed a latency spike | A | f | `core:observation` |
 | 6 | S1 §6 | an item nobody classified | C | f | — |
 """
+
+#: A vocabulary of our own, for the RESOLUTION behaviour. The rule under test is
+#: "a spelling that names exactly one declared kind is scored as that kind", and
+#: that rule does not need the live roster: pinning it against today's pack kinds
+#: would red this suite the day a second pack declares a `rule`-bearing kind, on a
+#: change that is not a defect here.
+MENU = {
+    "statement": "a claim",
+    "agent-ops:rule": "an operational rule",
+    "core:decision": "a decision",
+    "core:target": "a target",
+}
 
 
 def _row(i: int, lane: str, text: str, kind: str) -> dict:
@@ -70,19 +82,26 @@ def test_a_backticked_or_aliased_ladder_kind_matches_in_every_bucket():
     is scored as that kind, and the bucket a row was emitted into (a typed Object
     in `entities`, a typed Event in `events`, a claim in `points`) is recorded
     rather than assumed.
+
+    The entity fixture is the shape `OUTPUT_CONTRACT` actually emits —
+    ``{name, kind, lifecycle, note}``, with NO `content`/`description` — because a
+    fixture with a field the extractor never emits would prove the bucket works
+    on a shape that cannot occur (§ `_named_in_row`).
     """
     rows = [
         _row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`"),
-        _row(2, "A", "we adopted the release gate on friday", "`core:rule`"),
+        _row(2, "A", "we adopted the shipping cadence we agreed last quarter on friday",
+             "`core:rule`"),
         _row(3, "B", "we decided to freeze the schema", "`core:decision`"),
         _row(4, "A", "retention is ninety days", "`core:statement`"),
     ]
     embed = {
         "entities": [
-            {"name": "Release gate", "kind": "agent-ops:rule",
-             "description": "the release gate requires a second approval"},
-            {"name": "Shipping cadence", "kind": "agent-ops:rule",
-             "description": "we adopted the release gate on friday"},
+            # the contract shape: a name and an optional note, nothing else
+            {"name": "Release gate", "kind": "agent-ops:rule", "lifecycle": "created",
+             "note": "requires a second approval"},
+            {"name": "Shipping cadence", "kind": "agent-ops:rule", "lifecycle": "created",
+             "note": None},
         ],
         "events": [
             {"content": "we decided to freeze the schema", "eventKind": "core:decision"},
@@ -92,18 +111,62 @@ def test_a_backticked_or_aliased_ladder_kind_matches_in_every_bucket():
         ],
     }
 
-    res = probe.score(rows, embed, 0.45)
+    res = probe.score(rows, embed, 0.45, menu=MENU)
 
     assert all(r["matched"] for r in res["items"]), res["items"]
     # the defect was arithmetic: every one of these was a guaranteed miss
     assert [r["kind_match"] for r in res["items"]] == [True] * 4
     assert [r["bucket"] for r in res["items"]] == ["entity", "entity", "event", "point"]
+    # row 2 is a two-word Object NAME contained in the row — the only question a
+    # contract-shaped entity can answer, and the open decision #15960 names
+    assert res["items"][1]["matched_by"] == "name"
+    assert res["items"][0]["matched_by"] == "text"
     # an undeclared spelling that names one declared kind is RESOLVED and reported
     assert res["items"][1]["gold_resolution"] == "alias"
     assert res["items"][1]["gold_resolved_to"] == "agent-ops:rule"
     assert res["items"][3]["gold_resolved_to"] == "statement"
     assert res["all"]["kind_match"] == res["all"]["matched"] == 4
     assert res["all"]["matched_by_bucket"] == {"point": 1, "entity": 2, "event": 1}
+
+
+def test_a_correctly_typed_item_is_credited_over_a_better_paraphrase():
+    """The kind must be read from the item that CARRIES it, not the best text (#15960).
+
+    A row is usually emitted twice: once as the typed object the pack declares,
+    and once as a `statement` point paraphrasing it. Crediting the point reported
+    `kind_match=False` for a kind that WAS emitted — a false zero of the same
+    class as the backticked comparison this suite exists for.
+    """
+    rows = [_row(1, "A", "we decided to freeze the schema now", "`core:decision`")]
+    embed = {
+        "events": [{"content": "we decided to freeze the schema",
+                    "eventKind": "core:decision"}],
+        # the point covers MORE of the row's words than the event does
+        "points": [{"content": "we decided to freeze the schema now",
+                    "pointKind": "statement"}],
+    }
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    item = res["items"][0]
+    assert item["matched"]
+    assert item["bucket"] == "event", item
+    assert item["kind_match"] is True, item
+
+
+def test_a_one_word_object_name_cannot_credit_a_row():
+    """Name containment must be specific, or it saturates the metric (#15960).
+
+    A generic one-word Object name (`Team`) appears in nearly every sentence of a
+    business document, so crediting on it would report every row as recovered and
+    destroy the number's meaning.
+    """
+    rows = [_row(1, "A", "the team adopted a new cadence", "`core:target`")]
+    embed = {"entities": [{"name": "Team", "kind": "core:target"}]}
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["items"][0]["matched"] is False, res["items"][0]
 
 
 def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
@@ -123,7 +186,7 @@ def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
     embed = {"events": [{"content": "we decided to freeze the schema",
                          "eventKind": "core:decision"}]}
 
-    res = probe.score(rows, embed, 0.45)
+    res = probe.score(rows, embed, 0.45, menu=MENU)
 
     all_ = res["all"]
     assert all_["total"] == 3
@@ -134,7 +197,9 @@ def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
     # neither the choosable denominator nor the matched numerator
     assert [r["population"] for r in res["items"]] == ["choosable", "oov", "unrated"]
     assert all_["kind_match_choosable"] == 1
-    assert all_["kind_match_choosable"] <= all_["choosable"]
+    # a denominator that counted the unmatchable rows would cap the score on them:
+    # every choosable row here matched, so the two numbers must agree
+    assert all_["kind_match_choosable"] == all_["choosable"]
     # and an undeclared label is never scored as a match, even when the emission
     # echoes a kind: nothing declared can equal it
     assert res["items"][1]["kind_match"] is False
@@ -187,6 +252,28 @@ def test_connectivity_is_not_only_about_entities_and_slots(label, item, embed_ex
     assert res["items"][1]["linked"] is False, res["items"][1]
 
 
+def test_an_object_named_by_a_claim_is_connected():
+    """An Object is connected when a claim is ABOUT it (#15960 review).
+
+    An entity carries neither `about_entities` nor `slots` — those live on the
+    claim that names it — so a per-item read reported every Object as unlinked even
+    when a recovered Point was explicitly about it. That is the product's most
+    common Object linkage, and the end-goal numerator under-reported it.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule",
+                      "lifecycle": "created"}],
+        "points": [{"content": "a second approval is needed", "pointKind": "statement",
+                    "about_entities": ["Release gate"]}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["bucket"] == "entity", item
+    assert item["linked"] is True, item
+
+
 def test_the_preexisting_link_paths_still_count():
     """`about_entities` and filled `slots` remain connectivity (#15960 is additive)."""
     linked_by_entities = {"content": "retention is ninety days",
@@ -210,16 +297,21 @@ def test_the_raw_arm_keeps_every_relation_it_emitted(monkeypatch, tmp_path):
     from tortoise import extractor_v2 as v2
 
     calls: list[str] = []
+    # a contract-shaped emit: entities carry `name`/`kind`/`note`, and the edge is
+    # between TWO different names (the write path drops a self-relation).
+    note = "the release gate requires a second approval"
 
     def fake_run_s2(model, story, master=None, **kwargs):
-        i = len(calls)
         calls.append(story)
-        name = f"Gate {i}"
         return {
-            "entities": [{"name": name, "kind": "agent-ops:rule", "description": story}],
+            "entities": [
+                {"name": "Release gate", "kind": "agent-ops:rule", "note": note},
+                {"name": "Shipping cadence", "kind": "agent-ops:rule"},
+            ],
             "events": [],
             "points": [],
-            "relations": [{"src": name, "dst": name, "predicate": "related"}],
+            "relations": [{"src": "Release gate", "dst": "Shipping cadence",
+                           "predicate": "dependsOn"}],
             "operators": [],
         }
 
@@ -242,11 +334,11 @@ def test_the_raw_arm_keeps_every_relation_it_emitted(monkeypatch, tmp_path):
     res = json.loads((out_dir / "raw.json").read_text())
     assert res["emitted_relations"] == len(calls), (
         "every piece emitted one relation; a merge that drops the section loses them all")
-    assert res["emitted_entities"] == len(calls)
+    assert res["emitted_entities"] == 2 * len(calls)
     # and the relation is what makes the recovered row connected
     first = next(r for r in res["items"] if r["id"] == 1)
     assert first["matched"] and first["linked"], first
-    assert first["bucket"] == "entity"
+    assert first["bucket"] == "entity", first
 
 
 def test_a_tool_only_diff_selects_its_own_pins():

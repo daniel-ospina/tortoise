@@ -55,6 +55,21 @@ a measurement that cannot report success is not a measurement:
      model) was never recognised. `relations` is preserved by the merge, and
      `_is_linked()` reads relation and operator participation too.
 
+WHY A NAME IS SCORED BY A DIFFERENT RULE (#15960 open decision 2)
+-----------------------------------------------------------------
+An Object is emitted as `{name, kind, lifecycle, supersedes, note}` — its only
+free text is `note`. A two-word name cannot COVER a twelve-word ladder sentence
+(the real ladder's rows carry 4–26 content words, median 12), so scoring an
+entity by "how much of the row does it contain" makes the Object bucket
+unreachable for a reason that has nothing to do with the model: measured, a
+two-word name clears the 0.45 threshold on **1 of 45** rows, a three-word name on
+4. The question a name CAN answer is the one that matters anyway — *was this
+Object named in the row?* — so the entity bucket also matches by NAME
+CONTAINMENT (`_named_in_row`), and `matched_by` records which rule credited the
+row. That is not a looser threshold in disguise: the name's content words must
+ALL appear in the row and the name must carry at least two of them, so a generic
+one-word name cannot credit anything.
+
 WHAT IT DOES NOT DO
 -------------------
 - It does not assert the pack's business logic is *correct*, only whether the
@@ -89,26 +104,34 @@ import kind_oracle as oracle  # noqa: E402
 import s1_survival as S  # noqa: E402
 
 #: Every bucket an operating-model row can be emitted into:
-#: ``(label, key, text fields, kind fields)``.
+#: ``(label, key, text fields, kind fields, matches_by_name)``.
 #:
 #: The label is what a result records as the bucket that MATCHED, so a reader can
 #: see whether a row landed as a claim, a typed Object or a typed Event — the
 #: three shapes the packs describe, and the three the pre-#15960 scorer could not
 #: distinguish because it only looked at the first.
 #:
-#: The TEXT fields are JOINED before scoring rather than picked one at a time: an
-#: Object's evidence is usually its `name` plus a `description`/`rationale`, so
-#: scoring only the name under-matches a full ladder sentence spanning both, and
-#: scoring only `content` made a typed Object — which carries no `content` at all
-#: — unmatchable. The KIND fields are read in order: the graph's stored spellings
+#: The TEXT fields are JOINED before scoring. `OUTPUT_CONTRACT` emits
+#: ``points[content]``, ``events[content]`` and ``entities{name, note}`` — an
+#: entity carries NO `content`/`description`, which is exactly why it needs the
+#: name-containment rule below; the extra entity fields are read defensively
+#: because a STORED row carries its own free text, and joining them cannot lose a
+#: match. The KIND fields are read in order: the graph's stored spellings
 #: (`objectKind`/`subjectKind`) first, then the emission's own `kind`.
 BUCKETS = (
-    ("point", "points", ("content", "name"), ("pointKind", "kind")),
-    ("entity", "entities", ("name", "content", "description", "rationale", "summary"),
-     ("objectKind", "subjectKind", "kind")),
+    ("point", "points", ("content", "name"), ("pointKind", "kind"), False),
+    ("entity", "entities",
+     ("name", "note", "description", "rationale", "summary", "content"),
+     ("objectKind", "subjectKind", "kind"), True),
     ("event", "events", ("content", "name", "description", "summary"),
-     ("eventKind", "kind")),
+     ("eventKind", "kind"), False),
 )
+
+#: How many content words a NAME must carry before containment may credit a row.
+#: A one-word name (`Team`, `Revenue`) is not a distinguishing label — it appears
+#: in almost every sentence — so crediting on it would saturate the metric instead
+#: of measuring it.
+NAME_MATCH_MIN_WORDS = 2
 
 #: The field names that name an endpoint of an ENTITY↔ENTITY relation
 #: (`OUTPUT_CONTRACT["relations"]`: `src`/`dst` are entity names). Walked at any
@@ -132,12 +155,21 @@ def _as_dicts(value) -> list[dict]:
 
 
 def _walk_names(value, into: set[str]) -> None:
-    """Every non-empty string spellable inside ``value``, folded for comparison."""
+    """Every non-empty name spellable inside ``value``, folded for comparison.
+
+    A mapping is read through its ``name`` when it has one: an endpoint emitted as
+    ``{"name": "Gate", "kind": "rule"}`` names the entity `Gate`, and harvesting
+    its other values would put ``rule`` in the endpoint set — a row could then look
+    "connected" to an edge merely because it was typed the same way.
+    """
     if isinstance(value, str):
         v = value.strip().casefold()
         if v:
             into.add(v)
     elif isinstance(value, dict):
+        if isinstance(value.get("name"), str):
+            _walk_names(value["name"], into)
+            return
         for v in value.values():
             _walk_names(v, into)
     elif isinstance(value, (list, tuple)):
@@ -164,10 +196,69 @@ def _walk_endpoints(value, keys: frozenset[str], into: set[str]) -> None:
 
 
 def _endpoints(section, keys: frozenset[str]) -> set[str]:
-    """The folded endpoint spellings a relations/operators section names."""
+    """The folded endpoint spellings a relations/operators section names.
+
+    A SELF-edge is skipped: the write path drops one (``_assemble_relations``: "is
+    a self-relation … dropped"), so counting it as connectivity would credit a row
+    with a link the product never creates.
+    """
     out: set[str] = set()
-    _walk_endpoints(_as_dicts(section), keys, out)
+    for edge in _as_dicts(section):
+        if _is_self_edge(edge):
+            continue
+        _walk_endpoints(edge, keys, out)
     return out
+
+
+def _is_self_edge(edge: dict) -> bool:
+    """Does this edge name the same thing on both ends?"""
+    def _end(*names: str) -> str:
+        for n in names:
+            v = edge.get(n)
+            if isinstance(v, str) and v.strip():
+                return v.strip().casefold()
+        return ""
+
+    src = _end("src", "from", "source")
+    return bool(src) and src == _end("dst", "to", "target")
+
+
+def _referenced_names(embed_list: dict) -> set[str]:
+    """Every name a claim/event names via ``about_entities`` or a participant slot.
+
+    An Object is connected to the operating model when a Point/Event is ABOUT it —
+    the product's most common Object linkage — and an entity carries neither
+    field itself, so this is linkage evidence FOR the entity that no per-item read
+    could see (#15960 review).
+    """
+    out: set[str] = set()
+    for _label, key, *_rest in BUCKETS:
+        for item in _as_dicts(embed_list.get(key) or []):
+            _walk_names(item.get("about_entities"), out)
+            slots = item.get("slots") or {}
+            if isinstance(slots, dict):
+                for part in ("subject", "object", "event"):
+                    for entry in _as_dicts(slots.get(part) or []):
+                        _walk_names(entry.get("name"), out)
+    return out
+
+
+def _named_in_row(item: dict, row_text: str) -> bool:
+    """Is this item's NAME fully present in the row, and specific enough to mean it?
+
+    The rule the entity bucket's `name`-only text can answer (see the module
+    docstring): every content word of the name must appear in the row, and the
+    name must carry at least ``NAME_MATCH_MIN_WORDS`` of them. Containment is
+    ALL-or-nothing on purpose — a ratio here would reintroduce the same
+    "short thing cannot cover a long thing" defect on the other side.
+    """
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return False
+    name_words = S.content_words(name)
+    if len(name_words) < NAME_MATCH_MIN_WORDS:
+        return False
+    return set(name_words) <= set(S.content_words(row_text))
 
 
 def _identities(item: dict) -> set[str]:
@@ -185,20 +276,23 @@ def _identities(item: dict) -> set[str]:
 
 
 def _is_linked(p: dict, relations: set[str] | None = None,
-               operators: set[str] | None = None) -> bool:
+               operators: set[str] | None = None,
+               referenced: set[str] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
-    Four ways, any of which is connectivity:
+    Five ways, any of which is connectivity:
 
     * ``about_entities`` — the claim is about named entities;
     * ``slots`` — subject/object/event participants are filled;
+    * ``referenced`` — the item IS one of those names: an Object named by a claim
+      is connected to it, though an entity carries neither field itself;
     * participation in ``relations`` — an entity that is an endpoint of an
-      emitted entity↔entity edge;
+      emitted entity↔entity edge (a self-edge is not one; see `_endpoints`);
     * participation in ``operators`` — a point/event named by an IMPL/NAND/
       coherence edge, which is how the graph carries inference.
 
-    ``relations``/``operators`` are passed in pre-collected by :func:`score` so
-    the whole section is walked once rather than once per row.
+    The sets are passed in pre-collected by :func:`score` so each section is
+    walked once for the whole arm rather than once per row.
     """
     if p.get("about_entities"):
         return True
@@ -208,7 +302,9 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     ids = _identities(p)
     if not ids:
         return False
-    return bool(ids & (relations or set()) or ids & (operators or set()))
+    return bool(ids & (referenced or set())
+                or ids & (relations or set())
+                or ids & (operators or set()))
 
 
 def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
@@ -220,17 +316,17 @@ def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
     return ""
 
 
-def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...]]]:
-    """Every emitted operating-model item, with the label of its bucket and its text."""
-    out: list[tuple[str, dict, str, tuple[str, ...]]] = []
-    for label, key, text_fields, kind_fields in BUCKETS:
+def _candidates(embed_list: dict) -> list[tuple[str, dict, str, tuple[str, ...], bool]]:
+    """Every emitted operating-model item, with its bucket label, text and rule."""
+    out: list[tuple[str, dict, str, tuple[str, ...], bool]] = []
+    for label, key, text_fields, kind_fields, by_name in BUCKETS:
         for item in _as_dicts(embed_list.get(key) or []):
             text = " ".join(
                 str(item[f]) for f in text_fields
                 if isinstance(item.get(f), str) and item[f].strip()
             )
-            if text.strip():
-                out.append((label, item, text, kind_fields))
+            if text.strip() or by_name:
+                out.append((label, item, text, kind_fields, by_name))
     return out
 
 
@@ -265,38 +361,72 @@ def _default_menu() -> dict[str, str]:
     return oracle.kind_menu(v2.build_master_list())
 
 
+def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
+              index: dict[str, list[str]]):
+    """The ONE item a row is credited to: the item carrying the gold kind first,
+    then the best text overlap.
+
+    That order is the #15960 review's finding. A row can be emitted both as a
+    correctly-typed Event and as a `statement` point paraphrasing the same
+    sentence better; crediting the point reported a kind match of FALSE for a
+    kind that WAS emitted — a false zero of exactly the class this repair is for.
+    """
+    def key(hit):
+        _ratio, _how, _label, item, fields = hit
+        k = oracle.resolve_kind(_emitted_kind(item, fields), menu, index)[0]
+        return (1 if gold_key is not None and k == gold_key else 0, _ratio)
+
+    return max(hits, key=key)
+
+
 def score(rows: list[dict], embed_list: dict, threshold: float,
           menu: dict[str, str] | None = None) -> dict:
     """Score the gold rows against ONE arm's emit list.
 
     ``menu`` is the declared claim-kind vocabulary (`kind_oracle.kind_menu`); it
     defaults to the live master list so the tool needs nothing passed in.
+
+    A row is credited to ONE item, chosen from everything that matched it:
+    first the item that CARRIES the gold kind, then the best text overlap. That
+    order matters and is the #15960 review's finding — a row can be emitted both
+    as a correctly-typed Event and as a `statement` point paraphrasing the same
+    sentence better, and crediting the point scored a kind match of FALSE for a
+    kind that WAS emitted. Every metric on the row (`bucket`, `emitted_kind`,
+    `linked`) describes the credited item.
     """
     if menu is None:
         menu = _default_menu()
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
+    referenced = _referenced_names(embed_list)
     relations = _endpoints(embed_list.get("relations"), RELATION_ENDPOINT_KEYS)
     operators = _endpoints(embed_list.get("operators"), OPERATOR_ENDPOINT_KEYS)
 
     results = []
     for r in rows:
-        best: tuple[str, dict, tuple[str, ...]] | None = None
-        best_ratio = 0.0
-        for label, item, text, kind_fields in candidates:
-            ratio = S.overlap_ratio(r["text"], set(S.content_words(text)))
-            if ratio > best_ratio:
-                best, best_ratio = (label, item, kind_fields), ratio
-        matched = best is not None and best_ratio >= threshold
-
         spelling, gold_key, gold_how = _resolve_gold(r, menu, index)
         population = _population(gold_key, gold_how)
 
-        bucket, emitted_kind, emitted_key = "", "", None
+        hits: list[tuple[float, str, str, dict, tuple[str, ...]]] = []
+        for label, item, text, kind_fields, by_name in candidates:
+            ratio = S.overlap_ratio(r["text"], set(S.content_words(text)))
+            how = "text" if ratio >= threshold else ""
+            if not how and by_name and _named_in_row(item, r["text"]):
+                how = "name"
+            if how:
+                hits.append((ratio, how, label, item, kind_fields))
+
+        matched = bool(hits)
+        bucket, emitted_kind, emitted_key, matched_by = "", "", None, ""
+        overlap = 0.0
+        linked = False
         if matched:
-            bucket, item, kind_fields = best
+            overlap, matched_by, bucket, item, kind_fields = _credited(
+                hits, gold_key, menu, index)
             emitted_kind = _emitted_kind(item, kind_fields)
-            emitted_key = oracle.resolve_kind(emitted_kind, menu, index)[0] if emitted_kind else None
+            emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
+                           if emitted_kind else None)
+            linked = _is_linked(item, relations, operators, referenced)
 
         results.append(
             {
@@ -308,12 +438,13 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
                 "population": population,
                 "choosable": population == "choosable",
                 "matched": matched,
-                "overlap": round(best_ratio, 4),
-                "bucket": bucket if matched else "",
+                "matched_by": matched_by,
+                "overlap": round(overlap, 4),
+                "bucket": bucket,
                 "kind_match": bool(matched and gold_key is not None and emitted_key == gold_key),
-                "linked": bool(matched and _is_linked(best[1], relations, operators)),
-                "emitted_kind": emitted_kind if matched else "",
-                "emitted_resolved_to": emitted_key if matched else None,
+                "linked": bool(matched and linked),
+                "emitted_kind": emitted_kind,
+                "emitted_resolved_to": emitted_key,
             }
         )
 
@@ -329,6 +460,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             "oov": sum(1 for x in sel if x["population"] == "oov"),
             "ambiguous": sum(1 for x in sel if x["population"] == "ambiguous"),
             "matched": sum(1 for x in sel if x["matched"]),
+            "matched_by_name": sum(1 for x in sel if x["matched_by"] == "name"),
             "matched_by_bucket": {label: buckets.get(label, 0) for label, *_ in BUCKETS},
             "kind_match": sum(1 for x in sel if x["kind_match"]),
             "kind_match_choosable": sum(1 for x in choosable if x["kind_match"]),
@@ -382,7 +514,9 @@ def render(arm: str, res: dict, label: str) -> str:
         "matched rows by bucket (point / entity / event): gated "
         + " / ".join(str(g["matched_by_bucket"][k]) for k, *_ in BUCKETS)
         + " · all "
-        + " / ".join(str(a["matched_by_bucket"][k]) for k, *_ in BUCKETS),
+        + " / ".join(str(a["matched_by_bucket"][k]) for k, *_ in BUCKETS)
+        + f" — of which credited by NAME containment: gated {g['matched_by_name']} · "
+        f"all {a['matched_by_name']}",
     ]
     if res["oov_gold_kinds"]:
         lines.append(
