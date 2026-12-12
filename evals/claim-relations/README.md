@@ -68,11 +68,12 @@ any number below.** `--shape labelled` stamps a `source_ref` carrying the case's
 `--shape production` builds the batch the CAPTURE builds — real turns (`doc_id` per document)
 → `extractor_v2._edus_from_conversation` → `extractor_v2.stamp_batch_source_identity`. They
 still spell the identity differently, and a row is quoted WITH its shape. ⛔ **What that means
-for the numbers in this file: every `llm-escalate` cell below was measured BEFORE `#15892`, on
-a `production` shape that stamped NOTHING** (the pre-fix capture really handed over an
-unlabelled batch), which is why they show `11/17` against `15-16/17`. Those cells are a
-PRE-FIX record; the figure for the current head is a re-measurement of `--shape production`
-with a live chat-model credential, and no number is claimed for it here. The deterministic
+for the numbers in this file: the `before` / `after #15835 (PRE-#15892)` rows below were
+measured BEFORE `#15892`, on a `production` shape that stamped NOTHING** (the pre-fix capture
+really handed over an unlabelled batch), which is why they show `11/17` against `15-16/17`.
+Those rows are a PRE-FIX record. ⛔ **The current head IS measured, and its numbers are in this
+file**: the `after #15892 + #15835 (shipped)` rows of the block below and the note under the
+table carry a live chat-model credential's `--shape production` re-measurement. The deterministic
 measurement that DOES discriminate needs no chat-model credential at all and is quoted where
 it belongs below: `author: different` cases reaching Guard 5's precondition went `0/25` →
 `25/25`, and `author: same` graded *SAME standing source/conversation.* `58/58` — in BOTH
@@ -338,7 +339,7 @@ runs as well as the count, and that is why the before/after table above lists bo
 | `report-015` | **multi-valued target** (rule 1) | *"the lease says the landlord pays Alice"* / *"…pays Bob"* — `author: same`, ONE record: a landlord can pay two people, so a swapped name is not one slot with two values (it is NOT a witness-vs-record pair, which rule 2 keeps as `contradiction`) |
 | `report-014` *(pre-`#15892` production only; 0/6 after `#15892` + `#15835`)* | **passive report vs world** — 2/3 on pre-`#15892` `production`, **0/3 `production` and 0/3 `labelled`** after `#15892` + `#15835` | *"the office is said to be in Lisbon"* / *"the office is in Porto"* — the same report-vs-world class as `report-005`; disappears once `_CROSS_SOURCE_PROVENANCE` reaches the capture batch |
 | `polarity-001` *(intermittent)* | **past-belief cue over a COMPATIBLE pair** | *"the nightly job performs hot-region compaction"* / *"the nightly job was believed to be routine maintenance"* — two DIFFERENT predicates, both true; the confirm prompt's `was believed to be X` keep-rule is meant for a belief the current reality RULES OUT, and here nothing is ruled out |
-| **`report-021` — CLOSED** | **reversed-order update** — was a false alarm, now recorded `neutral` | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, so the positional label ("B updates A") marked the FRESH value superseded. Stage 2 now states the direction (`NEWER: A|B|NONE`) and `_parse_confirm` enforces it in code: `NEWER: A` becomes `neutral`, an absent or ambiguous direction holds the pair |
+| **`report-021` — CLOSED** | **reversed-order update** — was a false alarm, now recorded `neutral` | *"the lease NOW says 1200"* / *"the lease says 1000"* — the update cue is on **A**, so the positional label ("B updates A") marked the FRESH value superseded. Stage 2 now states the direction (`NEWER: A\|B\|NONE`) and `_parse_confirm` enforces it in code: `NEWER: A` becomes `neutral`, an absent or ambiguous direction holds the pair |
 
 ⛔ `report-014` (pre-`#15892` `production` only; `neutral` in 3/3 runs on the combined
 post-`#15892`+`#15835` head) and

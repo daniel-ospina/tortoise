@@ -1262,13 +1262,19 @@ class TestTheReplacementDirectionGate:
         for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
                         llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
                                                  "replacement")):
-            # ⛔ THE CONTRACT, not the wording: the question is whether a message asks
-            # for a line the PARSER accepts. A `\nNEWER:` substring test would red on a
-            # legitimate re-cut to a bulleted slot (`- NEWER:`), which `_NEWER_LINE_RE`
-            # already parses, and would report a break that is not one.
-            assert llm_choice._NEWER_LINE_RE.search(message), (
-                "Stage 2 no longer asks for a NEWER line the parser accepts, so no "
-                "`replacement` can ever be confirmed")
+            # ⛔ THE CONTRACT THE PARSER ENFORCES, not the wording: presence alone is not
+            # enough. `_parse_confirm` HOLDS a `NEWER:` that starts AFTER the deciding
+            # `LABEL:`, so a re-cut that merely moved the slot below the label would keep a
+            # presence assertion green while every confirmed replacement silently became a
+            # hold — the exact failure this test exists to catch. Line-start PROSE that
+            # mentions `NEWER:` must not satisfy it either, so the side is read too.
+            newer = llm_choice._NEWER_LINE_RE.search(message)
+            label = llm_choice._LABEL_LINE_RE.search(message)
+            assert newer and label and newer.start() < label.start(), (
+                "Stage 2 must elicit NEWER BEFORE the LABEL it decides: a direction "
+                "stated after the label is a hold, so no `replacement` could be confirmed")
+            assert "A" in newer.group("side") and "B" in newer.group("side"), (
+                "the NEWER slot must offer both sides, not merely mention the heading")
 
     TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"
 
