@@ -543,6 +543,14 @@ def resolve_claim(
             str(row.get("content") or ""))
         if row_hash != exact:
             continue
+        # ⛔ AN EXACT CONTENT MATCH IS NOT AUTOMATICALLY A FOLD. If the candidate
+        # names an entity the prior does not, folding here would DROP that
+        # evidence — the exact-content case of the same #5006 half of D12/O4.
+        # Falling through lets the ladder answer it instead, which is where
+        # `merge_flagged` can authorise the lossless UNION (`MERGE_ATTACHMENTS`)
+        # and where a refused pair legitimately mints.
+        if not _attachments_preserved(row, point):
+            continue
         outcome, state = _source_outcome(
             pid, prior_sources=prior_sources, source=source, mode=mode)
         return DedupDecision(

@@ -642,8 +642,29 @@ def test_capture_promotes_operator_when_all_payload_folds_are_paraphrase(
     monkeypatch.setattr(ev2, "extract_session_v2",
                         _stub_extractor([], noops=noops, operators=operators))
     second = sdk._capture_session([{"role": "user", "content": "hello"}])
-    assert second["points"] == [], (
-        "paraphrase folds must never be surfaced: " + repr(second["points"]))
+    # ⛔ #15700 WU 3 REVERSED THE OLD CONTRACT, on purpose. Before it, this block
+    # pinned "paraphrase folds must never be surfaced": the capture skipped every
+    # NOOP whose reason was not `identical`, so a folded claim's new Source had
+    # nowhere to land (the WU 0 witness-loss class). A paraphrase fold is now
+    # SURFACED and its source attached, decided by `dedup_service`, so the
+    # property to pin is the one that actually matters and is strictly stronger
+    # than an empty list: NO new Point was minted, and every folded claim says
+    # what happened to its provenance.
+    assert len(second["points"]) == 2, (
+        "both paraphrase folds must be surfaced with their source decision: "
+        + repr(second["points"]))
+    canonicals = proj.g.query(
+        "MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+        params={"ids": [pid_a, pid_b]}).result_set[0][0]
+    assert canonicals == 2, (
+        f"a paraphrase fold must never mint a Point (got {canonicals})")
+    assert {row["id"] for row in second["points"]} == {pid_a, pid_b}, (
+        "a folded claim must resolve to an EXISTING canonical, never a new id: "
+        + repr([row["id"] for row in second["points"]]))
+    for row in second["points"]:
+        outcome = (row.get("identity_outcome") or {}).get("outcome")
+        assert outcome == "attach_source", (
+            f"a fold onto a new session source must ATTACH it, not no-op: {row}")
 
     rows = proj.g.query(
         "MATCH (o:Point {is_operator:true, op_type:'IMPL'})"

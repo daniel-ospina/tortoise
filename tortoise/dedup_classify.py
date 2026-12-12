@@ -52,6 +52,12 @@ from __future__ import annotations
 from tortoise.extractor_v2 import (  # stdlib-only top-level imports (safe)
     NOOP_MIN_OVERLAP,
     _norm,
+    # ⛔ RE-EXPORTED ON PURPOSE, never a private copy: this module IS one of the
+    # seam's published surfaces, and `test_never_across_fold_5080`'s "both sites
+    # use the canonical predicate" pin reads `dedup_classify.fold_allowed is
+    # extractor_v2.fold_allowed` to prove the two cannot drift. Dropping the
+    # import as "unused" breaks that pin without changing one decision.
+    fold_allowed,  # noqa: F401 — re-export, see above
 )
 from tortoise.ids import content_hash
 from tortoise.write_verb import (

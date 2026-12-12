@@ -167,6 +167,7 @@ extractor/indexer, update the catalog reference.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import inspect
 import json
@@ -10436,6 +10437,65 @@ def _reversed_shared_content(a: str, b: str) -> bool:
     return len(seq_b) == len(seq_a) and seq_b == list(reversed(seq_a))
 
 
+def _pure_single_slot_substitution(a: str, b: str) -> bool:
+    """True when the pair differs by EXACTLY ONE content word in ONE slot.
+
+    This is the discriminator between a SUBSTITUTION and a re-wording, and it is
+    the one the generic two-way arm could not make: that arm refuses both, which
+    is why it also refused every genuine paraphrase. The measurement is the
+    alignment, not the token sets — a minimal pair swaps one content word and
+    leaves every other position identical, while a paraphrase that changes one
+    word also ADDS or DROPS material ("a validated certificate" -> "meets the
+    certificate requirement", "our cash buffer" -> "the 31,000 pound cash
+    buffer"). So the test is: one replaced token on each side, and NO insert and
+    NO delete anywhere.
+
+    Measured against the committed #5080 corpus (53 identity rows): every row the
+    value-anchored arm would otherwise fold is a pure one-slot substitution
+    ("the deploy succeeded at 3pm" / "the deploy failed at 3pm", "alice best 5k"
+    / "bob best 5k", "the flag is on" / "the flag is off", "bob's report" /
+    "alice's report"), and NOT ONE of the four paraphrase fixtures is.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
+    replaced_a = replaced_b = inserted = deleted = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            replaced_a += i2 - i1
+            replaced_b += j2 - j1
+        elif tag == "insert":
+            inserted += j2 - j1
+        elif tag == "delete":
+            deleted += i2 - i1
+    return (replaced_a <= 1 and replaced_b <= 1
+            and not inserted and not deleted)
+
+
+def _reordered_content(a: str, b: str) -> bool:
+    """True when the pair carries the SAME content words in a DIFFERENT order.
+
+    One content multiset in two orders is a re-binding, not a re-wording:
+    "we have 2 cats and 3 dogs" against "we have 2 dogs and 3 cats" is the
+    canonical case (both value sequences agree, both anchors draw from the same
+    four words, and the claims are rivals). It is also the shape a swapped pair
+    of ROLES takes when the frame is token-identical.
+
+    ⛔ It refuses a fold, never a keep: a pair that merely reorders its clauses
+    ("backpressure control is missing from the ingest queue" / "the ingest queue
+    is missing backpressure control") is refused by THIS guard but still folded
+    by the committed lexical band (`fold_allowed` + `NOOP_MIN_OVERLAP`), because
+    the guard only gates the value-anchored arm. Measured on the #5080 corpus:
+    it is the arm's last identity hole and it closes it without touching one
+    paraphrase fixture.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    return sorted(sa) == sorted(sb)
+
+
 def _content_token_seq(content: str) -> list[str]:
     """``_content_tokens`` as an ORDERED sequence (first occurrence wins)."""
     _frame, tokens = _frame_and_content(content)
@@ -10611,11 +10671,29 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
             return sorted(identity)[0]
         if _fold_values(a) != _fold_values(b):
             return "number"
+        # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
+        # sequence above drops the anchor noun on purpose (a paraphrase re-words
+        # the word beside a value), which leaves one hole open: a PERMUTATION of
+        # which value belongs to which noun. "we have 2 cats and 3 dogs" and
+        # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
+        # multiset, and two different claims — so an anchor multiset that agrees
+        # while its ORDER does not is a re-binding, not a re-wording.
+        anchors_a = tuple(anchor for anchor, _ in _value_bindings(a))
+        anchors_b = tuple(anchor for anchor, _ in _value_bindings(b))
+        if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
+            return "number"
         date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
         date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
         if date_a != date_b:
             return "date"
-        if _reversed_shared_content(a, b):
+        if _reordered_content(a, b) or _reversed_shared_content(a, b):
+            return "substituted_content"
+        if _pure_single_slot_substitution(a, b):
+            # A minimal pair is a SUBSTITUTION: one content word stands where
+            # another stood and nothing else moved. D12/O4 names that as a
+            # distinguishing difference, and it is the half the generic two-way
+            # arm was right about — this is that half, without also refusing
+            # every re-wording.
             return "substituted_content"
         return None
     except Exception:  # noqa: BLE001, RUF100 — total, fail-closed
