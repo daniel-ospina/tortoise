@@ -104,7 +104,7 @@
       "initial_world": {
         "objects": [
           {
-            "key": "obj_q1_commercial",
+            "key": "obj_commercial",
             "name": "Acme Q1 enterprise commercial packaging goal",
             "objectKind": "goal",
             "status": "live"
