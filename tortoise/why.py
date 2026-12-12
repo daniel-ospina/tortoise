@@ -1184,6 +1184,8 @@ def assemble_why_blocks(
     max_support: int = W4_MAX_SUPPORT,
     max_conflicts: int = W4_MAX_CONFLICTS,
     max_dig_deeper: int = W4_MAX_DIG_DEEPER,
+    labels_by_id: dict[str, str] | None = None,
+    compact_non_point: bool = False,
 ) -> dict[str, dict]:
     """Assemble canonical §3.1.4 why-blocks for a batch of epistemic ids.
 
@@ -1287,21 +1289,51 @@ def assemble_why_blocks(
             #    to the label that actually failed. A batch where NOTHING resolves
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
-            for _label in EPISTEMIC_LABELS:
-                if not unresolved:
-                    break
-                try:
-                    _rows = g.query(_for_label(_EP_CYPHER, _label),
-                                    params={"ids": unresolved}).result_set
-                except Exception as e:  # noqa: BLE001, RUF100 — per label
-                    logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                    continue
-                _found = {r[0] for r in _rows if r and r[0]}
-                if not _found:
-                    continue
-                resolved[_label] = [i for i in unresolved if i in _found]
-                ep_rows.extend(_rows)
-                unresolved = [i for i in unresolved if i not in _found]
+            _g_query = g.query
+            if labels_by_id:
+                hinted: dict[str, list[str]] = {}
+                unhinted: list[str] = []
+                for _pid in unresolved:
+                    _hl = labels_by_id.get(_pid)
+                    if _hl in EPISTEMIC_LABELS:
+                        hinted.setdefault(_hl, []).append(_pid)
+                    else:
+                        unhinted.append(_pid)
+                for _label in EPISTEMIC_LABELS:
+                    _probe_ids = list(hinted.get(_label, ()))
+                    if unhinted:
+                        _probe_ids.extend(unhinted)
+                    if not _probe_ids:
+                        continue
+                    try:
+                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
+                                         params={"ids": _probe_ids}).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per label
+                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                        continue
+                    _found = {r[0] for r in _rows if r and r[0]}
+                    if not _found:
+                        continue
+                    resolved[_label] = [i for i in _probe_ids if i in _found]
+                    ep_rows.extend(_rows)
+                    if unhinted:
+                        unhinted = [i for i in unhinted if i not in _found]
+            else:
+                for _label in EPISTEMIC_LABELS:
+                    if not unresolved:
+                        break
+                    try:
+                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
+                                         params={"ids": unresolved}).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per label
+                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                        continue
+                    _found = {r[0] for r in _rows if r and r[0]}
+                    if not _found:
+                        continue
+                    resolved[_label] = [i for i in unresolved if i in _found]
+                    ep_rows.extend(_rows)
+                    unresolved = [i for i in unresolved if i not in _found]
             existing_ids = {row[0] for row in ep_rows}
             _assemble_ep_rows(ep_rows, blocks)
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
@@ -1330,6 +1362,8 @@ def assemble_why_blocks(
         #    answered was never run — the same "survived and answered nothing"
         #    shape one granularity below the per-label fix.
         for _label, _ids in resolved.items():
+            if compact_non_point and _label != "Point":
+                continue
             # ONE fusion map per label, shared by both legs: the union is
             # re-derived and re-capped after each call (see _assemble_supports),
             # so a leg that runs alone still emits a correct (shorter) chain.
@@ -1381,15 +1415,18 @@ def assemble_why_blocks(
         # 4. Supersession view — persisted flat state projection. STAYS
         #    ``:Point``-only (#11824's read gate, see the block note above), so
         #    a non-Point anchor simply has no ``supersession`` dimension.
-        try:
-            _assemble_supersession(
-                blocks,
-                fetch_point_epistemic_state(g, ids),
-            )
-        except Exception as e:  # noqa: BLE001, RUF100
-            logger.warning("W4 supersession read failed: %s", e)
+        if resolved.get("Point"):
+            try:
+                _assemble_supersession(
+                    blocks,
+                    fetch_point_epistemic_state(g, resolved["Point"]),
+                )
+            except Exception as e:  # noqa: BLE001, RUF100
+                logger.warning("W4 supersession read failed: %s", e)
         # 5. Tradeoffs — decision points only (≥ 2 alternatives).
         for _label, _ids in resolved.items():
+            if compact_non_point and _label not in ("Point", "Event"):
+                continue
             try:
                 _assemble_tradeoffs(
                     g.query(_for_label(_TRADEOFFS_CYPHER, _label),
@@ -1402,6 +1439,8 @@ def assemble_why_blocks(
         #    the reading/target/comparison it compared (#11928). This is what
         #    makes "why is this goal green?" answerable at all.
         for _label, _ids in resolved.items():
+            if compact_non_point and _label not in ("Point", "Object"):
+                continue
             try:
                 _assemble_assessments(
                     g.query(_for_label(_ASSESSMENTS_CYPHER, _label),

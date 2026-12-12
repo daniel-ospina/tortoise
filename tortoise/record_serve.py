@@ -345,8 +345,9 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:
 #: ⛔ THIS SET IS THE DOOR'S HONESTY, not an optimisation. `tortoise_get_entity`
 #: is a UNION door over five labels (`projection._RESOLVE_BRANCHES`: Point /
-#: Subject / Object by ``id``, Source by ``id`` and by ``url``, Event by
-#: ``eventId``), and a union that answers `{}` for a node one of its labels
+#: Subject / Object by ``id``, Source by ``id`` and by ``url``, Event by ``id``
+#: and by its mirrored ``eventId`` alias — #15734), and a union that answers `{}`
+#: for a node one of its labels
 #: holds is the "cannot see it" / "does not exist" conflation #7952 forbids.
 #: So a label is served only where a record row reproduces the cache answer;
 #: on an armed deployment, for a bare id the door ABSTAINS
@@ -368,32 +369,42 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   ``cache_projection.node_from_row`` applies to the row — the SAME map
 #:   :func:`read_node` returns — and which :func:`parity_difference` EXPLAINS
 #:   rather than reddening.
+#: WHY THE OTHER TWO ARE NOT — measured, per label:
 #:
-#: WHY THE OTHER TWO ARE NOT — measured, and still open as #9721:
-#:
-#: * ``Event`` — a record-sourced ``:Event`` loses the fold-written ``ON CREATE``
-#:   properties its record row does not carry, and ⛔ THE LOSS IS PER COLUMN, not
-#:   a fixed count: each of ``id``, ``eventKind``, ``subject``, ``object``,
-#:   ``startedAt``, ``classificationLevel``, ``format`` and ``participants`` is
-#:   lost only when ITS OWN column is NULL (measured: row all-NULL → 8,
-#:   ``event_kind`` set and the rest NULL → 7, every column set → 0). #9721's
-#:   measured `only in fold` set is the SEVEN — ``id``, ``subject``, ``object``,
-#:   ``startedAt``, ``classificationLevel``, ``format``, ``participants`` — for
-#:   the shape it probed, a producer that SUPPLIED ``event_kind``; ``eventKind``
-#:   joins them as an eighth when that column is NULL, and it matters most
-#:   because the fold writes the ONTOLOGY §4.5-required ``''`` where the record
-#:   stores the absence. State the count WITH the shape, never as a property of
-#:   every ``:Event`` (#13392 review cycle 2 — a count quoted without its shape is
-#:   what made an earlier revision name eight defaults as "seven"). And
-#:   ``FOLD_ON_CREATE_DEFAULTS`` has no ``Event`` row, so
-#:   ``parity_difference(label='Event')`` reports them as UNEXPLAINED. ``id``
-#:   matters most: it is the fold's copy of ``eventId`` and id-keyed MATCHes in
-#:   read paths use it, so a served Event would quietly lose the identifier a
-#:   caller verifies against. Serving it would ship a SILENT PARITY GAP through
-#:   a door whose whole purpose is honest reads.
-#: * ``Source`` — two independent reasons. (a) The same open list in #9721
-#:   (``sourceKind`` with its TWO fold defaults, ``documentKind``,
-#:   ``title=$url``, ``contentHash=''``, the stub marker). (b) Its record
+#: * ``Event`` — #9721 CLOSED THE NARROW GAP AND LEFT A REAL ONE, and the door
+#:   still abstains because the second one bites. `_upsert_event` writes its
+#:   `props` map of defaults with `e += $props`, and
+#:   ``FOLD_ON_CREATE_DEFAULTS['Event']`` now supplies the ONE name the record
+#:   can DECIDE — the ONTOLOGY §4.5-REQUIRED ``eventKind``, which every
+#:   ``:Event`` writer supplies and which only the fold ever writes as ``''``.
+#:   FIVE of the other six (``subject``, ``object``, ``startedAt``,
+#:   ``participants``, ``format``) are NOT declared, because ``:Event`` has
+#:   other RECORD-PRODUCING writers — `sdk._session_event_write`,
+#:   `session_indexer`, and the corpus `DocumentCreated` — that journal an
+#:   `EventRecorded` row through the raw-Event door and never write those names
+#:   at all, so a NULL column names EITHER "the fold wrote its default" OR
+#:   "another writer wrote nothing" and the row cannot tell them apart. Filling
+#:   them would put a property on a node the LIVE writer left bare — a
+#:   warm/cold disagreement this door exists to forbid, and invisible to
+#:   :func:`parity_difference`, which skips a declared default in BOTH
+#:   directions. ⚠️ `hosted_api`'s capture is NOT one of those writers: it
+#:   writes its two ``:Event`` nodes by raw Cypher and journals no
+#:   `EventRecorded` at all, so it produces no row and cannot make a column
+#:   NULL. The sixth, ``classificationLevel``, is a DIFFERENT case: every
+#:   record-producing writer supplies ``'internal'``, so it IS decidable now
+#:   that the fold's absent-vs-present-null split is closed — it is withheld
+#:   only so the residual closes as one unit rather than one name of a set whose
+#:   siblings still fabricate. So the repair for the five is on the WRITE side
+#:   (one set of create-time props across every record-producing ``:Event``
+#:   writer) and ``classificationLevel`` follows it, inside the same issue:
+#:   `#15940`, not a table entry. ``id`` is NOT part of any gap any more:
+#:   #15734 made it the Event's contract KEY and a NOT-NULL column, so a row
+#:   always carries it (the issue's ``id`` claim predates that move).
+#:   ``endedAt``/``parentEvent`` are not defaults at all: ``SET e += $props``
+#:   REMOVES a null-valued key, so a silent row already matches the live node.
+#: * ``Source`` — two independent reasons. (a) The residual create clauses:
+#:   ``sourceKind`` with its TWO fold defaults, ``documentKind``, ``title=$url``,
+#:   ``contentHash=''``, the stub marker. (b) Its record
 #:   coordinate is ``url``, not ``id`` (``chk_source_node_key_is_contract_key``;
 #:   #9881 moved ``Object``/``Subject`` to ``id``, ``Source`` stayed on ``url``
 #:   because ``url`` is a Source's canonical identity, #5012) — while the CACHE
@@ -496,16 +507,18 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "see the parity caveat below. The endpoint this "
                "unit wires serves point-by-id. "
                "⚠️ THE PARITY CLAIM IS MEASURED FOR `Point` ONLY, and this "
-               "registry must not be read as 'parity proven for every label': "
-               "the cache fold WRITES `ON CREATE` defaults for keys a producer "
-               "omitted (the ONTOLOGY §4.5-REQUIRED `eventKind` becomes ``''``), "
-               "while the record stores the ABSENCE — so a record-sourced "
-               "`:Event` that a producer under-filled loses those keys, and "
-               "`parity_difference(label='Event')` reports them as UNEXPLAINED "
-               "(`FOLD_ON_CREATE_DEFAULTS` does not cover them) — the open gap in "
-               "#9721, not something this "
-               "module papers over. A consumer wiring this capability for "
-               "another label must run the parity rule on that label first and "
+               "registry must not be read as 'parity proven for every label'. "
+               "What IS declared is the fold's `ON CREATE` DEFAULT for a name "
+               "the record can DECIDE — `Subject`/`Object` (#9634) and "
+               "`:Event`'s §4.5-REQUIRED `eventKind` (#9721) — and "
+               "`cache_projection.FOLD_ON_CREATE_DEFAULTS` is what "
+               "`parity_difference` reads to EXPLAIN that asymmetry rather than "
+               "redden on it. What is NOT declared: the rest of `_upsert_event`'s "
+               "`props` map (five names another `:Event` writer leaves bare, so a "
+               "NULL column cannot decide which writer made the row, plus the "
+               "sequenced `classificationLevel` — #15940), "
+               "and the `:Source` create family (#9710). A consumer wiring this "
+               "capability for either label must run the parity rule first and "
                "read a red result as 'not yet served'.",
     ),
     READ_ENTITY_UNION_BY_ID: AnchoredRead(
@@ -530,13 +543,17 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "events in the record, `tortoise_get_entity(id=<goal id>)` -> "
                "`{}`). Served for the labels whose row reproduces the cache "
                "answer — :data:`ENTITY_UNION_LABELS`, i.e. the labels #9634's "
-               "`FOLD_ON_CREATE_DEFAULTS` covers, plus `Point` — and, on an armed "
-               "deployment, ABSTAINS (`residency: \"not-hot\"`) rather than answering "
-               "an absence it cannot establish: `Event` and `Source` carry the "
-               "OPEN parity gap in #9721 (a served `:Event` would lose the "
-               "fold-written keys its row does not carry — per column, so the "
-               "count rides the row: up to eight), and "
-               "`Source` ALSO sits in "
+               "`FOLD_ON_CREATE_DEFAULTS` clears (`Subject`/`Object`) plus "
+               "`Point` — and, on an "
+               "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
+               "answering an absence it cannot establish: `Event` carries the "
+               "writer-class gap (#15940: five of `_upsert_event`'s seven create "
+               "defaults are not decidable from a row another `:Event` writer "
+               "also produces, and `classificationLevel` is sequenced behind "
+               "them), and `Source` carries "
+               "the parity gap (#9710: the prefix-conditional `sourceKind`, "
+               "`documentKind`, `title=$url`, `contentHash`) and "
+               "ALSO sits in "
                ":data:`ENTITY_UNION_ADDRESS_RESIDUALS` (its record key is `url`, "
                "while the cache resolves one by `id` too — so a bare Source id "
                "names a node this read would miss). ⚠️ THE "
@@ -702,7 +719,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "coordinate but not ONE label's, so a record answer would have to "
                "re-decide the resolution ORDER across labels before it could "
                "claim parity, and `node-by-key`'s parity is measured for `Point` "
-               "only (#9721). Enumerated here rather than left unlisted because "
+               "only (#9710's `:Source` create clauses and #15940's "
+               "`:Event` writer-class gap are the undeclared remainder). "
+               "Enumerated here rather than left unlisted because "
                "it is a LIVE caller-facing read-your-writes gap: an agent that "
                "writes a Point and verifies with the bare form still reads `{}` "
                "(#12941's residual, filed there rather than absorbed by a parity "
@@ -887,8 +906,10 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: meant. It is the UNION door's own condition (#13093): `tortoise_get_entity`
 #: resolves across five labels while only `ENTITY_UNION_LABELS` are served, so a
 #: `no row` among those cannot establish that the id is absent — it may name an
-#: `Event` or a `Source`, neither of which this door serves: BOTH carry the open
-#: parity gap in #9721, and `Source` is additionally unaddressable by a bare id
+#: `Event` (#15940: five of its create defaults are not decidable from a row,
+#: plus the sequenced `classificationLevel`) or
+#: a `Source`, which this door does not serve: it carries the open create-clause
+#: gap in #9710 and is additionally unaddressable by a bare id
 #: (its record key is `url` — the residual #13351 exists to retire).
 #:
 #: ⛔ NOT folded into `record-miss`, and the difference is not cosmetic:
@@ -897,7 +918,8 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: "this door does not serve that label" into "the node does not exist" — the
 #: exact conflation #7952 forbids, re-introduced by a reason string. The repair
 #: differs too: `record-miss` is a backfill question, while this one needs the
-#: parity work in #9721 AND the addressing repair in #13351 — two facts, and
+#: parity work in #15940 +#9710 AND the addressing repair in #13351 — two facts,
+#: and
 #: :func:`entity_coverage_complete` requires both.
 FALLBACK_RECORD_LABEL_NOT_SERVED = "record-label-not-served"
 #: A SEVENTH reason, and the FIRST one that is neither an outage nor a
@@ -1312,9 +1334,11 @@ def entity_coverage_complete() -> bool:
     ``public.node_identity`` CASE, movable only by a migration) — so no code
     change could flip it, while the docstring claimed it *"becomes True exactly
     when the union genuinely covers the addressable labels"*. It never did, and
-    **#9721 landing does not make it**: adding ``Event``/``Source`` to
-    :data:`ENTITY_UNION_LABELS` leaves the jurisdiction at five labels while
-    ``Source`` still keys on ``url``.
+    **#9721 landing did not make it, and neither did #15940**: ``Event`` is
+    still unserved (five of its create defaults are not decidable from a row, and
+    ``classificationLevel`` is sequenced behind them) and
+    ``Source`` still keys on ``url`` AND still carries #9710's undeclared create
+    clauses.
 
     Its consequences, stated here rather than left to be discovered in
     production:
@@ -1334,8 +1358,9 @@ def entity_coverage_complete() -> bool:
         ``FALLBACK_RECORD_MISS``, a member of ``RECORD_ANSWERED_REASONS``, and THAT
         is what makes the miss an absence rather than a marker. Do not build a
         signal on "this door never emits ``record-miss``";
-      * ``{}`` becomes reachable when BOTH facts hold — #9721 lands ``Event``
-        parity AND the Source addressing residual is retired.
+      * ``{}`` becomes reachable when BOTH facts hold — ``Event`` (#15940) and
+        ``Source`` (#9710) parity land AND the Source addressing residual is
+        retired.
 
     What changed from the F2 head, and why it is a fix rather than a rewording:
     the two facts are now separately DECLARED, because "fixable by parity" and
@@ -1374,11 +1399,14 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     record row reproduces the cache node). The ``labels=`` argument exists so a
     caller can read ONE label's row — the tests use it, and it is how the
     per-label addressing is measured — and it deliberately does NOT re-check
-    parity: a caller that names ``Event`` gets the Event ROW, which is missing the
-    fold-written keys ITS COLUMNS do not carry — per column, never a fixed count
-    (measured: all optional columns NULL → 8 lost,
-    ``event_kind`` set and the rest NULL → the seven #9721 measured, every column
-    set → 0). See this module's ``Event`` bullet for why the count rides the row.
+    parity: a caller that names ``Event`` gets the Event ROW, and what the row
+    reproduces is only what ``cache_projection.FOLD_ON_CREATE_DEFAULTS``
+    DECLARES for it (#9721: ``eventKind``, the one name a NULL column decides) —
+    never a general guarantee. FIVE of ``_upsert_event``'s seven create defaults
+    stay divergent, because another ``:Event`` writer leaves them bare and the row
+    cannot tell the two apart; the sixth, ``classificationLevel``, is withheld
+    only so the residual closes as one unit (#15940); see this module's ``Event``
+    bullet.
     Only :func:`serve_entity` decides what may be SERVED, and it
     reads through this function with no ``labels`` argument. State this rather
     than let a future caller infer a parity guarantee from proximity.
@@ -1671,7 +1699,8 @@ def entity_absent_wire(answer: ServedAnswer) -> dict[str, Any]:
 
     ⛔ THE COVERAGE CONDITION IS NOT A NICETY. `tortoise_get_entity` is a union
     over five labels and only :data:`ENTITY_UNION_LABELS` are served at parity
-    (#9721), so a `no row` from the record settles three of the five. Passing
+    (#9710 owns `Source`'s create clauses, #15940 `Event`'s), so a `no row` from
+    the record settles three of the five. Passing
     that off as an absence would answer `{}` for every Event and Source — the
     "we cannot see it" / "it does not exist" conflation this whole module
     exists to remove, re-introduced by the door that was supposed to close it.
@@ -1870,8 +1899,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     A single-label read that misses has settled its whole coordinate, so the
     record's `no row` IS an absence. This read is a UNION over
     ``ENTITY_UNION_LABELS`` while the door behind it can be handed the id of a
-    label it does not serve (`Event`, `Source` — #9721), so its `no row`
-    settles only those labels. :func:`entity_absent_wire` holds that rule; this
+    label it does not serve (`Event` — #15940, `Source` — #9710), so its
+    `no row` settles only those labels. :func:`entity_absent_wire` holds that rule; this
     function's job is to answer honestly and never to decide the caller's
     absence for it. ⛔ WHAT AN ARMED MISS CARRIES DIFFERS BY MODE, and the
     difference is deliberate: in ``prefer`` the read FELL BACK, so the miss is
@@ -1940,8 +1969,9 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
         makes the empty answer an ESTABLISHED ABSENCE. That is true for a
         single-label read (which has settled its whole coordinate) and FALSE
         here while :func:`entity_coverage_complete` is ``False`` — a TWO-fact
-        gap, not one repair and not one label's problem: ``Event`` and ``Source``
-        BOTH lack parity (#9721), and ``Source`` is additionally unaddressable by
+        gap, not one repair and not one label's problem: ``Event`` still carries
+        #15940's writer-class gap and ``Source`` #9710's undeclared create
+        clauses, and ``Source`` is additionally unaddressable by
         a bare id (:data:`ENTITY_UNION_ADDRESS_RESIDUALS`, #13351 — a read-path
         decision on top of the parity one). In ``prefer``, naming it
         `record-label-not-served` is what keeps the verdict honest — and the two

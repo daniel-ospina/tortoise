@@ -197,6 +197,189 @@ def test_a_record_sourced_node_carries_the_discriminator_the_fold_supplies():
     assert record_object["title"] == fold_object["title"] == ""
 
 
+def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
+    """LIVE ≠ RECORD for `:Event`: `eventKind` is CLOSED, and the other six are
+    MEASURED as the declared residual (#9721 / #15940).
+
+    `_upsert_event` builds a `props` dict of DEFAULTS and writes all of it with
+    `e += $props`, so a FOLD-created `:Event` carries seven properties a record
+    row can be silent about. Only `eventKind` is decidable from the row —
+    ONTOLOGY §4.5-REQUIRED, supplied by every `:Event` writer, and `''` written
+    by the fold alone — so that one is declared and this arm proves it.
+
+    ⛔ THE SECOND HALF IS THE FIX FOR THE OVER-BROAD DECLARATION (#15937 review
+    finding 1). The remaining six are NOT declared (five for the writer-class
+    reason, `classificationLevel` sequenced behind them), so a record-sourced read
+    does
+    NOT invent them; this arm measures, on a real engine, that a SESSION-shaped
+    row (a second `:Event` writer, which never sets them) comes back with EXACTLY
+    the properties that writer's own live node has — no more, no fewer. That is
+    the warm/cold agreement the declaration has to preserve, and it is the reason
+    the fold-shaped node below still differs (and the label stays unserved).
+    """
+    fold_owned = {"id", "eventId", "eventKind", "subject", "object",
+                  "startedAt", "participants", "classificationLevel", "format"}
+    blank = {c: None for c in cp.projected_columns("event")}
+
+    # ── 1. a FOLD-shaped row: `event_kind` NULL, everything else NULL ──
+    fold_row = dict(blank, id="e-fold", event_id="e-fold", props={})
+    rec = _projection()
+    rec.rebuild_from_record(cp.RecordView(
+        nodes=(cp.node_from_row("Event", fold_row),)), confirm_destructive=True)
+    cold_fold = _props(rec, "Event", "id", "e-fold")
+
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-fold-side")
+    rec._upsert_event({"type": "EventRecorded",
+                       "event": {"eventId": "e-fold", "name": "probe"}})
+    live_fold = _props(rec, "Event", "id", "e-fold")
+
+    # THE CLOSED HALF: the §4.5-REQUIRED discriminator, identical on both doors.
+    assert "eventKind" in cold_fold, (
+        "a record-sourced :Event was materialized without `eventKind` — the "
+        "live ≠ record divergence #9721 measured, and the ONTOLOGY §4.5-"
+        "REQUIRED discriminator")
+    assert cold_fold["eventKind"] == live_fold["eventKind"] == ""
+
+    # THE DECLARED RESIDUAL, MEASURED: the fold's other six create values are
+    # still missing from the record side. ⛔ This is the divergence `#15940`
+    # owns, and it is why `ENTITY_UNION_LABELS` does not serve `Event`. If a
+    # future change closes it, this assertion reds and the union question is
+    # re-opened with evidence — that is the point of measuring it.
+    residual = {"subject", "object", "startedAt", "participants",
+                "classificationLevel", "format"}
+    assert {k for k in residual if k in live_fold} == residual, (
+        "the fold stopped writing one of its `props` defaults — re-derive "
+        "#15940 before trusting this measurement")
+    assert not (residual & set(cold_fold)), (
+        "a record-sourced :Event gained one of the six UNDECLARED names — "
+        "another `:Event` writer leaves them bare, so the record cannot decide "
+        "them (#15940); the over-broad declaration is back")
+
+    # `endedAt`/`parentEvent` are absent on BOTH sides: no default in the fold,
+    # and `SET e += $props` removes a null-valued key.
+    assert "endedAt" not in cold_fold and "endedAt" not in live_fold
+    assert "parentEvent" not in cold_fold and "parentEvent" not in live_fold
+    # The identity the issue listed as LOST is present and equal on both sides —
+    # #15734 made `id` the Event's contract key, so the row always carries it.
+    assert cold_fold["id"] == live_fold["id"] == "e-fold"
+    assert cold_fold["eventId"] == live_fold["eventId"] == "e-fold"
+
+    # ⛔ THE PRESENT-NULL PRODUCER (#15937 review cycle 2, finding 1). A payload
+    # that sends `eventKind: null` and one that omits the key both land in the
+    # record as `event_kind IS NULL`, so the fold must write the SAME thing for
+    # both — otherwise the cold fill is right for one and fabricates for the
+    # other. Measured here on a real engine: `SET e += $props` removes a null map
+    # value, so before `or ""` this node carried NO `eventKind` at all and this
+    # assertion is what reds.
+    # ⛔ AND EVERY DEFAULT IN THE MAP, not just `eventKind` (#9721 review cycle
+    # 5, P3-1): the fold's other five defaulted names had the SAME absent-vs-
+    # present-null split, so a `null` producer built a different node from an
+    # omitting one while the record saw one shape. All of them are `or` now.
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-null-kind")
+    rec._upsert_event({"type": "EventRecorded",
+                       "event": {"eventId": "e-null", "name": "probe",
+                                 "eventKind": None, "subject": None,
+                                 "object": None, "startedAt": None,
+                                 "participants": None,
+                                 "classificationLevel": None,
+                                 "format": None}})
+    live_null = _props(rec, "Event", "id", "e-null")
+    assert (live_null.get("participants"), live_null.get("classificationLevel"),
+            live_null.get("format")) == ([], "internal", "jsonl"), (
+        "a `null`-carrying producer left the fold's defaults UNWRITTEN "
+        f"(got {live_null.get('participants')!r}, "
+        f"{live_null.get('classificationLevel')!r}, {live_null.get('format')!r}) "
+        "— `dict.get(k, default)` fires on an absent key only, so `None` rode "
+        "into `SET e += $props` and Cypher REMOVED the property (#9721)")
+    assert (live_null.get("subject"), live_null.get("object"),
+            live_null.get("startedAt")) == ("", "", "")
+    assert live_null.get("eventKind") == "", (
+        "a producer that sent `eventKind: null` left the live node WITHOUT the "
+        "ONTOLOGY §4.5-REQUIRED discriminator while the record stores the "
+        "absence — then a NULL column does not decide the name, and the cold "
+        f"fill fabricates on this node (got {live_null.get('eventKind')!r})")
+    # …and the cold twin of that row agrees with it.
+    cold_null = cp.node_from_row(
+        "Event", dict(blank, id="e-null", event_id="e-null", props={})).props
+    assert cold_null["eventKind"] == live_null["eventKind"] == ""
+
+    # ── 2. a SESSION-shaped event: warm == cold, with NOTHING invented ──
+    # The live node is written the way `sdk._session_event_write` writes it: the
+    # same MERGE clause and the same prop names, and it never sets
+    # `subject`/`object`/`participants`. The record row is what that write
+    # journals (the dict verbatim), so the two must agree property for property.
+    session_live = {
+        "id": "e-session", "eventId": "e-session", "name": "a session",
+        "eventKind": "AgentSession", "startedAt": "2026-01-01T00:00:00Z",
+        "classificationLevel": "internal", "format": "markdown",
+    }
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-session-side")
+    #
+    # ⛔ The WARM side is a SEVEN-NAME SUBSET of `_session_event_write`'s own
+    # `props` dict, and the docstring says "subset" on purpose (#15937 review
+    # cycle 10, P3-2 — an earlier revision called it "the same prop names", which
+    # it is not): the writer's real dict carries 17, and the other ten are either
+    # props-TAIL names this row does not set (`agent`, `file_hash`, `topics`,
+    # `message_count`, `content_metadata`), columns this arm leaves NULL
+    # (`session_id`, `keywords`, `captured_at`, `event_status`), or `session_id`
+    # specifically, whose graph property is the snake spelling the writer mints
+    # while the record canonicalises it to `sessionId` — the declared
+    # snake/camel non-injectivity `#7955`/`#7968` own, which no parity arm can
+    # close.
+    #
+    # ⇒ WHAT THIS ARM PROVES, stated as narrowly as it holds: for the names the
+    # row CARRIES, the record-sourced map equals the writer's values, and NO name
+    # is ADDED for the columns it is silent about. It does NOT prove "the live
+    # session node and the cold node carry the same 17 keys" — that would need the
+    # tail names in the row and a ruling on the snake/camel pair.
+    # `tests/test_cache_projection.py` pins that the writer still supplies
+    # `eventKind`.
+    session_row = dict(blank, id="e-session", event_id="e-session",
+                       name="a session", event_kind="AgentSession",
+                       started_at="2026-01-01T00:00:00Z",
+                       classification_level="internal", format="markdown",
+                       props={})
+    cold_session = cp.node_from_row("Event", session_row).props
+
+    # And the GRAPH a record-sourced rebuild materialises carries that same map —
+    # measured, not just computed, so "nothing is invented" is a claim about the
+    # cache and not only about the row mapper.
+    rec._wipe_all_nodes(confirm_destructive=True, operation="test-session-side")
+    rec.rebuild_from_record(cp.RecordView(
+        nodes=(cp.node_from_row("Event", session_row),)),
+        confirm_destructive=True)
+    rebuilt_session = _props(rec, "Event", "id", "e-session")
+    assert set(rebuilt_session) >= set(session_live), (
+        "the rebuilt :Event is MISSING a property the live session writer "
+        f"writes: {sorted(set(session_live) - set(rebuilt_session))}")
+    assert set(rebuilt_session) - set(session_live) <= {"_nid", "_graph_id"}, (
+        "the rebuilt :Event carries properties the live session writer never "
+        f"writes: {sorted(set(rebuilt_session) - set(session_live))}")
+
+    assert {k: v for k, v in cold_session.items() if k in fold_owned} == \
+           {k: v for k, v in session_live.items() if k in fold_owned}, (
+        "a record-sourced :Event disagreed with the LIVE session writer's own "
+        "values for a name the row CARRIES — the warm/cold divergence "
+        "`record_serve` forbids (#15940)")
+    # ⛔ The property SETS must match too, not just the fold-owned values: an
+    # invented key is exactly the harm, and a value comparison restricted to the
+    # fold's names cannot see one (`subject: ""` would compare absent-vs-present
+    # only if it were in the intersection). Nothing is added for the names this
+    # writer leaves bare — `subject`/`object`/`participants` are absent on BOTH.
+    # ⛔ NARROWLY: no name is ADDED. `set(cold) == set(modeled warm)` is true here
+    # because both sides are the same seven names — so read it as "the fill did
+    # not invent a sibling for any silent column", never as "the two stores carry
+    # the same 17 keys".
+    assert set(cold_session) == set(session_live), (
+        "the record-sourced :Event gained or lost a name against the writer's "
+        f"seven modelled ones — cold-only {sorted(set(cold_session) - set(session_live))}, "
+        f"model-only {sorted(set(session_live) - set(cold_session))}")
+    assert not ({"subject", "object", "participants"} & set(cold_session)), (
+        f"a record-sourced :Event invented a name the session writer leaves "
+        f"bare: {sorted({'subject', 'object', 'participants'} & set(cold_session))}"
+        " — that is the #15940 fabrication")
+
+
 def test_no_field_is_written_that_the_record_does_not_claim():
     """S3's contract clause, against the live graph rather than the plan."""
     proj = _projection()

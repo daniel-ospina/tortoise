@@ -25,6 +25,24 @@ python -m tools.longmem_eval.run --split s            # 500 questions, LongMemEv
 python -m tools.longmem_eval.run --split s --limit 10 # first 10 (sanity)
 ```
 
+⚠️ **`--limit N` takes the split's HEAD, and the head is ~`single-session-user`**
+(measured on the 2026-12-12 rung 10: **10 of 10** questions of that one type).
+A rung or smoke run that must SEE the other question types — the
+multi-session / knowledge-update / temporal-reasoning / preference /
+assistant classes a retrieval change can break — has to start from a
+**type-stratified** slice, the same selection the step-3 pilot uses (#2516):
+
+```bash
+# 1. materialise a type-stratified slice of any size (cached corpus only;
+#    prints the composition + the exact rung command that consumes it)
+python -m tools.longmem_eval.run_protocol slice --n 10
+#    -> .longmemeval_cache/runs/pilot_stratified_10.json, 6 of 6 types
+
+# 2. run that rung on it — `--data`, never `--limit`
+python -m tools.longmem_eval.run \
+    --data .longmemeval_cache/runs/pilot_stratified_10.json --retrieval-only
+```
+
 ## Dense-leg setup (R3, #1542)
 
 The vector/dense retrieval leg runs **only when sentence-transformers is
