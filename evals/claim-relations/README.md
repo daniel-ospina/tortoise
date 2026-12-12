@@ -70,7 +70,7 @@ any number below.** `--shape labelled` stamps a `source_ref` carrying the case's
 still spell the identity differently, and a row is quoted WITH its shape. ⛔ **What that means
 for the numbers in this file: the `before` / `after #15835 (PRE-#15892)` rows below were
 measured BEFORE `#15892`, on a `production` shape that stamped NOTHING** (the pre-fix capture
-really handed over an unlabelled batch), which is why they show `11/17` against `15-16/17`.
+really handed over an unlabelled batch), which is why they show `11-12/17` against `15-16/17`.
 Those rows are a PRE-FIX record. ⛔ **The current head IS measured, and its numbers are in this
 file**: the `after #15892 + #15835 (shipped)` rows of the block below and the note under the
 table carry a live chat-model credential's `--shape production` re-measurement. The deterministic
@@ -225,7 +225,7 @@ labelled     before #15835                    15-16/17  11/11     3-4/55       s
                                                                                report-015
              after #15892 + #15835 (shipped)  16-17/17  11/11     3/55         subjective-003, subjective-004,
                                                                                report-015
-production   before #15835 (PRE-#15892)       12/17     11/11     6/55         subjective-003, subjective-004,
+production   before #15835 (PRE-#15892)    11-12/17     11/11     6/55         subjective-003, subjective-004,
                                                                                report-005, report-015, report-021,
                                                                                polarity-001
              after #15835 (PRE-#15892)        13-15/17  11/11     4-6/55       subjective-003, subjective-004,

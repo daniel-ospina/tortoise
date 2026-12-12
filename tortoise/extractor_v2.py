@@ -1350,8 +1350,8 @@ def _s3_dispatch_escalate_enabled() -> bool:
     false-alarm list. The capture now stamps the item's identity at extraction time
     (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
     shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
-    figure for this head is a re-measurement of ``--shape production`` with a live chat-model
-    credential, and no number is claimed here without one.** ⛔ THOSE NUMBERS ARE PER-RUN
+    credentialed ``--shape production`` re-measurement of the combined head is quoted further
+    down with the other numbers, and the two are not interchangeable. ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
     single run produced.
