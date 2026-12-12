@@ -64,7 +64,7 @@ from .security import (
     validate_public_url,
 )
 
-_USERINFO_RE = re.compile(r"://[^@\s/]+@")
+_USERINFO_RE = re.compile(r"://[^/\s?#]+@")
 
 
 def _safe_url(url: str) -> str:
@@ -367,8 +367,8 @@ def _default_get(pinned_url: str, *, host_header: str, sni: str | None,
     # are restored explicitly — the same pair ``webhook_delivery`` restores, and
     # for the same reason (an operator-configured bundle must still verify).
     if http_transport is None:
-        cafile = os.environ.get("SSL_CERT_FILE")
-        capath = os.environ.get("SSL_CERT_DIR")
+        cafile = os.environ.get("SSL_CERT_FILE") or None
+        capath = os.environ.get("SSL_CERT_DIR") or None
         verify = (ssl.create_default_context(cafile=cafile, capath=capath)
                   if (cafile or capath) else True)
         transport = _build_deadline_transport(deadline, verify=verify)

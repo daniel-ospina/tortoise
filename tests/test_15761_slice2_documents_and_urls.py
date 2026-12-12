@@ -260,11 +260,20 @@ def test_url_arm_ingests_a_public_document_and_refuses_every_private_target(
             assert out["reason"] == di.REASON_URL_REFUSED, (bad, out)
 
         # Even direct SDK callers must never receive raw userinfo credentials
-        # echoed back inside DocumentIngestError.
-        with pytest.raises(di.DocumentIngestError) as cred_err:
-            di.fetch_document("https://user:supersecretpass@example.com/a.pdf")
-        assert "supersecretpass" not in str(cred_err.value)
-        assert cred_err.value.reason == di.REASON_URL_REFUSED
+        # echoed back inside DocumentIngestError — including email-formatted
+        # usernames and `@`-bearing passwords — while query-only `@` stays intact.
+        for cred_url in (
+            "https://user:supersecretpass@example.com/a.pdf",
+            "https://alice@corp.com:supersecretpass@example.com/a.pdf",
+            "https://user:p@sssupersecretpass@example.com/a.pdf",
+        ):
+            with pytest.raises(di.DocumentIngestError) as cred_err:
+                di.fetch_document(cred_url)
+            assert "supersecretpass" not in str(cred_err.value), (cred_url, cred_err.value)
+            assert cred_err.value.reason == di.REASON_URL_REFUSED
+        assert di._safe_url("https://example.com?email=alice@example.com") == (
+            "https://example.com?email=alice@example.com"
+        )
 
         # (b) a NAME that resolves somewhere private (DNS rebinding's target).
         monkeypatch.setattr(
