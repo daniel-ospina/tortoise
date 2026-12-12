@@ -20124,8 +20124,14 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
             continue
         provider = str(raw.get("provider") or "unknown")
         model = str(raw.get("model") or "unknown")
-        prompt = int(raw.get("input_tokens") or 0)
-        completion = int(raw.get("output_tokens") or 0)
+        # ⛔ CLAMPED AT ZERO (`#15701` review round 5). A negative count would set
+        # `usage_present` and let the table price a negative token total to `$0.00`,
+        # reporting `cost_complete: True`. Unreachable from today's producers (they
+        # only SUM adapter attributes) and the report-time reader already refuses it
+        # (`costing._price_lane` → `negative_token`), so this is defence in depth —
+        # but the arithmetic here must never turn a malformed count into a price.
+        prompt = max(0, int(raw.get("input_tokens") or 0))
+        completion = max(0, int(raw.get("output_tokens") or 0))
         charge = raw.get("cost_usd_incl_nand", raw.get("cost_usd"))
         try:
             charge_usd = None if charge is None else float(charge)
