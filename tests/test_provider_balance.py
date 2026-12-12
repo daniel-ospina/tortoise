@@ -1048,6 +1048,11 @@ def test_a_deeper_breach_is_not_queued_behind_a_shallower_retry():
     later = _monitor(reading=_balance(0, available=False), storage=storage,
                      telegram=recorder.telegram, email=recorder.email).run()
     assert later.summary["tier"] in (None, "critical_0")
+    # …and one poll further, where a non-superseded warning would actually surface
+    # (with `_satisfy_channels` deleted the stale WARNING is sent on this poll —
+    # mutation-verified).
+    _monitor(reading=_balance(0, available=False), storage=storage,
+             telegram=recorder.telegram, email=recorder.email).run()
     stale = [call for call in recorder.calls[seen:]
              if (call[0] == "telegram" and "WARNING" in call[1])
              or (call[0] == "email" and "WARNING" in call[1])]
@@ -1151,6 +1156,54 @@ def test_a_never_latched_tier_is_still_throttled_and_still_reported():
     assert result.summary["channels"] == {"telegram": "abandoned",
                                           "email": "abandoned"}
     assert result.exit_code == 1
+    # The repeat is worded as a REPEAT (a present-tense figure can be stale, and
+    # the footer's "no repeat page" promise would be false on a poll that repeats).
+    text = [call[1] for call in dead.calls if call[0] == "telegram"][-1]
+    assert "when first detected" in text
+    assert "no repeat page while the balance stays" not in text
+
+
+def test_a_new_page_after_recovery_uses_a_new_idempotency_key():
+    """`episode` exists for ONE thing: making a new page a new key.
+
+    An activated-but-unlatched tier is cleared on recovery; if that clear left the
+    episode alone, the NEXT breach of the same tier reused the key of the attempt
+    that never landed. Where that attempt had actually been accepted with its 2xx
+    lost (indistinguishable from a rejection in `_deliver`), Resend's 24 h cache
+    would 409 the new page, `_deliver` would read that as delivered, and the run
+    would report `sent` while the operator kept only the old page.
+    """
+    storage = _memory_storage()
+    dead = _Recorder(telegram_ok=False, email_ok=False)
+    monitor = _monitor(reading=_balance(90), storage=storage,
+                       telegram=dead.telegram, email=dead.email)
+    first = monitor.run()
+    assert first.summary["tier"] == "warn_100"
+    first_key = [call[3] for call in dead.calls if call[0] == "email"][-1]
+
+    healthy = _Recorder()
+    _monitor(reading=_balance(200), storage=storage,
+             telegram=healthy.telegram, email=healthy.email).run()
+    fresh = _monitor(reading=_balance(70), storage=storage,
+                     telegram=healthy.telegram, email=healthy.email).run()
+    assert fresh.summary["tier"] == "warn_100"
+    new_key = [call[3] for call in healthy.calls if call[0] == "email"][-1]
+    assert new_key != first_key, (
+        f"the post-recovery page reused {first_key} — a Resend 24 h cache hit would "
+        "report a delivery that never happened")
+
+
+def test_the_summary_says_when_the_state_was_cold():
+    """`cold_start` must describe the monitor's READ, not `evaluate`'s argument."""
+    storage = _memory_storage()
+    recorder = _Recorder()
+    cold = _monitor(reading=_balance(500), storage=storage,
+                    telegram=recorder.telegram, email=recorder.email).run()
+    assert cold.summary["state"]["cold_start"] is True
+
+    warm = _monitor(reading=_balance(500), storage=storage,
+                    telegram=recorder.telegram, email=recorder.email).run()
+    assert warm.summary["state"]["cold_start"] is False
 
 
 def test_a_removed_credential_is_not_an_abandoned_channel():
@@ -1206,3 +1259,82 @@ def test_a_truthy_string_is_not_a_delivery_and_nan_is_not_a_balance():
     assert result.summary["channels"]["telegram"] == "sent", (
         'sent: "no" was read as delivered — the owed page was suppressed')
     assert "NaN" not in recorder.calls[0][1]
+
+
+def test_a_never_latched_tier_is_cleared_when_the_balance_recovers():
+    """Full recovery clears an ACTIVATED-but-unlatched tier too.
+
+    The clock fix made "activated" (`initial_balance is not None`) a durable
+    marker, but the re-arm loop only cleared LATCHED tiers — so a tier whose page
+    failed on every channel kept its frozen reading and its exhausted clock past
+    the condition. Measured consequence: `status: channel_abandoned`, exit 1, on
+    5 polls of every 6 FOR EVER after the balance recovered with both legs
+    repaired, and a genuinely new breach of that tier silent until the old clock's
+    next probe.
+    """
+    storage = _memory_storage()
+    dead = _Recorder(telegram_ok=False, email_ok=False)
+    monitor = _monitor(reading=_balance(90), storage=storage,
+                       telegram=dead.telegram, email=dead.email)
+    for _ in range(pb.MAX_CHANNEL_ATTEMPTS + 2):
+        monitor.run()
+    assert "abandoned" in monitor.run().summary["channels"].values()
+
+    # Recovered above threshold + hysteresis, both legs healthy again.
+    healthy = _Recorder()
+    recovered = _monitor(reading=_balance(200), storage=storage,
+                         telegram=healthy.telegram, email=healthy.email).run()
+    assert recovered.exit_code == 0
+    assert recovered.summary["status"] == "ok"
+    assert pb.read_balance_status(storage)["tiers"]["warn_100"]["initial_balance"] \
+        is None
+
+    # …and a NEW breach of that same tier pages on the very poll it happens.
+    fresh = _monitor(reading=_balance(70), storage=storage,
+                     telegram=healthy.telegram, email=healthy.email).run()
+    assert fresh.summary["tier"] == "warn_100"
+    assert fresh.summary["channels"] == {"telegram": "sent", "email": "sent"}
+
+
+def test_an_unlatched_nan_reading_never_reaches_the_page():
+    """The frozen amount is validated whether or not the tier latched."""
+    storage = _memory_storage()
+    storage.upload(pb.state_key("deepseek"), json.dumps({
+        "provider": "deepseek", "currency": "USD", "episode": 1,
+        "tiers": {"warn_100": {"latched": False, "superseded": False,
+                               "initial_balance": "NaN",
+                               "channels": {"telegram": {"sent": False,
+                                                         "attempts": 3},
+                                            "email": {"sent": False,
+                                                      "attempts": 3}}}},
+    }).encode())
+    recorder = _Recorder()
+    result = _monitor(reading=_balance(90), storage=storage,
+                      telegram=recorder.telegram, email=recorder.email).run()
+    assert all("NaN" not in call[1] for call in recorder.calls if call[0] == "telegram")
+    assert result.summary["tier"] == "warn_100"
+
+
+def test_the_fetch_failure_summary_reports_every_channel(monkeypatch):
+    """`not_configured` must mean the same thing on every summary path.
+
+    `_on_fetch_failure` initialised `channels` to `{}` and then rebuilt it from
+    whatever had been paged, so a 401 with no credentials summarised as
+    `channels: {}` — the empty map the round-1 fix removed elsewhere.
+    """
+    error = pb.BalanceAuthError("no key")
+    deaf = _monitor(error=error, storage=_memory_storage()).run()
+    assert deaf.summary["channels"] == {"telegram": "not_configured",
+                                        "email": "not_configured"}
+    assert deaf.exit_code == 1
+
+    recorder = _Recorder()
+    half = _monitor(error=error, storage=_memory_storage(),
+                    telegram=recorder.telegram).run()
+    assert half.summary["channels"] == {"telegram": "sent",
+                                        "email": "not_configured"}
+
+    dry = _monitor(error=error, storage=_memory_storage(),
+                   telegram=recorder.telegram, email=recorder.email,
+                   dry_run=True).run()
+    assert dry.summary["channels"] == {"telegram": "dry_run", "email": "dry_run"}

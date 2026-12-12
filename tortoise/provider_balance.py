@@ -732,7 +732,11 @@ def _sanitise_state(state: dict) -> dict:
             continue
         entry["latched"] = entry.get("latched") is True
         entry["superseded"] = entry.get("superseded") is True
-        if entry.get("latched") and entry.get("initial_balance") is not None:
+        # Validated whenever it is SET, not only when latched: an
+        # activated-but-unlatched tier feeds this value straight into a page (the
+        # carry-forward path in `evaluate`), so `"NaN"` there printed
+        # "remaining: USD NaN".
+        if entry.get("initial_balance") is not None:
             usable = True
             try:
                 usable = Decimal(str(entry["initial_balance"])).is_finite()
@@ -774,7 +778,10 @@ def write_balance_status(storage: StateStore, state: Mapping[str, object],
 
 
 def _blank_tier() -> dict:
-    return {"latched": False, "initial_balance": None,
+    # `superseded` is part of the shape even when False: `_sanitise_state` adds it,
+    # so omitting it here made the sanitiser non-idempotent and rewrote every fresh
+    # state once on the next read.
+    return {"latched": False, "superseded": False, "initial_balance": None,
             "channels": {channel: {"sent": False, "attempts": 0}
                          for channel in CHANNELS}}
 
@@ -971,12 +978,32 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
     if balance.is_available:
         for tier in TIER_ORDER:
             entry = tiers[tier]
-            if not entry.get("latched"):
+            activated = entry.get("initial_balance") is not None
+            if not entry.get("latched") and not activated:
                 continue
-            if tier_rearmed(tier, balance, thresholds):
-                tiers[tier] = _blank_tier()
+            if not tier_rearmed(tier, balance, thresholds):
+                continue
+            was_latched = bool(entry.get("latched"))
+            tiers[tier] = _blank_tier()
+            if was_latched:
                 cleared.append(tier)
-                working["episode"] = int(working.get("episode") or 0) + 1
+            # ⛔ An ACTIVATED tier that never latched (its page failed on every
+            # channel) is cleared here too. Otherwise its frozen reading and its
+            # exhausted poll clock outlived the condition: `channel_abandoned` and
+            # exit 1 for ever after a recovery, and a genuinely new breach of that
+            # tier silent until the old clock's next probe (review round 4).
+            #
+            # The EPISODE is bumped on ANY clear, latched or not. It exists for ONE
+            # purpose — the email idempotency key (`…:ep<episode>`), so that a NEW
+            # page is a NEW key — and `episode` is read nowhere else. Leaving it
+            # behind for an unlatched clear reused the key of the attempt that never
+            # landed: if that attempt had actually been ACCEPTED with its 2xx lost
+            # (indistinguishable from a rejection in `_deliver`), Resend's 24 h
+            # cache would 409 the new page, `_deliver` would read that as delivered,
+            # and the run would report `sent` while the operator kept only the old
+            # page — a false-green delivery report, which is the class this module
+            # exists to remove (review round 5).
+            working["episode"] = int(working.get("episode") or 0) + 1
 
     # 1b. Count THIS poll against every unsatisfied channel, whether or not it is
     #     sent to: `attempts` is the channel's POLL clock, which is what makes the
@@ -1546,8 +1573,6 @@ class BalanceMonitor:
             monitor_error["latched"] = True
             monitor_error["notified_at"] = fired
             working["monitor_error"] = monitor_error
-            channels = {name: ("sent" if ok else "failed")
-                        for name, ok in results.items()}
         elif should_page:
             # DRY RUN: evaluate, decide — and MUTATE NOTHING. The drill must not
             # advance the persisted failure streak (a drill would then make the
@@ -1639,6 +1664,8 @@ class BalanceMonitor:
             working["monitor_error"] = {"latched": False, "notified_at": None}
         working["consecutive_failures"] = 0
 
+        cold_start = state is None
+        prior_tiers = copy.deepcopy(working.get("tiers") or {})
         decision = evaluate(balance, self.thresholds, working,
                            available_channels=channels, provider=self.provider)
         working = decision.state
@@ -1670,8 +1697,13 @@ class BalanceMonitor:
             if self.dry_run:
                 channel_status = {channel: "dry_run" for channel in decision.channels}
             else:
-                retrying = bool(
-                    (decision.state.get("tiers") or {}).get(tier, {}).get("latched"))
+                # A RETRY is any attempt for a tier that already had one — a tier
+                # whose page failed on EVERY channel never latches, and keying on
+                # `latched` alone worded every one of its attempts as a first send
+                # (a present-tense figure that may be stale, plus a footer that
+                # promises no repeat on a poll that IS repeating).
+                retrying = ((prior_tiers.get(tier) or {})
+                            .get("initial_balance") is not None)
                 results = _deliver(
                     tier, amount, balance, decision.channels,
                     sender_telegram=self.sender_telegram,
@@ -1699,11 +1731,23 @@ class BalanceMonitor:
             # survives the poll that gave up on it (review P2).
             channel_status[channel] = "abandoned"
             exit_code = 1
+            # Per TIER, not globally: with telegram abandoned on one tier and
+            # email on another (each tier's alert delivered on its OTHER channel),
+            # a global count would say "NO channel delivered" on both — measurably
+            # false on both.
+            delivered_elsewhere = any(
+                isinstance(record, Mapping) and record.get("sent")
+                for channel_name, record in
+                ((working["tiers"][abandoned_tier].get("channels") or {})
+                 .items() if isinstance(working["tiers"].get(abandoned_tier), Mapping)
+                 else ())
+                if channel_name != channel and channel_name in channels)
+            carried = ("the other channel carries that alert" if delivered_elsewhere
+                       else "NO channel delivered this alert")
             logger.error(
                 "provider balance: %s channel ABANDONED after %d attempts for tier "
-                "%s — the other channel carries that alert, and this run stays red "
-                "until the channel is repaired", channel,
-                MAX_CHANNEL_ATTEMPTS, abandoned_tier)
+                "%s — %s, and this run stays red until the channel is repaired",
+                channel, MAX_CHANNEL_ATTEMPTS, abandoned_tier, carried)
         if not self.dry_run and not self._persist(working):
             exit_code = 1
         summary = {
@@ -1716,7 +1760,11 @@ class BalanceMonitor:
             "state": {
                 "cleared": list(decision.cleared),
                 "superseded": list(decision.superseded),
-                "cold_start": decision.cold_start,
+                # `decision.cold_start` is measured against the state `evaluate` was
+                # HANDED, and the monitor hands it a never-None working copy — so it
+                # was always false here and a first run, a corrupt object and a warm
+                # poll were indistinguishable in the log.
+                "cold_start": cold_start,
                 "latched": decision.summary()["latched"],
             },
             "r2": "ok",
