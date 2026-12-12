@@ -308,8 +308,9 @@ Then identify competing opportunities, research the evidence, evaluate the trade
 Store the relevant business context, evidence and decision rationale in Tortoise so we can build on them in future sessions.`
 
 // #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12 single-prompt lock):
-// Three starter prompts on Step 5 so code-only repos and different roles get a
-// relevant first decision. Owner copy rule: NO em dashes anywhere in Step 5 copy.
+// Starter prompts on Step 5 so code-only repos and different roles get a
+// relevant first decision (#16018 adds the Day-1 repo seeding chip).
+// Owner copy rule: NO em dashes anywhere in Step 5 copy.
 export const DECIDE_PROMPT_ENGINEERING = `Let's use Tortoise Decide skill to determine whether we should build a capability in-house or adopt an existing tool.
 
 First, inspect our codebase, architecture, and any available context to identify a concrete build-vs-buy candidate (or ask me which capability to evaluate). Identify any important gaps in your understanding and ask me only the questions necessary to fill them.
@@ -326,10 +327,17 @@ Then identify the highest-risk competing assumptions, research relevant evidence
 
 Store the relevant business context, evidence, and decision rationale in Tortoise so we can build on them in future sessions.`
 
+export const DECIDE_PROMPT_SEED = `Let's seed Tortoise with the distilled context already in this repository so future sessions start informed.
+
+Inspect our repo's durable documentation first: architecture docs, recorded decisions (ADRs), roadmap, product specs, and recent handoffs. Skip raw old chat logs and ephemeral scratch files.
+
+Summarize what you found, ask me if anything is outdated or out of scope, then store the durable business context, active decisions, and open constraints in Tortoise with tortoise_ingest_knowledge, one document per call.`
+
 export const DECIDE_PROMPT_OPTIONS = Object.freeze([
   { id: 'product', label: 'Product: Prioritize next 2 weeks', text: DECIDE_PROMPT },
   { id: 'engineering', label: 'Engineering: Build vs. buy', text: DECIDE_PROMPT_ENGINEERING },
   { id: 'founder', label: 'Founder: Validate next assumption', text: DECIDE_PROMPT_FOUNDER },
+  { id: 'seed', label: 'Seed: Import repo docs and decisions', text: DECIDE_PROMPT_SEED },
 ])
 
 export const DECIDE_PAYOFF_NOTE = 'Your context, evidence, and decision are saved to Tortoise. When new evidence arrives, confidence updates automatically.'

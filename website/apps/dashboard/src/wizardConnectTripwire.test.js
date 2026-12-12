@@ -1282,8 +1282,9 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
-  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  // The SELF arm (#15763 amending #14907 wave 3): the starter prompt
+  // switcher (4 chips since #16018), the active prompt block, and the 1-line
+  // payoff note (no state reports).
   assert.match(done, /DECIDE_PROMPT_OPTIONS/,
     'the self fork renders the starter decision prompt switcher')
   assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,

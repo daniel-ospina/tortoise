@@ -784,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Data sources.
+          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Data sources above.
+            Extraction into memory is off. New captures are stored and searchable, but not extracted. They stay unextracted until extraction is turned back on under Data sources above and they are captured again.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -800,10 +800,10 @@ function SettingsTab(props) {
         {sessionsLoading ? (
           <p className="dim">Loading capture status…</p>
         ) : !state ? (
-          <p className="dim">Couldn't load capture status — refresh to retry.</p>
+          <p className="dim">Couldn't load capture status. Refresh to retry.</p>
         ) : !sessionsOn ? (
           <p className="dim">
-            Session recording is off — new sessions are not captured. Turn it on under Data sources above.
+            Session recording is off, so new sessions are not captured. Turn it on under Data sources above.
           </p>
         ) : !sessionsLoaded ? (
           /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
@@ -10320,18 +10320,19 @@ function claimIntentInFlight() {
                                       that need it — a claim the page can support. */}
                                   <p>
                                     When on, sessions this machine records are filed to your
-                                    Organization&apos;s graph and extracted into memory.
+                                    Organization and extracted into memory. Hooks record future
+                                    sessions only; past chats are not imported automatically.
                                     {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]] && (
                                       <> For {displayName} that also requires{' '}
                                         <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
                                     )}
                                   </p>
                                   <p>
-                                    This is the Organization-wide setting, not a per-machine one: off
-                                    stops session recording for every machine and member — not only this
-                                    one — and turns extraction off with it. It reads off whenever either
-                                    half is off, so an Organization that stores sessions without
-                                    extracting them shows off here too.
+                                    This is the Organization-wide setting, not a per-machine switch.
+                                    Turning it off stops session recording and extraction for every
+                                    machine and member in this Organization. It also reads off whenever
+                                    either half is off, so an Organization that stores sessions
+                                    without extracting them shows off here too.
                                   </p>
                                   {/* GAP-7 (moved here by #14907): the
                                       disclosure is product transparency, not
@@ -10341,7 +10342,7 @@ function claimIntentInFlight() {
                                       page, above sources this switch has
                                       nothing to do with. */}
                                   <p className="dim small integration-disclosure">
-                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Captured sessions are filed to your Organization&apos;s graph. View or delete them anytime in
                                     Settings → Captured sessions.
                                   </p>
                                   {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
@@ -11604,8 +11605,12 @@ function claimIntentInFlight() {
                         // again here would say one thing twice in one viewport.
                         // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
                         // Step 5 keeps the clean success screen and adds a lightweight
-                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // starter prompt switcher (Product / Engineering / Founder)
                         // plus a 1-line persistent-memory payoff note (no em dashes).
+                        // ⛔ #16018 (owner-authored, 2026-12-12) adds a 4th Day-1 seeding
+                        // chip, so the switcher is no longer 3 chips.
+                        // OVERRIDES: #15763 DECISION 3's 3-chip count. The owner asked for a
+                        // starter onboarding/seeding prompt covering distilled repo docs.
                         (() => {
                           const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
                           return (
@@ -15113,10 +15118,8 @@ function MemorySources(props) {
         <div className="toggle-body">
           <h4>Agent session recording</h4>
           <p>
-            When on, sessions from machines that opted in — Claude Code, Codex
-            and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine
-            with the extension installed — are filed to your Organization's
-            graph as memory sources{onToggleCaptureExtract
+            When on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to your Organization's
+            graph as memory sources. Past chats are not imported automatically{onToggleCaptureExtract
               ? '; whether they are also extracted into memory is controlled below.'
               : '.'}
           </p>

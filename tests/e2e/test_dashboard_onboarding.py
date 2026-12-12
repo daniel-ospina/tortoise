@@ -749,14 +749,16 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # #15763 (amending #14907 DECISION 12): 3 starter prompt chips + 1 Copy button
+    # #15763 (amending #14907 DECISION 12): 4 starter prompt chips since #16018
+    # (Product / Engineering / Founder / Seed) + 1 Copy button
     # plus the 1-line persistent-memory payoff note (no em dashes).
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
     expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 4, \
-        "#15763: the last page carries the 3 starter-prompt chips + 1 copy control"
+    expect(done.get_by_role("button", name="Seed: Import repo docs and decisions")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 5, \
+        "#16018: the last page carries the 4 starter-prompt chips + 1 copy control"
     done.get_by_role("button", name="Engineering: Build vs. buy").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
