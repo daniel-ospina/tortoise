@@ -131,8 +131,8 @@ export function wizardPromptText(harness, step, key, mode) {
   const restartCue = (h) => `${twoStepNote} ${HARNESS_NAMES[h]}.`
 
   // #2827: every body starts at its first actionable instruction. The step
-  // heading the user reads ("Give this prompt…", "Restart X…") is the JSX
-  // caption above the card — the SINGLE place that sentence may appear.
+  // heading the user reads ("Paste this into your agent...", "Restart X...") is
+  // the JSX caption above the card — the SINGLE place that sentence may appear.
   // #4365: onboarding is NOT installed as a skill — it is instructions the
   // agent READS. Every LIVE connect surface names the served instruction set:
   // the four config-writing prompts below inline it, and the two Claude
@@ -225,7 +225,7 @@ export function wizardPromptText(harness, step, key, mode) {
     // left was an OAuth leg nobody has exercised. Measured both directions.
     const configPath = '~/.gemini/config/mcp_config.json'
     const antigravityKeyBlock = keyIncluded
-      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}; if the tortoise CLI is missing, run uv tool install tortoise-graph first). If a Tortoise entry is already there, remove it first with tortoise install antigravity --uninstall --dir <the folder Antigravity opens for that project>, which clears the global config and that project's .agents/mcp_config.json: the entry can live in either file, Antigravity documents no precedence between them, and the installer will not add the key to an entry that already exists.`
+      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}; if the tortoise CLI is missing, run uv tool install tortoise-graph first). If a Tortoise entry is already there, remove it first with tortoise install antigravity --uninstall --dir <the folder Antigravity opens for that project>, which removes that entry from the global config and from that project's .agents/mcp_config.json, leaving every other server untouched: the entry can live in either file, Antigravity documents no precedence between them, and the installer will not add the key to an entry that already exists.`
       : `Add Tortoise MCP at ${url} (global config: ${configPath}).\nAntigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
     if (step === 1) return `${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
