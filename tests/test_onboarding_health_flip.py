@@ -222,7 +222,7 @@ class TestGithubConnectFlip:
             "github_token_enc": encrypt_token("gho_token_for_status"),
             "github_org": "acme",
         })
-        monkeypatch.setattr(ha, "_github_repos_count", lambda token: 7)
+        monkeypatch.setattr(ha, "_github_repos_count", lambda token, org=None: 7)
         r = tc.get("/v1/onboarding/github/status")
         assert r.status_code == 200, r.text
         assert r.json() == {"connected": True, "org": "acme", "repos_count": 7}
@@ -285,8 +285,49 @@ class TestGithubConnectFlip:
                 assert r.status_code == 500
 
 
-# ── Health endpoints (Task 7 / E2E-8) ───────────────────────────────────────
+def test_repos_count_counts_the_same_set_the_selector_lists(monkeypatch):
+    """#16014: the status count and ``GET /v1/onboarding/github/repos`` must
+    describe the SAME set — the org's repos for an org connection, the token
+    user's OWN repos (private included) for a personal one. The affiliation
+    default (owner,collaborator,organization_member) is what made them differ."""
+    import httpx
 
+    from tortoise import hosted_api as ha
+
+    seen: list[str] = []
+
+    def _handler(request):
+        url = str(request.url)
+        seen.append(url)
+        if "/orgs/acme/repos" in url:
+            return httpx.Response(200, headers={
+                "Link": '<https://api.github.com/orgs/acme/repos?per_page=1&page=4>; rel="last"'},
+                json=[{}], request=request)
+        if "/orgs/marcuser/repos" in url:
+            return httpx.Response(404, json={}, request=request)
+        if "/user/repos" in url:
+            return httpx.Response(200, headers={
+                "Link": '<https://api.github.com/user/repos?affiliation=owner&per_page=1&page=9>; rel="last"'},
+                json=[{}], request=request)
+        return httpx.Response(404, json={}, request=request)
+
+    real_client = httpx.Client
+
+    def _fake_client(*args, **kwargs):
+        kwargs.pop("timeout", None)
+        return real_client(transport=httpx.MockTransport(_handler), timeout=1)
+
+    monkeypatch.setattr(httpx, "Client", _fake_client)
+
+    assert ha._github_repos_count("tok", "acme") == 4
+    assert any("/orgs/acme/repos" in u for u in seen)
+    # Personal connection: /orgs/{login}/repos 404s -> owned repos, private included
+    seen.clear()
+    assert ha._github_repos_count("tok", "MarcUser") == 9
+    assert any("/user/repos?affiliation=owner" in u for u in seen)
+
+
+# ── Health endpoints (Task 7 / E2E-8) ───────────────────────────────────────
 class TestHealthSecurity:
     def test_registry_mode_reports_salted_pbkdf2(self, monkeypatch):
         """Backward-compatible keys unchanged; scheme additive."""

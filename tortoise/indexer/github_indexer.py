@@ -608,7 +608,8 @@ class GitHubIndexer:
         ``orgs/{org}/repos`` for a personal user account). A non-200 on page 2+
         is a mid-pagination failure and raises ``GitHubFetchError`` rather than
         returning truncated page-1 results. Bounded to ``max_pages`` and guards
-        against cyclic ``Link`` headers.
+        against cyclic ``Link`` headers; hitting the bound is LOGGED because the
+        returned list is then silently short of the account's real repo set.
         """
         r = await self._get(client, first_url)
         if r.status_code != 200:
@@ -622,6 +623,9 @@ class GitHubIndexer:
                 items.extend(row for row in batch if isinstance(row, dict))
             pages += 1
             if pages >= max_pages:
+                logger.warning(
+                    "GitHub repo pagination capped at %d pages (%d repos) for %s "
+                    "— the resolved list is TRUNCATED", max_pages, len(items), first_url)
                 break
             next_url = self._link_header_urls(r.headers.get("Link", "")).get("next")
             if not next_url or next_url in seen_urls:

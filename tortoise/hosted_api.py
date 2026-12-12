@@ -50596,8 +50596,19 @@ async def _revoke_github_token(token: str) -> tuple[bool, str]:
     return False, f"http_{r.status_code}"
 
 
-def _github_repos_count(token: str) -> int | None:
+def _github_repos_count(token: str, org: str | None = None) -> int | None:
     """Best-effort repo count for a connected token (None on any failure).
+
+    Counts the SAME set ``GET /v1/onboarding/github/repos`` lists (#16014), so
+    the status count and the selector can never describe different sets:
+
+    * ``org`` names a GitHub org → ``/orgs/{org}/repos`` (that org's repos).
+    * personal connection (no org, or the org lookup 404s because the stored
+      ``github_org`` IS the login) → ``/user/repos?affiliation=owner``, which
+      includes private repos. ``/users/{login}/repos`` would only list public
+      ones, and the ``affiliation`` DEFAULT (``owner,collaborator,
+      organization_member``) counts every org the user belongs to — the
+      mismatch #16014 was filed for.
 
     Extracted for tests — the github_status endpoint keeps its behavior.
     (Blocking call inside the async endpoint — pre-existing behavior.)
@@ -50606,14 +50617,22 @@ def _github_repos_count(token: str) -> int | None:
     try:
         import httpx
         with httpx.Client(timeout=10) as client:
-            r = client.get(f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1",
-                           headers={"Authorization": f"Bearer {token}",
-                                    "Accept": "application/vnd.github+json"})
-            if r.status_code == 200:
+            def _count(url: str) -> int | None:
+                r = client.get(url,
+                               headers={"Authorization": f"Bearer {token}",
+                                        "Accept": "application/vnd.github+json"})
+                if r.status_code != 200:
+                    return None
                 import re
                 link = r.headers.get("Link", "")
                 m = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link)
-                repos_count = int(m.group(1)) if m else len(r.json())
+                return int(m.group(1)) if m else len(r.json())
+
+            if org:
+                repos_count = _count(f"{_GITHUB_API}/orgs/{org}/repos?per_page=1")
+            if repos_count is None:
+                repos_count = _count(
+                    f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1")
     except Exception:
         repos_count = None
     return repos_count
@@ -51459,7 +51478,7 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     # #3498 (the audit's §A1 item 9): _github_repos_count is a BLOCKING
     # httpx.Client call to api.github.com — off the loop.
     repos_count = await _cp_offload(
-        lambda: _github_repos_count(token), op="github_repos_count",
+        lambda: _github_repos_count(token, gh_org), op="github_repos_count",
         best_effort=True)
     if repos_count is OFFLOAD_REFUSED:
         # #4456: a REFUSED best-effort offload never ran; keep the pre-seam

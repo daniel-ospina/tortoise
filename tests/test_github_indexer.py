@@ -2604,6 +2604,39 @@ def test_resolve_repos_org_paginates_across_pages(sdk):
         loop.close()
 
 
+def test_resolve_repos_raises_when_a_later_page_fails(sdk):
+    """#16014 review: a non-200 on page 2+ is a MID-pagination failure — raise
+    rather than silently return a truncated page-1 list (the selector's
+    resolve_error path catches it; the walk paths fail honestly)."""
+    import httpx
+    import pytest
+
+    from tortoise.indexer.github_indexer import GitHubFetchError, GitHubIndexer
+
+    class _FailsOnPageTwo(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            url = str(request.url)
+            if "/orgs/acme/repos" in url and "page=2" not in url:
+                return httpx.Response(
+                    200,
+                    headers={"Link": '<https://api.github.com/orgs/acme/repos?per_page=100&page=2>; rel="next"'},
+                    json=[{"full_name": "acme/repo1"}],
+                    request=request)
+            return httpx.Response(404, json={}, request=request)
+
+    indexer = GitHubIndexer("fake-token",
+                            httpx_client=httpx.AsyncClient(
+                                transport=_FailsOnPageTwo()))
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(GitHubFetchError):
+            loop.run_until_complete(indexer.resolve_repos("acme"))
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+
 def test_list_branches_returns_names(sdk):
     """#1845: list_branches returns the branch names for a repo (used by
     the docs per-repo branch picker)."""

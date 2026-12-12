@@ -128,7 +128,8 @@ export function canRunScopedIndex(scope) {
 export function repoScopeSummary({ mode, selectedCount, totalCount, reposLoaded }) {
   if (mode === REPO_SCOPE_SELECTED) {
     if (selectedCount <= 0) {
-      return 'No repos selected — pick at least one repo, or switch to All repos.'
+      return 'No repos selected — pick at least one repo, or switch to All repos. '
+        + 'Your saved selection is kept until you do.'
     }
     return `Indexing ${selectedCount} selected repo${selectedCount === 1 ? '' : 's'}.`
   }
