@@ -2404,6 +2404,19 @@ else
   # clears anything (which is why the app publishes `uptime_s` rather than the
   # driver guessing from wall-clock age).
   #
+  # ⚠️ RESIDUAL, stated rather than claimed away (#15957 review): `count: 0`
+  # cannot distinguish "nothing was deferred" from "there was no channel to file
+  # WITH". `record_deferred_filing`'s only call sites are inside
+  # `AlertStore._become_filer`, so a deployment with no `DR_ISSUES_PAT` (or an
+  # unbuildable object store) never enters it and reports `count: 0 / age_s:
+  # null` for ever while nothing can be filed at all — and this arm then CLOSES
+  # the incident. That is why the resolve message claims only what the datum
+  # supports ("no filing was deferred for a full cycle") and does NOT assert that
+  # the channel is healthy. The alarm is not lost in that shape: the watcher
+  # refuses to start with no channel (`/status.watcher` -> failed), so the
+  # WATCHER_DOWN leg pages instead. Closing it properly needs the app to publish
+  # channel availability; that is a follow-up, not a claim made here.
+  #
   # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
   # boot". `unknown` (a PRESENT age this driver cannot measure) must not enter
   # it: a drift or rewrite of the block would otherwise CLOSE a live incident and
@@ -2428,7 +2441,7 @@ else
      && [ "$ALERT_DEFERRED_COUNT_INT" -eq 0 ] 2>/dev/null \
      && [ -n "$ALERT_DEFERRED_UPTIME_INT" ] \
      && [ "$ALERT_DEFERRED_UPTIME_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
-    resolve_global ALERTER_DOWN "Resolved — the app has deferred nothing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so its alert path has been filing normally since it started."
+    resolve_global ALERTER_DOWN "Resolved — the app has deferred NO filing in ${ALERT_DEFERRED_UPTIME_INT}s of uptime, longer than its ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle, so no filing has been deferred for a full cycle of this process."
   else
     log "alert path NOT MEASURED (age_s=${ALERT_DEFERRED_AGE_S} count=${ALERT_DEFERRED_COUNT} uptime_s=${ALERT_DEFERRED_UPTIME_S}) — leaving ALERTER_DOWN unchanged"
   fi

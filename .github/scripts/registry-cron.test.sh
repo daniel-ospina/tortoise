@@ -5420,6 +5420,29 @@ for bad_window in null 0; do
     "145. window_s=$bad_window is disclosed in the filed body, not silently replaced"
 done
 
+# ⛔ …and the FALLBACK BOUND itself, not merely the disclosure (#15957 review).
+# The loop above seeds a 120s age, which is inside the bound under EITHER reading:
+# with the fallback deleted, `$(( "" + 3600 ))` evaluates as 3600 and a 120s
+# deferral still files — so its `RC 1` / "still files" assertions stayed GREEN
+# under a mutant that removes the substitution, and only the disclosure sentence
+# red. Here the age (4000s) sits ABOVE one observation cycle and BELOW
+# window+cycle (1800+3600), so the two readings DIVERGE: the fallback bound FILES,
+# a missing fallback (bound = 3600) would RESOLVE — and the incident is seeded one
+# healthy reading short of the close, so that resolve is a visible PATCH.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 4000 null)"
+run_driver
+assert_eq "$RC" 1 "145c. window_s=null + a 4000s age still reds the run"
+assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
+  "145c. the FALLBACK bound (1800+3600) covers a 4000s age — the window alone would not"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "145c. … and it never resolves on the bound it would have had without the fallback"
+
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"

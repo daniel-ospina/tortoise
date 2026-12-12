@@ -1349,10 +1349,18 @@ is that the driver is entitled to act on it.
   The driver runs this check on EVERY run, **before** the `enabled` gate (the
   #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
   channel. It files `ALERTER_DOWN` when `age_s` is within the bound and resolves
-  beyond it; an absent block, or a `null`/non-numeric `age_s`, leaves
-  the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
-  "no deferrals" is indistinguishable from "no filing attempted", and a fresh
-  deploy (which resets the counters) must not clear a live incident.
+  beyond it. The three unmeasured shapes do NOT file — an absent block, a `null`
+  `age_s` and an unmeasurable one are all "no deferral recorded", never "fresh"
+  — and they resolve as the triage row above states: absent and `unknown` leave
+  the incident UNCHANGED, while `null` clears it **only** when the app also
+  reports `count: 0` with a `uptime_s` past the bound (a process that has had a
+  whole observation cycle in which to defer something and did not). Softening
+  that second clause is what keeps a fresh deploy, which resets the counters,
+  from clearing a live incident; it clears after a full cycle, not on boot.
+  ⚠️ `count: 0` cannot distinguish "nothing deferred" from "no channel to file
+  with", so that clear states only that no filing was deferred — it does not
+  assert the channel is healthy. With no channel at all the watcher itself
+  refuses to start, which is WATCHER_DOWN's alarm.
 
   The **bound is `window_s` plus one observation cycle** (the driver's own run
   interval, `ALERT_DEFERRED_OBSERVATION_S` = 3600 s for the hourly schedule),
