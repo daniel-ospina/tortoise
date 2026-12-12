@@ -5178,10 +5178,11 @@ consequences, both load-bearing:
    ROW is the fact, not the mode, which is exactly why the flag must be rolled **after** the seeding.
 2. **The order is `sweep` → `seed --journal <path>` → `arm` (per graph) → THEN the flag for the box.**
    `tortoise/live_write.py:105-109` states that order and names
-   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:143-186`) as its authority — that text is the
+   `tools/record_allocator_cli.py`'s `CUTOVER_ACK_TEXT` (`:164-207`) as its authority — that text is the
    procedure, not this paragraph; it also carries the four preconditions `arm` refuses without
    `--acknowledge-cutover` (the flag lives in the WRITER's environment; every graph written after the
-   cutover needs its own counter row and the provisioning hook is not in this tree; cutover is per graph;
+   cutover needs its own counter row — the creation hook, `record_writer.provision_graph_record`, is
+   best-effort and is not called at `sdk._graph_create`; cutover is per graph;
    and `tools/backfill_copy_turns.py` needs the flag too).
 
 ⚠️ **`set` and `unset` both RESTART the Machine.** App secrets are injected at boot, so the restart is
