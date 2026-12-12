@@ -262,8 +262,13 @@ test('#16038: Antigravity included mode creates the entry WITH the key in one st
   assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
     'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
   assert.doesNotMatch(prompt, /--uninstall --scope global/,
-    'the uninstall must cover BOTH config files: removing only the global one leaves a ' +
-    'divergent pair the installer refuses to create, and the key can be inert')
+    'the uninstall must keep its default scope so it covers BOTH config files: removing ' +
+    'only the global one leaves a project entry the installer will NOT correct (it accepts ' +
+    '--scope global --api-key alongside it and writes a divergent pair, and Antigravity ' +
+    'documents no precedence), so the key can be inert with nothing on screen saying so')
+  assert.match(prompt, /--uninstall --dir/,
+    'the uninstall resolves the project file from --dir (default: the cwd), so the copy ' +
+    'must name the project folder or the remedy silently misses that entry')
   assert.ok(!/^Key:/m.test(prompt),
     'never a bare Key: line the agent pastes into a file Antigravity does not read it from')
 })
