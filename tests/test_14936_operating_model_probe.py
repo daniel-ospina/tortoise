@@ -287,6 +287,30 @@ def test_an_edge_the_writer_would_drop_does_not_connect():
         assert item["linked"] is False, (relations, item)
 
 
+def test_an_ambiguous_endpoint_fold_does_not_connect():
+    """Two entities one FOLD apart make the endpoint AMBIGUOUS, so no edge wires.
+
+    `_resolve_relation_endpoint` returns an emitted name only on a UNIQUE fold
+    match — "guessing which one the story meant would attribute an edge to the
+    wrong node, which is worse than the missing edge" — so the writer drops it.
+    This pins the delegation against a re-derivation that folds with `setdefault`
+    and silently picks one; the EXACT-match counterpart (two entities differing
+    only in case, both spellings resolving) is a real edge, pinned separately by
+    `test_a_case_only_edge_is_a_real_edge_not_a_self_edge`.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "RELEASE GATE", "kind": "core:other"}],
+        "relations": [{"src": "release gate", "dst": "RELEASE GATE",
+                       "predicate": "related"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is False, item
+
+
 def test_a_single_relation_emitted_where_a_list_was_asked_for_is_kept():
     """A bare triple IS a relation — the writer recovers it, so the probe must too.
 
