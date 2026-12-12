@@ -889,11 +889,19 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     # `activeElement` is still the CLICKED TILE if the dialog never took focus, so the
     # poll below would return on its first tick and the block would go green while the
     # restore it names is never exercised. The sibling coming-soon block asserts this
-    # too (the focused element is its Close button); here the dialog CONTAINER takes
-    # initial focus (`main.jsx` → `el.focus()` on the `role="dialog"` node).
+    # too (the focused element is its Close button).
+    # ⛔ ASSERT CONTAINMENT, NOT IDENTITY (#16032 review P2): the predicate this
+    # started as (`getAttribute('role') == "dialog"`) pinned WHICH element inside the
+    # dialog owns initial focus — today the container (`main.jsx` → `el.focus()`), but
+    # the conventional alternative is the first focusable, which is the Close button
+    # and carries no `role`, and the sibling dialog already argues for it. That edit
+    # is legitimate and would have reddened this block with a message falsely saying
+    # focus never moved in. `closest()` matches the container itself too, so this
+    # holds for either convention — the same idiom used 3 screens down (~line 1311).
     _wait_until(lambda: page.evaluate(
-        "() => document.activeElement && document.activeElement.getAttribute('role')"
-    ) == "dialog", page=page,
+        "() => !!(document.activeElement && document.activeElement.closest"
+        " && document.activeElement.closest(\"[role='dialog']\"))"
+    ), page=page,
         message="focus moved INTO the source modal before Escape — otherwise the "
                 "restore assertion below cannot distinguish a restore from never leaving")
     page.keyboard.press("Escape")
