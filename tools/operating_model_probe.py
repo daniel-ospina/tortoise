@@ -535,7 +535,12 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
         out: list[dict] = []
         seen_entities: set[tuple[str, str]] = set()
         for item in items:
-            name = str(item.get("name") or "").strip()
+            # ⛔ `str(item.get("name", ""))` — NO `or ""`, the writer's own form
+            # (`name = str(e.get("name", "")).strip()`): a falsy-but-present name
+            # (`0`, `False`) is WRITABLE as its coerced text, and collapsing it here
+            # dropped a carrier the graph receives — the same defect fixed for
+            # `content` a few lines up (round-12 review).
+            name = str(item.get("name", "")).strip()
             if not name:
                 continue
             key = (name, _entity_payload_kind(item))
@@ -843,8 +848,15 @@ def _operator_admitted(op: dict) -> bool:
         target = op.get("target") or op.get("target_edge") or {}
         if not isinstance(target, dict):
             return False
-        if not str(target.get("src") or "").strip() \
-                or not str(target.get("dst") or "").strip():
+        t_src = str(target.get("src") or "").strip()
+        t_dst = str(target.get("dst") or "").strip()
+        if not t_src or not t_dst:
+            return False
+        # ⛔ and the two target sides must be DISTINCT in the writer's fold space: a
+        # target pair that folds to one key resolves to one node, and
+        # `_mitigation_target_warning` then drops the operator as a self edge — the
+        # same gate the operator leg applies to it (round-12 review).
+        if _fold(t_src) == _fold(t_dst):
             return False
     return True
 
@@ -1163,6 +1175,13 @@ def _emitted_kind(item: dict, fields: tuple[str, ...], label: str = "",
         if isinstance(v, str) and v.strip():
             raw = v.strip()
             break
+    if label == "entity":
+        # ⛔ ONE reader for one quantity: `_entity_payload_kind` already applies the
+        # writer's default (`or "core:other"`) AND its `unclassified` repair, which is
+        # what the population/slot key uses — so reading the field again here reported
+        # `emitted_kind=""` / `"unclassified"` for an entity the graph lands as a typed
+        # Object (round-12 review).
+        return _entity_payload_kind(item)
     if label not in ("point", "event"):
         return raw
     from tortoise.extractor_v2 import (

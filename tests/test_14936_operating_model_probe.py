@@ -1496,5 +1496,50 @@ def test_each_section_is_keyed_on_the_field_the_writer_reads():
 
 
 
+def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
+    """Three arms where one reader re-derived what a sibling reader already knew.
+
+    * an entity's LANDED kind is `_entity_payload_kind` — the writer defaults a missing
+      kind to `core:other` and repairs the `unclassified` sentinel, and the population
+      key already applies both. A second read of the raw field reported `""` for an
+      Object the graph types as `core:other`;
+    * a falsy-but-PRESENT entity name (`0`, `False`) is WRITABLE as its coerced text —
+      the same #5060 contract the `content` read documents — so it must reach the
+      population;
+    * a `MITIGATES` whose TARGET pair folds to one key is a self edge the writer drops
+      (`_mitigation_target_warning` → "target edge not emitted … dropped"), the same gate
+      the operator leg applies, so it must not be counted as an admitted operator.
+    """
+    other_row = _row(1, "A", "Retention Policy owns this", "`core:other`")
+    for entity in ({"name": "Retention Policy"},
+                   {"name": "Retention Policy", "kind": "unclassified"}):
+        res = probe.score([other_row], {"entities": [entity]}, 0.45, menu=MENU)
+        # ⛔ the LANDED kind, not the score: `core:other` is not a claim-kind the gold
+        # is resolved against, so only the reader is asserted here.
+        assert res["items"][0]["emitted_kind"] == "core:other", (entity, res["items"][0])
+
+    falsy_name = probe.score([other_row], {"entities": [{"name": 0,
+                                                         "kind": "core:team"}]},
+                             0.45, menu=MENU)
+    assert falsy_name["emitted_entities"] == 1, falsy_name
+
+    op_row = _row(2, "A", "claim one", "`agent-ops:rule`")
+    fold_self = probe.score([op_row], {
+        "points": [{"content": "claim one", "pointKind": "statement"}],
+        "operators": [{"op_type": "MITIGATES", "src": "claim one",
+                       "dst": "the mitigation",
+                       "target": {"src": "claim one", "dst": "claim  one"}}]},
+        0.45, menu=MENU)
+    assert fold_self["emitted_operators"] == 0, fold_self
+    distinct = probe.score([op_row], {
+        "points": [{"content": "claim one", "pointKind": "statement"}],
+        "operators": [{"op_type": "MITIGATES", "src": "claim one",
+                       "dst": "the mitigation",
+                       "target": {"src": "claim one", "dst": "claim two"}}]},
+        0.45, menu=MENU)
+    assert distinct["emitted_operators"] == 1, distinct
+
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
