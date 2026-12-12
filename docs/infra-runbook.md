@@ -4899,9 +4899,10 @@ operator who read the line above as "CI defends this" would never run it.
 > the arm that used to (`tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_…`):
 > it resolved each cite above by NAME↔NUMBER and required the cited span to CALL the reader, and it went
 > RED on `main` when a merge moved the code — because its only repair was editing this document, which
-> is the re-pin treadmill that ruling ends. So the cites below are a HAND-MEASURED convenience, kept
-> because an operator wants a starting point, and a merge that moves the code will NOT red anything.
-> Trust the function names in each entry, which is what the anchors below are for.
+> is the re-pin treadmill that ruling ends. So the line numbers above — and the few further down this
+> section — are a HAND-MEASURED convenience, kept because an operator wants a starting point, and a
+> merge that moves the code will NOT red anything. Trust the function names in each entry, which is
+> what the anchors above are for.
 >
 > The manifest used to carry a sibling copy and its own pin; this change deletes the `fly-only:#13674`
 > block that carried it (#13926 had already taken the name to route (b), and that block landed on top
