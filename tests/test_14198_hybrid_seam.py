@@ -34,6 +34,7 @@ from tortoise.connection_dispatch import (
     _is_dash,
     _is_prose_punct,
     _ordered_identity,
+    _provenance_line,
     _same_source,
     dispatch_connections,
     question_scope,
@@ -1373,6 +1374,31 @@ class TestCaptureProvenanceThreading15892:
         ok = dispatch_connections(stamped_one, escalate=stub_label("replacement"))
         assert ok["nand"][0]["verdict"] == NLI_SUPERSEDE, ok["nand"][0]
         assert len(ok["supersede_pairs"]) == 1, ok["supersede_pairs"]
+
+        # ── the SECOND control, and the one a blanket gate would break: a multi-source
+        # batch whose pair BOTH anchors to the SAME source must still replace. A future
+        # `if multi_source: return False` at the top of `_same_source` would pass every
+        # other arm here while killing every legitimate same-document update.
+        _docA_only = "The lease is annual."
+        docs = v2._edus_from_conversation([
+            {"role": "user", "content": _docA_only, "doc_id": "docA"},
+            {"role": "user", "content": "The deposit is two months.", "doc_id": "docB"},
+        ])
+        same_doc = v2.stamp_batch_source_identity(
+            batch([_docA_only, _docA_only]), docs, session_id="S1")
+        assert same_doc["_multi_source"] is True, same_doc
+        assert [p.get("source_ref") for p in same_doc["points"]] == ["docA", "docA"], same_doc
+        same = dispatch_connections(same_doc, escalate=stub_label("replacement"))
+        assert same["nand"][0]["verdict"] == NLI_SUPERSEDE, same["nand"][0]
+        assert len(same["supersede_pairs"]) == 1, same["supersede_pairs"]
+
+        # ── and the HINT must not tell the model what the gate refuses: the both-unstated
+        # sentence in a multi-source batch is not "treat them as one conversation".
+        hint = _provenance_line({"content": "a", "about_entities": ["the lease"]},
+                                {"content": "b", "about_entities": ["the lease"]},
+                                {"multi_source": True})
+        assert "one conversation" not in hint, hint
+        assert "more than one" in hint, hint
 
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.

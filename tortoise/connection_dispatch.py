@@ -2523,6 +2523,14 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     arm returns ``False`` — the fail-safe direction, since a NAND for two same-source
     statements over-records a conflict while a CORRECTS edge across two parties is a write
     the ruling forbids outright.
+
+    ⛔ **WHAT THE REFUSAL IS RECORDED AS, AND WHY IT IS NOT ``held``.** Every refusal here
+    becomes a CONTRADICTION rather than an abstention — for a stated side against an
+    UNSTATED one, and for BOTH sides unstated in a batch that names more than one source.
+    A NAND records that the two statements cannot stand as an update of one another, while
+    ``held`` records NOTHING and additionally vetoes the extraction arm's own declared
+    NANDs on the pair — the silent-drop direction `#14910` measured. The receipt names
+    WHICH case it was, so "different sources" is never claimed for a pair that states none.
     """
     if scope.get("same_author") is False:
         return False
@@ -3227,10 +3235,22 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            evidence = (
-                f"triage answered {answer} at the {rung} rung, but the two sides are "
-                "DIFFERENT sources and different sources never replace each other — "
-                "recorded as a contradiction instead")
+            if not a.get("source_ref") and not b.get("source_ref"):
+                # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
+                # sides are unstated and the batch named more than one source, so the
+                # provenance is UNDETERMINED — not "different sources" (#16005 review).
+                # The write is still refused: a replacement needs a standing source and
+                # this pair cannot show one, which is the ruling's fail-safe direction.
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                    "states a source in a batch that names more than one — provenance "
+                    "is undetermined, so the replacement is refused and recorded as a "
+                    "contradiction rather than guessed")
+            else:
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but the two sides are "
+                    "DIFFERENT sources and different sources never replace each other — "
+                    "recorded as a contradiction instead")
         record |= {"verdict": verdict, "label": verdict, "band": "choice",
                    "evidence": evidence}
         stats[rung if rung in ("jev", "escalated") else "jev"] += 1

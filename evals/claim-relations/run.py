@@ -401,7 +401,11 @@ def scopes_for(case: dict) -> list[dict]:
     unexercised — a false-PASS class for any future case, and a review finding on
     this PR.
     """
-    batch = batch_for(case)
+    return scopes_of_batch(batch_for(case), case)
+
+
+def scopes_of_batch(batch: dict, case: dict) -> list[dict]:
+    """Scopes for an ALREADY-STAMPED batch — the same generators, no re-stamping."""
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
     return connection_dispatch.nand_candidates(
         batch, batch["entities"], constraints=constraints)
@@ -481,9 +485,16 @@ def verdict_for(case: dict, mechanism: str = "none", *,
                 decider=None, escalate=None) -> dict:
     """ONE case through ``triage_pairs`` — the row this eval reports."""
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
+    #: ⛔ THE BATCH'S OWN EVIDENCE, not only what the rows can be asked (#16005 review):
+    #: a pair whose two sides are BOTH unstated carries no `source_ref` for the row-derived
+    #: fallback to read, so an eval case of exactly the shape the guard now refuses would be
+    #: graded on the old both-unstated arm while production refuses it. Read the same fact
+    #: `dispatch_connections` reads, and keep the fallback when the marker is absent.
+    batch = batch_for(case)
     verdicts, stats = connection_dispatch.triage_pairs(
-        scopes_for(case), decider=decider, escalate=escalate,
-        constraints=constraints)
+        scopes_of_batch(batch, case), decider=decider, escalate=escalate,
+        constraints=constraints,
+        multi_source=bool(batch.get("_multi_source")) or None)
     verdict = verdicts[0] if verdicts else {}
     return {
         "id": case["id"],

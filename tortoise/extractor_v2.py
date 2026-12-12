@@ -16020,11 +16020,12 @@ def stamp_batch_source_identity(
             #: ⛔ THE BATCH FACT THE DISPATCHER CANNOT DERIVE ON ITS OWN (#16005 review).
             #: When EVERY item is ambiguous, no item states two sources either — so a
             #: dispatcher reading the item rows alone sees an unlabelled batch and reads
-            #: two unstated sides as one source. This marker is the evidence: the TURNS
-            #: named more than one source, so absence on an item means "could not be
-            #: anchored", never "same source". `connection_dispatch.dispatch_connections`
-            #: reads it into `triage_pairs(multi_source=...)`, which is what makes
-            #: `_same_source` refuse the replacement.
+            #: two unstated sides as one source. This marker is the evidence: the batch
+            #: names more than one source — from a TURN's identity or an ITEM row's — so
+            #: absence on an item means "could not be anchored", never "same source".
+            #: `connection_dispatch.dispatch_connections` reads it into
+            #: `triage_pairs(multi_source=...)`, which is what makes `_same_source`
+            #: refuse the replacement.
             "_multi_source": len(_all_sources) > 1,
             "points": [_stamped(_i) for _i in _points],
             "events": [_stamped(_i) for _i in _events]}
