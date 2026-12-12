@@ -214,9 +214,9 @@ CensusError = census_mod.CensusError
 #: (does it SERVE a vector for THIS id). Their sole-copy branches are stated and tested. The
 #: `:Point` writer census is therefore
 #: EMPTY, and NEITHER arm refuses this label structurally: what the coverage arm refuses on a
-#: given run is that run's measured counts, named per entity type in the plan (the other
-#: blocks it can carry are the graph-only block, a key-rendering collision, and a write gate
-#: that was not evaluated). The tool
+#: given run is that run's measured counts, named per entity type in the plan (the other ways
+#: it can come out are the graph-only block, a key-rendering collision, and a gate that could
+#: not be MEASURED). The tool
 #: still refuses any label whose record coverage does not
 #: measure true in its own process (`strip_readiness`), so nothing can delete a
 #: vector the record cannot answer with.

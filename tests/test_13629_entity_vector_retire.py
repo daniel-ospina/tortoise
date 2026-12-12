@@ -2126,8 +2126,10 @@ def test_the_plan_is_STRIP_READY_from_a_fresh_process_when_the_record_covers(
     ⚠️ This docstring used to say the real check still refused every label, because
     `hosted_backup::restore_graph` and `sdk::_update_entity` (and, for `:Event`/`:Source`,
     several more) stored an `embedding` without asking the gate; that was true when it was
-    written and `#13806` has since CLOSED, so the census answers ready for all five labels at
-    this head. The stub is a shortcut for THIS test's subject, not a claim about the tree.
+    written and `#13806` has since CLOSED, so the WRITER census answers ready for all five
+    labels at this head (coverage is a separate, per-run measurement — `Subject`/`Event` are
+    refused by the count on a production run, not by this census). The stub is a shortcut for
+    THIS test's subject, not a claim about the tree.
 
     What this test pins is the half this issue is about: with writers certified, a covering
     record makes the plan ready IN A FRESH PROCESS and the reason beside `strip_ready` is the

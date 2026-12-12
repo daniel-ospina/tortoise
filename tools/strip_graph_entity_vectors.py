@@ -67,9 +67,9 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     call, so the requirement this gate enforces is **every declared writer of the label
     asks the gate** — not "the fold does". The gate therefore refused all four entity
     labels until `#13854` closed them, and it refused `:Point` on TWO INDEPENDENT arms until
-    `#14552` (PR `#14567`) closed the WRITER one; the COVERAGE arm refused too at the time,
-    and since `#14560` it is a MEASUREMENT rather than an impossibility — ⛔ do not read it
-    as a standing refusal (the coverage-prong note below states the mechanism and its pins):
+    `#14552` (PR `#14567`) closed the WRITER one (the COVERAGE arm refused too, and since
+    `#14560` its verdict is a MEASUREMENT rather than an impossibility — ⛔ do not read it as a
+    standing refusal; the coverage-prong note below states the mechanism and its pins):
     the coverage verdict (which measured a shortfall when this paragraph was written, and is measured
     afresh on every run: `#14560` has since made the `operator` conjunct satisfiable, and
     `point`'s own count is whatever that run measures) and the writer census, which named two
@@ -399,11 +399,9 @@ exactly where the record answers no vector for that id), and both are pinned by 
 
 ⛔ **AND THE COVERAGE ARM IS MEASURABLE FOR THIS LABEL TOO — DO NOT READ IT AS A PERMANENT
 REFUSAL.** This paragraph used to say the opposite, that the coverage verdict *"is
-unreachable while a plain point carries an embedding"*; `#14560` reversed that by making
-`operator`'s graph denominator kind-aware, so the empty operator slice verifies as
-``trivial`` and BOTH of `:Point`'s conjuncts can answer stop. ⛔ THE MECHANISM, ITS SCOPE AND
-ITS TWO PINS ARE STATED ONCE IN THIS DOCSTRING, in the coverage-prong note above — read them
-there rather than from a second copy here. And do NOT cite
+unreachable while a plain point carries an embedding"*, and `#14560` reversed that. ⛔ THE
+MECHANISM, ITS SCOPE AND ITS TWO PINS ARE STATED ONCE IN THIS DOCSTRING, in the
+coverage-prong note above — read them there rather than from a second copy here. And do NOT cite
 `tests/test_13629_entity_vector_retire.py::
 test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
 pin reaches `strip_ready: True` over a stubbed `_record_vector_count` and a graph double
@@ -412,11 +410,12 @@ WRITER census and the `point` conjunct, never the `operator` one. The sibling ce
 header carried the same stale sentence and was corrected
 with this one.
 
-What refuses `:Point` on ANY GIVEN RUN is that run's own measurement, not a property of the
+What refuses `:Point` on ANY GIVEN RUN is that run's own answer, not a property of the
 label — and the coverage verdict says which, naming both the record and graph figures per
 entity type (`readiness_reason` on the ready side; on the refused side `blocked_reason`
-carries that coverage sentence beside the other arms' own blocks, which are the graph-only
-block, a key-rendering collision, or a write gate that was not evaluated). That is a
+carries that coverage sentence beside the other ways this can come out: the graph-only block,
+a key-rendering collision, or a gate that could not be MEASURED — no record leg, no tenant
+declared, or no coverage verdict taken in this process). That is a
 measurement an operator can act on (a backfill, or a `--label`-scoped plan that leaves the
 blocked labels out), not a structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
 `:Point` unless the record's coverage for `point`/`operator` MEASURES true in this process.
@@ -627,11 +626,14 @@ FOLD_WRITERS: dict[str, tuple[str, ...]] = {
     # `:Source` would clear while an ungated writer still re-adds the vector on the next
     # call. A fix may add refusals, never acceptances.
     #
-    # STATED RESIDUAL: neither Source writer asks the gate today, so `:Source` is refused
-    # for as long as the passthrough stores an ungated caller vector — the fail-closed
-    # direction (an operator is refused a strip, never granted a losing one). Opening it is
-    # `#12180`'s work (a caller vector landing on `:Source` with no gate and no width
-    # check), tracked there rather than papered over by a narrower population here.
+    # ⚠️ THE RESIDUAL THIS PARAGRAPH USED TO STATE IS CLOSED: it said "neither Source writer
+    # asks the gate today", so `:Source` was refused for as long as the passthrough stored an
+    # ungated caller vector — the fail-closed direction, recorded here rather than papered
+    # over by a narrower population, and owned by `#12180`. At this head all four declared
+    # `:Source` writers come back certified from the census (`_fold_consults_gate` answers
+    # "every :Source writer (4) calls the gate"), and `#12180` is CLOSED. If a new passthrough
+    # ever lands an ungated caller vector, the census — not this comment — is what must
+    # answer for it.
     "Source": ("_upsert_source", "_upsert_document"),
 }
 
