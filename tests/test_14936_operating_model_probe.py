@@ -208,50 +208,119 @@ def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
     assert "out-of-vocabulary" in probe.render("raw", res, "synthetic.md")
 
 
-@pytest.mark.parametrize(
-    ("label", "item", "embed_extra"),
-    [
-        # an entity that is an endpoint of an emitted entity↔entity relation
-        ("relations",
-         {"name": "Release gate", "kind": "agent-ops:rule"},
-         {"relations": [{"src": "Release gate", "dst": "Retention", "predicate": "dependsOn"}]}),
-        # a claim that an operator names as a premise — the inference half of the
-        # operating model, which the old `_is_linked()` could not see
-        ("operators",
-         {"content": "retention is ninety days", "pointKind": "statement"},
-         {"operators": [{"src": "retention is ninety days",
-                         "dst": "the schema freeze", "op_type": "IMPL"}]}),
-        # ...including the nested target edge of a MITIGATES operator
-        ("operators",
-         {"content": "retention is ninety days", "pointKind": "statement"},
-         {"operators": [{"src": "the schema freeze", "dst": "at risk", "op_type": "MITIGATES",
-                         "target_edge": {"src": "retention is ninety days",
-                                         "dst": "the schema freeze", "op_type": "IMPL"}}]}),
-    ],
-)
-def test_connectivity_is_not_only_about_entities_and_slots(label, item, embed_extra):
-    """An item is connected by a relation or an operator, not only by fields (#15960).
+def test_an_object_connected_by_a_relation_endpoint_is_linked():
+    """An entity that is an endpoint of a KEPT edge is connected (#15960).
 
-    The `raw` arm's edges were discarded before scoring and the predicate below
-    only read `about_entities`/`slots`, so a row recovered as an entity-with-an-
-    edge — or as a premise of an inference — was reported as an unlinked bare
-    fact. A point with no entity, no slot and no edge must still be UNLINKED: the
-    predicate has to discriminate, not just return True.
+    The `raw` arm's relations were discarded before scoring, so an entity that was
+    emitted WITH its edge scored as an unlinked bare fact.
     """
-    mine = _row(1, "A", item.get("content") or item["name"], "`agent-ops:rule`")
-    lonely = _row(2, "A", "an unrelated claim about nothing", "`agent-ops:rule`")
-    # Built in one dict construction rather than `embed.update(...)`: an untyped
-    # `.update(` receiver grows the `tools/sdk_privatise.py` residue ratchet, which
-    # reds `surface-guard` naming this file and line (#15960's own fix caught it).
-    embed = {k: [dict(x) for x in v] for k, v in embed_extra.items()}
-    embed["points"] = [item, {"content": "an unrelated claim about nothing",
-                               "pointKind": "statement"}]
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "Retention", "kind": "core:other"}],
+        "relations": [{"src": "Release gate", "dst": "Retention",
+                       "predicate": "dependsOn"}],
+    }
 
-    res = probe.score([mine, lonely], embed, 0.45)
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
 
-    assert res["items"][0]["matched"], res["items"][0]
-    assert res["items"][0]["linked"] is True, (label, res["items"][0])
-    assert res["items"][1]["linked"] is False, res["items"][1]
+    assert item["bucket"] == "entity" and item["linked"] is True, item
+
+
+def test_a_claim_named_by_an_operator_is_linked():
+    """A claim an operator names is connected — the inference half of the model.
+
+    Both operator shapes count: the direct `src`/`dst` edge, and the nested
+    `target_edge` of a `MITIGATES` (which is the edge being mitigated, judged like
+    any other).
+    """
+    for operators in (
+        [{"src": "retention is ninety days", "dst": "the schema freeze", "op_type": "IMPL"}],
+        [{"src": "the schema freeze", "dst": "at risk", "op_type": "MITIGATES",
+          "target_edge": {"src": "retention is ninety days",
+                          "dst": "the schema freeze", "op_type": "IMPL"}}],
+    ):
+        rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+        embed = {
+            "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                       {"content": "the schema freeze", "pointKind": "statement"},
+                       {"content": "at risk", "pointKind": "statement"}],
+            "operators": operators,
+        }
+        item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+        assert item["linked"] is True, (operators, item)
+
+
+def test_an_unconnected_item_stays_unlinked():
+    """The predicate must DISCRIMINATE, not merely return True (#15960)."""
+    rows = [_row(1, "A", "an unrelated claim about nothing", "`agent-ops:rule`")]
+    embed = {"points": [{"content": "an unrelated claim about nothing",
+                         "pointKind": "statement"}]}
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["linked"] is False, item
+
+
+def test_an_edge_the_writer_would_drop_does_not_connect():
+    """Connectivity counts only edges the product would CREATE (#15960 review).
+
+    The writer drops an endpoint that "does not resolve to an entity this emission
+    produced", an edge with a missing side, and a self-relation; the operator
+    resolver drops a `src`/`dst` that does not resolve to an emitted point/event.
+    Counting one reports connected operating model the graph does not contain — the
+    false-PASS direction, which is worse than an under-count.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    base = {"entities": [{"name": "Release gate", "kind": "agent-ops:rule"}]}
+
+    for relations in (
+        [{"src": "Release gate", "dst": "Ghost entity", "predicate": "dependsOn"}],
+        [{"src": "Release gate", "predicate": "dependsOn"}],
+        [{"src": "Release gate", "dst": "Release gate", "predicate": "related"}],
+    ):
+        item = probe.score(rows, {**base, "relations": relations},
+                           0.45, menu=MENU)["items"][0]
+        assert item["linked"] is False, (relations, item)
+
+
+def test_two_entities_differing_only_in_case_are_a_real_edge():
+    """The self-edge test runs on RESOLVED names, exactly as the writer's does.
+
+    Two entities whose names differ only in case are DISTINCT Layer-1 Objects
+    (`execute_embed` dedupes on `(name, kind)`), so folding BEFORE that comparison
+    would drop a real edge and report a genuinely connected Object as unlinked —
+    the writer records this exact mistake and its repair.
+    """
+    rows = [_row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Release gate", "kind": "agent-ops:rule"},
+                     {"name": "RELEASE GATE", "kind": "core:other"}],
+        "relations": [{"src": "Release gate", "dst": "RELEASE GATE",
+                       "predicate": "related"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["linked"] is True, item
+
+
+def test_the_alias_population_is_disclosed_because_it_raises_the_score():
+    """A gold kind reached through an UNDECLARED spelling is a match, and is named.
+
+    It is the one population that RAISES the score by mapping the ladder onto a
+    declared kind, so hiding it would let a reader conclude the vocabulary covered
+    the row when it did not — the sibling instrument reports it for that reason.
+    """
+    rows = [_row(1, "A", "we adopted the shipping cadence we agreed last quarter on friday",
+                 "`core:rule`")]
+    embed = {"entities": [{"name": "Shipping cadence", "kind": "agent-ops:rule"}]}
+
+    res = probe.score(rows, embed, 0.45, menu=MENU)
+
+    assert res["alias_gold_kinds"] == {"core:rule -> agent-ops:rule": 1}
+    assert res["all"]["alias"] == 1
+    assert "UNDECLARED spelling" in probe.render("raw", res, "x.md")
 
 
 def test_an_object_named_by_a_claim_is_connected():

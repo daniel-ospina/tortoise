@@ -133,16 +133,11 @@ BUCKETS = (
 #: of measuring it.
 NAME_MATCH_MIN_WORDS = 2
 
-#: The field names that name an endpoint of an ENTITY↔ENTITY relation
-#: (`OUTPUT_CONTRACT["relations"]`: `src`/`dst` are entity names). Walked at any
-#: depth, because a nested edge carries the same keys.
-RELATION_ENDPOINT_KEYS = frozenset({"src", "dst", "from", "to", "source", "target"})
-
-#: The field names that name an endpoint of an OPERATOR (`src`/`dst`, plus the
-#: legacy/alternative `premises`/`conclusion`/`targets` shapes). An operator's
-#: endpoints resolve against emitted POINTS/EVENTS, which is why a point whose
-#: content appears here is connected.
-OPERATOR_ENDPOINT_KEYS = frozenset({"src", "dst", "premises", "conclusion", "targets"})
+#: The endpoint spellings on each side of an edge, in lookup order. The second
+#: aliases are the legacy/alternative operator shapes the issue names
+#: (`premises`/`conclusion`/`targets`).
+RELATION_ENDPOINTS = (("src", "from", "source"), ("dst", "to", "target"))
+OPERATOR_ENDPOINTS = (("src", "premises"), ("dst", "conclusion", "targets"))
 
 
 def _as_dicts(value) -> list[dict]:
@@ -157,13 +152,13 @@ def _as_dicts(value) -> list[dict]:
 def _walk_names(value, into: set[str]) -> None:
     """Every non-empty name spellable inside ``value``, folded for comparison.
 
-    A mapping is read through its ``name`` when it has one: an endpoint emitted as
-    ``{"name": "Gate", "kind": "rule"}`` names the entity `Gate`, and harvesting
-    its other values would put ``rule`` in the endpoint set — a row could then look
-    "connected" to an edge merely because it was typed the same way.
+    A mapping is read through its ``name`` when it has one: a slot entry is
+    ``{name, kind, confidence}``, and harvesting its other values would put
+    ``core:team`` in the name set — a row could then look "referenced" merely
+    because it was typed the same way.
     """
     if isinstance(value, str):
-        v = value.strip().casefold()
+        v = _fold(value)
         if v:
             into.add(v)
     elif isinstance(value, dict):
@@ -177,50 +172,106 @@ def _walk_names(value, into: set[str]) -> None:
             _walk_names(v, into)
 
 
-def _walk_endpoints(value, keys: frozenset[str], into: set[str]) -> None:
-    """Collect only the strings UNDER ``keys``, descending through nested edges.
+def _fold(name: str) -> str:
+    """The comparison key for an endpoint spelling: case and whitespace folded."""
+    return " ".join(str(name).split()).casefold()
 
-    Descending on the key name rather than on every value is what keeps
-    `op_type: "IMPL"` out of the endpoint set — otherwise a row could appear
-    "linked" to an operator merely because its name happened to be a verb.
+
+def _spellings(value, into: list[str]) -> None:
+    """Collect the raw endpoint spellings a field carries.
+
+    A string, a list of strings, or a ``{"name": …}`` mapping — the shapes an
+    operator/relation endpoint can take.
     """
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if k in keys:
-                _walk_names(v, into)
-            elif isinstance(v, (dict, list, tuple)):
-                _walk_endpoints(v, keys, into)
+    if isinstance(value, str):
+        v = value.strip()
+        if v:
+            into.append(v)
+    elif isinstance(value, dict):
+        if isinstance(value.get("name"), str):
+            _spellings(value["name"], into)
+        else:
+            for v in value.values():
+                _spellings(v, into)
     elif isinstance(value, (list, tuple)):
         for v in value:
-            _walk_endpoints(v, keys, into)
+            _spellings(v, into)
 
 
-def _endpoints(section, keys: frozenset[str]) -> set[str]:
-    """The folded endpoint spellings a relations/operators section names.
+def _edge_pairs(value, sides) -> list[tuple[list[str], list[str]]]:
+    """Every ``(src names, dst names)`` pair an operators/relations section says.
 
-    A SELF-edge is skipped: the write path drops one (``_assemble_relations``: "is
-    a self-relation … dropped"), so counting it as connectivity would credit a row
-    with a link the product never creates.
+    Nested edges (a `MITIGATES` operator's `target_edge`) are yielded too, so the
+    mitigated edge's endpoints are judged the same way as the operator's own.
     """
-    out: set[str] = set()
-    for edge in _as_dicts(section):
-        if _is_self_edge(edge):
-            continue
-        _walk_endpoints(edge, keys, out)
+    out: list[tuple[list[str], list[str]]] = []
+    if isinstance(value, dict):
+        src: list[str] = []
+        dst: list[str] = []
+        for name in sides[0]:
+            if name in value:
+                _spellings(value[name], src)
+        for name in sides[1]:
+            if name in value:
+                _spellings(value[name], dst)
+        if src or dst:
+            out.append((src, dst))
+        for key, nested in value.items():
+            if key in sides[0] or key in sides[1]:
+                continue
+            if isinstance(nested, (dict, list, tuple)):
+                out.extend(_edge_pairs(nested, sides))
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            out.extend(_edge_pairs(v, sides))
     return out
 
 
-def _is_self_edge(edge: dict) -> bool:
-    """Does this edge name the same thing on both ends?"""
-    def _end(*names: str) -> str:
-        for n in names:
-            v = edge.get(n)
-            if isinstance(v, str) and v.strip():
-                return v.strip().casefold()
-        return ""
+def _resolver(names: list[str]):
+    """Map an endpoint spelling to the EMITTED spelling it resolves to, or None.
 
-    src = _end("src", "from", "source")
-    return bool(src) and src == _end("dst", "to", "target")
+    Exact first, then the case/whitespace fold — the writer's own order
+    (`_resolve_relation_endpoint`). Returning the emitted spelling (not the raw
+    one) is what lets the self-edge test below compare exactly, as the writer
+    does: two entities whose names differ only in case are DISTINCT Objects, so a
+    raw fold test would wrongly drop a real edge.
+    """
+    names = [n for n in names if n.strip()]
+    exact = {n: n for n in names}
+    folded: dict[str, str] = {}
+    for n in names:
+        folded.setdefault(_fold(n), n)
+
+    def resolve(name: str) -> str | None:
+        if name in exact:
+            return exact[name]
+        return folded.get(_fold(name))
+
+    return resolve
+
+
+def _connected_names(section, sides, resolve) -> set[str]:
+    """The endpoint names of every edge the WRITE PATH would actually keep.
+
+    An edge counts only when BOTH sides are populated, every endpoint RESOLVES to
+    something this emission produced, and the two sides are not the same node.
+    That is the writer's own test: `_assemble_relations` drops a missing side, an
+    endpoint that "does not resolve to an entity this emission produced — dropped,
+    NOT minted", and a self-relation; the operator resolver drops a `src`/`dst`
+    that does not resolve to an emitted point/event. Counting an edge the product
+    drops would report connected operating model the graph does not contain — the
+    false-PASS direction this instrument must never have.
+    """
+    out: set[str] = set()
+    for src, dst in _edge_pairs(_as_dicts(section), sides):
+        if not src or not dst:
+            continue
+        left = {resolve(n) for n in src}
+        right = {resolve(n) for n in dst}
+        if None in left or None in right or left & right:
+            continue
+        out |= {_fold(n) for n in left | right if n}
+    return out
 
 
 def _referenced_names(embed_list: dict) -> set[str]:
@@ -261,6 +312,19 @@ def _named_in_row(item: dict, row_text: str) -> bool:
     return set(name_words) <= set(S.content_words(row_text))
 
 
+def _name_of(item: dict) -> str:
+    """The spelling another section uses to NAME this item.
+
+    `name` for an entity, `content` for a point/event — the field the operator
+    resolver matches a `src`/`dst` against.
+    """
+    for key in ("name", "content"):
+        v = item.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
 def _identities(item: dict) -> set[str]:
     """The spellings a relation/operator may use to NAME this item.
 
@@ -271,7 +335,7 @@ def _identities(item: dict) -> set[str]:
     for key in ("id", "name", "content"):
         v = item.get(key)
         if isinstance(v, str) and v.strip():
-            out.add(v.strip().casefold())
+            out.add(_fold(v))
     return out
 
 
@@ -287,7 +351,7 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     * ``referenced`` — the item IS one of those names: an Object named by a claim
       is connected to it, though an entity carries neither field itself;
     * participation in ``relations`` — an entity that is an endpoint of an
-      emitted entity↔entity edge (a self-edge is not one; see `_endpoints`);
+      emitted entity↔entity edge the writer would KEEP (see `_connected_names`);
     * participation in ``operators`` — a point/event named by an IMPL/NAND/
       coherence edge, which is how the graph carries inference.
 
@@ -399,8 +463,16 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
     referenced = _referenced_names(embed_list)
-    relations = _endpoints(embed_list.get("relations"), RELATION_ENDPOINT_KEYS)
-    operators = _endpoints(embed_list.get("operators"), OPERATOR_ENDPOINT_KEYS)
+    relations = _connected_names(
+        embed_list.get("relations"), RELATION_ENDPOINTS,
+        _resolver([_name_of(e) for e in _as_dicts(embed_list.get("entities") or [])]))
+    # an operator's `src`/`dst` resolve against emitted POINTS and EVENTS — that is
+    # the writer's rule ("src/dst did not resolve to a emitted point/event").
+    operators = _connected_names(
+        embed_list.get("operators"), OPERATOR_ENDPOINTS,
+        _resolver([_name_of(a) for a in (
+            _as_dicts(embed_list.get("points") or [])
+            + _as_dicts(embed_list.get("events") or []))]))
 
     results = []
     for r in rows:
@@ -459,6 +531,10 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             "unrated": sum(1 for x in sel if x["population"] == "unrated"),
             "oov": sum(1 for x in sel if x["population"] == "oov"),
             "ambiguous": sum(1 for x in sel if x["population"] == "ambiguous"),
+            # the gold reached its declared kind through a spelling the vocabulary
+            # does not own. It is a MATCH — and it is disclosed, because it is the
+            # one population that RAISES the score by mapping the ladder onto a kind.
+            "alias": sum(1 for x in sel if x["gold_resolution"] == "alias"),
             "matched": sum(1 for x in sel if x["matched"]),
             "matched_by_name": sum(1 for x in sel if x["matched_by"] == "name"),
             "matched_by_bucket": {label: buckets.get(label, 0) for label, *_ in BUCKETS},
@@ -467,6 +543,10 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             "linked": sum(1 for x in sel if x["linked"]),
             "matched_and_linked": sum(1 for x in sel if x["matched"] and x["linked"]),
         }
+
+    alias_gold = collections.Counter(
+        f'{x["gold_kind"]} -> {x["gold_resolved_to"]}'
+        for x in results if x["gold_resolution"] == "alias")
 
     oov_gold = collections.Counter(x["gold_kind"] for x in results if x["population"] == "oov")
     ambiguous_gold = collections.Counter(
@@ -480,6 +560,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         "emitted_operators": len(_as_dicts(embed_list.get("operators") or [])),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
+        "alias_gold_kinds": dict(sorted(alias_gold.items())),
         "gated": agg(gated),
         "all": agg(results),
         "items": results,
@@ -497,7 +578,9 @@ def render(arm: str, res: dict, label: str) -> str:
         f"- match threshold: {res['threshold']} content-word overlap",
         f"- kind populations (all rows): **{a['choosable']}** choosable · "
         f"{a['unrated']} unrated · {a['oov']} out-of-vocabulary · {a['ambiguous']} ambiguous "
-        f"— only a *choosable* row can be a model miss",
+        f"— {a['alias']} of the choosable rows reach their kind by a spelling the "
+        f"vocabulary does not own (resolved, and disclosed here because it RAISES the "
+        f"score); only a *choosable* row can be a model miss",
         "",
         "| population | rows | choosable | matched | kind match | kind match (choosable) "
         "| linked | matched **and** linked |",
@@ -522,6 +605,11 @@ def render(arm: str, res: dict, label: str) -> str:
         lines.append(
             "- out-of-vocabulary gold kinds (undeclared ladder labels — a vocabulary "
             f"question, NOT a model miss): `{res['oov_gold_kinds']}`"
+        )
+    if res["alias_gold_kinds"]:
+        lines.append(
+            "- gold kinds reached through an UNDECLARED spelling (resolved, so scored; "
+            f"named so the mapping is visible): `{res['alias_gold_kinds']}`"
         )
     if res["ambiguous_gold_kinds"]:
         lines.append(
