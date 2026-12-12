@@ -214,16 +214,20 @@ export function wizardPromptText(harness, step, key, mode) {
     // (global config: ~/.gemini/config/mcp_config.json) without an API key,
     // and uses the same password-manager-safe separate-key guidance whenever
     // local CLI/hook setup needs a key.
+    //
+    // ⛔ #16038 review (cycle 7): in INCLUDED mode the installer must be the ONE
+    // entry-creating step. Antigravity documents no `${VAR}` indirection for
+    // `headers`, so a shell-profile export never reaches the server, and
+    // `install_mcp_entry` writes `api_key` only on its FIRST creation
+    // (tortoise/antigravity_config.py: the "left unchanged" early return). So
+    // telling the agent to add the entry first and then pass `--api-key` was a
+    // silent no-op: the entry existed, the key was dropped, and the only auth
+    // left was an OAuth leg nobody has exercised. Measured both directions.
+    const configPath = '~/.gemini/config/mcp_config.json'
     const antigravityKeyBlock = keyIncluded
-      // #16038 review (cycle 6): Antigravity documents NO `${VAR}` indirection
-      // for `headers`, so a shell-profile export never reaches the server. The
-      // only supported key path is a literal bearer in the GLOBAL config, via
-      // `--api-key <key> --scope global` (owner: HARNESS_INSTALL.antigravity,
-      // harnesses.js:735-740, which refuses a bare `--api-key` at the default
-      // `both` scope; the workspace file never carries a token).
-      ? `Key: ${key}\nPut it in Antigravity's global MCP entry: tortoise install antigravity --api-key ${key} --scope global. Antigravity only reads the key from that global file, not from a shell variable.`
-      : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
-    if (step === 1) return `Add Tortoise MCP at ${url} (global config: ~/.gemini/config/mcp_config.json).\n${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
+      ? `Add Tortoise MCP at ${url} with the key in one step: tortoise install antigravity --api-key ${key} --scope global (writes the global config at ${configPath}). If a Tortoise entry is already there, remove it first: the installer keeps an existing entry's form and will not add the key to it.`
+      : `Add Tortoise MCP at ${url} (global config: ${configPath}).\nAntigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
+    if (step === 1) return `${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
   }
   if (harness === 'claude-desktop' || harness === 'claude-web') {

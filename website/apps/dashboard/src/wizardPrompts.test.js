@@ -214,6 +214,10 @@ test('#16016: separate-key mode never emits a Key: placeholder or forces shell p
     assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
     assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)
     assert.ok(!/Save it to my shell profile/i.test(prompt), `${harness}: separate mode must not force a shell profile edit`)
+    // #16038 review (cycle 7): the sentence ban alone would pass a leak phrased
+    // differently ("Append it to ~/.zshrc"), so the PATH is banned too.
+    assert.ok(!/~\/\.zshrc/.test(prompt), `${harness}: separate mode must not name ~/.zshrc`)
+    assert.ok(!/~\/\.bashrc/.test(prompt), `${harness}: separate mode must not name ~/.bashrc`)
     assert.match(prompt, /password manager/i, `${harness}: separate mode must reference the user's password manager / secret store`)
     assert.match(prompt, /already have access/i, `${harness}: separate mode lets the agent use the secret store directly if it already has access`)
     assert.ok(!/[—–]/.test(prompt), `${harness}: separate-mode prompt must contain no em/en dashes`)
