@@ -853,6 +853,8 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     # #1893: persisted source-scope keys (short repo names / {repo, branch}).
     "github_issues_scope": ("github_issues_scope", ["repo-a", "repo-b"]),
     "github_docs_scope": ("github_docs_scope", [{"repo": "repo-a", "branch": "main"}]),
+    # #16013: persisted Step 4 (Additional data sources) Continue marker.
+    "data_sources_reviewed": ("data_sources_reviewed", True),
 }
 
 

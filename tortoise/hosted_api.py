@@ -13955,6 +13955,11 @@ DEFAULT_ONBOARDING_STATE = {
     # allowlist filter never drops them).
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
+    # explicitly continued past Step 4 (Additional data sources) so resumeStep()
+    # lands on Step 4 instead of jumping over it to Done until either a data
+    # source is configured or Step 4 is explicitly reviewed/continued.
+    "data_sources_reviewed": False,
 }
 
 
@@ -45180,6 +45185,9 @@ _ONBOARDING_DEFAULT_STATE = {
     # PATCH model — the state-key registration test pins all four surfaces.
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
+    # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
+    "data_sources_reviewed": False,
 }
 
 _ALLOWED_STATE_KEYS = set(_ONBOARDING_DEFAULT_STATE.keys())
@@ -47057,6 +47065,8 @@ class OnboardingStatePatchRequest(BaseModel):
     # (appended at class end for #1894 merge hygiene — keep append-only)
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
+    # #16013 (owner decision 2026-12-12): persisted Step 4 Continue marker.
+    data_sources_reviewed: bool | None = None
     # #2001 (W5): FLOW keys DECLARED on the PATCH surface so a stray client
     # send is REJECTED loudly (403/422) instead of silently dropped — and
     # catalog-presented, the ONE step key a client may still PATCH (step-edge

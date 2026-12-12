@@ -2159,14 +2159,19 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     dashboard JS unit tests, and the server-side gate in
     test_capabilities_endpoint.py / test_onboarding_auto_complete.py.
 
-    #2005 (W9): the door now DERIVES its entry step from this projection, and
-    the projection has both acts observed — so the journey lands on the done
-    screen DIRECTLY. The step-0 → read-only-fork → connect → Skip walk that
-    used to sit here was itself the #2327 restart (every door hardcoded step
-    0); re-walking a fully-set-up Organization is exactly what the epic's
-    indicator 3 forbids. The read-only FORK card is still covered through the
-    connect step's Back affordance and by the JS unit tests that pin
-    `forkStepState`."""
+    #2005 (W9): the door DERIVES its entry step from this projection. The
+    # step-0 → read-only-fork → connect → Skip walk that used to sit here was
+    # itself the #2327 restart (every door hardcoded step 0); re-walking a
+    # fully-set-up Organization is exactly what the epic's indicator 3 forbids.
+    # The read-only FORK card is still covered through the connect step's Back
+    # affordance and by the JS unit tests that pin `forkStepState`.
+
+    #16013 (owner decision 2026-12-12, Option 2) OVERRIDES #3513/#14907 here:
+    # a connected Organization with no configured data source and no reviewed
+    # Step 4 resumes on "Additional data sources" (index 3), NOT directly on
+    # done. Its Continue is the human act that persists `data_sources_reviewed`,
+    # and only then does the journey reach done. The reviewed arm (flag already
+    # persisted) still resumes straight at done — both arms are asserted below."""
     _seed_cookie(page, "u-bld-2acts")
     proj = {"org_id": "team_o", "fork": "build", "status": "active",
             "onboarding_complete": False,
@@ -2175,12 +2180,21 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     # The projection handed to the app carries ONLY the two observed acts. That is
     # a fixture premise, not an assertion — the app-derived pin is the done screen
     # below, which must render without a catalog step anywhere in it.
-    _wire(page, role="owner", onboarding_projection=proj)
+    cap = _wire(page, role="owner", onboarding_projection=proj)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
     page.get_by_role("button", name="Continue setup").click()
-    # Resume lands on the done screen: fork answered (build) AND the connection
-    # observed → no human wizard step is left.
+    # #16013: the fork is answered (build) and the connection is observed, but
+    # Step 4 is unreviewed and no source is configured → the door lands on data
+    # sources, never directly on done.
+    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    page.get_by_role("button", name="Continue →").click()
+    # The Continue IS the write the resume keys on, so assert it from the
+    # request the browser actually sent — that is what makes a LATER resume land
+    # on done (the reviewed arm below).
+    assert {"data_sources_reviewed": True} in cap["state"], (
+        "#16013: Step 4 Continue must PATCH data_sources_reviewed: true — "
+        f"observed {cap['state']}")
     expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
     done = page.locator("div.done")
     expect(done).to_contain_text("Connected", timeout=10_000)
@@ -2188,6 +2202,15 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     # so it would pass unchanged on origin/main and pin nothing (cycle-3 finding).
     # The BUILD branch never renders the SDK/catalog card on this path either.
     expect(page.locator("body")).not_to_contain_text("Build catalog")
+
+    # #16013 reviewed arm: the SAME projection plus the persisted flag resumes
+    # straight at done — no data-sources step, no extra human act.
+    _seed_cookie(page, "u-bld-2acts-reviewed")
+    _wire(page, role="owner", onboarding_projection={**proj, "data_sources_reviewed": True})
+    _goto_local_dashboard(page)
+    expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
+    page.get_by_role("button", name="Continue setup").click()
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
 
 
 def test_resume_door_lands_on_the_fork_card_instead_of_org_create(page: Page) -> None:
