@@ -540,16 +540,39 @@ doc↔code pins.
 > the repo it was just removed from, and a published artifact is not a private input — reading
 > it back is the same disclosure with an extra step.
 >
-> **THE GATE IS THE QUESTION, AND THAT IS DELIBERATE.** This is not machine-enforced, and adding
-> a scanner for it would be the wrong fix: a regex can find a dollar figure and cannot tell a
-> published overage rate from a cost basis, so it would either pass the next real leak or block
-> honest work until someone added an allow-list. What makes the rule findable instead is that
+> **THE GATE IS THE QUESTION, AND THAT IS DELIBERATE.** The **figure classification** above is
+> not machine-enforced, and adding a scanner for *it* would be the wrong fix: a regex can find a
+> dollar figure and cannot tell a published overage rate from a cost basis, so it would either
+> pass the next real leak or block honest work until someone added an allow-list. What makes the
+> rule findable instead is that
 > the places the **artifact and its loader** are re-entered now carry a pointer — the artifact's
 > `billing.storage._internal_basis`, `tortoise/pricing.storage_dimensions()`'s docstring, and
 > the private repo's own README. Keep those pointers when you touch those files.
 > ⚠️ **Those three are not an exhaustive list, and this section does not claim to be one:** several
 > pre-existing sites still publish these figures (see `#15605`, which measures them). A pointer is
 > a signpost where the figure is *re-added*; it is not a certificate that the repo is clean.
+>
+> ⛔ **THREE OF THE MISTAKES IN THIS SECTION *ARE* MACHINE-ENFORCED (`#15919`), AND IT DOES NOT
+> CONTRADICT THE PARAGRAPH ABOVE — READ THE SPLIT.** `tools/public_repo_hygiene.py` refuses a file
+> on the two things a regex genuinely can decide: a private-only **location** (`product/strategy/**`,
+> `product/competition/**`, `docs/{strategy,gtm,sales,finance,investors,legal}/**`, `*cost-basis*`,
+> `*unit-economics*` — the directory *is* the disclosure; `PRIVATE_PATH_RULES` in the tool is the
+> complete list) and a document that **says of itself** that it is private (`audience: private`,
+> `confidential: true`, `type: strategy|gtm|competition|commercial`). A local-only `--semantic` pass
+> asks a model whether a new markdown file reads as private strategy/commercial material; it **fails
+> open** and never runs in CI. None of that touches the judgement above — whether a *figure* is a
+> published rate or our cost basis is still a human call, and the tool says so in its own docstring.
+> Two deliberate overrides: `audience: public` in YAML frontmatter, or `# public-repo-ok: <reason>`
+> among the first 20 lines. Both lose to an explicit `audience: private` / `confidential: true`.
+> Run it **before the commit** with `uv run python tools/public_repo_hygiene.py --staged`, and
+> **before the push** with `uv run python tools/public_repo_hygiene.py --diff origin/main` — the two
+> modes answer different questions, and only `--diff` sees a document added and then deleted later
+> on the branch (`--staged` is empty after the commit, so it reports `0 file(s) checked`: an honest
+> answer to a question you did not mean to ask). It runs in CI (`security.yml`, `--all`) and, once
+> husky hooks are installed (`#672` — `core.hooksPath` is unset in a fresh checkout, so the hooks are
+> inert until then), in `.husky/pre-commit` (`--staged`) and `.husky/pre-push` (`--diff`).
+> ⚠️ CI grades the TREE: the add-then-delete-in-one-PR class above is covered by `--diff` locally,
+> not by the CI job, because it needs the history a shallow checkout does not carry.
 >
 > ⚠️ **THE RESIDUAL, STATED RATHER THAN IMPLIED.** Deleting a file from this repo does not
 > unpublish it: the content remains in the git history and in any clone. Removing it from the

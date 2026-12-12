@@ -10,7 +10,8 @@
 # WHAT EACH JOB DETECTS (the failure behind the check, per the process-weight rule). ⛔ READ
 # REQUIREDNESS BELOW: detecting is not the same as blocking, and only the two PR-path jobs can
 # block a merge at all — they have been required ENTRY conditions since #15291. The third is
-# scheduled and can never be required.
+# scheduled and can never be required. The fourth is `hygiene`, which is PR-path and
+# deliberately NOT in either set (see its own entry below and `docs/ci/required-contexts.json`).
 #   secrets            — a credential committed in a PR. GitHub's own secret scanning
 #                        (provider patterns) covers pushes and is already on with push
 #                        protection, but it runs AFTER the push and only knows provider
@@ -41,6 +42,16 @@
 #                        a PR CHANGES, so a CVE disclosed AFTER a dependency landed is
 #                        invisible to it. This one asks "is the deployed requirements.txt
 #                        vulnerable today" and is deliberately NOT on the PR path.
+#   hygiene            — PRIVATE COMPANY MATERIAL committed to a public repo (#15919): company
+#                        strategy, competitor intelligence, GTM/sales playbooks, unit
+#                        economics. The deterministic layer of `tools/public_repo_hygiene.py`
+#                        (`--all`), stdlib-only, ~1.2 s. ⛔ ADVISORY BY DESIGN, like `secrets`
+#                        and `dependencies` on the day they landed (#15287): it is in NEITHER
+#                        `queue_conditions` NOR `merge_conditions`, and a red still blocks the
+#                        land rail (which merges with `--admin` and grades the PR tree). The
+#                        PREVENTION layers are the local hooks (`.husky/pre-commit`,
+#                        `.husky/pre-push`); this job is the after-the-push detection, which
+#                        is why it is not made required before it has run green on real PRs.
 #
 # ⛔ REQUIREDNESS — READ THIS BEFORE BELIEVING THE SENTENCES ABOVE.
 #   `secrets (gitleaks)` and `dependencies (dependency-review)` ARE in this repo's
@@ -1220,3 +1231,55 @@ jobs:
         run: |
           set -euo pipefail
           pipx run --spec 'pip-audit==2.10.1' pip-audit -r requirements.txt --no-deps --progress-spinner off
+
+  hygiene:
+    name: hygiene (public-repo confidentiality)
+    # Every event except the schedule: this is a property of the TREE a PR or a push
+    # carries, and a cron re-check of a tree nobody changed has nothing to add — the rule
+    # set is deterministic, so a weekly run would re-derive yesterday's answer.
+    #
+    # ⛔ FORK PRs SKIP (#15267 A / #15408): this job RUNS CODE FROM THE CHECKOUT
+    # (`python3 tools/public_repo_hygiene.py`), so outsider code must not reach a runner —
+    # the repo-wide guard, not a judgement about this particular script. It is a SKIP, not
+    # a rejection, so a contribution still displays non-red and is auto-checked once a
+    # member pushes it. The `!= 'pull_request'` arm is load-bearing: without it the
+    # comparison against an absent `head.repo` skips the job on `push` to main too, i.e.
+    # silently disables it everywhere (`tests/test_fork_pr_pool_guard.py`).
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    # Measured locally: `--all` over 5,562 tracked files takes ~1.1 s. The cap bounds a
+    # hung runner, not a slow check.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12' # the tool's own #5128 floor; `--all` is stdlib-only, no install step
+      # ⛔ `--all`, NOT `--staged`/`--diff`: CI grades the whole tree a merge would publish,
+      # so a private document that slipped in on an earlier commit is caught here rather
+      # than only on the commit that adds another one. The deterministic layer needs no
+      # secrets, which is why it — and only it — is wired into CI: `--semantic` is a local
+      # pre-push pass that fails open by design and must never be a required check (a fork
+      # PR without a `TYPESAFE_API_KEY` would then be permanently red).
+      #
+      # ⛔ STATED LIMIT — `--all` GRADES THE TREE, IT DOES NOT GRADE THE PUSH'S HISTORY. A
+      # document added in one commit and deleted in the next is gone from this tree by the
+      # time CI sees it, and `git push` publishes COMMITS: the content is in the public
+      # history forever even though this job reports clean. That class is covered by
+      # `--diff` (which unions the branch's divergence with the paths ADDED anywhere in the
+      # range — see `paths_diff`) and therefore by `.husky/pre-push`, NOT here. Adding the
+      # range arm to this job would need a full-history checkout (`fetch-depth: 0`, ~1 GB on
+      # this repo) for a job that otherwise costs one clone and 1.2 s; that trade is
+      # deliberately not taken in the same change that introduces the gate. Read this line
+      # before citing this job as evidence that a PR published nothing.
+      #
+      # WHEN THIS REDS, the failing step prints, per file: the rule that fired, the
+      # `premise-labs/<path>` destination the content belongs in, and both overrides
+      # (`audience: public` frontmatter, `# public-repo-ok: <reason>`). Read that block
+      # rather than grepping this file — it is the whole diagnosis, and it is generated
+      # from the same rule set the check used.
+      - name: "No private company material in a public repo (tools/public_repo_hygiene.py --all)"
+        run: python3 tools/public_repo_hygiene.py --all

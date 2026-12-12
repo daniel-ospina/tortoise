@@ -143,7 +143,7 @@ Architectural design, security and durability posture, Architecture Decision Rec
 | Auth planes — sessions vs machine credentials (ADR-010, #2246) | `docs/adr/ADR-010-auth-planes-session-agent-key.md` |
 | Resolution authority for DR alerts is evidence-gated (ADR-011, #2844/#3127) | `docs/adr/ADR-011-resolution-authority-for-dr-alerts.md` |
 | Browser OAuth grant — the #1566 implicit grant and its retirement for Authorization Code + PKCE **SUPERSEDED** (ADR-012, #1566/#3501/#3496/#4104) | `docs/adr/ADR-012-browser-oauth-grant-implicit-to-pkce.md` |
-| Competitor analysis — 14 profiles incl. the four-epistemic-primitives matrix (Kumiho/Cognee/Mem0/HippoRAG/GraphRAG/Emergence/Letta) | `product/competition/_analysis.md` · `product/competition/_index.md` |
+| Memory-architecture comparison — the mechanism-named public survey of how the systems we are compared against actually store and retrieve (prose + a mechanism matrix; the benchmark-by-benchmark numbers are in `docs/benchmarks/comparison-systems.md`) | `docs/research/2026-09-09-competitor-memory-architecture.md` |
 | Agent-harness landscape — volunteering-memory end-state distribution targets (epic #2080) | `docs/research/2026-09-01-gbrain-learnings/platform-landscape.md` |
 
 ---
@@ -247,7 +247,6 @@ Point-in-time issue scoping documents, implementation plans, empirical A/B measu
 | Worktree/branch reaper dry-run report — measured classification of the current branch + worktree population, with excluded reasons (#4408) | `docs/runbook/4408-branch-reaper.md` |
 | Test (b) lane 403/export-delete scoping (#2090) | `docs/scoping/2026-09-01-2090-test-b-lane-scoping.md` |
 | Test B-wave shared-fixture scoping (#2127) | `docs/scoping/2026-09-02-2127-b-waves-scoping.md` |
-| Blog keyword research — topic taxonomy + keyword map (#1862) | `docs/research/2026-08-28-tortoise-blog-keywords/research.md` |
 | Tortoise agent daemon epic research — OAuth/attribution second-pass verdict + industry code audit (#2554, 2026-09-08) | `docs/research/2026-09-08-tortoise-agent-daemon.md` |
 | Actor attribution in agent-memory graphs — industry code audit (Zep/Mem0/Letta/LangMem/basic-memory, #2554) | `docs/research/memory-attribution-industry-findings.md` |
 | Standard-harness reuse audit — do we need to invent the battery's key decisions (#1416, 2026-09-10) | `docs/research/2026-09-10-standard-harness-reuse-audit.md` |

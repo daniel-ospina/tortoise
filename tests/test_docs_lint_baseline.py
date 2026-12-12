@@ -1801,7 +1801,10 @@ def test_snapshot_is_a_ceiling_never_a_floor():
     # linter, no network, no filesystem — so its ceiling is EXACT and zero is the
     # healthy state. It only ever grows because a genuinely dead relative link
     # was added, which is a failure, not a re-baseline.
-    ceilings = {"markdownlint": 3300, "lychee": 46, "relative_links": 0}
+    # 2026-12-11 (#15919): LOWERED to the measured counts after the 23-file retirement
+    # (3295 -> 3066, 46 -> 42) — the burn-down direction this row exists for, so the
+    # headroom the old ceilings left over those files cannot be reused as an amnesty.
+    ceilings = {"markdownlint": 3066, "lychee": 42, "relative_links": 0}
     for kind, ceiling in ceilings.items():
         assert counts[kind] <= ceiling, (
             f"the {kind} snapshot grew to {counts[kind]} (ceiling {ceiling}). A snapshot is a "
@@ -1885,11 +1888,21 @@ def test_snapshot_contents_are_pinned_so_an_entry_cannot_be_swapped():
     # paragraphs (measured with `markdown_it`: base 2 blockquotes, head 1,
     # `identical html: False`) — the continuous quote it already read as, but a
     # different DOM.
+    # 2026-12-11 (#15919): BURNED DOWN, not swapped — 229 markdownlint rows and 4
+    # lychee rows belonged to the 23 files that change DELETED (the 22 retired private
+    # docs plus `product/competition/_template.md`), so those rows became
+    # unreproducible by construction and the ceiling had to follow the code, exactly as
+    # #9071/#9193/#10849 taught. Both numbers moved WITH the lists in the same commit
+    # (`snapshot.counts` 3295->3066 / 46->42), and the deletion direction is the one
+    # `end_state` allows. Measured, not assumed: `docs_lint_baseline.py sweep` reports
+    # `0 new, 0 known` over the tracked tree, and the pinned `markdownlint-cli2@0.23.3`
+    # over the seven changed markdown files reports no finding that is not already a
+    # baseline key.
     assert _canonical_digest(baseline["markdownlint"]) == (
-        "df12d1b614112e91d2e3fdbe1665aacc7d79a57f360da730cb8bbb670bbdb67c"
+        "d2ce6627f66c752c7e093efc0fcff520640418d542d2329c509f267ca9115b61"
     ), "the markdownlint snapshot contents changed — a swap is not a re-baseline"
     assert _canonical_digest(baseline["lychee"]) == (
-        "42efc6c28d6efc385ad49dc59c443f2954220ca9b5eb34e9e66b9f71de38c2db"
+        "f3064da91aa26996040ec53870beb1bf7b435f05b95f981e96f2bf17af851f9b"
     ), "the lychee snapshot contents changed — a swap is not a re-baseline"
     # `relative_links` (#7919) is EMPTY, so this digest is the empty-list digest:
     # it still catches the shape this test exists for — an entry ADDED to the

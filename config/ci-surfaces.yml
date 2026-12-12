@@ -4265,6 +4265,14 @@ surfaces:
   # the committed map) and its `classify` row is already described there as
   # belt-and-braces for the same reason.
   - test_stdlib_shadow_guard.py
+  # #15919: DUAL-REGISTERED with `core` (see that row). `tools/public_repo_hygiene.py`
+  # is in `NON_PYTHON_PREFIXES`, so a tool-only diff selected no surface at all and
+  # this suite never ran — measured on the PR head: `--changed-files
+  # tools/public_repo_hygiene.py` -> `surfaces []`, seven tests unexecuted. The file
+  # that most needs it is the RULE SET (`PRIVATE_PATH_RULES`, the frontmatter
+  # overrides, `# public-repo-ok`), which is precisely what a future PR will loosen.
+  # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
+  - test_public_repo_hygiene.py
   core:
   # #13207: the record can HOLD an author-set prior and a rebuild re-derives the
   # EP pair. `core` because every subject is `core`-selecting (`sdk.py`'s baseline
@@ -4476,6 +4484,7 @@ surfaces:
   # overviews), the corpus's byte-identity to #14592's fixture for doc-01..doc-05, and the
   # scorer staying artifact-only.
   - test_14691_noise_evidence.py
+  - test_public_repo_hygiene.py
   # #14907 (new file, this PR): the `record` verb's on/off surface —
   # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
   # and the installer seams it calls in `tortoise/capture_install.py`. Every test
