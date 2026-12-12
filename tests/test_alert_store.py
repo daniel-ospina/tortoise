@@ -244,9 +244,13 @@ def test_all_alert_kinds_push_telegram_on_open():
         "SIZE_GUARD_ABORT",
         "DATA_LOSS_CANDIDATE",
         # #3412 restored this entry: the list had to drop it while the kind had
-        # no writer (#3033). It is filed by the DRIVER from
-        # `/status.alert_deferred`, and the store still pushes a Telegram on
-        # open — the same dual-channel contract as every other DR kind.
+        # no writer (#3033). ⚠️ For THIS kind the row is INERT in production: it
+        # is filed by the DRIVER from `/status.alert_deferred` via `file_alert`,
+        # and nothing in the app calls `open_incident("ALERTER_DOWN")` (the store
+        # has no per-kind gate, so this row pins the store's generic contract, not
+        # this kind's notification path). The leg that ACTUALLY pages a human for
+        # a driver-filed ALERTER_DOWN is asserted in `registry-cron.test.sh`
+        # case 141 (#15957 review P3).
         "ALERTER_DOWN",
     ]
     for kind in kinds:
@@ -493,6 +497,31 @@ def test_a_deferred_filing_is_recorded_as_alert_path_health():
     kinds = alert_path_health()["kinds"]
     assert len(kinds) == 13, "12 named kinds plus the shared overflow entry"
     assert kinds["+other"] == 8
+
+
+def test_the_published_window_follows_the_live_watcher_cadence():
+    """`window_s` is 3 * the LIVE `BACKUP_WATCHER_POLL_SECONDS`, never a second
+    copy of it.
+
+    The window exists to exceed the gap between two recordings, so that a
+    persisting deferral cannot age out of it and be mistaken for RECOVERY. The
+    gap is the operator's poll period (`backup_config.py`), so a pinned 1800 s
+    stops covering it the moment that knob exceeds 600 s — the driver would then
+    resolve a live ALERTER_DOWN and delete its dedup sentinel (#15957 review).
+
+    One behaviour, one test: derive it, and keep the declared default for a
+    caller that cannot supply the cadence.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    # The default cadence must reproduce the declared 30m window.
+    assert alert_path_health(watcher_poll_seconds=600)["window_s"] == 1800.0
+    # A slower watcher moves the window with it — the whole point.
+    assert alert_path_health(watcher_poll_seconds=1800)["window_s"] == 5400.0
+    # No/unusable cadence falls back to the DECLARED default, never to 0 (which
+    # the driver would read as "never degraded", the fail-open direction).
+    for bad in (None, 0, -60, "abc", float("nan"), float("inf"), 10**9):
+        assert alert_path_health(watcher_poll_seconds=bad)["window_s"] == 1800.0, bad
 
 
 def test_a_filed_incident_is_adopted_from_the_object_without_any_search():

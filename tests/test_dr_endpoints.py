@@ -4162,7 +4162,7 @@ def _clean_alert_path():
 
 
 def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
-                                              _clean_alert_path):
+                                              _clean_alert_path, dr_env):
     """#3412: `/status` carries the app-side ALERT PATH's health, on BOTH returns.
 
     This block is what the DR driver's `ALERTER_DOWN` arm decides on, and before
@@ -4180,6 +4180,23 @@ def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
         "no deferral yet is UNMEASURED, not fresh — the driver must leave an "
         "open incident alone on this shape")
     assert body["alert_deferred"]["window_s"] > 0
+
+    # The PLUMBING, not just the derivation: the endpoint must pass the LIVE
+    # cadence down. If it published the module constant instead, the window would
+    # silently stay 30m however the operator set `BACKUP_WATCHER_POLL_SECONDS` —
+    # the same "documented knob the reader never receives" class as the workflow
+    # binding, and the fail-open direction here is closing a live incident
+    # (#15957 review P2).
+    monkeypatch.setenv("BACKUP_WATCHER_POLL_SECONDS", "1800")
+    slowed = client.get("/v1/internal/backups/status",
+                        headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert slowed["window_s"] == 5400.0, (
+        "window_s must follow the RUNNING watcher cadence (3 x 1800s), not a "
+        "second copy of it")
+    monkeypatch.delenv("BACKUP_WATCHER_POLL_SECONDS", raising=False)
+    assert client.get("/v1/internal/backups/status",
+                      headers=INTERNAL_HEADERS).json()["alert_deferred"]["window_s"] == 1800.0, (
+        "and it returns to the declared 30m bound when the knob is unset")
 
     from tortoise.alert_store import record_deferred_filing
 

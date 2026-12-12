@@ -48910,7 +48910,7 @@ def _telemetry_drop_block() -> dict:
     }
 
 
-def _alert_deferred_block() -> dict:
+def _alert_deferred_block(cfg=None) -> dict:
     """#3412: the app's ALERT-PATH health, published for the DR driver.
 
     Rides the SAME internal endpoint the driver and an operator already read, so
@@ -48930,7 +48930,14 @@ def _alert_deferred_block() -> dict:
     """
     from tortoise.alert_store import alert_path_health
 
-    return alert_path_health()
+    # The WINDOW is derived from the LIVE watcher cadence, never from a second
+    # copy of it: `BACKUP_WATCHER_POLL_SECONDS` is operator-settable, and the
+    # window exists to exceed the gap between recordings, so a constant here
+    # would stop covering that gap as soon as the knob moved — and the driver
+    # would read a still-deaf channel as RECOVERED (#15957 review). `cfg` is
+    # None on a ConfigError deployment; `alert_path_health` falls back to the
+    # declared default for an unusable cadence.
+    return alert_path_health(watcher_poll_seconds=getattr(cfg, "watcher_poll_seconds", None))
 
 
 _ANALYTICS_FALLBACK_PATH = None
@@ -54348,7 +54355,7 @@ async def backups_status(request: Request):
                 # #3412: and the same rule for the ALERT PATH's own health. A
                 # storage error is exactly the moment an operator needs to know
                 # whether the alert channel can still file anything.
-                "alert_deferred": _alert_deferred_block()}
+                "alert_deferred": _alert_deferred_block(cfg)}
     lock_block = _lock_status_block(cfg)
     watcher = _WATCHER
     now = datetime.now(UTC)
@@ -54498,7 +54505,7 @@ async def backups_status(request: Request):
         # ALERTER_DOWN (#3033). Read by the DR driver on EVERY run, before the
         # sweep switch gate, so a deliberate backups pause cannot hide a deaf
         # alert channel.
-        "alert_deferred": _alert_deferred_block(),
+        "alert_deferred": _alert_deferred_block(cfg),
     }
 
 @app.post("/v1/internal/driver/heartbeat")

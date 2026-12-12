@@ -442,7 +442,7 @@ DATE_EOF
 # ── stub: curl ──────────────────────────────────────────────────────────────
 cat > "$BIN/curl" <<'CURL_EOF'
 #!/usr/bin/env bash
-out_file=""; write_fmt=""; url=""; data=""; method="GET"; fail=0
+out_file=""; write_fmt=""; url=""; data=""; urlenc=""; method="GET"; fail=0
 args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do
   a="${args[$i]}"
@@ -451,7 +451,8 @@ while [ $i -lt ${#args[@]} ]; do
     -w) write_fmt="${args[$((i+1))]:-}"; i=$((i+2)) ;;
     -X) method="${args[$((i+1))]:-GET}"; i=$((i+2)) ;;
     -d) data="${args[$((i+1))]:-}"; i=$((i+2)) ;;
-    -H|-m|--data-urlencode|--data|--header|--max-time|-u) i=$((i+2)) ;;
+    --data-urlencode) urlenc="${urlenc:+$urlenc&}${args[$((i+1))]:-}"; i=$((i+2)) ;;
+    -H|-m|--data|--header|--max-time|-u) i=$((i+2)) ;;
     -f|--fail) fail=1; i=$((i+1)) ;;
     -s|-sS|-S|-L|-k) i=$((i+1)) ;;
     *) url="$a"; i=$((i+1)) ;;
@@ -473,7 +474,12 @@ gh_log() { # line
 }
 
 case "$url" in
-  *api.telegram.org*) exit 0 ;;
+  # #15957 review P3: log the TELEGRAM leg too. It is the channel that actually
+  # pages a human for a DRIVER-filed kind (`file_alert`'s own `telegram` call),
+  # and it previously left no trace, so "the dual-channel contract" was asserted
+  # only on the app-side store test for a kind the app never opens. The prefix is
+  # distinct from `GH `/`AWS `, so no existing assertion is perturbed.
+  *api.telegram.org*) echo "TELEGRAM $url $urlenc" >> "$STUB_LOG"; exit 0 ;;
   *api.github.com*)
     gh_log
     case "$url" in
@@ -631,7 +637,7 @@ reset_case() {
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
         BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN \
-        ALERT_DEFERRED_WINDOW_MIN || true
+        ALERT_DEFERRED_WINDOW_MIN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID || true
   export R2_FLAT_LIST="[]"
 }
 
@@ -2398,6 +2404,17 @@ assert_contains "$WATCHER_ENV_BLOCK" "BACKUP_WATCHER_STALE_MIN: \${{ vars.BACKUP
 # The `^[[:space:]]+` anchor requires a real indented env key, and this second
 # assertion names the comment shape so the hole cannot reopen silently.
 assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*BACKUP_WATCHER_STALE_MIN:' "78d. … and that binding is NOT merely commented out (a '#' line satisfies a bare grep)"
+# #15957 review P2: the ALERT-PATH window the runbook now documents is the same
+# hazard a fourth time — an operator retuning it during an incident (the one
+# shape where the fallback is read at all, i.e. an older app publishing no
+# window) would set a variable the driver never receives and silently keep 30m.
+# Pinned three ways for the reasons the watcher bound above records: the
+# indented key (not a comment), and the JOB's env: block (not a step's, which the
+# driver does not inherit).
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+ALERT_DEFERRED_WINDOW_MIN: \$\{\{ vars\.ALERT_DEFERRED_WINDOW_MIN \}\}' "78d. the workflow BINDS the alert-path window knob (#15957)"
+assert_contains "$WATCHER_ENV_BLOCK" "ALERT_DEFERRED_WINDOW_MIN: \${{ vars.ALERT_DEFERRED_WINDOW_MIN }}" \
+  "78d. … and it sits in the driver JOB's env:, not a test step's"
+assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*ALERT_DEFERRED_WINDOW_MIN:' "78d. … and that binding is NOT merely commented out"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO
@@ -5218,6 +5235,9 @@ reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_SWEEP_BODY='{"status":"backed_up"}'
+# The Telegram leg needs a token to fire at all (`telegram` is a no-op otherwise),
+# and it is the HUMAN channel for this kind once the driver files it.
+export TELEGRAM_BOT_TOKEN=stub-token TELEGRAM_CHAT_ID=stub-chat
 export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 1800)"
 run_driver
 assert_eq "$RC" 1 "141. a deaf alert path reds the run"
@@ -5233,6 +5253,11 @@ assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
 # a real newline as `\n`. Assert the DOUBLED form is absent (#15957 review).
 assert_not_match "$(cat "$LOG")" '\\\\n' \
   "141. the filed body carries REAL newlines, not literal backslash-n"
+# #15957 review P3: the leg that ACTUALLY pages a human for a driver-filed kind.
+# The app-side store test cannot cover it (the app never opens ALERTER_DOWN), so
+# without this the kind's only production notification path had no guard at all.
+assert_match "$(cat "$LOG")" 'TELEGRAM .*DR alert: ALERTER_DOWN' \
+  "141. the human leg (Telegram) fires for a driver-filed ALERTER_DOWN"
 
 # ── 142. #3412: a deferral OLDER than the window resolves it — on the SECOND ──
 # The recovery evidence is the app's OWN measurement: no deferred filing within
