@@ -121,7 +121,11 @@ def test_a_backticked_or_aliased_ladder_kind_matches_in_every_bucket():
     # row 2 is a two-word Object NAME contained in the row — the only question a
     # contract-shaped entity can answer, and the open decision #15960 names
     assert res["items"][1]["matched_by"] == "name"
-    assert res["items"][0]["matched_by"] == "text"
+    # ⛔ ALSO "name", not "text": the contract's `note` is never landed — `execute_embed`
+    # builds an entity as `{name, kind, passes_frequency_gate}` and `commit_schema.Entity`
+    # is `extra="forbid"` — so crediting this row on its `note` scored text the graph
+    # discards (round-13 review). Both Objects are credited by NAME containment.
+    assert res["items"][0]["matched_by"] == "name"
     # an undeclared spelling that names one declared kind is RESOLVED and reported
     assert res["items"][1]["gold_resolution"] == "alias"
     assert res["items"][1]["gold_resolved_to"] == "agent-ops:rule"
@@ -1538,6 +1542,41 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "target": {"src": "claim one", "dst": "claim two"}}]},
         0.45, menu=MENU)
     assert distinct["emitted_operators"] == 1, distinct
+
+
+
+def test_one_reader_for_an_items_name_and_content():
+    """Two arms where one ATTRIBUTE had several readers with different coercions.
+
+    * a falsy-but-PRESENT entity name (`0`) is WRITABLE as its coerced text, so the
+      population keeps it while `_name_of`/`_entity_slot_key` used to return `""` — which
+      reported a SESSION refusal (`dangling_entity_refs`) and `linked=False` for an
+      emission the graph writes. One coercion, the writer's `str(e.get("name", ""))`, now
+      serves every reader;
+    * an entity is credited on its `name` only: `execute_embed` builds an entity as
+      `{name, kind, passes_frequency_gate}`, so the contract's `note` (and `description`,
+      `rationale`, `summary`, `content`) never reach the graph and must not credit a row.
+    """
+    row = _row(1, "A", "retention is ninety days", "`core:target`")
+    falsy = probe.score([row], {"entities": [{"name": 0, "kind": "core:target"}],
+                                "points": [{"content": "retention is ninety days",
+                                            "pointKind": "statement",
+                                            "about_entities": ["0"]}]}, 0.45, menu=MENU)
+    assert falsy["emitted_entities"] == 1, falsy
+    assert falsy["dangling_entity_refs"] == [], falsy
+    assert falsy["items"][0]["linked"] is True, falsy["items"][0]
+
+    note_row = _row(2, "A", "quarterly headcount plan", "`core:target`")
+    note = probe.score([note_row], {"entities": [{"name": "Zzz Corp", "kind": "core:target",
+                                                  "note": "quarterly headcount plan"}],
+                                    "points": [{"content": "quarterly headcount plan",
+                                                "pointKind": "statement",
+                                                "about_entities": ["Zzz Corp"]}]},
+                       0.45, menu=MENU)
+    # the Object IS emitted, but the row is credited to the POINT whose content is in
+    # the graph — never to the Object through its dropped `note`
+    assert note["emitted_entities"] == 1, note
+    assert [i["bucket"] for i in note["items"]] == ["point"], note
 
 
 

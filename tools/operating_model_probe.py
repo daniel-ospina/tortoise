@@ -215,9 +215,12 @@ import s1_survival as S  # noqa: E402
 #: accepting them scored a kind the graph does not land (round-11 review).
 BUCKETS = (
     ("point", "points", ("content", "name"), ("pointKind",), False),
-    ("entity", "entities",
-     ("name", "note", "description", "rationale", "summary", "content"),
-     ("kind",), True),
+    # ⛔ `name` ONLY. `execute_embed` builds an entity as
+    # `{"name", "kind", "passes_frequency_gate"}` and `commit_schema.Entity` is
+    # `extra="forbid"`, so `note`/`description`/`rationale`/`summary`/`content` NEVER
+    # reach the graph — crediting a row on one of them inflates `matched_and_linked` with
+    # text the write path discards (round-13 review).
+    ("entity", "entities", ("name",), ("kind",), True),
     ("event", "events", ("content", "name", "description", "summary"),
      ("eventKind",), False),
 )
@@ -483,7 +486,7 @@ def _entity_payload_kind(item: dict) -> str:
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
     """An emitted entity's own ``(name, bare kind)`` — the key a slot must match."""
-    return (str(item.get("name") or "").strip(), _bare_kind(_entity_payload_kind(item)))
+    return (_item_name(item), _bare_kind(_entity_payload_kind(item)))
 
 
 def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
@@ -1023,16 +1026,32 @@ def _named_in_row(item: dict, row_text: str) -> bool:
     return set(name_words) <= set(S.content_words(row_text))
 
 
+def _item_name(item: dict) -> str:
+    """The writer's coercion of an item's NAME — `str(e.get("name", "")).strip()`.
+
+    ⛔ NO `or ""`: a falsy-but-PRESENT name (`0`, `False`) is WRITABLE as its coerced
+    text (#5060), and one module must not hold three forms of one attribute — the
+    population (`_payload_items`) keeps `"0"` while `_name_of`/`_entity_slot_key`
+    returned `""`, which reported a session refusal and `linked=False` for an emission
+    the graph writes (round-13 review).
+    """
+    return str(item.get("name", "")).strip()
+
+
+def _item_content(item: dict) -> str:
+    """The writer's coercion of an item's CONTENT — the same `str(...)` with no `or ""`."""
+    return str(item.get("content", "")).strip()
+
+
 def _name_of(item: dict) -> str:
     """The spelling another section uses to NAME this item.
 
     `name` for an entity, `content` for a point/event — the field the operator
     resolver matches a `src`/`dst` against.
     """
-    for key in ("name", "content"):
-        v = item.get(key)
-        if isinstance(v, str) and v.strip():
-            return v.strip()
+    for value in (_item_name(item), _item_content(item)):
+        if value:
+            return value
     return ""
 
 
@@ -1047,10 +1066,12 @@ def _exact_names(item: dict) -> set[str]:
     an Object the edge does not touch.
     """
     out: set[str] = set()
-    for key in ("id", "name", "content"):
-        v = item.get(key)
-        if isinstance(v, str) and v.strip():
-            out.add(v.strip())
+    v = item.get("id")
+    if isinstance(v, str) and v.strip():
+        out.add(v.strip())
+    for value in (_item_name(item), _item_content(item)):
+        if value:
+            out.add(value)
     return out
 
 
@@ -1298,7 +1319,9 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         menu = _default_menu()
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
-    entity_items = _as_dicts(embed_list.get("entities") or [], mapping_ok=False)
+    # ⛔ the ONE population: nameless entities are dropped and duplicates collapse on
+    # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
+    entity_items = _payload_items(embed_list, "entity", "entities")
     entity_names = [_name_of(e) for e in entity_items]
     # The writer's two entity keys: Layer 1 resolves an `about_entities` entry by
     # NAME equality, and a slot reference by `(name, bare kind)`. Kept exact (only
