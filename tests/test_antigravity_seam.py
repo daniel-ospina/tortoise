@@ -1164,6 +1164,40 @@ def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
     ]
 
 
+def test_the_parser_reads_live_antigravity_transcript_shape(tmp_path):
+    """Live Antigravity `transcript.jsonl` records use `type` (`USER_INPUT` and
+    `PLANNER_RESPONSE`) rather than `role` (#16011). Tool-only
+    `PLANNER_RESPONSE` steps (`content: null` or omitted) and `GENERIC` /
+    `SYSTEM_MESSAGE` / `CHECKPOINT` records must be skipped.
+    """
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"type": "USER_INPUT", "content": "How should we proceed?",
+                    "source": "USER_EXPLICIT", "step_index": 0}),
+        json.dumps({"type": "SYSTEM_MESSAGE", "content": "hook context",
+                    "source": "SYSTEM", "step_index": 1}),
+        json.dumps({"type": "PLANNER_RESPONSE", "content": None,
+                    "thinking": "checking", "tool_calls": [{"name": "read_file"}],
+                    "source": "MODEL", "step_index": 2}),
+        json.dumps({"type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "run_command"}],
+                    "source": "MODEL", "step_index": 3}),
+        json.dumps({"type": "GENERIC", "content": "tool output",
+                    "source": "MODEL", "step_index": 4}),
+        json.dumps({"type": "CHECKPOINT", "content": "checkpoint",
+                    "source": "SYSTEM", "step_index": 5}),
+        json.dumps({"type": "PLANNER_RESPONSE",
+                    "content": "Here is the verified plan.",
+                    "source": "MODEL", "step_index": 6}),
+    ]), encoding="utf-8")
+    expected = [
+        {"role": "user", "content": "How should we proceed?"},
+        {"role": "assistant", "content": "Here is the verified plan."},
+    ]
+    assert parse_antigravity(path) == expected
+    assert parse_transcript(path, "antigravity") == expected
+
+
 def test_the_parser_is_reachable_through_the_harness_dispatcher(tmp_path):
     """`sessions import --harness antigravity` resolves through
     `parse_transcript` — the dispatcher the hook shells out to. A parser that
