@@ -878,9 +878,38 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     expect(page.locator("#integration-panel-issues")).to_be_visible()
     assert _visible_panel_count() == 1, \
         "opening one source modal must display only that source panel"
-    # #16013: close the source modal via Escape (restoring focus) before advancing.
+    # #16013: close the source modal via Escape (#16013 review P2: this comment used
+    # to claim "restoring focus" while asserting only that the dialog hid — the
+    # restore was exercised by NO test in the repo, so a future edit to
+    # openSourceModal/closeSourceModal would red nothing). The restore is DEFERRED
+    # one animation frame (closeSourceModal → requestAnimationFrame → restoreFocus),
+    # so this waits for it exactly as the coming-soon block below does.
+    #
+    # ⛔ THE FOCUS-IN PRECONDITION IS PART OF THE PROOF (#16013 review round 3):
+    # `activeElement` is still the CLICKED TILE if the dialog never took focus, so the
+    # poll below would return on its first tick and the block would go green while the
+    # restore it names is never exercised. The sibling coming-soon block asserts this
+    # too (the focused element is its Close button).
+    # ⛔ ASSERT CONTAINMENT, NOT IDENTITY (#16032 review P2): the predicate this
+    # started as (`getAttribute('role') == "dialog"`) pinned WHICH element inside the
+    # dialog owns initial focus — today the container (`main.jsx` → `el.focus()`), but
+    # the conventional alternative is the first focusable, which is the Close button
+    # and carries no `role`, and the sibling dialog already argues for it. That edit
+    # is legitimate and would have reddened this block with a message falsely saying
+    # focus never moved in. `closest()` matches the container itself too, so this
+    # holds for either convention — the same idiom used 3 screens down (~line 1311).
+    _wait_until(lambda: page.evaluate(
+        "() => !!(document.activeElement && document.activeElement.closest"
+        " && document.activeElement.closest(\"[role='dialog']\"))"
+    ), page=page,
+        message="focus moved INTO the source modal before Escape — otherwise the "
+                "restore assertion below cannot distinguish a restore from never leaving")
     page.keyboard.press("Escape")
     expect(source_dialog).to_be_hidden()
+    _wait_until(lambda: page.evaluate(
+        "() => document.activeElement && document.activeElement.dataset.integrationKey"
+    ) == "github_issues", page=page,
+        message="focus returned to the tile that opened the source modal, never <body>")
     # Continue does not block on an incomplete connection and reaches done.
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)

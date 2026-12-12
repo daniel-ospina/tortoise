@@ -1000,9 +1000,29 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
     'the tile <button> carries its OWN onClick handler — the click IS the demand signal, '
     + 'so a handler on a child does not satisfy this row')
   const handlerSrc = mainCode.slice(tileHandler.start, tileHandler.end)
-  assert.match(handlerSrc, /isComingSoon[\s\S]*openComingSoon\(t\.key, e\.currentTarget\)/,
+  // ⛔ ANCHORED ON THE CONDITION'S NEGATION LOOKBEHIND, never on a paren and never
+  // `[\s\S]*` (#16013 review P2, tightened once more in round 3). Two failures were
+  // measured on the earlier forms:
+  //   • `[\s\S]*` swallowed the rest of the handler, so `!isComingSoon ? …` and
+  //     `isComingSoon ? (someGuard ? … : null)` both passed while every shipped tile
+  //     filed a bogus demand click and no coming-soon tile opened anything;
+  //   • anchoring on the ternary's opening paren then made the row grade the
+  //     REDUNDANT WRAPPING PARENS — `git diff`-invisible, AST-identical reformats
+  //     (dropping the inner or the outer paren) reddened a correct edit, and nothing
+  //     in eslint.config.js regulates or re-adds them.
+  // `(?<![!\w])` refuses a negation/identifier prefix and accepts the paren or its
+  // absence, so every legitimate shape passes and every mutant measured still reds.
+  assert.match(handlerSrc, /(?<![!\w])isComingSoon\s*\?\s*openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
-  assert.match(handlerSrc, /isSourceModal \? openSourceModal\(t\.source, e\.currentTarget\) : setOpenTile\(t\.source\)/,
+  // ⛔ SAME FORM ON THE SHIPPED ARM (#16013 review rounds 2-3). Unanchored, `isSourceModal \? …`
+  // is a SUBSTRING match, so `!isSourceModal ? openSourceModal(…) : setOpenTile(…)`
+  // passed it — and with that inversion the issues/docs tile takes the `setOpenTile`
+  // arm, whose panel is now gated on `sourceModal`, while the sessions tile takes
+  // `openSourceModal('sessions')`, which `sourceModalArmed` refuses: BOTH shipped
+  // tiles die and this row plus all 1235 static tests stay green (no test executes
+  // `main.jsx`). The else-branch paren is matched but not REQUIRED, for the same
+  // reflow reason as the arm above.
+  assert.match(handlerSrc, /(?<![!\w])isSourceModal\s*\?\s*openSourceModal\(t\.source, e\.currentTarget\)\s*:\s*(?:\(\s*)?setOpenTile\(t\.source\)/,
     'shipped GitHub tiles open the source modal; sessions expands inline')
 })
 
