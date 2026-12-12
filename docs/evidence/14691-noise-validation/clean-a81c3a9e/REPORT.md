@@ -257,9 +257,11 @@ earlier draft of this sentence named one.
 ## 8. Held and vetoed resolutions — the same contributor, at the same size
 
 Across the 12 captures: **11** `VETOED (kind_conflict)` lines, **18** `identity UNRESOLVED` (per-entity and
-capture-summary), **6** `operator … HELD not minted` lines, **12** `S3 HOLD` occurrences across **9** distinct
-lines — ⚠️ the two figures **overlap by the 6**: every `operator … HELD not minted` line also carries
-`(#10997 S3 HOLD)`, so neither is a separate channel — **4** `operator dropped: src/dst did not resolve to an
+capture-summary), **6** `operator … HELD not minted` lines, **18** `S3 HOLD` occurrences across **15**
+distinct lines — ⚠️ **12** occurrences / **9** distinct of those are the hold-summary lines
+(`S3 HOLD (#10997)` ×6, `S3 HOLD (#11653)` ×6), and the other **6** are the `operator … HELD not minted`
+lines, which carry `(#10997 S3 HOLD)` too: same channel, and the sets are disjoint, so the two figures are
+not to be added — **4** `operator dropped: src/dst did not resolve to an
 emitted point/event` lines, and **22** `admission test` warning occurrences across **17** distinct lines —
 **9** demotion lines carrying **13** occurrences, and **8** variants of the reconciliation line ("a demotion
 owes both Layer-1 reference sets …", whose stripped/dropped counts differ per capture) carrying the other
