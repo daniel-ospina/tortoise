@@ -1437,12 +1437,15 @@ def redact_safe(e: BaseException) -> str:
 
     Strips any known secret env value (RESEND_API_KEY, TELEGRAM_BOT_TOKEN,
     BILLING_NOTIFY_TO) from the message before applying ``redact_error``.
-    """
-    from tortoise.security import redact_error
 
-    msg = str(e) or e.__class__.__name__
-    for secret in ("RESEND_API_KEY", "TELEGRAM_BOT_TOKEN", "BILLING_NOTIFY_TO"):
-        val = _env(secret)
-        if val and val in msg:
-            msg = msg.replace(val, "[redacted]")
-    return redact_error(RuntimeError(msg))
+    Delegates to :func:`tortoise.security.redact_error_with_env` (#16025) so the
+    literal-value scrub is defined ONCE: the same control is used by the
+    out-of-band balance monitor's public stdout, where the credential list is
+    wider (``DEEPSEEK_*``/``R2_*``/``TELEGRAM_*``/``RESEND_*``/``BILLING_*``).
+    The order (env literals + patterns + anchored table, truncation LAST) is
+    that helper's contract, not this caller's.
+    """
+    from tortoise.security import redact_error_with_env
+
+    return redact_error_with_env(
+        e, ("RESEND_API_KEY", "TELEGRAM_BOT_TOKEN", "BILLING_NOTIFY_TO"))
