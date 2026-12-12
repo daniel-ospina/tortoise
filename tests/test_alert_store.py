@@ -255,7 +255,49 @@ def test_a_create_failure_is_also_recorded_as_a_deferred_filing():
     assert block["last_error"] == "RuntimeError", (
         "the exception TYPE is what tells an operator this is a write/auth fault, "
         "not the search quota the sibling arm reports")
+    assert block["last_error_status"] is None, (
+        "a non-HTTP fault carries NO status — unmeasured, never a fabricated 0")
     assert block["age_s"] is not None
+    reset_alert_path_health_for_tests()
+
+
+def test_the_deferred_filing_publishes_the_http_status_not_only_the_type():
+    """#15957 review: the numeric status is the datum the triage keys on.
+
+    `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
+    the TYPE NAME is identical for an expired PAT (401), a search quota (403/429)
+    and a transport fault (0). The runbook row and the filed body both tell the
+    operator to pick a remedy by that distinction, so publishing only the type
+    name made the guidance unactionable. The status is an INT, which keeps the
+    "never publish the error TEXT" invariant (a number cannot carry a request URL
+    or a credential fragment).
+    """
+    from tortoise.alert_store import (
+        alert_path_health,
+        record_deferred_filing,
+        reset_alert_path_health_for_tests,
+    )
+    from tortoise.github_issue import GithubApiError
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=GithubApiError(401, "Bad credentials"))
+
+    block = alert_path_health()
+    assert block["last_error"] == "GithubApiError"
+    assert block["last_error_status"] == 401, (
+        "the 401 is what separates an expired PAT from a quota — the type name "
+        "cannot, and `Bad credentials` must never be published")
+    assert "Bad credentials" not in json.dumps(block), (
+        "the exception TEXT stays out of the block published into a public issue")
+
+    # A non-int status is UNMEASURED, not coerced: a string "401" from a proxy
+    # or a rolling-deploy revision must not read as a number the driver trusts.
+    class _Odd(RuntimeError):
+        status = "401"
+
+    reset_alert_path_health_for_tests()
+    record_deferred_filing("STALE", error=_Odd("x"))
+    assert alert_path_health()["last_error_status"] is None
     reset_alert_path_health_for_tests()
 
 

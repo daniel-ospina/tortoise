@@ -668,9 +668,14 @@ analytics_status_body() { # enabled intended configured age uptime [threshold] [
 # #3412: a /status body carrying the app-side ALERT-PATH block. `age` and
 # `window` accept `null` (the app's own "no deferral since boot" / "no window"
 # shapes), and `count`/`kinds` are the diagnostics a triager reads.
-alert_deferred_status_body() { # enabled age window [count] [uptime_s]
-  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GitHubSearchQuotaError","window_s":%s,"uptime_s":%s}}' \
-    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "$3" "${5:-120}"
+# ⛔ `last_error` is `GithubApiError` — the ONE type `github_issue._request`
+# raises for every HTTP and transport failure. The fixture used to seed
+# `GitHubSearchQuotaError`, a name that occurs NOWHERE in the tree, which is how
+# the triage text kept promising a distinction the producer cannot make: the
+# discriminating datum is the numeric `last_error_status` (6th arg, default 403).
+alert_deferred_status_body() { # enabled age window [count] [uptime_s] [last_error_status]
+  printf '{"enabled":%s,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":0},"watcher":{"running":true,"age_minutes":1},"alert_deferred":{"count":%s,"last_at":"2026-08-09T23:59:00Z","age_s":%s,"kinds":{"P0_GUARD_FAIL":%s},"last_error":"GithubApiError","last_error_status":%s,"window_s":%s,"uptime_s":%s}}' \
+    "$1" "$TS_RECENT" "${4:-1}" "$2" "${4:-1}" "${6:-403}" "$3" "${5:-120}"
 }
 
 echo "registry-cron.test.sh — #2796 taxonomy"
@@ -5253,6 +5258,13 @@ assert_contains "$OUT" "alert path DEFERRED a filing 120s ago (window 1800s" \
 # a real newline as `\n`. Assert the DOUBLED form is absent (#15957 review).
 assert_not_match "$(cat "$LOG")" '\\\\n' \
   "141. the filed body carries REAL newlines, not literal backslash-n"
+# #15957 review P2: the triage paragraph must key on the NUMERIC status, because
+# `last_error` publishes one type for 401/403/429/transport alike. Default
+# fixture status is 403, and the 403 sentence must be the one that is filed.
+assert_contains "$(cat "$LOG")" 'HTTP 403 FORBIDDEN' \
+  "141. the filed triage keys on last_error_status, not the type name"
+assert_contains "$(cat "$LOG")" 'GithubApiError' \
+  "141. … and still names the exception TYPE beside it"
 # #15957 review P3: the leg that ACTUALLY pages a human for a driver-filed kind.
 # The app-side store test cannot cover it (the app never opens ALERTER_DOWN), so
 # without this the kind's only production notification path had no guard at all.
@@ -5302,10 +5314,12 @@ assert_contains "$(cat "$LOG")" \
   "142. a stale deferral self-heals the open incident once the window is reached"
 
 # ── 142b. #3412: an OCTAL-leading window knob must not RESOLVE a live deferral ─
-# `$((08 * 60))` is a hard error, and the string left behind then compares as 8 —
-# so a 120s-old deferral (well inside the 1800s window) resolved the incident and
-# closed it while the alert path was still deaf. `030` silently became 24 minutes.
-# Both are the fail-OPEN direction on the one arm whose job is to page.
+# `$((08 * 60))` is a hard error, and under this driver's `set -euo pipefail` it
+# ABORTS the run before the sweep; `030` silently becomes 24 minutes. The first
+# is fail-closed, the second fail-OPEN on the one arm whose job is to page — so
+# the zeros are stripped either way (#15957 review: this comment previously
+# claimed "08" left the string in place and let a 120s deferral resolve, which
+# bash does not do).
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
@@ -5324,7 +5338,7 @@ assert_contains "$OUT" "— filing ALERTER_DOWN (job red)" \
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "142b. a leading-zero knob never closes the incident"
 assert_contains "$OUT" "window 480s" \
-  "142b. \"08\" is read as 8 MINUTES (480s), never as a hard error that leaves 8 SECONDS"
+  "142b. \"08\" is read as 8 MINUTES (480s), never as a hard error that aborts the run"
 
 # ── 143. #3412: an ABSENT block / unmeasured age changes NOTHING ──────────────
 # `unknown` is not `fresh`. An older app during a rolling deploy carries no
@@ -5351,10 +5365,14 @@ run_driver
 assert_eq "$RC" 0 "143. an absent alert_deferred block stays healthy"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "143. an absent block must not RESOLVE an open incident"
-assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" \
-  "143. an absent block files nothing"
-assert_contains "$OUT" "alert path NOT MEASURED" \
-  "143. the absence is logged as not measured, not fresh"
+# ⛔ NOT `assert_not_match "GH POST .*/issues {"`: with the incident seeded above a
+# firing arm ADOPTS 321 and never reaches the create POST, so that assertion could
+# not fail on the arm it claimed to guard (#15957 review — the same vacuity the
+# comment above documents for 143b). The create-POST absence is already implied
+# by the file arm's own log line, which `assert_contains "NOT MEASURED"` below
+# catches in the positive direction.
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=absent" \
+  "143. an absent block is logged as ABSENT (distinct from a present-but-null age)"
 
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -5411,8 +5429,8 @@ run_driver
 assert_eq "$RC" 0 "145b. a non-numeric age_s stays green"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
   "145b. a non-numeric age_s must not resolve an open incident"
-assert_contains "$OUT" "alert path NOT MEASURED (age_s=null" \
-  "145b. a non-numeric age_s is logged as UNMEASURABLE, never as fresh"
+assert_contains "$OUT" "alert path NOT MEASURED (age_s=unknown" \
+  "145b. a non-numeric age_s is logged as UNMEASURABLE (unknown), never as absent or fresh"
 
 # ── 146. #3412: a deferral the driver only SEES one run late still FILES ──────
 # The sweep files its own incidents AFTER this arm has read `/status`
@@ -5528,6 +5546,36 @@ assert_file_match "$DRIVER" 'ALERT_DEFERRED_OBSERVATION_S=3600' \
   "149. the observation cycle is one hour"
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" "cron: '17 \* \* \* \*'" \
   "149. … and the schedule it tracks is hourly (moving the cron reds this pin, not the bound)"
+
+# ── 152. #3412: the triage text keys on the STATUS CODE, not the type name ───
+# `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
+# `last_error` publishes the SAME string for an expired PAT (401), a search quota
+# (403/429) and a transport fault (0). The filed body used to tell the operator to
+# choose between a quota and an auth branch — a choice that field cannot support,
+# steering an expired token toward "wait it out under a filing storm"
+# (#15957 review P2). Each status must select its OWN sentence, and no other.
+for pair in \
+  '401|HTTP 401 UNAUTHORIZED|HTTP 429' \
+  '429|HTTP 429|HTTP 401 UNAUTHORIZED' \
+  '0|transport failure (no HTTP status)|HTTP 403 FORBIDDEN' \
+  '"403"|no numeric status|HTTP 401 UNAUTHORIZED'; do
+  st="${pair%%|*}"; rest="${pair#*|}"
+  want="${rest%%|*}"; unwanted="${rest#*|}"
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_SWEEP_BODY='{"status":"backed_up"}'
+  # count=1 + uptime=120: the FILE arm fires, so the filed body is in $LOG.
+  export STUB_STATUS_BODY="$(alert_deferred_status_body true 120 1800 1 120 "$st")"
+  run_driver
+  assert_eq "$RC" 1 "152. last_error_status=$st reds the run"
+  assert_contains "$(cat "$LOG")" "$want" \
+    "152. last_error_status=$st selects its own triage sentence"
+  assert_not_contains "$(cat "$LOG")" "$unwanted" \
+    "152. … and never the sentence belonging to another status"
+  assert_contains "$(cat "$LOG")" 'GithubApiError' \
+    "152. … with the exception TYPE still named beside it"
+done
 
 # ── 144. #3412 x #3820 D5a: the alert path fires with the sweep OFF ──────────
 # A deliberately paused sweep must not be able to hide a dead alert channel: a

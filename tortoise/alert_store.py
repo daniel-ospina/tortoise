@@ -361,7 +361,8 @@ _ALERT_DEFERRED_MAX_KINDS = 12
 _ALERT_DEFERRED_OTHER = "+other"
 
 _alert_deferred: dict[str, Any] = {
-    "count": 0, "last_at": None, "kinds": {}, "last_error": None,
+    "count": 0, "last_at": None, "kinds": {},
+    "last_error": None, "last_error_status": None,
 }
 
 
@@ -392,10 +393,22 @@ def record_deferred_filing(
             kinds[_ALERT_DEFERRED_OTHER] = kinds.get(_ALERT_DEFERRED_OTHER, 0) + 1
         # ONLY the exception's TYPE name. Its text is published into a public
         # GitHub issue body, and a GitHub error's text carries the request URL
-        # and can carry credential fragments — the type name is what triage
-        # needs (a quota error and an auth error are different fixes).
+        # and can carry credential fragments.
+        #
+        # ⛔ The TYPE NAME ALONE IS NOT WHAT TRIAGE NEEDS, and this comment used
+        # to claim otherwise: `github_issue._request` wraps EVERY GitHub failure
+        # into one type — `HTTPError` and `URLError` alike become
+        # `GithubApiError` — so a 401 (expired PAT), a 403/429 (search quota) and
+        # a transport failure all publish the SAME `last_error` string. The
+        # datum that separates those remedies is the HTTP status, and it is the
+        # `status` attribute the exception already carries (#15957 review).
+        # Publishing it as an INT keeps the invariant above: a number cannot
+        # carry a URL or a credential fragment.
         if error is not None:
             _alert_deferred["last_error"] = type(error).__name__
+            status = getattr(error, "status", None)
+            if isinstance(status, int) and not isinstance(status, bool):
+                _alert_deferred["last_error_status"] = status
 
 
 def alert_path_health(
@@ -423,6 +436,7 @@ def alert_path_health(
         last = _alert_deferred["last_at"]
         kinds = dict(_alert_deferred["kinds"])
         last_error = _alert_deferred["last_error"]
+        last_error_status = _alert_deferred["last_error_status"]
     age_s = None
     ref = now or datetime.now(timezone.utc)  # noqa: UP017
     if last is not None:
@@ -445,6 +459,11 @@ def alert_path_health(
         "age_s": age_s,
         "kinds": kinds,
         "last_error": last_error,
+        # The numeric discriminator the triage guidance actually keys on, for
+        # the reason stated at the write site. `None` when the app never saw an
+        # HTTP status (a non-GitHub fault, or no deferral yet) — unmeasured,
+        # never "fine".
+        "last_error_status": last_error_status,
         "window_s": window_s,
         # How long THIS process has been up. `age_s: null` is ambiguous on its
         # own — see `_ALERT_PATH_BOOT_AT` — and this is what resolves it.
@@ -468,6 +487,7 @@ def reset_alert_path_health_for_tests() -> None:
         _alert_deferred["last_at"] = None
         _alert_deferred["kinds"] = {}
         _alert_deferred["last_error"] = None
+        _alert_deferred["last_error_status"] = None
 
 
 def incident_is_on_record(fact: OpenOutcome) -> bool:
