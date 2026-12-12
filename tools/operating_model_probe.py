@@ -81,7 +81,7 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. ELEVEN residuals remain, all stated at their source rather than
+  gate can drift. TWELVE residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; a
   relation naming an entity S3 **HELD** is dropped by the write path and counted
@@ -104,7 +104,10 @@ WHAT IT DOES NOT DO
   costs connectivity and nothing else; a reference credited through a carrier the
   write path DROPS WHOLE is not credited here either — an empty-content item and an
   intra-batch duplicate (POINT and EVENT, `_payload_items`) are both modelled, but the
-  writer's `_write_span` CLAMP is NOT, so two long contents that differ only past
+  writer's CONSOLIDATION decision (`classify_consolidation`: a NOOP/MERGE folds the
+  point onto an existing node, so `emitted_points` counts a point the graph merges
+  away) is store-side like the `#15701` arm and is NOT modelled; the writer's
+  `_write_span` CLAMP is modelled for POINTS only, so two long contents that differ only past
   the cut are one node to the writer and two here; a name the writer routes through
   the BINDER rather than the topic channel — a §5 SUBJECT-kind entity named by
   `about_entities` — credits nothing here, because the binder reads the claim's
@@ -479,8 +482,10 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
     through it invents an edge. FOUR of those drops are decidable on the emission and
     modelled here — all four are `execute_embed`'s own:
 
-    * an item whose content is EMPTY after the writer's `_write_span` clamp is dropped
-      whole — points AND events (#9906) — so the reference it carried dies with it;
+    * an item whose content is EMPTY after the writer's clamp is dropped whole — points
+      through `_write_span`, events through a hard `[:_MAX_CONTENT]` cut, the two
+      DIFFERING transform the dedupe key depends on — so the reference it carried dies
+      with it (#9906);
     * a POINT whose ``_norm``-ed content already appeared EARLIER in the same list is an
       intra-batch duplicate and is SKIPPED (``point_ids`` keeps the first occurrence,
       and the duplicate's own refs are never forwarded);
@@ -524,7 +529,15 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
         # ""))` with NO `or ""` — the #5060 contract makes a falsy-but-present content
         # (`None`, `0`, `False`) WRITABLE as its coerced text.
         raw = str(item.get("content", "")).strip()
-        content = W["write_span"](raw, W["MAX_CONTENT"])
+        # ⛔ the two sections are CLAMPED DIFFERENTLY, and the difference is the dedupe
+        # key: a POINT goes through `_write_span` (token-safe, so a split numeral is
+        # dropped), an EVENT through a hard `[:_MAX_CONTENT]` cut (`extractor_v2`,
+        # `content = str(ev.get("content", "")).strip()[:_MAX_CONTENT]`). Using the span
+        # for both collapsed two long events that the writer keeps DISTINCT, called the
+        # second a duplicate, and so reported a commit (and a score) for an emission
+        # Layer 1 refuses — the false pass this module exists to remove (round-9 review).
+        content = (W["write_span"](raw, W["MAX_CONTENT"]) if label == "point"
+                   else raw[:W["MAX_CONTENT"]])
         if not content:
             continue
         # both sections dedupe intra-batch on `_norm(content)` — points via
@@ -1315,7 +1328,15 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # the extractor filters a non-string `about_entities` entry. The session
         # still commits; the graph just does not get this edge.
         "unbound_refs": unbound_refs,
-        "emitted_operators": len(_as_dicts(embed_list.get("operators") or [], mapping_ok=False)),
+        # ⛔ the SAME predicate the operator leg applies: `execute_embed` drops an
+        # operator whose `op_type` is not one of `OPERATOR_TYPES` BEFORE resolving an
+        # endpoint ("operator with unknown op_type … dropped"), so counting the raw
+        # section printed a mechanism the graph never receives — two readers for one
+        # quantity on the very line whose other three counts mean "what is written"
+        # (round-9 review).
+        "emitted_operators": sum(
+            1 for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
+            if str(op.get("op_type") or "").upper() in OPERATOR_TYPES),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),

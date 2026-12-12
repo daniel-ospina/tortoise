@@ -1331,6 +1331,33 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     assert red["items"][0]["linked"] is True, red["items"][0]
     assert red["unbound_refs"] == [], red
 
+    # ── the two sections are CLAMPED differently, so the dedupe key differs ───
+    # A POINT goes through `_write_span` (token-safe), an EVENT through a hard
+    # `[:_MAX_CONTENT]` cut — so two long events that differ only in a numeral
+    # straddling the cut are DISTINCT to the writer and one node to a span cut.
+    pre = "a" * 992 + " "
+    long_a = pre + "12345678 hours of downtime happened on the main cluster today"
+    long_b = pre + "22345678 hours of downtime happened on the main cluster today"
+    ev_row = _row(6, "A", "hours of downtime happened", "`core:decision`")
+    long_ev = probe.score([ev_row], {"events": [
+        {"content": long_a, "eventKind": "core:decision"},
+        {"content": long_b, "eventKind": "core:decision",
+         "about_entities": ["Ghost gate"]}]}, 0.45, menu=MENU)
+    assert long_ev["emitted_events"] == 2, long_ev
+    assert long_ev["dangling_entity_refs"] == ["Ghost gate"], long_ev
+
+    # ── an operator the writer DROPS on its mechanism is not counted ──────────
+    # `execute_embed` refuses an `op_type` outside the four before resolving an
+    # endpoint, and the leg already models it — the count must use the same rule.
+    dropped_op = probe.score([row], {"operators": [
+        {"op_type": "SUPPORTS", "src": "The p95 hit 4.0 seconds",
+         "dst": "never emitted"}]}, 0.45, menu=MENU)
+    assert dropped_op["emitted_operators"] == 0, dropped_op
+    kept_op = probe.score([row], {"operators": [
+        {"op_type": "IMPL", "src": "The p95 hit 4.0 seconds",
+         "dst": "never emitted"}]}, 0.45, menu=MENU)
+    assert kept_op["emitted_operators"] == 1, kept_op
+
     # ── the counts are the same population as the rows ────────────────────────
     counted = probe.score([row], {"points": [{"content": "", "pointKind": "statement"}],
                                   "entities": [{"name": "Ok", "kind": "core:target"},
