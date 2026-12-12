@@ -778,7 +778,7 @@ _DRIVER_WINDOW_FUNCS = (
     "kind_owner", "alert_key", "alert_keys_all",
     # #3402: the streak read/write loops skip another incident's sentinel, so the
     # shared body predicate (and its body reader) travel with them.
-    "body_subject", "object_owned_by",
+    "body_subject", "object_owner_state", "object_owned_by",
     "recovery_streak_declared",
     "_coerce_streak", "recovery_streak_for", "alert_streak_get",
     "alert_streak_set", "resolve_global",
@@ -816,9 +816,9 @@ def _driver_window_harness(tmp_path, *, extra_functions=(), body="",
         "telegram() { :; }\n"
         "r2_get() { local f=\"$R2_STORE/${1//\\//_}\"; "
         "[ -f \"$f\" ] && cat \"$f\" || true; }\n"
-        # #3402: `r2_get_checked` answers whether the READ happened, so a caller
-        # can tell a failed read from a genuinely empty object.
-        "r2_get_checked() { local f=\"$R2_STORE/${1//\\//_}\"; "
+        # #3402: `r2_get_state` answers whether the READ happened, so a caller
+        # can tell a missing key (1) from a failed read (2).
+        "r2_get_state() { local f=\"$R2_STORE/${1//\\//_}\"; "
         "[ -f \"$f\" ] || return 1; cat \"$f\"; }\n"
         "aws() { local key=\"\" body=\"\"; while [ $# -gt 0 ]; do "
         "case \"$1\" in --key) key=\"$2\"; shift 2;; --body) body=\"$2\"; shift 2;; "

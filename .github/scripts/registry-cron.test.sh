@@ -417,7 +417,17 @@ case "$op" in
     # (`r2_put_once`) uses this so `file_alert`'s #2844 legacy-alias pre-read
     # (which consults `global.json`) does not adopt the object first.
     if [ "${STUB_GET_ONLY_CANONICAL:-0}" = "1" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
-      exit 1
+      # #3402: a key this fixture does not hold is either ABSENT (the CLI says
+      # NoSuchKey — the arm the driver must skip SILENTLY) or a FAILED read (a
+      # generic error — the arm it must keep and report). Default ABSENT, which
+      # is what a real bucket answers for an unheld key; STUB_GET_READ_FAIL
+      # models the outage.
+      if [ "${STUB_GET_READ_FAIL:-0}" = "1" ]; then
+        echo "An error occurred (InternalError) when calling the GetObject operation: service unavailable" >&2
+      else
+        echo "An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist." >&2
+      fi
+      exit 254
     fi
     printf '%s' "${STUB_GET_BODY:-}" ;;
   delete-object) exit 0 ;;
@@ -617,7 +627,7 @@ reset_case() {
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_SEARCH_FAIL STUB_GH_SEARCH_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
-        STUB_GET_ONLY_CANONICAL \
+        STUB_GET_ONLY_CANONICAL STUB_GET_READ_FAIL \
         STUB_GH_CLOSE_CODE \
         STUB_LIST_FAIL STUB_LIST_FAIL_TEAM STUB_FLAT_FAIL STUB_INDEX_FAIL GH_ISSUE_STATE STUB_ISSUE_CODE \
         STUB_TOP_NOT_JSON \
@@ -1043,7 +1053,8 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
 export STUB_412=1
 export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
-export STUB_GET_ONLY_CANONICAL=1     # `global.json`'s GET FAILS
+export STUB_GET_ONLY_CANONICAL=1     # `global.json`'s GET fails…
+export STUB_GET_READ_FAIL=1          # …with a REAL failure, not NoSuchKey
 export GH_ISSUE_STATE=open
 run_driver
 assert_eq "$RC" 1 "21d. the platform incident is still RED (1)"
@@ -1165,7 +1176,30 @@ assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.j
 # incident does not hold, and an ABSENT key is not a suspected foreign sentinel —
 # a false "could not be read" on every resolve makes the real warning worthless.
 assert_not_contains "$OUT" "could not be read" \
-  "29. an ABSENT spelling is skipped SILENTLY (no false foreign-sentinel warning)"
+  "29. an unheld spelling emits NO false foreign-sentinel warning"
+
+# ── 29d. an ABSENT spelling is skipped SILENTLY — the NoSuchKey arm (#3402) ──
+# The alias set names a spelling this incident does not hold; the CLI answers
+# NoSuchKey, and folding that into "unreadable" would keep every sentinel forever
+# (delete-to-resolve could never finish). Pinned against a REAL NoSuchKey answer,
+# so removing the classifier in `r2_get_state` reds this case.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_ONLY_CANONICAL=1     # everything but `_.json` answers NoSuchKey
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29d. the owned sentinel is deleted (delete-to-resolve completes)"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29d. the ABSENT spelling is not deleted (nothing there)"
+assert_not_contains "$OUT" "could not be read" \
+  "29d. absence is NOT reported as a failed read"
+assert_not_contains "$OUT" "keeping ops/alerts/APP_DOWN/global.json" \
+  "29d. …and no keep line either — absence is silent"
 
 # ── 29b. a FAILED close keeps the dedup object (cycle-2 review P1) ─────────
 # The shell twin of the Python P0: deleting the object on a failed PATCH leaves
@@ -1189,7 +1223,7 @@ assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.js
 # collapses "absent" and "UNREADABLE" into "". A GET that fails on a platform
 # spelling holding a REAL subject's sentinel must not license the delete — that
 # would take another incident's only dedup point while the run reports a clean
-# resolve. `r2_get_checked` separates the two, so only a READ that happened can
+# resolve. `r2_get_state` separates the two, so only a READ that happened can
 # clear the guard.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -1203,7 +1237,8 @@ export GH_ISSUE_APP_DOWN=99
 # ...and it carries the LAST healthy reading, so this run is the second of the
 # declared window and actually resolves (otherwise the run only counts, §3146).
 export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
-export STUB_GET_ONLY_CANONICAL=1     # GET FAILS for every non-`_.json` key
+export STUB_GET_ONLY_CANONICAL=1     # GET fails for every non-`_.json` key…
+export STUB_GET_READ_FAIL=1          # …with a REAL failure, not NoSuchKey
 run_driver
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
   "29c. the readable, owned sentinel is still deleted (delete-to-resolve)"
@@ -2189,12 +2224,17 @@ rm -f "$KEY_EXT"
 # same body belongs to the team in the store and to the PLATFORM here.
 reset_case
 BODY_EXT="$(mktemp)"
-sed -n '/^body_subject()/,/^}/p; /^object_owned_by()/,/^}/p' "$DRIVER" > "$BODY_EXT"
-run_owned() { # id body -> owned | foreign
+sed -n '/^body_subject()/,/^}/p; /^object_owner_state()/,/^}/p' "$DRIVER" > "$BODY_EXT"
+run_owned() { # id body -> owned | foreign | unattributable
   (
     # shellcheck disable=SC1090
     . "$BODY_EXT"
-    if object_owned_by "$1" "$2"; then echo owned; else echo foreign; fi
+    if object_owner_state "$1" "$2"; then
+      echo owned
+    else
+      st=$?
+      if [ "$st" = "1" ]; then echo foreign; else echo unattributable; fi
+    fi
   )
 }
 assert_eq "$(run_owned '' '{"kind":"X"}')" "owned" \
@@ -2215,18 +2255,18 @@ assert_eq "$(run_owned _ '{"team_id":"_"}')" "owned" \
   "67b. the same for _"
 assert_eq "$(run_owned teamA '{"kind":"X"}')" "owned" \
   "67b. an ordinary subject owns its own spelling outright"
-assert_eq "$(run_owned '' '')" "foreign" \
-  "67b. an EMPTY body claims nothing (the store answers the same) — absence is the caller's case"
-assert_eq "$(run_owned global '')" "foreign" \
+assert_eq "$(run_owned '' '')" "unattributable" \
+  "67b. an EMPTY body claims nothing — absence is the caller's case, never ownership"
+assert_eq "$(run_owned global '')" "unattributable" \
   "67b. …including for a reserved name, so a failed read can never be read as ownership"
 # A body that does not PARSE into a JSON object is nobody's either — `_read_json`
 # yields `{}` for the same bytes and `_owns_state` answers False, so answering
 # "owned" here would let a DELETE take an object it could not attribute.
 for _junk in '{}' 'null' '[1,2]' 'not json' '{"kind":"X"'; do
-  assert_eq "$(run_owned '' "$_junk")" "foreign" \
-    "67b. an unattributable body is not the platform's (${_junk})"
-  assert_eq "$(run_owned global "$_junk")" "foreign" \
-    "67b. …nor a reserved subject's (${_junk})"
+  assert_eq "$(run_owned '' "$_junk")" "unattributable" \
+    "67b. an unparseable body claims nothing, for the platform (${_junk})"
+  assert_eq "$(run_owned global "$_junk")" "unattributable" \
+    "67b. …and for a reserved subject (${_junk})"
 done
 rm -f "$BODY_EXT"
 

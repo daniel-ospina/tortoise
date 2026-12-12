@@ -920,17 +920,23 @@ for a reserved name (case 67 pins the cross-language agreement), it stamps
 which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
 recovery-count paths all skip an object whose body belongs to another incident —
 an alias is never adopted, overwritten, deleted or counted for an incident it
-does not belong to. A DELETE additionally requires a body it could actually READ
-(`r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart): taking another
-incident's sentinel on a failed read is unrecoverable cross-talk, while an absent
-key is simply nothing to delete and is skipped silently — a false
-"could-not-read" on every resolve would make the real warning worthless. The
+does not belong to. A DELETE is skipped for exactly two reasons, and both are about
+ATTRIBUTION rather than about the key: the body NAMES another incident (deleting
+it strands that incident's open issue, which then re-files as a duplicate), or
+the body could not be READ at all (ownership unknown — never take what you could
+not attribute). `r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart: an
+absent key is nothing to delete and is skipped silently, because a false
+"could-not-read" on every resolve would make the real warning worthless, while
+an EMPTY or unparseable object names nobody — it is not another incident's dedup
+point (a sentinel that dedups anything carries `kind` + `issue_number`) — so
+delete-to-resolve removes it and the next occurrence files cleanly instead of
+adopting a corrupt object. The
 body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
 because they disagreed on one input — an empty `team_id` beside a set `org_id`,
 where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
 body claims nothing on either side, so a failed read can never be read as
 ownership (the callers separate absence from a failed read with
-`r2_get_checked`, the shell twin of `_read_json` raising). The ISSUE-adoption
+`r2_get_state`, the shell twin of `_read_json` raising). The ISSUE-adoption
 leg is subject-checked too: a subject-less incident does not adopt a title whose
 ` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
 subject's title and adopting it would close that subject's issue

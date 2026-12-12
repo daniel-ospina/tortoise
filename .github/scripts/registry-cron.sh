@@ -387,36 +387,44 @@ body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unat
   if [ -z "$raw" ]; then return 1; fi
   printf '%s' "$raw" | jq -e -r 'if type != "object" or length == 0 then error("not an attributable sentinel body") else (if (.team_id // "") != "" then .team_id else (.org_id // "") end) end' 2>/dev/null
 }
-object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#3402)
-  # The ONE body predicate, mirroring `AlertStore._owns_state` in the store. An
-  # object's KEY cannot say which incident it belongs to when a real subject is
-  # named a platform spelling (`global`/`_`), so every adopt / delete / streak
-  # read asks this instead of trusting the key. An EMPTY body claims nothing
-  # (a failed read must never read as ownership); each caller owns the "absent
-  # object" case explicitly — `r2_get_checked` tells a failed read from a
-  # genuinely empty object.
+object_owner_state() { # id body -> 0 OWNED, 1 FOREIGN (names another), 2 UNATTRIBUTABLE
+  # The ONE body predicate, mirroring `AlertStore._owns_state`. An object's KEY
+  # cannot say which incident it belongs to when a real subject is named a
+  # platform spelling (`global`/`_`), so every adopt / delete / streak path asks
+  # this instead. THREE outcomes, because they have three different answers:
+  #
+  #   * OWNED          - this incident's: adopt it, count it, delete it.
+  #   * FOREIGN        - the body names ANOTHER incident: never adopt, overwrite,
+  #                      count or delete it.
+  #   * UNATTRIBUTABLE - not a JSON object, an empty object, or an empty string:
+  #                      it claims nothing, so it is neither a foreign claimant
+  #                      nor proof of ownership. Each caller decides: an ADOPT
+  #                      takes it (the store does too - `_read_json` folds these
+  #                      to `{}` and treats that as nothing), a DELETE does NOT.
+  #
+  # The caller owns the fourth case, ABSENT, which is not a body at all:
+  # `r2_get_state` reports it (rc 1), so absence is never an occupancy claim.
   local id="${1:-}" raw="${2:-}" bsubj
-  if [ -z "$raw" ]; then return 1; fi
-  if ! bsubj="$(body_subject "$raw")"; then
-    # Unattributable (garbage / truncated / not an object / an empty object): it
-    # claims nothing — the store's `_read_json` returns `{}` and `_owns_state`
-    # answers False for the same bytes. Never read such a body as this
-    # incident's: that is a DELETE taking an object it could not attribute.
-    return 1
-  fi
+  if [ -z "$raw" ]; then return 2; fi
+  if ! bsubj="$(body_subject "$raw")"; then return 2; fi
   if [ -z "$id" ]; then
     # The PLATFORM incident owns only a sentinel that names no subject.
-    [ -z "$bsubj" ]
-    return
+    if [ -z "$bsubj" ]; then return 0; fi
+    return 1
   fi
   case "$id" in
     # A reserved NAME shares its spelling with the platform, so it owns only a
     # sentinel that names IT.
-    global|_) [ "$bsubj" = "$id" ] ;;
-    # Any other subject owns its own spelling outright — no other incident can
+    global|_)
+      if [ "$bsubj" = "$id" ]; then return 0; fi
+      return 1 ;;
+    # Any other subject owns its own spelling outright - no other incident can
     # spell it, so a sentinel there predating the field is still its own.
     *) return 0 ;;
   esac
+}
+object_owned_by() { # id body -> 0 only when PROVEN this incident's
+  object_owner_state "${1:-}" "${2:-}"
 }
 # ── #3146: recovery thresholds (hysteresis) ─────────────────────────────────
 # A single healthy poll must not clear an incident. Recovery is an explicit
@@ -934,8 +942,16 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
         log "resolve: keeping ${_k} — its body could not be read, so it is not proven to be this incident's"
         continue
       fi
-      if [ -n "$_body" ] && ! object_owned_by "${id:-}" "$_body"; then
-        log "resolve: keeping ${_k} — its sentinel is not this incident's (#3402)"
+      # Delete-to-resolve unless the body names ANOTHER incident: that is the one
+      # case where removing the object strands somebody else's open issue (a
+      # duplicate on its next recurrence). An UNATTRIBUTABLE body names nobody,
+      # so it is not another incident's dedup point (a sentinel that dedups
+      # anything carries kind+issue_number) — removing it lets the next
+      # occurrence file cleanly instead of adopting a corrupt object. A body
+      # we could not READ is handled above and kept.
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "resolve: keeping ${_k} — its sentinel names ANOTHER incident (#3402)"
         continue
       fi
       r2_delete "$_k"
@@ -1208,11 +1224,19 @@ file_alert() { # kind title body dedup_id
       rc=2
       continue
     fi
-    if [ "$_st" = "0" ] && [ -n "$_body" ] && ! object_owned_by "${id:-}" "$_body"; then
-      log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
-      _foreign=1
-      rc=2
-      continue
+    if [ "$_st" = "0" ]; then
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
+        _foreign=1
+        rc=2
+        continue
+      fi
+      # OWNED (0) or UNATTRIBUTABLE (2): take the create-once point here.
+      # The store takes the unattributable case too (`_read_json` folds it to
+      # `{}` and the create path treats that as nothing), so a body the driver
+      # cannot parse must never be reported as another incident's — that
+      # refusal would defer this incident's filing forever, hourly, on garbage.
     fi
     # Nothing there (the 412 winner vanished: `_st` = 1), an empty body, or this
     # incident's own sentinel — take the create-once point here.
