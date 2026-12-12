@@ -38,6 +38,22 @@ count (the metric may not become "every write"), and ``#5008``'s embed GATE — 
 designed, permanent absence — must stay off this channel, or a permanent
 non-zero makes the number unattributable (the `#9231` review P2 lesson).
 
+⛔ AND THE LIMIT THE COUNTER CANNOT SEE, now closed at the fold (`#13451`). A
+cold RE-write of CHANGED text used to leave a vector describing the OLD text —
+invisible to the NULL-only repair, so §17.2's reconciliation read CLEAN over a
+real divergence. The last section of this file measures the end state instead of
+the intent: the two folds that rewrite their text on match (`:Event`,
+document `:Source`) clear the preserved vector when a COLD re-write moved the
+text, and the REAL `backfill_embeddings.py` arm then re-encodes the row from the
+text it now holds. (Several arms of the same class are NOT covered here and are
+`#15945`: the index path's `suppress_embedding` document re-write, which rewrites
+`_searchText` without attempting an encode; an `:Event` re-emit whose composed
+text becomes EMPTY; and a guarded/meeting rewrite of a node that already carries
+a vector.)
+It also pins the shapes that must keep their vector (same text, metadata-only,
+and `#13610`'s record-owns-the-vector arm), because a clear that fires too often
+is a silent regression in the other direction.
+
 Run (embedded lane; URI-less by design)::
 
     TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \\
@@ -185,9 +201,14 @@ def _subject_vector(g, subject_id: str, name: str):
     return rows[0][0] if rows else None
 
 
-def _stored_vector(g, label: str, id_prop: str, key: str):
+def _stored_vector(g, label: str, id_prop: str, key: str, prop: str = "embedding"):
+    """One property off the one node — ``prop`` so a test can also read the TEXT
+    a vector must describe (the `#13451` arms do), without a SECOND door call in
+    this file: `tools/sdk_privatise.py`'s untyped-receiver ratchet counts
+    ``g.query`` here and REFUSES growth. The property name is a test-local
+    literal, never caller data."""
     rows = g.query(
-        f"MATCH (n:{label} {{{id_prop}: $key}}) RETURN n.embedding",
+        f"MATCH (n:{label} {{{id_prop}: $key}}) RETURN n.{prop}",
         params={"key": key},
     ).result_set
     return rows[0][0] if rows else None
@@ -286,13 +307,14 @@ def test_a_cold_re_write_of_an_embedded_row_counts_but_loses_nothing(
 
     The count is emitted at the SEAM, which knows the encoder declined and does
     NOT know whether the row already held a vector. It is pinned here for the
-    SAME-text case; the changed-text case (Event/Document, whose folds rewrite
-    their text on match) leaves a STALE vector the null-only repair cannot see —
-    #13451, documented at the counter. Every DERIVED fold's write
-    clause preserves a stored vector against a null incoming one
+    SAME-text case, and ONLY that case: every DERIVED fold's write clause
+    preserves a stored vector against a null incoming one
     (`vector_write.set_embedding_clause`, `preserve_on_null=True`), so a cold
     re-registration of an already-embedded entity — the ordinary ON MATCH path —
     increments the counter while the dense leg loses nothing.
+    ⛔ The CHANGED-text case is no longer this test's neighbour: it used to leave
+    a STALE vector the null-only repair could not see (#13451), and the fix is
+    the `#13451` section at the bottom of this file, not a wider caveat here.
 
     ⛔ This is why `graph_fold` is documented as an UPPER BOUND on new holes, not
     an exact row count, and why the exact end state is read from the repair
@@ -558,3 +580,323 @@ def test_an_ABSENT_identity_component_still_identifies_the_row(proj, monkeypatch
         "the repaired row must carry the vector for its own composed text "
         "(subject alone — both other components are absent)"
     )
+
+
+# ── 9. #13451: a cold re-write of CHANGED text leaves NO stale vector ─────
+#
+# The counter section above pins the case the seam CANNOT see (a re-write of the
+# SAME text loses nothing). These pin the case it could not repair: the two folds
+# that REWRITE their encoded text on match (`:Event`'s `subject`/`eventKind`/
+# `object`; a document `:Source`'s `_searchText`) used to preserve a stored vector
+# against a NULL incoming one, so a cold window left the row holding a vector for
+# text it no longer carried — and `backfill_embeddings.py`'s default arm selects
+# `embedding IS NULL`, so the repair §17.2 names as the reconciliation read CLEAN
+# over a live divergence. The fix clears the vector in exactly that state, and the
+# first two tests measure the end state the REPAIR can see, not the intent.
+
+
+def _event_vector(g, event_id: str):
+    return _stored_vector(g, "Event", "eventId", event_id)
+
+
+def _componentwise(a: list[float], b: list[float]) -> bool:
+    """Compare a STORED (``vecf32``) vector against a fresh ``float64`` encode."""
+    return all(abs(x - y) <= 1e-6 for x, y in zip(a, b, strict=True))
+
+
+def test_a_cold_rewrite_that_MOVES_the_text_leaves_no_stale_vector_and_the_repair_collects_it(
+        proj, monkeypatch):
+    """⛔ #13451, THE WHOLE POINT: clear it, then let the SHIPPED repair collect it.
+
+    Both writer shapes in one test because it is ONE behaviour: the row must not
+    keep a vector for old text, and the state it lands in must be the one the
+    repair already reads. A fix that only cleared would pass the first half and
+    leave an unrepairable hole, which is why the second half runs the real
+    `graph-scripts/backfill_embeddings.py` arm rather than an assertion on the
+    clause.
+
+    Before the fix, each of the four assertions after a cold rewrite fails with
+    the stale vector still in place (`encode(OLD)`, not NULL), and the counter's
+    own `test_a_cold_re_write_of_an_embedded_row_counts_but_loses_nothing` stays
+    green throughout — that pair is the false PASS this closes.
+    """
+    g = proj.db.select_graph(proj.graph_name)
+    fake = _FakeEmbed()
+    monkeypatch.setattr(embeddings, "compute_embedding", fake)
+
+    def _cold(cls, budget):
+        return "budget_expired"
+
+    # ── the :Event fold (text = subject + eventKind + object) ────────────
+    # ONE move per composed input, because the guard tests all three: a predicate
+    # that compared `subject` alone would pass a single-move test and then leave a
+    # stale vector for every rewrite that changed only the object or the kind.
+    current = {"id": "e-13451", "eventId": "e-13451", "eventKind": "note",
+               "subject": "alpha subject", "object": "obj-a"}
+    moved_to = {"subject": "BETA subject", "eventKind": "review",
+                "object": "obj-b"}
+    for field, value in moved_to.items():
+        monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                            classmethod(lambda cls, budget: None))
+        proj._upsert_event({"event": dict(current)})
+        assert _event_vector(g, "e-13451") is not None, (
+            f"precondition: the warm write must store a vector ({field} step)")
+
+        monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                            classmethod(_cold))
+        before = _no_vector_counts()
+        current = {**current, field: value}
+        proj._upsert_event({"event": dict(current)})
+        counted = _delta(before, _no_vector_counts())
+        assert counted == {f"{_GRAPH}:budget_expired": 1}, (
+            f"precondition: the cold re-write is still counted: {counted}")
+        assert _event_vector(g, "e-13451") is None, (
+            f"moving `{field}` alone left the vector for the OLD text in place "
+            "— that is the stale vector #13451 is about, and no NULL-only "
+            "repair can ever see it")
+
+    mod = _load_backfill()
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding", fake)
+    stats = mod._backfill_graph(proj.db, proj.graph_name, ["Event"],
+                               0, 500, required_dim=None)
+    assert stats["updated"] >= 1, (
+        f"the cleared row must be what the repair collects: {stats}")
+    repaired = _event_vector(g, "e-13451")
+    moved_text = " ".join(filter(None, [current["subject"], current["eventKind"],
+                                        current["object"]]))
+    assert repaired is not None and _componentwise(repaired, fake(moved_text)), (
+        "the repaired row must carry the vector for the text it NOW holds, and "
+        f"never the old one — expected {moved_text!r}, got {repaired}")
+
+    # ── the document :Source fold (text = title + summary + topics) ──────
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    proj._upsert_document({"id": "doc-13451", "title": "Doc",
+                           "summary": "alpha summary", "topics": []})
+    assert _stored_vector(g, "Source", "url", "doc-13451") is not None, (
+        "precondition: the warm document write must store a vector")
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(_cold))
+    proj._upsert_document({"id": "doc-13451", "title": "Doc",
+                           "summary": "a brand new beta summary", "topics": []})
+    assert _stored_vector(g, "Source", "url", "doc-13451") is None, (
+        "the document kept a vector for its PREVIOUS `_searchText`")
+
+    stats = mod._backfill_graph(proj.db, proj.graph_name, ["Document"],
+                               0, 500, required_dim=None)
+    assert stats["per_label"].get("Document", 0) >= 1, (
+        f"the repair must select the cleared document row: {stats}")
+    doc_vector = _stored_vector(g, "Source", "url", "doc-13451")
+    moved = _stored_vector(g, "Source", "url", "doc-13451", prop="_searchText")
+    assert doc_vector is not None and _componentwise(doc_vector, fake(moved)), (
+        "the repaired document must encode the `_searchText` it now HOLDS, "
+        f"which is {moved!r}")
+
+
+def test_a_cold_rewrite_whose_moved_part_is_None_lands_where_the_repair_COLLECTS(
+        proj, monkeypatch):
+    """⛔ #15942 review: a moved part that arrives as ``None`` must not strand the row.
+
+    ``props`` passed an explicit ``None`` straight through, and ``SET e += $props``
+    REMOVES a property written as Cypher null — so a moved ``subject: None`` left the
+    node ``subject IS NULL``, while ``backfill_embeddings.py``'s Event "other" branch
+    gates on ``n.subject IS NOT NULL``. The clear then landed the row at
+    ``embedding IS NULL`` with non-empty composed text (``'review'``, from the kind
+    alone) that no sweep could ever collect: the false PASS this clear exists to
+    close, on a shape INSIDE its own boundary. The fold now writes ``""`` for an
+    absent-or-None part (``""`` is non-null in Cypher and the composition drops
+    both), so the row stays in the population the repair reads.
+
+    MUTATION: reverting the three ``or ""`` normalisations to ``get(k, "")`` reds
+    the repair assertion here and nothing else in the file.
+    """
+    g = proj.db.select_graph(proj.graph_name)
+    fake = _FakeEmbed()
+    monkeypatch.setattr(embeddings, "compute_embedding", fake)
+
+    def _cold(cls, budget):
+        return "budget_expired"
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    proj._upsert_event({"event": {"id": "e-none", "eventId": "e-none",
+                                  "eventKind": "review", "subject": "alpha"}})
+    assert _event_vector(g, "e-none") is not None, "precondition: warm vector"
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(_cold))
+    proj._upsert_event({"event": {"id": "e-none", "eventId": "e-none",
+                                  "eventKind": "review", "subject": None}})
+    assert _event_vector(g, "e-none") is None, (
+        "the moved text must not keep the vector encoded from `alpha`")
+
+    mod = _load_backfill()
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding", fake)
+    stats = mod._backfill_graph(proj.db, proj.graph_name, ["Event"],
+                               0, 500, required_dim=None)
+    assert stats["updated"] >= 1, (
+        f"a null `subject` must not hide the row from the repair: {stats}")
+    repaired = _event_vector(g, "e-none")
+    assert repaired is not None and _componentwise(repaired, fake("review")), (
+        "the repaired row must encode the text it NOW holds, composed from the "
+        f"kind alone — expected 'review', got {repaired}")
+
+
+def test_a_cold_rewrite_that_does_NOT_move_the_text_keeps_its_vector(
+        proj, monkeypatch):
+    """The other side of #13451, and the one a careless fix breaks.
+
+    A clear that fires on every cold re-write would strip the vector off EVERY
+    metadata-only re-emit — a large, silent regression on the ordinary ON MATCH
+    path, and a reversal of the measured behaviour the counter section pins. So
+    the four shapes where the text did not move are asserted together: a
+    same-text `:Event` re-write, an `:Event` whose METADATA moved, a same-text
+    document re-write, and a document re-emit that carries no text at all (a NULL
+    `$st` is the PRESERVE sentinel, never a move).
+
+    MUTATION: clearing UNCONDITIONALLY (or ignoring the text — `moved="true"`) reds
+    this test. The gate itself is pinned elsewhere and per fold: replacing
+    `encode_attempted` with `embedding is None` reds the two `#13610`
+    record-owns-the-vector tests (`…when_the_record_owns_the_vector` for Event,
+    `…does_not_fire_for_a_DOCUMENT_the_record_owns` for the document), NOT this one —
+    on the shapes here the two gates agree, which is why the gate needed its own arms.
+    """
+    g = proj.db.select_graph(proj.graph_name)
+    fake = _FakeEmbed()
+    monkeypatch.setattr(embeddings, "compute_embedding", fake)
+
+    def _cold(cls, budget):
+        return "budget_expired"
+
+    original = {"id": "e-keep", "eventId": "e-keep", "eventKind": "note",
+                "subject": "alpha", "object": "obj-a"}
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    proj._upsert_event({"event": dict(original)})
+    event_warm = _event_vector(g, "e-keep")
+    assert event_warm is not None, "precondition: warm event vector"
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(_cold))
+    proj._upsert_event({"event": dict(original)})
+    assert _event_vector(g, "e-keep") is not None, (
+        "a cold re-write of the SAME text lost its vector — the counter's "
+        "`…counts_but_loses_nothing` arm documents this as harmless, and it is")
+    proj._upsert_event({"event": {**original, "parentEvent": "p-9"}})
+    assert _event_vector(g, "e-keep") is not None, (
+        "moving `parentEvent` moved none of the composed text, so the vector "
+        "still describes this row")
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    proj._upsert_document({"id": "doc-keep", "title": "Doc", "summary": "s1",
+                           "topics": []})
+    assert _stored_vector(g, "Source", "url", "doc-keep") is not None, (
+        "precondition: warm document vector")
+
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(_cold))
+    proj._upsert_document({"id": "doc-keep", "title": "Doc", "summary": "s1",
+                           "topics": [], "session_id": "sess-9",
+                           "source_path": "/x/y.md"})
+    assert _stored_vector(g, "Source", "url", "doc-keep") is not None, (
+        "the composed text is identical, so this re-emit moved nothing")
+    proj._upsert_document({"id": "doc-keep", "session_id": "sess-10"})
+    assert _stored_vector(g, "Source", "url", "doc-keep") is not None, (
+        "a text-less re-emit PRESERVES `_searchText` (`coalesce($st, …)`), so it "
+        "must preserve the vector too or every stub re-emit strips one")
+
+
+def test_the_stale_clear_does_not_fire_when_the_record_owns_the_vector(
+        proj, monkeypatch):
+    """`#13610`'s arm writes no graph copy, and this change may not delete one.
+
+    On the record-owns-the-vector arm NO encode is attempted — the fold passes a
+    NULL vector deliberately, "retiring the WRITE, not the property". A stale
+    clear gated on `embedding is None` alone would therefore DELETE an existing
+    node's vector on every re-write under that arm, reversing a recorded decision
+    and destroying a copy `#5004`/`#13610` says to leave alone. The gate is
+    "an encode was ATTEMPTED", and this is the test that would red if it slipped.
+
+    MUTATION: replacing THIS fold's `_encode_attempted` gate with `embedding is
+    None` reds here (measured). The document fold's identical mistake is a
+    separate arm, `…does_not_fire_for_a_DOCUMENT_the_record_owns` — the sentence
+    that used to say "either fold's" claimed cover this test never had.
+    """
+    from tortoise import record_vector
+    from tortoise.record_writer import use_record_tenant
+
+    g = proj.db.select_graph(proj.graph_name)
+    monkeypatch.setattr(embeddings, "compute_embedding", _FakeEmbed())
+    monkeypatch.delenv(record_vector.ARMING_ENV, raising=False)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
+    record_vector.reset_coverage_cache()
+
+    _SCOPE = ("org_13451", "graph_13451")
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_event({"event": {"id": "e-owned", "eventId": "e-owned",
+                                      "eventKind": "note", "subject": "alpha",
+                                      "object": "obj-a"}})
+    assert _event_vector(g, "e-owned") is not None, (
+        "precondition: with coverage UNPROVEN (#13610 option 2) the graph copy "
+        "is still written")
+
+    monkeypatch.setattr(record_vector, "mirror_required",
+                        lambda et, **kw: False, raising=True)
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_event({"event": {"id": "e-owned", "eventId": "e-owned",
+                                      "eventKind": "note", "subject": "MOVED",
+                                      "object": "obj-a"}})
+    assert _event_vector(g, "e-owned") is not None, (
+        "the record-owns-the-vector arm deleted a graph vector — `#13610` "
+        "retires the WRITE, not the property")
+
+
+def test_the_stale_clear_does_not_fire_for_a_DOCUMENT_the_record_owns(
+        proj, monkeypatch):
+    """The document half of the `#13610` exemption, which was UNPINNED (#15942).
+
+    The event half above was pinned and the document half was not: replacing
+    `_upsert_document`'s `if _encode_attempted:` with `if embedding is None:` — the
+    exact mistake the gate exists to prevent — left the whole file green, because
+    every document arm the file exercised either attempted an encode or moved no
+    text. On the record-owns-the-vector arm `embedding` is None BY DESIGN, so a
+    value-gated clear would delete a `:Source` vector that `#13610` says to keep,
+    and nothing would notice. Two labels answer for this fold (`document` and
+    `source`, one `:Source` vector), so the retirement must be simulated for the
+    label the write asks about.
+
+    MUTATION: `if _encode_attempted:` → `if embedding is None:` in
+    `_upsert_document` reds this test and nothing else in the file.
+    """
+    from tortoise import record_vector
+    from tortoise.record_writer import use_record_tenant
+
+    g = proj.db.select_graph(proj.graph_name)
+    monkeypatch.setattr(embeddings, "compute_embedding", _FakeEmbed())
+    monkeypatch.delenv(record_vector.ARMING_ENV, raising=False)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
+    record_vector.reset_coverage_cache()
+
+    _SCOPE = ("org_13451d", "graph_13451d")
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_document({"id": "doc-owned", "title": "Doc",
+                               "summary": "alpha"})
+    assert _stored_vector(g, "Source", "url", "doc-owned") is not None, (
+        "precondition: with coverage UNPROVEN (#13610 option 2) the graph copy "
+        "is still written")
+
+    monkeypatch.setattr(record_vector, "mirror_required",
+                        lambda et, **kw: False, raising=True)
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_document({"id": "doc-owned", "title": "Doc",
+                               "summary": "MOVED"})
+    assert _stored_vector(g, "Source", "url", "doc-owned") is not None, (
+        "the record-owns-the-vector arm DELETED a document `:Source` vector — "
+        "`#13610` retires the WRITE, not the property")
+

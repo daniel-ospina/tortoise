@@ -936,17 +936,19 @@ CACHE_LEG_FAILURE_COUNT = Counter(
 #:   match** — `_upsert_subject`/`_upsert_object`, whose `ON MATCH` never rewrites
 #:   `name`. `_upsert_event` (`ON MATCH SET e += $props`, carrying
 #:   `subject`/`object`) and `_upsert_document`
-#:   (`s._searchText=coalesce($st, …)`) DO rewrite their text, and they preserve
-#:   the stored vector while doing it — so a cold re-write of changed text leaves
-#:   a **STALE** vector, describing text the node no longer holds. That is not a
-#:   missing vector and not a counted hole above: the null-only repair cannot
-#:   collect it, and `_residual_missing` / `--dry-run` therefore read CLEAN over
-#:   it. Measured 2026-11-18. Of the repair tool's two modes only
-#:   `--force-re-embed` collects it — the null-only default cannot — while a
-#:   later WARM re-write of the same row re-derives the vector and self-heals it
-#:   (measured), so the staleness lasts until either happens; the fold-level fix
-#:   is #13451. Read the repair's reading as exact for `embedding IS NULL`,
-#:   never as "no divergence here".
+#:   (`s._searchText=coalesce($st, …)`) DO rewrite their text — so before
+#:   `#13451` a cold re-write of CHANGED text left a **STALE** vector describing
+#:   text the node no longer held, and the null-only repair could not collect it
+#:   (`_residual_missing` / `--dry-run` read CLEAN over it: a false PASS,
+#:   measured 2026-11-18). ⛔ **FIXED in `#13451`**: both folds now issue
+#:   `vector_write.clear_stale_embedding` before their write, so a declined
+#:   encode over MOVED text lands the row at `embedding IS NULL` — the one state
+#:   the shipped NULL-only repair DOES collect — instead of leaving a vector for
+#:   the old text. So read the repair's reading as exact for `embedding IS NULL`
+#:   and, for these two labels, as no longer blind to staleness created by this
+#:   window. What the count still cannot see is the same-text case in the
+#:   paragraph above: `graph_fold` remains an UPPER BOUND on new holes, because a
+#:   re-write that stored the SAME text lost nothing.
 #: * **ONE live create can decline once per LEG.** There are TWO bounded call
 #:   sites, not one: the four graph folds (`projection/entities.py`) and the
 #:   RECORD's own derivation (`record_writer.derived_embedding_columns`, #13220),
@@ -965,15 +967,17 @@ CACHE_LEG_FAILURE_COUNT = Counter(
 #:   `graph-scripts/backfill_embeddings.py` (it recomputes from the row text).
 #: * ``record_derivation`` — the RECORD row's embedding column is NULL. Repair:
 #:   a **live re-write** (re-derivation) through `RecordWriter.write`, which is
-#:   `derived_embedding_columns`' ONLY caller. ⛔ **A journal replay is NOT a
+#:   `derived_embedding_columns`' caller on the LIVE path (its second caller is the
+#:   repair CLI itself, `tools/record_vector_backfill.py`, `#15738`). ⛔ **A journal replay is NOT a
 #:   repair today**, and saying so is the point: `record_projection.replay()`
 #:   re-derives only when its caller passes `derived=`, and the shipped
 #:   `tools/record_runner.py` fold passes none — so a replay leaves the column
 #:   NULL on the rows it creates (`tortoise/record_projection.py` records the
 #:   same limitation at its `DERIVED_COLUMNS` note, and the record migration's
-#:   header states it). There is **no operator CLI for this leg yet**; the graph
-#:   backfill is not one either (it reads graph nodes and would report 0 residual
-#:   over this population).
+#:   header states it). Since `#15738` this leg HAS an operator CLI —
+#:   `tools/record_vector_backfill.py`, which walks the NULL rows and re-derives
+#:   each through `derived_embedding_columns`. The graph backfill is still not
+#:   one (it reads graph nodes and would report 0 residual over this population).
 #:
 #: ``decline`` vocabulary — ``"<leg>:<cause>"``, where ``cause`` is the value
 #: ``EmbeddingModel.await_write_ready_reason`` returned. The four causes need
@@ -1002,10 +1006,12 @@ DERIVED_EMBED_DECLINE_COUNT = Counter(
     "DERIVED-entity embedding writes that produced no vector because the write "
     "bound skipped a cold embedder (#13417). Unit = a declined WRITE: "
     "graph_fold is an UPPER BOUND on rows the dense leg lost (an ON MATCH "
-    "re-write preserves a stored vector, and for Event/Document a changed-text "
-    "re-write leaves a STALE one that the null-only repair reports clean, "
-    "#13451), record_derivation has no operator repair CLI yet, and one live "
-    "create can decline once per leg.",
+    "re-write that stores the SAME text preserves a stored vector and loses "
+    "nothing; #13451 made the ATTEMPTED-encode changed-text case land at "
+    "NULL instead of leaving a stale vector the null-only repair reported clean, "
+    "while an arm that skips the encode still does, #15945), record_derivation is "
+    "repaired by tools/record_vector_backfill.py, and one live create can "
+    "decline once per leg.",
     ["decline"],
 )
 
@@ -3678,9 +3684,9 @@ def record_derived_embed_decline(scope: str, reason: str) -> None:
 
     ``scope`` is the LEG the write belongs to and selects the REPAIR:
     ``graph_fold`` → ``graph-scripts/backfill_embeddings.py``;
-    ``record_derivation`` → a live re-write (re-derivation), NOT a journal
-    replay and NOT the graph backfill — see the Counter's own note for why a
-    replay does not re-derive and why this leg has no operator CLI yet.
+    ``record_derivation`` → `tools/record_vector_backfill.py` (a live
+    re-derivation), NOT a journal replay and NOT the graph backfill — see the
+    Counter's own note for why a replay does not re-derive.
     ``reason`` is the cause
     ``EmbeddingModel.await_write_ready_reason`` returned. They are emitted as
     ONE label value (``"<scope>:<reason>"``) rather than two labels because
@@ -9521,9 +9527,20 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
     rows missing a vector (a cold re-write of an already-embedded row counts and
     loses nothing where the fold cannot rewrite its text on match), and its two
     legs have different repairs; see the counter's own docstring for both. The
-    repair's ``_residual_missing`` is exact for ``embedding IS NULL`` rows and
-    BLIND to a stale vector left by a changed-text re-write (#13451), so read it
-    as "no NULL vectors here", not as "no divergence here".
+    repair's ``_residual_missing`` is exact for ``embedding IS NULL`` rows — and
+    since #13451 the two folds that rewrite their text on match CLEAR a preserved
+    vector when the text moved, so a COLD-window changed-text re-write now lands
+    in the state that reading collects. Read it as "no NULL vectors here"; for a
+    cold window on `Event`/`Document` that is also "no vector for text this row no
+    longer holds". ⛔ NOT a property of those two labels in general (#15945): the
+    clear is gated on an encode having been ATTEMPTED, so every arm that skips the
+    encode keeps a stale vector — the index path's `suppress_embedding` document
+    re-write (the fold is meant to leave the row vectorless and let the sweep
+    produce it, `graph-scripts/backfill_embeddings.py`), an `:Event` re-emit whose
+    composed text becomes EMPTY (`event_content.strip()` gates the encode off), and
+    a guarded/meeting rewrite of a node that already carries one (`_event_guarded_merge`
+    writes no embedding clause at all). None is repaired by the NULL-only arm, so do
+    not read this number as a whole-label guarantee.
 
     ``db`` is the deep-check result ({ok, observed, latency_ms, error}) added
     by #1384 (#3683 added ``observed``); ``falkordb`` keeps the legacy message
