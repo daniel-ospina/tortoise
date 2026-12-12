@@ -25,7 +25,8 @@ the reason and (for a served read) the parity rule that keeps it honest.
 
 **Served** (the anchored class: the read NAMES one node, so the record can answer
 it by its own interface-E coordinate — `Point → id`, `Subject`/`Object` → `id`
-(they keyed `name` until #9881), `Source → url`, `Event → eventId`,
+(they keyed `name` until #9881), `Source → url`, `Event → id` (until
+#15734 it was `eventId`, which is now the mirrored read alias),
 `Session → id`; `public.node_identity` is the contract, and
 `record_projection.key_properties` is the reader that decides it — a
 consumer must NOT hard-code this list):
@@ -1305,14 +1306,15 @@ def entity_coverage_complete() -> bool:
 
     ⛔ `False` TODAY, AND SAYING SO PLAINLY IS PART OF THE FIX. #13322's second
     review measured that the previous spelling (``… and KEY_PROPERTY[label] ==
-    "id"``) is `False` for EVERY reachable configuration: `KEY_PROPERTY['Event']`
-    is ``eventId`` and `KEY_PROPERTY['Source']` is ``url``, both fixed by the
-    record's identity contract (a generated ``public.node_identity`` CASE, movable
-    only by a migration) — so no code change could flip it, while the docstring
-    claimed it *"becomes True exactly when the union genuinely covers the
-    addressable labels"*. It never did, and **#9721 landing does not make it**:
-    adding ``Event``/``Source`` to :data:`ENTITY_UNION_LABELS` leaves the
-    jurisdiction at five labels and the name test still reads ``eventId``/``url``.
+    "id"``) was `False` for EVERY reachable configuration: `KEY_PROPERTY['Source']`
+    is ``url`` (and historically `KEY_PROPERTY['Event']` was ``eventId`` prior to
+    #15734), fixed by the record's identity contract (a generated
+    ``public.node_identity`` CASE, movable only by a migration) — so no code
+    change could flip it, while the docstring claimed it *"becomes True exactly
+    when the union genuinely covers the addressable labels"*. It never did, and
+    **#9721 landing does not make it**: adding ``Event``/``Source`` to
+    :data:`ENTITY_UNION_LABELS` leaves the jurisdiction at five labels while
+    ``Source`` still keys on ``url``.
 
     Its consequences, stated here rather than left to be discovered in
     production:
@@ -1384,11 +1386,12 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     ⛔ THE KEY IS THE LABEL'S OWN, READ FROM THE CONTRACT — never a hard-coded
     ``id`` and never a skip list. ``cache_projection.KEY_PROPERTY`` is the
     label→key-property reader (#9881 moved ``Object``/``Subject`` from ``name`` to
-    ``id``; ``Source`` is ``url``, ``Event`` is ``eventId``), and :func:`read_node`
+    ``id``; ``Source`` is ``url``; #15734 moved ``Event`` from ``eventId`` to
+    ``id``), and :func:`read_node`
     anchors on the record's ``node_key`` column, which the schema pins to that
     property by CHECK. So the bare value is handed to each label exactly as the
     cache resolver's branch WHOSE PROPERTY IS THAT CONTRACT KEY is handed it —
-    ``Event {eventId:$v}`` for an id, ``{id:$v}`` for Point/Subject/Object, a
+    ``{id:$v}`` for Point/Subject/Object/Event, a
     ``Source {url:$v}`` for a url. ⛔ A label with a SECOND cache branch the record
     cannot reproduce (``Source {id:$v}``) is what
     :data:`ENTITY_UNION_ADDRESS_RESIDUALS` exists to keep honest — this sentence
@@ -1396,7 +1399,9 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
 
     ⛔ THE PREVIOUS SPELLING SKIPPED ANY LABEL WHOSE KEY WAS NOT THE LITERAL
     ``"id"``, AND THAT WAS TWO DEFECTS IN ONE LINE (#13322 review, F2): it threw
-    away ``Event``, whose record ``node_key`` IS the eventId a bare id names, and
+    away ``Event``, whose record ``node_key`` then held the eventId a bare id
+    names (it holds the ``id`` since #15734, which does not change the
+    argument — the reader must follow the CONTRACT, not the literal), and
     it made the coverage predicate and this reader agree only BY ACCIDENT, so
     "served" and "readable" were two different questions. A label with no
     declared key now RAISES instead of being skipped, because a declaration this

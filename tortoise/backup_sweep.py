@@ -754,7 +754,8 @@ def _repair_count_and_window(graph, prior: dict[str, Any],
 # The #661 guard compares this against a baseline written by the same sweep, so
 # it must count the SAME node set `node_count` does. A bare `MATCH (n)` did not:
 # it counted the projection's own bookkeeping (`EpMeta` / `GraphEventMeta` /
-# `TeamMeta`, plus `Meta` nodes keyed `point_fts_v2` / `event_fts_v2`), which is
+# `TeamMeta`, plus `Meta` nodes whose `key` is a runtime watermark —
+# `_EXPORT_SKIP_META_KEYS`, e.g. `point_fts_v2`), which is
 # not content. The two surfaces could then disagree about whether the marker
 # exists — a projection opened on the org graph MERGEs `point_fts_v2` into it —
 # and `Meta: 1 → 0` is a breach, because a label whose previous count is below

@@ -39,7 +39,7 @@ _logger = logging.getLogger(__name__)
 _ROOT_BRANCHES = (
     ("Point", "id"), ("Subject", "id"), ("Object", "id"),
     ("Source", "id"), ("Session", "id"),
-    ("Event", "eventId"), ("Source", "url"),
+    ("Event", "id"), ("Event", "eventId"), ("Source", "url"),
 )
 
 #: The identity properties a traversal frontier may be matched by (#5448). Bounded

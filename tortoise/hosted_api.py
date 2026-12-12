@@ -208,6 +208,7 @@ from tortoise.onboarding import state as _os  # #2001 (W5) canonical FLOW-state 
 # records follow the removes they describe, so a journal-first lane would be a
 # false claim about it.
 from tortoise.projection import (
+    EVENT_ID_IDENTITY_HEAL_META_KEY,  # #15734: runtime `:Event` heal watermark
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
@@ -28698,8 +28699,10 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # never land (review fix, PR #953). The Event is REQUIRED — a write
     # failure fails the commit closed (no non-fatal wrapper). ──
     proj.g.query(
-        "MERGE (e:Event {eventId:$eid}) "
-        "SET e.id=$eid, e.eventKind='AgentSession', e.name=$name, "
+        # ⛔ #15734 — keyed on the canonical `id`; `eventId` is written beside it
+        # as the mirrored read alias every `.eventId` consumer still uses.
+        "MERGE (e:Event {id:$eid}) "
+        "SET e.eventId=$eid, e.eventKind='AgentSession', e.name=$name, "
         "    e.capturedAt=$cap, e.startedAt=$cap, e.endedAt=$cap, "
         "    e.sessionId=$sid, e.summary=$sum, "
         "    e.is_episodic=true, e.keywords=$kw, e.eventStatus='pending', "
@@ -28725,8 +28728,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     _deferred_about_objects: list[tuple[str, str, bool]] = []
     for ev in (payload.events or []):
         proj.g.query(
-            "MERGE (e:Event {eventId:$eid}) "
-            "SET e.id=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
+            # #15734: canonical `id` key, `eventId` mirrored beside it.
+            "MERGE (e:Event {id:$eid}) "
+            "SET e.eventId=$eid, e.eventKind=$ek, e.name=$name, e.content=$content, "
             "    e.confidence=$conf, e.source_ref=$sref, e.is_episodic=true, "
             "    e.capturedAt=coalesce(e.capturedAt, $cap), "
             "    e.startedAt=coalesce(e.startedAt, $sat), e.updatedAt=$now",
@@ -39355,7 +39359,17 @@ _EXPORT_MAX_EVENTS = 5000  # event log is a rolling window (30d retention)
 # 'calibration_milestone'} is DATA (Gate B state, read by the SDK's
 # calibration-milestone marker accessor) and MUST survive backup/restore.
 _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
-_EXPORT_SKIP_META_KEYS = frozenset({"point_fts_v2", "event_fts_v2"})
+# Every key here is a RUNTIME watermark re-derived on projection open, so it is
+# not content: counting it inflates a backup's `node_count`, and restoring it
+# plants a claim in the TARGET graph. `event_id_canonical_v1` (#15734) is the
+# sharp case — a restored graph carrying it reads as "the `:Event` identity heal
+# already ran", so the legacy `eventId`-only nodes the restore just brought in
+# would never be repaired. Imported from its one definition at module top.
+_EXPORT_SKIP_META_KEYS = frozenset({
+    "point_fts_v2",
+    "event_fts_v2",
+    EVENT_ID_IDENTITY_HEAL_META_KEY,
+})
 
 
 def _is_export_skip_node(labels: list[str], props: dict | None) -> bool:

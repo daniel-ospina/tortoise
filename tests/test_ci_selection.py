@@ -15253,6 +15253,8 @@ ROWED_BY_THIS_FOLD = (
     # (#15886 review, P3; the defect that survived a round at #13110 and again at
     # #13422/#13854).
     "test_13722_health_capacity.py",
+    # #15734 (PR #15814) — `:Event` canonical `id` identity & heal contract pins.
+    "test_15734_event_canonical_id.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,

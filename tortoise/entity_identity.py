@@ -83,11 +83,12 @@ _NAME_PROPERTIES = ("name", "canonical_name")
 #: id|eventId|url for the SOURCE and id|eventId for the TARGET, dedupes by the
 #: node's own identity property, and MERGEs one edge per resolved endpoint — so
 #: an id two endpoints would resolve to silently wires the edge to BOTH, or
-#: re-targets it. ``Event`` keys on ``eventId``; a ``Source`` may also key on
-#: ``url`` (source side only).
+#: re-targets it. ``Event`` keys on ``id`` (#15734: ``eventId`` is the mirrored
+#: read alias, and the CALLER may still hand one in — it resolves through the
+#: same value); a ``Source`` may also key on ``url`` (source side only).
 _ID_ENDPOINT_BRANCHES = (("Point", "id"), ("Subject", "id"),
                          ("Object", "id"), ("Source", "id"),
-                         ("Event", "eventId"))
+                         ("Event", "id"), ("Event", "eventId"))
 _URL_ENDPOINT_BRANCHES = (("Source", "url"),)
 
 #: ``addressing`` modes: the SOURCE OR-set includes ``Source.url``; the TARGET

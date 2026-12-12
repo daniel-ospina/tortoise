@@ -109,9 +109,9 @@ INSERT INTO public.source (org_id, graph_id, node_key, url) VALUES
     ('org_r6_a','g_r6_a','https://example.test/r6a','https://example.test/r6a'),
     ('org_r6_b','g_r6_b','https://example.test/r6b','https://example.test/r6b')
 ON CONFLICT DO NOTHING;
-INSERT INTO public.event (org_id, graph_id, node_key, event_id, event_kind, content) VALUES
-    ('org_r6_a','g_r6_a','e_r6_a','e_r6_a','decision','an occurrence from A'),
-    ('org_r6_b','g_r6_b','e_r6_b','e_r6_b','decision','an occurrence from B')
+INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_kind, content) VALUES
+    ('org_r6_a','g_r6_a','e_r6_a','e_r6_a','e_r6_a','decision','an occurrence from A'),
+    ('org_r6_b','g_r6_b','e_r6_b','e_r6_b','e_r6_b','decision','an occurrence from B')
 ON CONFLICT DO NOTHING;
 INSERT INTO public.session (org_id, graph_id, node_key, id) VALUES
     ('org_r6_a','g_r6_a','sess_r6_a','sess_r6_a'),

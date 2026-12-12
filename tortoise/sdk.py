@@ -14217,8 +14217,14 @@ def _money_views_for_update(g, props: dict, *, node_id: str,
     ``update_entity(eventId, currency=None)`` ADMITTED and left
     ``{amountMinor, None, 2}`` — a stored value that read fine, made unreadable —
     while ``update_entity(eventId, amountMinor=…)`` was REFUSED. ``:Event`` nodes
-    with no ``id`` are not hypothetical: ``session_indexer`` mints them
-    (``CREATE (e:Event {eventId:$eid})``).
+    with no ``id`` were not hypothetical: ``session_indexer`` minted them (its
+    ``CREATE`` bound ``eventId`` as the pattern key and stamped no ``id``) until
+    #15734 stamped ``id`` there too —
+    which is why ``eventId`` remains in the enumeration above in its own right,
+    not as a transient concession: it is the Event's mirrored read alias, present
+    on every node of every vintage (``_heal_event_identity`` repairs the ones an
+    older build left behind), and a legacy graph is not a shape this probe may
+    assume away.
     So ``keys`` IS the caller's own enumeration — ``(label, match_prop)`` pairs
     in the write's order, built from the same constants the write loop uses
     (tortoise#11867) — never a second list maintained here. ``label`` remains the
@@ -18454,8 +18460,9 @@ class TortoiseSDK:
         (D10, ONTOLOGY §4.4). Replaying one for this writer would materialise a
         Source and destroy the Event, and a rebuild test asserting only "a node
         came back" would pass while the node changed label. ``EventRecorded``
-        folds through ``_upsert_event``, which MERGEs ``:Event {eventId}`` —
-        the identity every one of these writers actually uses.
+        folds through ``_upsert_event``, which MERGEs ``:Event {id}`` —
+        the identity every one of these writers actually uses (``eventId`` is the
+        mirrored read alias written beside it, #15734).
 
         ``embedding`` rides the payload when the writer computed one, because
         the journal is the sanctioned replay carrier for a stored vector
@@ -48812,6 +48819,11 @@ class TortoiseSDK:
                             "keywords": metadata.get("keywords", []),
                             "topics": metadata.get("topics", []),
                             "message_count": frontmatter.get("message_count", 0),
+                            # ⛔ #15734 — the node is MERGEd on the canonical
+                            # `id` below, so the mirrored read alias has to be
+                            # in `$props` or a freshly created Event would lose
+                            # the `eventId` every read path still queries.
+                            "eventId": event_id,
                             "startedAt": now,
                             "content_metadata": _json.dumps({
                                 "schema_version": 1,
@@ -48844,7 +48856,7 @@ class TortoiseSDK:
                         try:
                             _written = self._event_raw_write_door(
                                 proj,
-                                "MERGE (e:Event {eventId:$eid}) "
+                                "MERGE (e:Event {id:$eid}) "
                                 + clear_then_set_prefix("e")
                                 + "SET e += $props, " + set_embedding_clause("e"),
                                 event_id=event_id, props=props,
@@ -48895,6 +48907,9 @@ class TortoiseSDK:
                     "createdAt": frontmatter.get("created", now),
                     "updatedAt": frontmatter.get("updated", now),
                     "eventKind": "DocumentCreated",
+                    # ⛔ #15734 — `id` is the key of the CREATE below, so the
+                    # mirrored alias must ride `$props`.
+                    "eventId": doc_id,
                     "classificationLevel": "internal",
                     "file_hash": file_hash,
                 }
@@ -48913,7 +48928,7 @@ class TortoiseSDK:
                     try:
                         _written = self._event_raw_write_door(
                             proj,
-                            "CREATE (e:Event {eventId:$eid}) SET e += $props",
+                            "CREATE (e:Event {id:$eid}) SET e += $props",
                             event_id=doc_id, props=props,
                             lane="ingest_corpus",
                         )
@@ -65635,6 +65650,9 @@ class TortoiseSDK:
         name = str(frontmatter.get("title") or Path(path).stem)
         props = {
             "id": event_id,  # ensure Event node has id for edge matching (#122)
+            # ⛔ #15734 — `id` is the MERGE key below and `eventId` its mirrored
+            # read alias; both are written so the pair can never diverge.
+            "eventId": event_id,
             "name": metadata.get("summary", name),
             "eventKind": "AgentSession",
             "session_id": session_id,
@@ -65705,7 +65723,8 @@ class TortoiseSDK:
         clear_embedding(proj.g, "(e:Event {eventId:$eid})", "e", {"eid": event_id},
                         embedding)
         proj.g.query(
-            "MERGE (e:Event {eventId:$eid}) "
+            # #15734: keyed on the canonical `id`; `eventId` rides `$props`.
+            "MERGE (e:Event {id:$eid}) "
             "ON CREATE SET e += $props, " + set_embedding_clause("e") + " "
             "ON MATCH SET e += $match_props, " + set_embedding_clause("e"),
             params={"eid": event_id, "props": props,

@@ -590,9 +590,10 @@ def dump_graph(g, graph_name: str | None = None) -> dict:
     edges before removing the bridge, so the export is fully portable.
 
     #1625: internal bookkeeping (EpMeta/GraphEventMeta/TeamMeta label-wide,
-    # plus Meta nodes with key in {point_fts_v2, event_fts_v2} — the R2/R3
-    # FTS-migration markers) is EXCLUDED — runtime markers, not content;
-    # exporting them inflates node_count and restore recreates them
+    # plus Meta nodes whose `key` is one of the projection's RUNTIME WATERMARKS
+    # — `hosted_api._EXPORT_SKIP_META_KEYS`: the R2/R3 FTS-migration markers and
+    # the #15734 `:Event` identity heal) is EXCLUDED — runtime markers, not
+    # content; exporting them inflates node_count and restore recreates them
     # spuriously. Meta {key:'calibration_milestone'} is DATA (Gate B state)
     # and is NOT excluded (key-scoped).
 
@@ -3642,8 +3643,9 @@ def count_data_nodes(db, graph_name: str) -> int:
     """Count a graph's USER nodes — the set :func:`dump_graph` filters to.
 
     #1625/#4233: the projection's runtime bookkeeping (``EpMeta`` /
-    ``GraphEventMeta`` / ``TeamMeta`` label-wide, plus ``Meta`` nodes keyed
-    ``point_fts_v2`` / ``event_fts_v2``) is not content. Every DR ``node_count``
+    # ``GraphEventMeta`` / ``TeamMeta`` label-wide, plus ``Meta`` nodes whose
+    # ``key`` is one of the projection's runtime watermarks —
+    # ``_EXPORT_SKIP_META_KEYS``) is not content. Every DR ``node_count``
     surface counts without it — the sweep manifest, the empty-backup-over-live
     guard, drill verification — so re-baseline must too: a projection opened on
     the org graph MERGEs its ``point_fts_v2`` marker into that graph, and a raw

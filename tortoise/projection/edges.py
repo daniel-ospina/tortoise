@@ -1508,30 +1508,34 @@ ID_ADDRESSED_STRUCTURAL_RELS = frozenset({"aboutAction", "wasDerivedFrom"})
 #: vanished on both rebuilds, which is the divergence class this lane exists to
 #: remove (review P1, measured).
 #:
-#: ⛔ ``Event`` → ``eventId``, EVERYTHING ELSE → ``id``, and the split is the
+#: ⛔ ``Source`` → ``url``, EVERYTHING ELSE → ``id``, and the split is the
 #: tree's own, not this table's opinion:
 #:
-#:   * ``projection._CANONICAL_ENTITY_ID_PROPS`` declares ``eventId`` as the
-#:     Event family's PRIMARY identity and ``id`` for Point/Subject/Object;
-#:   * the record files an Event under ``node_key``, and
-#:     ``public.event.node_key = event_id`` is a NOT NULL CHECK
-#:     (``chk_event_node_key_is_contract_key``), while ``node_key`` IS the id for
-#:     Point/Session and the ``id`` column is the key for Object/Subject (#9881);
-#:   * ``live.EPISTEMIC_ID_KEYS`` says the two Event keys are NOT
-#:     interchangeable and that the coalesced value is not an identity.
+#:   * ``projection._CANONICAL_ENTITY_ID_PROPS`` declares ``id`` for Point,
+#:     Subject, Object **and Event** (Event since #15734 — the last holdout),
+#:     and ``url`` for a ``:Source``;
+#:   * the record files every node under ``node_key``, and ``public.event``
+#:     pins ``node_key = id`` since ``20261210000005_record_event_id_key.sql``,
+#:     exactly as ``public.source`` pins ``node_key = url``;
+#:   * ``live.EPISTEMIC_ID_KEYS`` orders ``id`` first for every epistemic label.
 #:
-#: The Event row is the one that changes behaviour, and it changes it from broken
-#: to correct: `entities._event_guarded_merge`'s SUFFIX branch MERGEs on the
-#: suffixed ``eventId`` while the props keep ``id = <candidate>`` — so two distinct
-#: Events share one ``id``. Keying by ``id`` made the graph's replay see 2 nodes
-#: (refusal → the descriptor and its edge were dropped) and pointed the record at
-#: the OTHER Event's row; keying by ``eventId`` names exactly one node on both
-#: routes.
+#: The Event arm CHANGED in #15734, and the change is a repair rather than a
+#: preference. It used to be ``eventId`` because
+#: `entities._event_guarded_merge`'s SUFFIX branch MERGEd on the suffixed
+#: ``eventId`` while the props kept ``id = <candidate>`` — two distinct Events
+#: sharing one ``id``, so keying by ``id`` made the graph's replay see 2 nodes
+#: and pointed the record at the OTHER Event's row. That writer bug is fixed at
+#: the writer (`id` and `eventId` both follow the RESOLVED id) and the legacy
+#: shape is healed on graph open (`projection._heal_event_identity`), so
+#: ``eventId`` is now what it was always documented to be: the mirrored read
+#: alias, never the addressing key. Keying this route by ``eventId`` while the
+#: rest of the tree keys Event by ``id`` would re-open the divergence from the
+#: other side.
 ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
     "Object": "id",
-    "Event": "eventId",
+    "Event": "id",
     "Source": "url",
 }
 

@@ -92,6 +92,13 @@ MIGRATIONS = sorted(
         # record no longer has. Append-only history means a column ARRIVES this
         # way, which is exactly the reason the ADD file above is listed.
         "20261117000001_record_object_subject_embedding.sql",
+        # #15734 — the FORWARD migration that re-keys `Event` from `event_id` to
+        # `id` and RE-DECLARES `chk_event_node_key_is_contract_key`. Listed for
+        # the reason this tuple's header gives: it contributes a NEW pin body
+        # (`id IS NOT NULL AND event_id IS NOT NULL AND node_key = id`), so
+        # leaving it out would make the directory read and this list disagree —
+        # the exact FALSE PASS the `#13220` note above records.
+        "20261210000005_record_event_id_key.sql",
     )
 )
 
