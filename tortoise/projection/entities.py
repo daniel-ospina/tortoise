@@ -7205,7 +7205,17 @@ class _EntityHandlers:
         # (the composition drops both) rather than dropping out of the test.
         # ⛔ EMITTED ONLY when an encode was ATTEMPTED (see `encode_attempted`), so the
         # `#13610` retirement arm is untouched, and only on the plain path — the guarded
-        # (meeting) merge writes no embedding clause at all, so it cannot go stale.
+        # (meeting) merge writes NO embedding clause at all (`_event_guarded_merge` is a
+        # bare `SET e += $props`), so it never stores a vector of its own and there is
+        # nothing for it to clear.
+        # ⚠️ That is NOT the same as "it cannot go stale": a node that ALREADY carries a
+        # vector (a plain-path write with a payload `embedding`, later re-emitted as a
+        # meeting) keeps it across the guarded rewrite, because no clause touches it. That
+        # third shape is the same class and is tracked with #15945.
+        # ⚠️ AND `encode_attempted` is False when the composed text is EMPTY, while `props`
+        # below writes "" over the stored parts — so a partial re-emit that WIPES
+        # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
+        # covered here) is that arm; do not read this guard as closing the whole class.
         # ⚠️ AND `encode_attempted` is False when the composed text is EMPTY, while `props`
         # below writes "" over the stored parts — so a partial re-emit that WIPES
         # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not

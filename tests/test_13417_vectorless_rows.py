@@ -705,9 +705,9 @@ def test_a_cold_rewrite_that_does_NOT_move_the_text_keeps_its_vector(
     document re-write, and a document re-emit that carries no text at all (a NULL
     `$st` is the PRESERVE sentinel, never a move).
 
-    MUTATION: dropping the `$st IS NOT NULL` conjunct from the document predicate,
-    or clearing on `embedding is None` instead of on an ATTEMPTED encode, reds
-    this test and nothing else in the file.
+    MUTATION: clearing on `embedding is None` instead of on an ATTEMPTED encode reds
+    this test and nothing else in the file (measured on the document fold; the event
+    fold reds the `#13610` test instead).
     """
     g = proj.db.select_graph(proj.graph_name)
     fake = _FakeEmbed()
