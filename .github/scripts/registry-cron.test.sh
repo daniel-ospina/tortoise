@@ -5570,6 +5570,51 @@ assert_file_match "$DRIVER" 'ALERT_DEFERRED_OBSERVATION_S=3600' \
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" "cron: '17 \* \* \* \*'" \
   "149. … and the schedule it tracks is hourly (moving the cron reds this pin, not the bound)"
 
+# ── 154. #3412: an UNMEASURABLE age must never enter the uptime fallback ────
+# The uptime arm exists for `age_s: null` — the app's own "no deferral since
+# boot". An `unknown` age (a PRESENT value this driver cannot parse: schema drift,
+# a rewritten block, a proxy's error body shaped as JSON) is a DIFFERENT state, and
+# admitting it closes a live incident on a shape that just proved the channel is
+# not reporting normally — and deletes its dedup sentinel, so the alert then flips
+# ✅/🚨 every run. The analytics arm above states the same rule: a
+# present-but-unmeasurable measurement is not an absent one. Measured before the
+# gate: `age_s:"abc"`, `count:0`, `uptime:7200` closed the incident.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+export STUB_STATUS_BODY="$(alert_deferred_status_body true '"abc"' 1800 0 7200)"
+run_driver
+assert_eq "$RC" 0 "154. an unmeasurable age with a long uptime stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "154. an UNKNOWN age must not resolve — even with count 0 and uptime past the bound"
+assert_contains "$OUT" "alert path NOT MEASURED" \
+  "154. … and the run reports it as not measured"
+
+# ── 155. #3412: a block MISSING `age_s` is `unknown`, not the app's `null` ────
+# `.alert_deferred.age_s` is `null` BOTH when the key is explicitly null and when
+# it is ABSENT, so without `has("age_s")` a block whose key was dropped or renamed
+# (`age_seconds`) classified as the app's own "no deferral since boot" — the exact
+# `null` shape — and then CLOSED a live incident on a block that proves it is not
+# the app's (#15957 review). A missing key is unmeasurable, and unmeasurable
+# resolves nothing.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+# The app-shaped block with the `age_s` key REMOVED (every other field present).
+export STUB_STATUS_BODY="$(alert_deferred_status_body true null 1800 0 7200 | jq -c 'del(.alert_deferred.age_s)')"
+run_driver
+assert_eq "$RC" 0 "155. a block with no age_s key stays green"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
+  "155. a MISSING age_s is unmeasurable — it must not close a live incident"
+assert_contains "$OUT" "age_s=unknown" \
+  "155. … and the log names it unknown, not a healthy-looking null"
+
 # ── 152. #3412: the triage text keys on the STATUS CODE, not the type name ───
 # `github_issue._request` wraps EVERY GitHub failure into `GithubApiError`, so
 # `last_error` publishes the SAME string for an expired PAT (401), a search quota

@@ -576,6 +576,33 @@ def test_a_deferred_filing_is_recorded_as_alert_path_health():
     assert later["age_s"] >= 600
     assert later["uptime_s"] > block["uptime_s"], (
         "uptime_s must follow the clock the caller supplies, not a frozen import-time value")
+    # ⛔ But the property the driver's resolve arm depends on is "time since BOOT,
+    # INDEPENDENT of deferrals". A mutant that reports the last deferral's age as
+    # the uptime (0 exactly when `age_s` is null, making the arm unreachable and
+    # silently restoring "stranded OPEN for ever") passes every assertion above,
+    # and the harness cannot catch it because it stubs `uptime_s`. So age the BOOT
+    # STAMP with NO deferral recorded and require the uptime to show it — the same
+    # shape the `.analytics` pin uses (#15957 review).
+    from tortoise import alert_store as _alert_store
+
+    booted = datetime.now(UTC) - timedelta(seconds=1000)
+    # Set under the lock, then RELEASE it: `alert_path_health` takes the same
+    # non-reentrant lock itself.
+    with _alert_store._ALERT_PATH_LOCK:
+        saved_last = _alert_store._alert_deferred["last_at"]
+        _alert_store._alert_deferred["last_at"] = None
+        original_boot = _alert_store._ALERT_PATH_BOOT_AT
+        _alert_store._ALERT_PATH_BOOT_AT = booted
+    try:
+        aged = _alert_store.alert_path_health()
+    finally:
+        with _alert_store._ALERT_PATH_LOCK:
+            _alert_store._ALERT_PATH_BOOT_AT = original_boot
+            _alert_store._alert_deferred["last_at"] = saved_last
+    assert aged["age_s"] is None, "control: this shape must carry NO deferral age"
+    assert aged["uptime_s"] >= 995, (
+        "uptime_s must be time since boot even with no deferral — the only datum "
+        "that lets a deployed process clear a stranded incident")
 
     # A recovered search records nothing new, so the age keeps growing past the
     # window and the driver resolves — a healthy path never RE-arms the signal.

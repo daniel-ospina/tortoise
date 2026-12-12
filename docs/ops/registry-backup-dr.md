@@ -1349,10 +1349,13 @@ is that the driver is entitled to act on it.
   The driver runs this check on EVERY run, **before** the `enabled` gate (the
   #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
   channel. It files `ALERTER_DOWN` when `age_s` is within the bound and resolves
-  beyond it; an absent block, or a `null`/non-numeric `age_s`, leaves
-  the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
-  "no deferrals" is indistinguishable from "no filing attempted", and a fresh
-  deploy (which resets the counters) must not clear a live incident.
+  beyond it. An absent block, or a `null`/non-numeric `age_s`, never FILES —
+  the app publishes a last-DEFERRAL stamp, so "no deferrals" is indistinguishable
+  from "no filing attempted", and a fresh deploy (which resets the counters) must
+  not manufacture an incident. For the RESOLVE direction they are inert **except**
+  in the one shape where a `null` age IS the recovery: `count: 0` with a
+  `uptime_s` past the bound (see the field table) — without it, a deploy landing
+  while the incident is open would strand it OPEN for ever.
 
   The **bound is `window_s` plus one observation cycle** (the driver's own run
   interval, `ALERT_DEFERRED_OBSERVATION_S` = 3600 s for the hourly schedule),
@@ -1650,9 +1653,12 @@ app logs `no alert channel on re-baseline of …`. Re-running returns the identi
 field forever, so read that log line first and **fix the channel credentials**
 (`DR_ISSUES_PAT`, the `R2_*` pair); only the failed-close cause is retryable.
 Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
-cover it: that kind fires on a deferred FILING (a failed search), while a close
-is a write, and a credential that can still search but not PATCH is a different
-breakage. The cooldown also means the retry is quiet,
+cover it: that kind fires on a deferred FILING — its search failing, or the
+CREATE it needs being refused — while a CLOSE is a separate write against an
+issue that already exists, and nothing records a refused PATCH. A credential that
+lost `issues: write` outright trips ALERTER_DOWN through the create arm; one that
+is refused only on close is silent here and stays in this log line. The cooldown
+also means the retry is quiet,
 so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the
 next hourly run retries.
