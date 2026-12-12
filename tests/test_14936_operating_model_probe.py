@@ -1628,6 +1628,29 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "dst": landed}]}, 0.45, menu=MENU)
     assert self_split["emitted_operators"] == 0, self_split
 
+    # ── a NAND's pair is recorded CANONICALIZED, as `emitted_edges` does ──────
+    # The writer swaps a NAND whose endpoints carry ordered `source_turn_id`s so the
+    # NEWER claim is src, and `emitted_edges.add` happens AFTER the swap. Keying the
+    # ledger on the model's own order therefore thought the target pair was already
+    # emitted and dropped the IMPL: 2 where the writer appends 3.
+    turned = [{"content": "claim one", "pointKind": "statement",
+               "source_turn_id": 0},
+              {"content": "the schema freeze", "pointKind": "statement",
+               "source_turn_id": 1},
+              {"content": "retention is thirty days", "pointKind": "statement",
+               "source_turn_id": 2}]
+    canon_nand = probe.score([op_row], {
+        "points": turned,
+        "operators": [
+            {"op_type": "NAND", "src": "claim one",
+             "dst": "the schema freeze"},
+            {"op_type": "MITIGATES", "src": "retention is thirty days",
+             "dst": "claim one",
+             "target": {"src": "claim one", "dst": "the schema freeze"}}]},
+        0.45, menu=MENU)
+    # NAND (swapped to newer→older) + the materialised IMPL + the MITIGATES
+    assert canon_nand["emitted_operators"] == 3, canon_nand
+
 
 
 def test_one_reader_for_an_items_name_and_content():

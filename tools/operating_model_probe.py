@@ -167,6 +167,13 @@ only where it is not:
 * Layer 1's raw entity-reference comparison, and the binder's gates
   (`is_subject_kind`, `decide_binding`), are modelled with the writer line each
   mirrors;
+* the OPERATOR IDENTITY is one reader (`_emit_identity`): the writer's `_resolve` over
+  the emitted atoms with its own three ref spellings, its `src == dst` self-edge gate
+  (RESOLVED ids), the `emitted_edges` pair ledger as it ACCUMULATES a materialised
+  target IMPL, and the NAND-direction canonicalization the writer applies BEFORE that
+  ledger records the pair — so the payload count, the materialised-target decision
+  and the endpoint leg are one decision rather than three approximations of each
+  other;
 * EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
   should treat an arm named there as DECLARED, not as a finding; an arm that is
   neither modelled nor declared is a finding.
@@ -884,7 +891,11 @@ def _ref_forms(ref: str) -> list[str]:
     return seen
 
 
-def _emit_identity(embed_list: dict):
+_EMIT_IDENTITY = collections.namedtuple(
+    "_EMIT_IDENTITY", "atoms points resolve_ref ident canonical_pair")
+
+
+def _emit_identity(embed_list: dict) -> _EMIT_IDENTITY:
     """The writer's operator identity for a ref — ONE reader for the whole module.
 
     `extractor_v2._resolve` is bucket-ordered (`point_ids` first, then `event_ids`)
@@ -894,6 +905,22 @@ def _emit_identity(embed_list: dict):
     writer compares: its self-edge gate is `src == dst` on RESOLVED ids
     (`extractor_v2.py`, `if not src or not dst or src == dst:`) and the pairs in
     `emitted_edges` are resolved too (#15960 round-17 review).
+
+    `canonical_pair` adds the ONE transform the writer applies between resolving and
+    recording a pair: a `NAND` whose endpoints carry known `source_turn_id`s is
+    SWAPPED so the newer claim is `src`, and `emitted_edges.add` happens AFTER that
+    swap (`extractor_v2.py`, `canon = _canonicalize_nand_direction(...)` → `src, dst =
+    canon` → `emitted_edges.add((src, dst, mech))`). Keying the ledger on the pair as
+    the model emitted it therefore missed an already-emitted NAND and invented an
+    IMPL, or matched one it had not emitted (#15960 round-18 review). The predicate is
+    the writer's own and is pure over any keyed mapping, so it is CALLED with the
+    identity keys this helper already produces; `type(...) is int` is the writer's own
+    gate (a JSON `true` is an int SUBCLASS).
+
+    ⛔ A MITIGATES' TARGET pair is NOT canonicalized: the writer only swaps a pass-1
+    `NAND`/`IMPL`/`coherence` operator, and its `_target_emitted(t_src, t_dst, …)`
+    reads the target exactly as resolved. Canonicalizing the target too would credit a
+    materialised IMPL the writer appends.
 
     Every reader that asks "is this the same node" — the admission count, its
     materialised-target ledger and the endpoint leg — goes through this, so they
@@ -918,7 +945,23 @@ def _emit_identity(embed_list: dict):
         hit = resolve_ref(ref)
         return _fold(hit) if hit else _fold(ref)
 
-    return atoms, points, resolve_ref, ident
+    # the NAND-direction canonicalizer's input, built the writer's way: every emitted
+    # point carrying an int `source_turn_id`, keyed on the same identity used below.
+    turns: dict[str, int] = {}
+    for p in points:
+        turn = p.get("source_turn_id")
+        if type(turn) is int:
+            turns[_fold(_name_of(p, "point"))] = turn
+
+    def canonical_pair(src: str, dst: str, op_type) -> tuple[str, str]:
+        """The pair as `emitted_edges` records it: resolved, and NAND-canonicalized."""
+        a, b = ident(src), ident(dst)
+        if str(op_type or "").upper() != "NAND":
+            return (a, b)
+        from tortoise.extractor_v2 import _canonicalize_nand_direction
+        return _canonicalize_nand_direction(a, b, turns) or (a, b)
+
+    return _EMIT_IDENTITY(atoms, points, resolve_ref, ident, canonical_pair)
 
 
 def _operator_admitted(op: dict, atom_names: set[str] | None = None,
@@ -994,10 +1037,10 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
 
 
 def _operator_count(embed_list: dict, atom_names: set[str],
-                    entity_names: set[str], ident) -> int:
+                    entity_names: set[str], ID) -> int:
     """Operators the payload RECEIVES: the admitted run ops + materialised target IMPLs."""
     admitted = [op for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False)
-                if _operator_admitted(op, atom_names, entity_names, ident)]
+                if _operator_admitted(op, atom_names, entity_names, ID.ident)]
     # ⛔ `emitted_edges`' exact semantics, in two properties this ledger must share:
     #
     #   1. ONLY a TARGET-ELIGIBLE mechanism counts as "already emitted" — a MITIGATES
@@ -1013,9 +1056,14 @@ def _operator_count(embed_list: dict, atom_names: set[str],
     #      against a static folded set over-counted in both shapes (#15960 round-17
     #      review), and this module's whole job is not to print an operator the graph
     #      never receives.
+    #   3. a NAND pair is recorded CANONICALIZED — the writer swaps a NAND whose
+    #      endpoints carry ordered source turns BEFORE `emitted_edges.add`, so the
+    #      pair the ledger holds must be the swapped one (#15960 round-18 review).
+    #      A MITIGATES' target pair is NOT swapped (see `_emit_identity`).
     eligible = ("IMPL", "NAND", "COHERENCE")
     declared: set[tuple[str, str]] = {
-        (ident(str(op.get("src") or "")), ident(str(op.get("dst") or "")))
+        ID.canonical_pair(str(op.get("src") or ""), str(op.get("dst") or ""),
+                          op.get("op_type"))
         for op in admitted
         if str(op.get("op_type") or "").upper() in eligible}
     extra = 0
@@ -1025,8 +1073,8 @@ def _operator_count(embed_list: dict, atom_names: set[str],
         target = op.get("target") or op.get("target_edge") or {}
         if not isinstance(target, dict):
             continue
-        pair = (ident(str(target.get("src") or "")),
-                ident(str(target.get("dst") or "")))
+        pair = (ID.ident(str(target.get("src") or "")),
+                ID.ident(str(target.get("dst") or "")))
         if pair in declared:
             continue
         extra += 1
@@ -1100,7 +1148,7 @@ def _operator_endpoints(embed_list: dict,
     # ledger (`_emit_identity`), so this leg, that count and the writer's `src == dst`
     # / `emitted_edges` pairs are ONE decision about which node a ref addresses
     # (#15960 round-17 review).
-    _atoms, points, resolve_ref, _ident = _emit_identity(embed_list)
+    _atoms, points, resolve_ref, _ident, _canon = _emit_identity(embed_list)
     entities = {_fold(n) for n in entity_names if n}
     # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
     # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
@@ -1554,8 +1602,9 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     entity_folds = {_fold(n) for n in entity_names if n}
     # ⛔ the SAME identity reader the endpoint leg uses (`_emit_identity`), so the
     # operator count and the connectivity it is read beside cannot disagree about
-    # which node a spelling addresses (#15960 round-17 review).
-    _op_atoms, _op_points, _op_resolve_ref, op_ident = _emit_identity(embed_list)
+    # which node a spelling addresses, nor about the canonical NAND pair
+    # (#15960 round-17/round-18 reviews).
+    op_identity = _emit_identity(embed_list)
 
     results = []
     for r in rows:
@@ -1670,7 +1719,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         # on contract-compliant data this offset is SYSTEMATIC, not an edge case
         # (round-16 review).
         "emitted_operators": _operator_count(embed_list, atom_folds, entity_folds,
-                                             op_ident),
+                                             op_identity),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),
