@@ -495,15 +495,14 @@ def test_supersede_is_refused_after_a_mid_pass_rotation(sdk):
             reading=revised, snapshot_run_id=run_id)
 
     # Nothing was retired and no revision 2 exists: the refusal happened BEFORE
-    # the create, so the pass left the live reading exactly as it found it.
-    rows = sdk._get_proj().g.query(
-        "MATCH (e:Event) RETURN e.revision, e.status ORDER BY id(e)",
+    # the create, so the pass left the live reading exactly as it found it. ONE
+    # read answers both halves — the surviving event is revision 1, still live,
+    # and carries no ``aboutEvent`` edge.
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (e:Event) OPTIONAL MATCH (e)-[:aboutEvent]->(x:Event) "
+        "RETURN e.revision, e.status, count(x)",
     ).result_set
-    assert [list(row) for row in rows] == [[1, None]]
-    edges = sdk._get_proj().g.query(
-        "MATCH (:Event)-[:aboutEvent]->(:Event) RETURN count(*)",
-    ).result_set[0][0]
-    assert edges == 0
+    assert [list(row) for row in rows] == [[1, None, 0]]
 
 
 def test_begin_refuses_a_connector_that_names_no_graph(sdk):
