@@ -103,8 +103,9 @@ composer goes to **Tier E** (the dispatch-only eval lane).
 numbered (when `#11673` registered the row), and it keeps its own label so the children that already cite `10a` do not have to be renumbered — **not**
 because the tracker carries it: `#11454`'s body still reads *"17 surfaces mapped; 8 CI-eligible, 9 Tier E"* and
 names neither `10a` nor E6 (correction relayed to that issue, DECISION RELAY; the stale `17 / 8 / 9` is the issue's,
-not this artifact's). So the map is **18 surfaces — 7 CI, 10 Tier E, 1 split** — not 17, the figure the earlier
-summary and the siblings carried.
+not this artifact's). So the map is **18 surfaces** — not 17, the figure the earlier summary and the siblings
+carried. ⛔ The per-layer split is stated ONCE, in the Layer summary below; do not restate it
+here, because a second copy is what drifted every time a gate was retired.
 
 | # | Surface | Test layer | **Runs where** | Why that tier | Key failure modes to test |
 |---|---|---|---|---|---|
@@ -129,8 +130,8 @@ summary and the siblings carried.
 
 **Layer summary:** of the **18** rows, **6** are CI-only (1, 2, 3, 12, 13, 15 — contract/unit, offline; row 14's gate was RETIRED by `#14948`, so it is the one row now assigned **none**), **10**
 are Tier E (4–11, 16, 17 — integration/eval against a real graph or model), and **1** is split (10a: `declared` and
-`writable` are file/graph facts and run in CI; `written` needs a real capture and runs in Tier E). **No surface is
-assigned "none"**, and **no Tier-E surface may be promoted into merge gating** to "make it real" — that is the trade
+`writable` are file/graph facts and run in CI; `written` needs a real capture and runs in Tier E). **Row 14 is the one row now assigned "none"** — its gate was retired by `#14948`, not promoted or
+dropped — and **no Tier-E surface may be promoted into merge gating** to "make it real" — that is the trade
 the owner already ruled on (#10194).
 
 ---
