@@ -77,8 +77,13 @@ from tortoise.telegram_push import send_message as telegram_send  # noqa: E402, 
 
 logger = logging.getLogger(__name__)
 
-RESEND_URL = "https://api.resend.com/emails"
-DEFAULT_FROM_ADDRESS = "noreply@premiselabs.co"  # single managed sender identity (#1136)
+#: Shared Resend contract, DECLARED in ``tortoise/provider_balance.py`` and
+#: imported here (D5, #16025). The out-of-band balance monitor posts to the same
+#: endpoint and the same sender identity; two literals is how one leg silently
+#: moves while the other keeps posting to the old host. The DRIVERS stay separate
+#: on purpose (this one is httpx inside the app, that one blocking/stdlib on a bare
+#: GitHub runner) — only the contract is shared.
+from tortoise.provider_balance import DEFAULT_FROM_ADDRESS, RESEND_URL  # noqa: E402
 
 # Kinds mirror the audit/analytics event names (billing_upgrade, billing_downgrade,
 # billing_payment_failed, billing_cancel). ⛔ This is the NOTIFICATION-EVENT

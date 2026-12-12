@@ -132,6 +132,17 @@ PROVIDER_BILLING_EXHAUSTED_KIND = KIND_PROVIDER_BILLING_EXHAUSTED
 #: suppresses ATTEMPTS — it is not a persistence gate.
 _ALERT_WINDOW_S = 900.0
 _RETRY_WINDOW_S = 60.0
+#: The billing-exhausted EMAIL leg's success window (#16025). A day: the key is
+#: ``(leg, utc_day)``, and the payload is message-free and day-scoped, so a second
+#: send for the same leg on the same day would be the same fact. A FAILED attempt
+#: re-arms on :data:`_RETRY_WINDOW_S` instead — a channel outage must not cost the
+#: operator the whole day.
+_BILLING_EMAIL_WINDOW_S = 86400.0
+#: Namespace prefix for the email leg's ``_ATTEMPT``/``_INFLIGHT`` key. Kept out of
+#: the incident-kind space on purpose: it is an ATTEMPT latch, not a kind, and it
+#: must never be mistaken for one (a key collision would silence a real incident
+#: for 24 h).
+_BILLING_EMAIL_KEY = "_BILLING_EMAIL"
 #: A worker that outlives this is assumed wedged. The reservation it holds is
 #: released at the sites listed on ``_RESERVED``.
 _INFLIGHT_STALE_S = 120.0
@@ -339,6 +350,184 @@ def alert_billing_notify_refused(org_id: str | None,
                         "org_id": org_id or "?"})
 
 
+def billing_email_config() -> tuple[str, list[str], str | None] | None:
+    """Resolve the Resend credentials for the billing-exhausted EMAIL leg, or ``None``.
+
+    Resolved on the CALLER's thread, for the same reason ``alert_store`` is: this
+    function is a patchable SEAM (``tests/conftest.py`` replaces it with
+    ``lambda: None`` so no test can reach Resend), and resolving it inside the
+    pool worker would run after the test's monkeypatch was undone.
+
+    ``None`` means "the email leg is not configured" — a NORMAL state on a
+    self-hosted install, not an error: the Telegram + GitHub-issue legs still fire.
+    The return is ``(api_key, recipients, from_addr)``; ``from_addr`` is ``None``
+    when neither ``BILLING_FROM_EMAIL`` nor ``RESEND_FROM_EMAIL`` is set, letting
+    :func:`tortoise.provider_balance.send_resend_email` apply the shared default.
+    """
+    import os
+
+    api_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    recipients = [part.strip() for part
+                  in (os.environ.get("BILLING_NOTIFY_TO") or "").split(",")
+                  if part.strip()]
+    if not api_key or not recipients:
+        return None
+    from_addr = ((os.environ.get("BILLING_FROM_EMAIL") or "").strip()
+                 or (os.environ.get("RESEND_FROM_EMAIL") or "").strip() or None)
+    return api_key, recipients, from_addr
+
+
+def _billing_email_body(leg: str, detail: dict) -> tuple[str, str]:
+    """The day-scoped, MESSAGE-FREE email content (subject, text).
+
+    No exception message and no clock beyond the day: the body is durable evidence
+    a human reads later, and an upstream error message is attacker-influenceable
+    text. Same vocabulary as the incident ``detail`` — ``provider``,
+    ``error_type``, ``status``, ``has_alternative``.
+    """
+    lines = [
+        f"Provider leg: {leg}",
+        f"error_type: {detail.get('error_type')}",
+        f"status: {detail.get('status')}",
+        f"has_alternative: {detail.get('has_alternative')}",
+        "",
+        "The provider refused on its own budget/limit (HTTP 402, or a key-limit "
+        "403). This is the POST-HOC record that the cliff arrived: no threshold "
+        "is implied, and nothing in this path refused a request.",
+        "Triage: confirm the provider's balance and top up (see "
+        "docs/ops/registry-backup-dr.md § Cohort spend cap ↔ provider credit "
+        "balance), then close the GitHub issue for this kind.",
+    ]
+    return (f"[tortoise] provider billing exhausted ({leg})", "\n".join(lines))
+
+
+def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | None],
+                       leg: str, detail: dict, idempotency_key: str,
+                       token: float, gen: int | None = None) -> None:
+    """Send the priority email leg, then settle its latch. Never raises.
+
+    The budget slot is taken LAZILY inside the worker (:meth:`reserve_priority_send_slot`)
+    so this module never imports ``tortoise.email_notify`` — let alone
+    ``tortoise.hosted_api`` — on the MCP stdio path. The slot is refunded when the
+    send FAILS or when Resend answers 409 (already accepted → it did not consume a
+    send on this attempt).
+    """
+    delivered = False
+    try:
+        api_key, recipients, from_addr = cfg
+        from tortoise.email_notify import refund_send_slot, reserve_priority_send_slot
+        from tortoise.provider_balance import send_resend_email
+
+        reserved = reserve_priority_send_slot()
+        if not reserved:
+            # The operator's Resend kill switch is engaged. Not delivered, and NOT
+            # retried inside the window: the switch is a decision.
+            _logger.warning(
+                "provider billing-exhausted email skipped — Resend budget kill "
+                "switch is engaged (leg=%s)", leg)
+            with _LOCK:
+                if _INFLIGHT.get(key) == token:
+                    _INFLIGHT.pop(key, None)
+                    _ATTEMPT[key] = (time.monotonic(), _RETRY_WINDOW_S)
+                    _ATTEMPT.move_to_end(key)
+            return
+        subject, text = _billing_email_body(leg, detail)
+        try:
+            result = send_resend_email(api_key, recipients, subject, text,
+                                        _text_to_html(text),
+                                        from_addr=from_addr,
+                                        idempotency_key=idempotency_key)
+        except Exception:
+            refund_send_slot()
+            raise
+        if isinstance(result, dict) and result.get("deduped"):
+            # Resend already accepted this exact key: no slot was consumed NOW.
+            refund_send_slot()
+        delivered = True
+    except Exception as exc:
+        _logger.warning("provider billing-exhausted email failed (leg=%s): %s",
+                        leg, _redact(exc))
+    finally:
+        with _LOCK:
+            if _INFLIGHT.get(key) == token:
+                _INFLIGHT.pop(key, None)
+                _ATTEMPT[key] = (time.monotonic(),
+                                 _BILLING_EMAIL_WINDOW_S if delivered
+                                 else _RETRY_WINDOW_S)
+                _ATTEMPT.move_to_end(key)
+            _release_locked(gen)
+
+
+def _text_to_html(text: str) -> str:
+    import html
+
+    return ('<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;'
+            'line-height:1.5;">' + html.escape(text).replace("\n", "<br>\n")
+            + "</div>")
+
+
+def _redact(exc: BaseException) -> str:
+    """Class + scrubbed message — never a raw exception text in a log."""
+    try:
+        from tortoise.security import redact_error_with_env
+
+        return redact_error_with_env(
+            exc, ("RESEND_API_KEY", "BILLING_NOTIFY_TO", "TELEGRAM_BOT_TOKEN"))
+    except Exception:
+        return type(exc).__name__
+
+
+def _dispatch_billing_email(leg: str, detail: dict) -> None:
+    """Admission + submit for the email leg. Never raises.
+
+    Independent of BOTH ``alert_store()`` (the incident path returns ``None`` when
+    ``DR_ISSUES_PAT`` is absent, and the email must still go out) and of
+    ``alert_operator`` (its own ``suppress`` cannot swallow this leg).
+
+    The latch is ``(leg, utc_day)`` with a full-day success window: one email per
+    leg per day, which is the granularity of the fact being reported.
+    """
+    global _RESERVED
+    cfg = billing_email_config()          # CALLER thread — see the docstring
+    if cfg is None:
+        return
+    from datetime import UTC, datetime
+
+    utc_day = datetime.now(UTC).strftime("%Y-%m-%d")
+    key = (_BILLING_EMAIL_KEY, f"{leg}:{utc_day}")
+    now = time.monotonic()
+    token = now
+    with _LOCK:
+        if _RESERVED >= _MAX_INFLIGHT:
+            # Bounded like every other dispatch: shedding a page is visible in the
+            # WARNING the shared shed path logs, and never a silent no-op here.
+            _log_shed(now, key[0])
+            return
+        if not _due_locked(key, now):
+            return
+        _ATTEMPT[key] = (now, _RETRY_WINDOW_S)   # provisional; the worker re-arms
+        _ATTEMPT.move_to_end(key)
+        gen = _GEN
+        _RESERVED += 1
+        _INFLIGHT[key] = token
+    idempotency_key = f"provider-billing-exhausted:{leg}:{utc_day}"
+    try:
+        fut = _POOL.submit(_run_billing_email, key, cfg, leg, dict(detail),
+                           idempotency_key, token, gen)
+    except Exception:  # pool shutting down — never drop the page silently
+        with _LOCK:
+            if _INFLIGHT.get(key) == token:
+                _INFLIGHT.pop(key, None)
+            _release_locked(gen)
+        _logger.warning("provider billing-exhausted email dispatch failed (leg=%s)",
+                        leg)
+        return
+    fut.add_done_callback(lambda f: _forget(f, gen))
+    with _LOCK:
+        if not fut.done():
+            _HANDLES[fut] = time.monotonic()
+
+
 def alert_provider_billing_exhausted(provider: str, error: BaseException, *,
                                      status: int | None = None,
                                      has_alternative: bool = False) -> None:
@@ -351,10 +540,20 @@ def alert_provider_billing_exhausted(provider: str, error: BaseException, *,
     advisory only (it must never refuse a request — the refusal already
     happened, and a second refusal path would be a spend-policy change).
 
+    TWO INDEPENDENT LEGS, each in its own ``suppress`` (#16025):
+
+    1. ``alert_operator`` → the GitHub issue + Telegram sink (the #3873 record);
+    2. a PRIORITY Resend email to ``BILLING_NOTIFY_TO``, which fires even when
+       leg 1 cannot file (``alert_store()`` is ``None`` without
+       ``DR_ISSUES_PAT``) or raises. The 2026-12-12 outage taught why: the one
+       channel an operator reliably reads outside the product must not depend on
+       the product's own incident plumbing.
+
     Best-effort BY CONSTRUCTION, in two layers, because it is called from the
-    LLM rotation path (`RotatingModel.complete`): ``alert_operator`` is already
-    fire-and-forget, and the ``suppress`` below means an alert-plane failure
-    can never change the request's outcome or turn a rotation into a 500.
+    LLM rotation path (``RotatingModel.complete`` and, since #16025, every
+    ``RoutingModel._call``): ``alert_operator`` is already fire-and-forget, and
+    the ``suppress`` below means an alert-plane failure can never change the
+    request's outcome or turn a rotation into a 500.
 
     The SUBJECT is the serving leg's provider slug, so one incident is filed
     per exhausted leg (see ``PROVIDER_BILLING_EXHAUSTED_KIND``).
@@ -363,13 +562,15 @@ def alert_provider_billing_exhausted(provider: str, error: BaseException, *,
     means the call continued on the rotation path. ``True`` does NOT mean the
     call ultimately succeeded — a later lane can refuse too.
     """
+    leg = provider or "unknown"
+    detail = {"provider": leg,
+              "error_type": type(error).__name__,
+              "status": status,
+              "has_alternative": bool(has_alternative)}
     with contextlib.suppress(Exception):  # the alert must never raise
-        leg = provider or "unknown"
-        alert_operator(PROVIDER_BILLING_EXHAUSTED_KIND, leg,
-                       {"provider": leg,
-                        "error_type": type(error).__name__,
-                        "status": status,
-                        "has_alternative": bool(has_alternative)})
+        alert_operator(PROVIDER_BILLING_EXHAUSTED_KIND, leg, dict(detail))
+    with contextlib.suppress(Exception):  # a SEPARATE leg: leg 1 cannot silence it
+        _dispatch_billing_email(leg, detail)
 
 
 def file_operator_incident(store, kind: str, org_id: str | None, detail: dict) -> bool:
