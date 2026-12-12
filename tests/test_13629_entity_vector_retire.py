@@ -1949,13 +1949,23 @@ def test_label_write_gate_requires_every_entity_type_addressing_the_label(monkey
 
 
 class _Projection:
-    """The projection's own graph-side vector count, as the real one answers it.
+    """The projection's graph-side vector count for the `point` label, and ONLY for it.
 
-    `tortoise.projection._label_vector_count` is the ONE aggregate `#13610` added for
-    this denominator, and it is a full-label count of nodes carrying an `embedding`.
-    Reproducing it against `FakeGraph` (rather than returning a constant) keeps the
-    test on the statement shape the supplier really issues, so a supplier that asked
-    the wrong question would red here instead of passing on a stub.
+    ⛔ IT APPLIES NO KIND PREDICATE, and since `#14560` the real aggregate does.
+    `tortoise.projection._label_vector_count` is the ONE aggregate `#13610` added for this
+    denominator, and it is a full-label count of nodes carrying an `embedding` **for the
+    labels that ARE their own label**; for `operator` (⊂ `:Point`) and `document`/`source`
+    (⊂ `:Source`) it splices `record_vector.graph_kind_filter` into the WHERE (#14560), so
+    the two halves compare like with like. This double reproduces only the `point` shape,
+    which is why every assertion built on it is a `point` assertion: a kind-narrowed
+    `operator` denominator is NOT representable here (this `FakeGraph` counts by label and
+    discards the predicate), and citing one of these tests as evidence about the `operator`
+    conjunct is wrong. That arm is asserted against the real SQL in
+    `tests/test_13610_graph_vector_copy.py::
+    test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
+    and in `tests/test_14560_operator_vectors.py`. What this double still buys is the
+    statement SHAPE (one label-scoped count carrying an `embedding` filter), so a supplier
+    that asked a different question would red here instead of passing on a constant.
     """
 
     def __init__(self, graph) -> None:

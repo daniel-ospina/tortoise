@@ -401,10 +401,18 @@ never be satisfied — until `#14560` made the denominator KIND-AWARE
 (`record_vector.GRAPH_KIND_FILTER` splices `(n.is_operator = true OR n.op_type IS NOT NULL)`
 into the graph count). The empty operator slice now verifies as ``trivial``, with a reason
 naming why there is nothing to copy, so BOTH of `:Point`'s conjuncts can answer stop and the
-label CAN reach `strip_ready: True` — it does so in this process, against freshly measured
-counts, in `tests/test_13629_entity_vector_retire.py::
-test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask`. The sibling census's header
-carried the same stale sentence and was corrected with this one.
+label CAN reach `strip_ready: True`. ⛔ THE KIND-AWARE DENOMINATOR AND THE ``trivial`` ARM
+ARE PINNED BY `tests/test_13610_graph_vector_copy.py::
+test_the_operator_denominator_applies_the_operator_predicate_so_the_gate_is_satisfiable`
+(the operator statement carries the predicate, the point statement does not, and `0` vs `0`
+verifies as ``trivial``) and by `tests/test_14560_operator_vectors.py`. ⚠️ Do NOT cite
+`tests/test_13629_entity_vector_retire.py::
+test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` as the evidence for this: that
+pin reaches `strip_ready: True` for the WRITER census, over a stubbed
+`_record_vector_count` and a `FakeGraph` whose count applies no kind predicate, so it
+cannot represent the `operator` slice — its own docstring says so. The capability is real;
+that pin is not the measurement of it. The sibling census's header carried the same stale
+sentence and was corrected with this one.
 
 What refuses `:Point` on ANY GIVEN RUN is that run's own measured counts — and the plan says
 which, naming both the record and graph figures per entity type (`readiness_reason` on the
