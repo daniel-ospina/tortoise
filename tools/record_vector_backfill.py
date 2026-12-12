@@ -64,16 +64,29 @@ narrative text onto those rows, count them `filled`, and remove them from the
 `embedding IS NULL` population — self-hiding, on a route no `--force-re-embed`
 (out of scope, `#13451`) could revisit.
 
-⛔ ONE ARM IS NOT OBSERVABLE FROM A ROW AT ALL, and it is named rather than papered
-over: `DocumentCreated`'s `suppress_embedding` (`record_writer.derived_embedding_columns`,
+⛔ ONE ARM IS NOT OBSERVABLE FROM A ROW AT ALL, and it is a DEFAULT SKIP because of
+that: `DocumentCreated`'s `suppress_embedding` (`record_writer.derived_embedding_columns`,
 epic #900 T3) is dropped by `record_projection`'s mutation `drop` set — it rides the
-event and "must never persist as node props" — so it has no column and a suppressed
-document is byte-identical to a genuinely cold-declined one. This tool therefore FILLS
-that population. The harm is bounded and it is stated: the encoded text is the row's
-own (nothing is invented), and the vector is one the graph side merely deferred
-(`projection/entities.py`'s `_text_ready`), so the write converges the two stores
-rather than diverging them; but it is not "the arm fired", and an operator reading a
-total counts those rows.
+event and "must never persist as node props" — so it has no column, and a suppressed
+document is byte-identical in the table to a genuinely cold-declined one. It is also
+NOT a rare population: `sdk._doc_write` (the #900 index path) and the MCP
+`add_document` door both write `suppress_embedding: True`, so most document rows in a
+real tenant are there.
+
+⛔ AND `suppress_embedding` IS A STOP, NOT A DEFERRAL — the reading that would have
+made filling it safe. `projection/entities.py` computes
+`_text_ready = bool(not ev.get("suppress_embedding") and st and st.strip())` and
+encodes only under `if _text_ready and _derived_mirror_required("document")`, so the
+GRAPH never gets a vector for such a document — not now, not later. Filling the record
+row for it would therefore pay one model call per indexed document (the exact cost the
+flag exists to avoid) and leave the two stores DIVERGED, which is the opposite of a
+repair.
+
+So the tool cannot answer "is this row a designed skip?" from the row, and the safe
+answer is the one that invents nothing: **document rows are SKIPPED by default**, with
+the reason named and the count reported, and `--include-suppressible-documents` is the
+operator's explicit assertion that this tenant's document rows are cold declines. It
+cannot be armed by omission, which is the property the default needs.
 
 ⚠️ `bounded=False` IS PASSED, and that is the one difference from a live write. This
 is a REBUILD-shaped caller: a repair that may DECLINE on a cold embedder would report
@@ -137,7 +150,8 @@ the dense leg lost (`#13417`), and this report is exact about what is left.
 Usage:
     uv run python tools/record_vector_backfill.py \\
         --org-id ORG --graph-id GRAPH [--label object,subject,event,source] \\
-        [--record-dsn DSN] [--batch-size 50] [--limit N] [--json]
+        [--record-dsn DSN] [--batch-size 50] [--limit N] [--json] \\
+        [--include-suppressible-documents]
     uv run python tools/record_vector_backfill.py … --execute
 
 The DSN defaults to `TORTOISE_RECORD_DSN` — the ONE arming surface
@@ -458,16 +472,24 @@ class RecordDoor:
     def _scoped_cursor(self) -> Any:
         """A cursor with THIS tenant's scope installed on the open transaction.
 
-        ⛔ AND THE DOOR'S STATEMENT BOUND, RE-APPLIED PER BATCH. `record_serve.open_record`
-        sets `statement_timeout` TRANSACTION-LOCALLY (`set_config(..., true)`) on purpose
-        — the handle is pooled, so a session-level `SET` would outlive the read and bound
-        the NEXT borrower — and this tool COMMITs once per batch (`write`), so the bound
-        the door installed dies with batch 1. From batch 2 onward every `count(*)` and
-        batch `SELECT` would run at the server/role default (normally no timeout), i.e.
-        a wedged record would hang the repair indefinitely on exactly the leg the repair
-        exists to run unattended. Re-applying the door's own ceiling keeps the bound the
-        caller would have had, and it is the DOOR's constant rather than a number here so
-        the two cannot drift.
+        ⛔ RE-APPLIED PER BATCH. `record_serve.open_record` sets `statement_timeout`
+        TRANSACTION-LOCALLY (`set_config(..., true)`) on purpose — the handle is pooled,
+        so a session-level `SET` would outlive the read and bound the NEXT borrower — and
+        this tool COMMITs once per batch (`write`), so the bound the door installed dies
+        with batch 1. From batch 2 onward every `count(*)`, batch `SELECT` and `UPDATE`
+        would run at the server/role default (normally no timeout), i.e. a wedged record
+        would hang the repair indefinitely on exactly the leg the repair exists to run
+        unattended. Re-applying the door's own ceiling keeps the bound the caller would
+        have had, and it is the DOOR's constant rather than a number here so the two
+        cannot drift.
+
+        ⚠️ STATED RESIDUAL: `scope_connection` issues its two tenant-scope statements
+        (a GUC `set_config` and the posture read-back) BEFORE this line, so those two run
+        unbounded. They are scope PROLOGUE — neither touches a row, so the hazard this
+        bound covers (a read or write that waits on a wedged store) cannot apply to them
+        — and moving the bound ahead of them would mean reaching past the shared seam
+        into `record_projection`'s private helper for no property a data statement does
+        not already get.
         """
         from tortoise import record_projection, record_serve
 
@@ -556,7 +578,9 @@ class RecordDoor:
                     cursor.close()
 
 
-def _derive(row: Mapping[str, Any], surface: Surface) -> tuple[list[float] | None, str]:
+def _derive(row: Mapping[str, Any], surface: Surface, *,
+            include_suppressible_documents: bool = False,
+            ) -> tuple[list[float] | None, str]:
     """The vector a live write of this row would have stored, and why it has none.
 
     ⛔ ONE RULE, THE LIVE WRITE'S. `derived_embedding_columns` composes the text through
@@ -566,8 +590,28 @@ def _derive(row: Mapping[str, Any], surface: Surface) -> tuple[list[float] | Non
     The ``bounded=False`` argument is the ONE difference and it is this caller's, not
     the seam's: a repair may not decline (`derived_embedding.derive_row` defaults to the
     same arm for the same reason).
+
+    ⚠️ ONE EXCEPTION, and it exists because the arm is UNOBSERVABLE rather than because
+    this tool wants a policy: a DOCUMENT row's `suppress_embedding` has no column (see
+    the module docstring), so the derivation cannot decide it and the repair must not
+    guess. Document rows are skipped with a named reason unless the operator asserts
+    otherwise (`--include-suppressible-documents`).
     """
     from tortoise.record_writer import derived_embedding_columns
+
+    if (not include_suppressible_documents
+            and surface.table == "source"
+            and row.get("document_kind") is not None):
+        # ⛔ NOT "the derivation declined" — it was never asked. `suppress_embedding` is
+        # dropped by `record_projection`'s `DocumentCreated` mutation, so a suppressed
+        # document and a cold-declined one are the SAME row here; encoding it would pay a
+        # model call per indexed document and write a vector the graph's own
+        # `_text_ready` arm withholds forever (see the module docstring).
+        return None, (
+            "a DOCUMENT row: `suppress_embedding` has no column, so a designed skip "
+            "(epic #900's index and MCP ingest paths set it) is indistinguishable "
+            "from a cold decline — re-run with --include-suppressible-documents if "
+            "this tenant's document rows are cold declines")
 
     payload = surface.payload(row)
     derived = derived_embedding_columns(payload, bounded=False)
@@ -600,6 +644,7 @@ def execute(
     *,
     batch: int,
     limit: int | None = None,
+    include_suppressible_documents: bool = False,
 ) -> dict[str, Any]:
     """Repair the NULL-vector rows, one restartable batch at a time."""
     reports: list[TableReport] = []
@@ -622,7 +667,9 @@ def execute(
                 after = str(page[-1]["node_key"])
                 pending: list[tuple[str, list[float]]] = []
                 for row in page:
-                    vector, reason = _derive(row, surface)
+                    vector, reason = _derive(
+                        row, surface,
+                        include_suppressible_documents=include_suppressible_documents)
                     if vector is None:
                         report.skipped[reason] = report.skipped.get(reason, 0) + 1
                         continue
@@ -757,6 +804,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--execute", action="store_true",
                         help="write; WITHOUT this the run is a preview and writes "
                              "nothing")
+    parser.add_argument("--include-suppressible-documents", action="store_true",
+                        help="also repair DOCUMENT rows. Their `suppress_embedding` arm "
+                             "has no column, so a designed skip and a cold decline are "
+                             "the same row; this flag is the operator's assertion that "
+                             "this tenant's document rows are cold declines. Never "
+                             "armed by omission.")
     parser.add_argument("--json", action="store_true",
                         help="print the report as JSON on stdout")
     return parser
@@ -779,7 +832,9 @@ def main(argv: list[str] | None = None) -> int:
         with RecordDoor(args.record_dsn, args.org_id, args.graph_id) as door:
             if args.execute:
                 report = execute(door, surfaces, batch=args.batch_size,
-                                 limit=args.limit)
+                                 limit=args.limit,
+                                 include_suppressible_documents=(
+                                     args.include_suppressible_documents))
             else:
                 report = preview(door, surfaces)
     except Refused as exc:

@@ -17,7 +17,9 @@ marked ⛔:
 | `test_a_second_execute_is_a_no_op` | idempotent: the population is the cursor | a re-run reports work it did not do |
 | `test_an_unindexable_vector_is_counted_not_written` | no false green | a vector the generated column would NULL is written and reported filled |
 | `test_the_statements_carry_the_guard_and_the_tenant_scope` | the `UPDATE` really is NULL-only, and every statement is tenant-scoped | the `AND t.embedding IS NULL` guard or a scope predicate is dropped from the SQL |
-| `test_a_refusal_after_a_committed_batch_reports_what_is_durable` | a mid-run refusal is not reported as "nothing was written" | a run that filled rows exits 0, or reports an empty table list |
+| ⛔ `test_a_document_row_is_not_filled_without_an_explicit_opt_in` | the unobservable arm is a DEFAULT skip | a `DocumentCreated` row is encoded and reported filled with no opt-in |
+| `test_the_door_reapplies_its_statement_bound_on_every_batch` | the per-batch bound survives the `COMMIT` | `_scoped_cursor` stops re-applying `statement_timeout`, or stops using the door's constant |
+| `test_a_refusal_after_a_committed_batch_reports_what_is_durable` | a mid-run refusal is not reported as "nothing was written" | a run that filled rows reports an empty table list |
 | `test_the_scratch_postgres_round_trip_makes_the_row_dense_searchable` | end to end on `pgvector/pgvector:pg16` | a repaired row is still invisible to the dense leg |
 | `test_the_file_is_selected_by_the_ci_surface_for_its_own_diff` | the file is reachable at all (the `#10371` shape) | a `tools/`-only diff never selects this suite |
 
@@ -390,6 +392,79 @@ def test_the_statements_carry_the_guard_and_the_tenant_scope():
         assert "graph_id = " in statement, name
 
 
+def test_a_document_row_is_not_filled_without_an_explicit_opt_in(door, model_calls,
+                                                                capsys):
+    """⛔ THE ARM THE TABLE CANNOT SHOW: a document row is a DEFAULT skip.
+
+    `DocumentCreated`'s `suppress_embedding` has no column (`record_projection` drops it
+    from the mutation — it rides the event and must never persist as node props), so a
+    designed skip and a cold decline are the SAME row here. And it is a STOP, not a
+    deferral: `projection/entities.py`'s `_text_ready` withholds the GRAPH vector
+    forever, so filling the record would pay one model call per indexed document — the
+    cost the flag exists to avoid — and leave the two stores diverged.
+
+    ⛔ NO MODEL CALL on the default arm is the proof the skip fires before the encode,
+    not after it; and the opt-in arm is what makes this a stated residual rather than a
+    capability the tool lost.
+    """
+    rows = {"source": [
+        {"node_key": "https://docs.test/brief", "url": "https://docs.test/brief",
+         "id": "doc-1", "title": "Ingested doc", "summary": "sum",
+         "topics": ["a"], "_search_text": None, "document_kind": "brief",
+         "source_kind": None, "embedding": None},
+    ]}
+    fake = door(rows)
+
+    code, report = backfill.main(_args("--execute")), \
+        json.loads(capsys.readouterr().out)
+    assert model_calls == [], (
+        "a DOCUMENT row was encoded with no opt-in — its suppress_embedding arm is "
+        "invisible from the table, so this is the write the design refuses")
+    assert fake.rows["source"][0]["embedding"] is None
+    assert report["totals"]["filled"] == 0
+    assert report["totals"]["remaining"] == 1 and code == 3
+    reasons = " ".join(reason for entry in report["tables"]
+                       for reason in entry["skipped"])
+    assert "--include-suppressible-documents" in reasons, reasons
+
+    # The operator's own assertion — the only way this population is ever repaired.
+    code, report = backfill.main(
+        _args("--execute", "--include-suppressible-documents")), \
+        json.loads(capsys.readouterr().out)
+    assert model_calls, "the opt-in did not encode the document row"
+    assert fake.rows["source"][0]["embedding"] is not None
+    assert report["totals"]["filled"] == 1 and code == 0
+
+
+def test_the_door_reapplies_its_statement_bound_on_every_batch(monkeypatch):
+    """The bound `open_record` sets DIES at this tool's per-batch `COMMIT`.
+
+    `record_serve.open_record` sets `statement_timeout` transaction-locally (the handle
+    is pooled, so a session-level `SET` would follow it to the next borrower), and this
+    tool commits once per batch — so without a re-application, every statement from
+    batch 2 onward runs at the server/role default, normally none. The pin is on the
+    DOOR's own constant: a local copy would drift from it silently.
+    """
+    from tortoise import record_serve
+
+    executed: list[tuple[str, object]] = []
+
+    class Recorder:
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+
+    door = backfill.RecordDoor(None, "org-15738", "graph-15738")
+    door._conn = object()
+    monkeypatch.setattr("tortoise.record_projection.scope_connection",
+                        lambda conn, org: Recorder())
+
+    door._scoped_cursor()
+
+    bounds = [params for sql, params in executed if "statement_timeout" in sql]
+    assert bounds == [(str(record_serve.RECORD_STATEMENT_TIMEOUT_MS),)], (
+        f"the door did not re-apply its own statement bound: {executed}")
+
+
 def test_a_refusal_after_a_committed_batch_reports_what_is_durable(door, model_calls,
                                                                   capsys):
     """A refusal is not "nothing was written" once a batch has COMMITTED.
@@ -397,8 +472,7 @@ def test_a_refusal_after_a_committed_batch_reports_what_is_durable(door, model_c
     `write` commits per batch, so a read that refuses at batch 2 leaves batch 1 DURABLE.
     The module docstring's contract is "NOTHING was written on this code unless the
     report says otherwise", and an empty `tables` list is the one report that cannot say
-    so — it reports `filled: 0` over a run that did fill rows, and (before this pin) it
-    exited 0, i.e. a partially applied repair read as a clean no-op.
+    so — it reports `filled: 0` over a run that did fill rows.
     """
     fake = door({"object": [{"node_key": f"o-{n}", "name": f"N{n}", "embedding": None}
                           for n in range(3)],
@@ -422,7 +496,7 @@ def test_a_refusal_after_a_committed_batch_reports_what_is_durable(door, model_c
         "the durable batch is not reported — a repair that filled a row reads as a no-op")
     assert report["tables"][0]["table"] == "object"
     assert "went away mid-run" in report["error"]
-    assert code == 2, "a run that stopped part-way must not exit 0"
+    assert code == 2, "a run that stopped part-way must not be a clean exit"
     assert fake.rows["object"][0]["embedding"] is not None
 
 
