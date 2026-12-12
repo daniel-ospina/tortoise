@@ -313,9 +313,12 @@ class OpenOutcome(Enum):
 #     put a write path in the channel being measured — a deferral recurs on every
 #     poll while the search is down.
 #   * A deploy resets it, so `last_at` is `None` on a fresh process. That is
-#     published as `age_s: null`, and the driver's rule is that an UNMEASURED age
-#     changes NOTHING — it never reads "no deferrals since boot" as "recovered"
-#     (the #3944 analytics-heartbeat precedent).
+#     published as `age_s: null`, which never FILES and is NOT by itself read as
+#     "recovered" — which is why this block also publishes `uptime_s` (see
+#     `_ALERT_PATH_BOOT_AT` below): the driver clears an incident on a null age
+#     only once the process has been up a whole observation cycle having deferred
+#     NOTHING (`count: 0`). Same device, same reason, as the #3944
+#     analytics-heartbeat precedent.
 _ALERT_PATH_LOCK = threading.Lock()
 
 #: When this PROCESS booted. ``age_s`` is a last-DEFERRAL stamp, so a freshly
