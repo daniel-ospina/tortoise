@@ -195,8 +195,12 @@ IS EVERY RUN'S RANGE.** `11/11` has agreed in every run of every head, so THAT c
 and must not move; ⛔ **at a PRE-GATE head `caught` is NOT** — a cycle-2 re-run measured `15/17`
 twice out of four (`report-002` → `neutral`), so the PRE-GATE conflict cell is a RANGE and an
 earlier cut of this paragraph wrongly called it a point. ⛔ **AT A HEAD AFTER `#15835` IT IS A
-POINT INSTEAD**: `17/17` in **4 of 4** `labelled` runs (3 at `ccbf155f1e8`, 1 at this head) and
-`17/17` on the `production` shape at this head, so **the before/after block below is what a
+NARROWER RANGE, NOT A POINT**: `17/17` on the PRE-`#15892` post-`#15835` head (3/3 runs at
+`ccbf155f1e8`) and **`16-17/17`** across the 4 runs taken on the combined
+post-`#15892`+`#15835` head — the `16` is `serendipity-002` going `neutral` — with
+`production` at `17/17` over those same 4 runs. ⛔ **So it is still a range, and calling it a
+point here was the same mistake this paragraph names two sentences above**; what the gate did
+was move the range's FLOOR from `15` to `16`. **The before/after block below is what a
 post-gate re-run is compared against — not the row above**, which is the pre-gate baseline that
 block's `before` column restates. An earlier cut also said "four consecutive runs" and quoted an
 aggregate `74-76/83 = 89-92 %` that no single run produced. ⛔ **THE CONFLICT, FALSE-ALARM AND
@@ -393,12 +397,12 @@ explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
 `llm-escalate` row in the CURRENT table (`15-16/17`, `11/11`, `3-5/55`, `116-120` calls,
 `$0.0083-0.0087`) — and it is a `labelled`-shape row, so read it with the shape block above
 before you use it for shipped recall. ⛔ **EXCEPT ITS CONFLICT CELL, WHICH IS PRE-`#15835`** —
-take that one from the before/after block above (`17/17` after the `NEWER:` gate), and note its
-CALLS / COST / WALL cells are pre-gate too (`CONFIRM_MAX_TOKENS` grew `110 → 120`), the post-gate
-`labelled` run measuring 118 calls at `$0.00935` in 84.0 s. ⛔ **The PRE-`#15892` capture handed over an unlabelled
+take that one from the before/after block above (`16-17/17` after the `NEWER:` gate), and note
+its CALLS / COST / WALL cells are pre-gate too (`CONFIRM_MAX_TOKENS` grew `110 → 120`) — the
+post-gate runs are called and priced ABOVE the row's range, as the note under the table states. ⛔ **The PRE-`#15892` capture handed over an unlabelled
 batch, which measured `11/17`; `#15999` threads the identity at extraction time, and the
-`production` shape re-measured at this head WITH a credential now reads `17/17 / 11/11 / 3 / 0`
-— one run, so `#15999` reaching the write path is evidence rather than a band** — NOT the
+`production` shape re-measured on the combined head WITH a credential reads `17/17 / 11/11 / 3 / 0`
+— 3/3 runs, so `#15999` reaching the write path is measured rather than assumed** — NOT the
 24-call figure in this historical paragraph — an earlier cut of
 this sentence pointed at the retired row and so understated the shipped default's cost
 ~18x. `jev+llm` is what both flags arm, and `llm` is a slot no production flag wires. The

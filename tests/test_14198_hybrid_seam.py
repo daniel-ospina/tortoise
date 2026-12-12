@@ -1262,8 +1262,12 @@ class TestTheReplacementDirectionGate:
         for message in (llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
                         llm_choice._confirm_user(self.TEXT_FOR_PROMPT, TRIAGE_LABELS,
                                                  "replacement")):
-            assert "\nNEWER:" in message, (
-                "Stage 2 no longer asks for the NEWER line the parser requires, so no "
+            # ⛔ THE CONTRACT, not the wording: the question is whether a message asks
+            # for a line the PARSER accepts. A `\nNEWER:` substring test would red on a
+            # legitimate re-cut to a bulleted slot (`- NEWER:`), which `_NEWER_LINE_RE`
+            # already parses, and would report a break that is not one.
+            assert llm_choice._NEWER_LINE_RE.search(message), (
+                "Stage 2 no longer asks for a NEWER line the parser accepts, so no "
                 "`replacement` can ever be confirmed")
 
     TEXT_FOR_PROMPT = f"A: {LEASE_UPDATED}\nB: {LEASE_PLAIN}"

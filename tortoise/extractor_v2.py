@@ -1339,8 +1339,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
-    ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
-    — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
+    ``#14198``'s hybrid seam, **runs of the provenance wording the seam carried BEFORE
+    ``#15835``'s direction slot** — the row the README holds, quoted as it holds it (the README
+    labels it PRE-``#15835`` for this reason): **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
     $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
     ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
