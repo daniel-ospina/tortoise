@@ -1536,8 +1536,22 @@ def resolve_webhook_addresses(host: str, port: int, *, resolver=None) -> tuple[s
             f"refusing to deliver") from e
 
 
-def validate_webhook_url(url: str) -> str:
-    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+def validate_public_url(url: str, *, label: str = "webhook url") -> str:
+    """Validate an OUTBOUND, caller-supplied public URL (SSRF guard). Returns it.
+
+    ⛔ ONE POLICY, TWO CALLERS (#15761 Slice 2). This body was
+    ``validate_webhook_url``'s and nothing in it is webhook-shaped: the
+    questions it asks — is the scheme fetchable, does the URL carry
+    credentials, is the host a blocked name, is the address globally
+    routable — are the questions EVERY server-side fetch of a
+    caller-supplied URL must ask. So the document-ingestion ``url=`` arm
+    (``tortoise/document_ingest.py``, #15761) calls THIS function rather
+    than growing a second copy: two copies of an SSRF predicate drift
+    exactly as two copies of anything do, and the one that drifts is the
+    one nobody re-reads. ``label`` lets each caller keep its own noun in
+    the sentence ("webhook url" / "url") while the RULE stays here —
+    the same split :func:`resolve_global_addresses` makes between the
+    algorithm and the caller-owned wording.
 
     A tenant-supplied webhook URL is a server-side request to an address the
     tenant chose — i.e. exactly SSRF. This is the registration-time gate: it
@@ -1581,18 +1595,18 @@ def validate_webhook_url(url: str) -> str:
     predicate refuses is refused here.
     """
     if not isinstance(url, str) or not url:
-        raise ValueError("webhook url must be a non-empty string")
+        raise ValueError(f"{label} must be a non-empty string")
     if len(url) > MAX_WEBHOOK_URL_LEN:
         raise ValueError(
-            f"webhook url exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
+            f"{label} exceeds the {MAX_WEBHOOK_URL_LEN}-character cap")
 
     try:
         parts = urlsplit(url)
     except ValueError as e:  # malformed IPv6 literal / bad port
-        raise ValueError(f"webhook url is not parseable: {e}") from e
+        raise ValueError(f"{label} is not parseable: {e}") from e
     if parts.scheme not in ("http", "https"):
         raise ValueError(
-            f"webhook url scheme must be http or https, not "
+            f"{label} scheme must be http or https, not "
             f"{parts.scheme or '(none)'}")
     # Read userinfo through the ONE decoding rule (#3039) rather than by hand off
     # the urlsplit result: a raw `.username`/`.password` read is exactly the shape
@@ -1600,7 +1614,7 @@ def validate_webhook_url(url: str) -> str:
     from tortoise.config import parse_uri_userinfo
 
     if any(parse_uri_userinfo(url)):
-        raise ValueError("webhook url must not carry credentials (user:pass@)")
+        raise ValueError(f"{label} must not carry credentials (user:pass@)")
     try:
         # `.rstrip(".")`: a trailing dot is an FQDN spelling of the SAME name
         # (``localhost.`` resolves to loopback exactly as ``localhost`` does), so
@@ -1609,21 +1623,21 @@ def validate_webhook_url(url: str) -> str:
         host = (parts.hostname or "").strip().lower().rstrip(".")
         port = parts.port
     except ValueError as e:  # non-numeric / out-of-range port
-        raise ValueError(f"webhook url has an invalid port: {e}") from e
+        raise ValueError(f"{label} has an invalid port: {e}") from e
     if not host:
-        raise ValueError("webhook url has no host")
+        raise ValueError(f"{label} has no host")
     if port is not None and not 1 <= port <= 65535:
-        raise ValueError(f"webhook url port {port} is outside 1-65535")
+        raise ValueError(f"{label} port {port} is outside 1-65535")
     if host in _BLOCKED_WEBHOOK_HOSTS or host.endswith(_BLOCKED_WEBHOOK_HOST_SUFFIXES):
         raise ValueError(
-            f"webhook url host {host!r} is a local/private name — a webhook "
+            f"{label} host {host!r} is a local/private name — the "
             f"target must be a public address")
     # A bare single-label host (``http://db/``) is a container-network name on
     # every deployment we run on: it has no public DNS meaning. Public targets
     # are FQDNs (``hooks.example.com``) or public IP literals.
     if "." not in host and ":" not in host:
         raise ValueError(
-            f"webhook url host {host!r} is a single-label name — a webhook "
+            f"{label} host {host!r} is a single-label name — the "
             f"target must be a public host")
     literal = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     try:
@@ -1644,9 +1658,21 @@ def validate_webhook_url(url: str) -> str:
             addr = None  # a DNS name: accepted HERE, judged at connect time (#8103)
     if addr is not None and not is_global_address(addr):
         raise ValueError(
-            f"webhook url host {host!r} is not a globally routable address "
+            f"{label} host {host!r} is not a globally routable address "
             f"(loopback/private/link-local/reserved targets are refused)")
     return url
+
+
+def validate_webhook_url(url: str) -> str:
+    """Validate an OUTBOUND webhook target (SSRF guard). Returns the URL.
+
+    The webhook door's own noun for :func:`validate_public_url`, which owns
+    the rule. Kept as a NAME because it is the published surface both halves
+    of the webhook SSRF control call (registration here, connect-time in
+    ``webhook_delivery._pinned_targets``), and because its callers should not
+    have to know that a document fetch now shares the predicate.
+    """
+    return validate_public_url(url, label="webhook url")
 
 
 # ── Publication redaction (public issue bodies / chat messages, #3293) ─────
