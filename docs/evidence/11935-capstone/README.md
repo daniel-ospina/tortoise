@@ -1,3 +1,16 @@
+---
+title: "Capstone #11935 — Scored Reasoning-Loop Evidence (L1-L7)"
+type: evidence
+domain: platform
+doc_status: active
+created: 2026-12-12
+ownedBy: epistemic-team
+subjects.team: epistemic-team
+aboutSubjects: tortoise-reasoning, tortoise-ep, tortoise-value-layer
+aboutObjects: "#11934, #11935, #15988, #15985"
+governingAgreement: "#11934"
+---
+
 # Capstone `#11935` — Scored Reasoning-Loop Evidence (`L1–L7`)
 
 Scored end-to-end execution of the `#11935` reasoning-loop capstone (epic `#11934`) against `main` @ `57d4984fa66a049623c38b205d0c83dcf755616a` (strictly post-merge of pre-registration PR `#15988`).
@@ -33,4 +46,5 @@ TORTOISE_TEST_CARVE_OUT=1 uv run pytest \
 uv run python tools/capstone_reasoning_loop.py check \
   docs/evidence/11935-capstone/capstone-57d4984f.log \
   --require-green --check-ordering
+# Pre-merge on a feature branch, pass --base-ref HEAD
 ```
