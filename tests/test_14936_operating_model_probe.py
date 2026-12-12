@@ -1340,6 +1340,32 @@ def test_the_population_the_credit_path_reads_is_the_one_the_writer_writes():
     assert red["items"][0]["linked"] is True, red["items"][0]
     assert red["unbound_refs"] == [], red
 
+    # ── …and the SUBJECT role, the true mirror of the object gate above ───────
+    # The SAME `acme/repo` LANDs as an :Object (`core:Project`), and the binder's
+    # subject lookup is `MATCH (n:Subject {id:$id})` — so a `subject` slot naming it
+    # is journaled `unresolved` and NO `aboutSubject` edge exists. Gating only on the
+    # PAYLOAD kind (`is_subject_kind`) credited it: the false-PASS direction.
+    subj_row = _row(5, "A", "acme/repo ships retention", "`core:target`")
+    subj = probe.score([subj_row], {
+        "entities": [{"name": "acme/repo", "kind": "core:naturalPerson"}],
+        "points": [{"content": "acme/repo ships retention policy",
+                    "pointKind": "statement",
+                    "slots": {"subject": [{"name": "acme/repo",
+                                            "kind": "core:naturalPerson",
+                                            "confidence": 0.9}]}}]}, 0.45, menu=MENU)
+    assert subj["items"][0]["linked"] is False, subj["items"][0]
+    assert any("LANDed as an :Object" in x for x in subj["unbound_refs"]), subj
+    # …while a subject naming an entity that DID land as :Subject still binds
+    ok = probe.score([_row(5, "A", "Daniel owns retention", "`core:target`")], {
+        "entities": [{"name": "Daniel", "kind": "core:naturalPerson"}],
+        "points": [{"content": "Daniel owns retention policy",
+                    "pointKind": "statement",
+                    "slots": {"subject": [{"name": "Daniel",
+                                            "kind": "core:naturalPerson",
+                                            "confidence": 0.9}]}}]}, 0.45, menu=MENU)
+    assert ok["items"][0]["linked"] is True, ok["items"][0]
+    assert ok["unbound_refs"] == [], ok
+
     # ── the two sections are CLAMPED differently, so the dedupe key differs ───
     # A POINT goes through `_write_span` (token-safe), an EVENT through a hard
     # `[:_MAX_CONTENT]` cut — so two long events that differ only in a numeral
@@ -1541,7 +1567,11 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
                        "dst": "the mitigation",
                        "target": {"src": "claim one", "dst": "claim two"}}]},
         0.45, menu=MENU)
-    assert distinct["emitted_operators"] == 1, distinct
+    # TWO: the MITIGATES itself plus the target IMPL the writer MATERIALISES onto the
+    # payload, because the pair is not already an emitted operator (`extractor_v2`
+    # appends it after `_target_emitted`). The output contract declares a MITIGATES as
+    # ONE entry carrying `target_edge`, so this offset is the normal shape.
+    assert distinct["emitted_operators"] == 2, distinct
 
 
 
@@ -1663,6 +1693,37 @@ def test_identity_and_text_are_the_fields_the_writer_lands():
                     in probe._candidates({"points": [{"content": over_cap,
                                                       "pointKind": "statement"}]})]
     assert credit_texts == [landed], credit_texts
+    # …AND the operator leg resolves the EMITTED spelling of the same claim: the writer
+    # probes three forms of a ref (`_norm(ref)`, `ref[:cap]`, `_write_span(ref, cap)`),
+    # so a ref spelled as the point's verbatim `content` — the output contract's operator
+    # shape — is the edge the graph wires. Pinning only the clamped spelling left the leg
+    # back on ONE form with the suite green (round-16 review).
+    # the ROW is connected through that edge — the end-goal number, on the ordinary
+    # operator shape (a ref spelled as the point's verbatim content)
+    # …on a content whose row words DO survive the clamp (they head it), so the row is
+    # creditable and the only question is whether the operator EDGE is seen
+    over_cap_head = ("the release gate requires a second approval. "
+                     + "context detail " * 100).strip()
+    wired_over_cap = probe.score([long_row], {
+        "points": [{"content": over_cap_head, "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": over_cap_head,
+                       "dst": "the schema freeze"}]}, 0.45, menu=MENU)
+    assert wired_over_cap["items"][0]["matched"] is True, wired_over_cap["items"][0]
+    assert wired_over_cap["items"][0]["linked"] is True, wired_over_cap["items"][0]
+    leg = probe._operator_endpoints(
+        {"points": [{"content": over_cap, "pointKind": "statement"},
+                    {"content": "the schema freeze", "pointKind": "statement"}],
+         "operators": [{"op_type": "IMPL", "src": over_cap,
+                        "dst": "the schema freeze"}]}, [])
+    assert probe._fold("the schema freeze") in leg["point"], leg
+    # …and the clamped spelling resolves too (the same rule, the other form)
+    leg_clamped = probe._operator_endpoints(
+        {"points": [{"content": over_cap, "pointKind": "statement"},
+                    {"content": "the schema freeze", "pointKind": "statement"}],
+         "operators": [{"op_type": "IMPL", "src": landed,
+                        "dst": "the schema freeze"}]}, [])
+    assert probe._fold("the schema freeze") in leg_clamped["point"], leg_clamped
 
     # ── a NAMELESS entity is dropped, so a claim naming it fails Layer 1 ───────
     nameless = probe.score([_row(7, "A", "Zzz Corp owns retention", "`core:target`")], {
