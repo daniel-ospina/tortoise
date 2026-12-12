@@ -512,7 +512,7 @@ def test_the_preexisting_link_paths_still_count():
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     for extra in ({"about_entities": ["Retention"]},
-                  {"slots": {"subject": [{"name": "Retention", "kind": "core:other"}]}}):
+                  {"slots": {"subject": [{"name": "Retention", "kind": "core:target"}]}}):
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
         res = probe.score([row], {"entities": [{"name": "Retention", "kind": "core:target"}],
                                  "points": [item]}, 0.45, menu=MENU)
@@ -522,43 +522,65 @@ def test_the_preexisting_link_paths_still_count():
 
 
 def test_a_reference_the_writer_refuses_is_not_connectivity():
-    """A reference must RESOLVE, and an unresolved one fails the WHOLE session.
+    """A reference must be the one the WRITE PATH creates, or it is not an edge.
 
-    Layer 1 (`commit_schema`) checks `about_entities` and the typed subject/object
-    slots against the emitted entities by EQUALITY, and `sdk.commit_session` folds
-    a `not l1.ok` into `ok=False` WITHOUT POSTing. So a truthy field is not
-    connectivity: it reports a connected row from a session the graph never
-    receives, the false-PASS direction this instrument exists to remove.
+    Three arms, all measured on the writer:
 
-    The failure is a property of the SESSION, not of a row, so it cannot be a
-    per-item flag — it is reported once, as `dangling_entity_refs`, and the report
-    line names it.
+    * `about_entities` is `list[str]` and Layer 1 resolves it against the emitted
+      entity NAMES by equality — an unknown name, or a case/whitespace variant of
+      one, refuses the WHOLE session (`sdk.commit_session` folds `not l1.ok` into
+      `ok=False` without POSTing), so it cannot credit a row either;
+    * a slot reference resolves by ``(name, bare kind)`` (`commit_schema.entity_keys`)
+      and `_resolve_slot_refs` DROPS one that does not — a stray slot never sinks the
+      commit, it just buys no connectivity;
+    * `slots.event` binds event-as-CONTENT and NOTHING resolves it (#11021 / #1417
+      B2 — `subject_binding._ROLE_TARGET` is subject/object), so naming an emitted
+      event there is not an edge either.
+
+    The session-level refusal cannot be a per-item flag, so it is reported once as
+    `dangling_entity_refs`, and `render` names it.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     emitted = {"entities": [{"name": "Retention", "kind": "core:target"}]}
 
     # a name no emitted entity carries — dangling, so no connectivity
     for extra in ({"about_entities": ["Retention policy"]},
-                  {"slots": {"object": [{"name": "Retention policy"}]}},
-                  # case is KEPT by Layer 1: this is a name it refuses, not one it folds
-                  {"about_entities": ["retention"]}):
+                  {"slots": {"object": [{"name": "Retention policy",
+                                          "kind": "core:target"}]}},
+                  # case and internal whitespace are KEPT by Layer 1: these are names
+                  # it refuses, not ones it folds
+                  {"about_entities": ["retention"]},
+                  {"about_entities": ["Retention  policy"]}):
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
         res = probe.score([row], {**emitted, "points": [item]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
             (extra, res["items"][0])
         assert res["dangling_entity_refs"], (extra, res)
 
-    # `slots.event` binds event-as-CONTENT and Layer 1 does not validate the role,
-    # so it connects only to an EVENT that was actually emitted.
+    # a slot whose KIND disagrees is dropped by `_resolve_slot_refs`
+    mismatched = {"slots": {"object": [{"name": "Retention",
+                                         "kind": "core:other"}]}}
+    item = {"content": "retention is ninety days", "pointKind": "statement", **mismatched}
+    res = probe.score([row], {**emitted, "points": [item]}, 0.45, menu=MENU)
+    assert res["items"][0]["linked"] is False, res["items"][0]
+    assert res["dangling_entity_refs"] == ["Retention [other]"], res
+
+    # `slots.event` names nothing the graph holds — not even an emitted event
     slot = {"slots": {"event": [{"name": "we froze the schema"}]}}
     item = {"content": "retention is ninety days", "pointKind": "statement", **slot}
-    assert probe.score([row], {**emitted, "points": [item]},
-                       0.45, menu=MENU)["items"][0]["linked"] is False
-    res = probe.score([row], {**emitted, "points": [item],
-                              "events": [{"content": "we froze the schema",
-                                          "eventKind": "core:decision"}]},
+    for extra in ({}, {"events": [{"content": "we froze the schema",
+                                   "eventKind": "core:decision"}]}):
+        res = probe.score([row], {**emitted, "points": [item], **extra}, 0.45, menu=MENU)
+        assert res["items"][0]["linked"] is False, (extra, res["items"][0])
+
+    # the disclosure is IN THE REPORT, not only in a field
+    res = probe.score([row], {**emitted,
+                              "points": [{"content": "retention is ninety days",
+                                          "pointKind": "statement",
+                                          "about_entities": ["Ghost gate"]}]},
                       0.45, menu=MENU)
-    assert res["items"][0]["linked"] is True, res["items"][0]
+    report = probe.render("narrative", res, "synthetic")
+    assert "reference(s) the write path" in report and "Ghost gate" in report, report
 
 
 def test_an_operator_the_writer_never_receives_does_not_connect():
