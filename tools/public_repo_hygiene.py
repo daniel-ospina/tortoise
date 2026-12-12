@@ -512,6 +512,29 @@ def _unescape(body: str) -> str:
     return _ESCAPED_CHAR.sub(char, body)
 
 
+def _quoted_span_end(text: str, start: int) -> int:
+    """Index of the quote that CLOSES the span opened at `start`, or -1 when it never does.
+
+    `-1` is the important answer: a lone apostrophe in an unquoted flow scalar is text, not
+    an opener, and treating it as one blanked whatever sat between two of them.
+    """
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return index
+        if char == "\n" and quote == "'":
+            # A single-quoted YAML scalar may span lines; a bare apostrophe may not `-` either
+            # way, the span below is what decides, so keep scanning to the end of the text.
+            pass
+        index += 1
+    return -1
+
+
 def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     """Does a flow collection (possibly spanning lines) name a key this guard reads?
 
@@ -536,21 +559,23 @@ def _flow_names_guard_key(flow: Sequence[str]) -> bool:
     while index < len(text):
         char = text[index]
         if char in {'"', "'"}:
-            end = index + 1
-            while end < len(text):
-                if text[end] == "\\" and char == '"':
-                    end += 2
-                    continue
-                if text[end] == char:
-                    break
-                end += 1
-            body = text[index + 1 : end]
-            # A quoted span followed by `:` is a KEY (`{"confidential": true}`), so it is
-            # unquoted and unescaped; anywhere else it is a VALUE and is blanked, because a
-            # value that MENTIONS a guard key declares nothing (`{note: "audience: private"}`).
+            # A quote opens a span only where a SCALAR CAN START — after `{`, `[`, `,`, `:`
+            # or at the very beginning — and only if it CLOSES. Otherwise an apostrophe in
+            # plain prose opened one: `{a: it's ok, confidential: true, b: ok's}` blanked
+            # everything between the two apostrophes, hiding the key (#15929 review), and
+            # `{note: it's public, tags: [docs]}` was refused over a text it does not read.
+            previous = text[:index].rstrip()
+            starts_scalar = not previous or previous[-1] in "{[,:"
+            end = _quoted_span_end(text, index) if starts_scalar else -1
+            if end < 0:
+                visible.append(char)
+                index += 1
+                continue
             rest = text[end + 1 :]
-            # …and only a key this guard READS is emitted bare; every other quoted span
-            # becomes a placeholder, so a KEY that merely contains a guard key's spelling
+            body = text[index + 1 : end]
+            # A quoted span followed by `:` is a KEY — unescaped, so a JSON key written with
+            # a `\u` escape still compares as itself. Anywhere else it is a VALUE and is
+            # blanked, because a value that merely MENTIONS a guard key
             # (`{"x, type": "y"}`) cannot be mistaken for one (#15929 review).
             key = _unescape(body)
             is_guard_key = bool(re.match(r"\s*:", rest)) and _key_name(key) in GUARD_KEYS
@@ -605,7 +630,7 @@ def _block_value(lines: Sequence[str], index: int) -> str:
 def frontmatter(text: str) -> Frontmatter:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
-    A deliberately small subset — no lists, no nesting, no anchors — because the
+    A deliberately small subset — no lists, no nesting — because the
     three keys this guard reads are always written as flat scalars, and a
     dependency on a real YAML parser would put a C extension on the pre-commit hot
     path. Lines that are indented, blank, `#` comments or `-` items are skipped as KEYS, so
@@ -638,9 +663,21 @@ def frontmatter(text: str) -> Frontmatter:
     # the declaration vanished and the document published (#15929 review). The COMMON indent
     # is normalised away, and only when every non-blank line shares it: a mixed block keeps
     # its nesting, which is what `_block_value` reads.
-    indents = [len(raw) - len(raw.lstrip()) for raw in block if raw.strip()]
+    # ⛔ A COMMENT line must not defeat the normalisation. Column-0 comments are what a
+    # generator writes above a block, and including one in the minimum dropped the floor to
+    # 0 — every indented line was then skipped as "the block below a key" and the declaration
+    # vanished: `---\n# generated file\n  confidential: true\n---` published (#15929 review).
+    indents = [
+        len(raw) - len(raw.lstrip())
+        for raw in block
+        if raw.strip() and not raw.lstrip().startswith("#")
+    ]
     if indents and min(indents) > 0:
-        block = [raw[min(indents) :] if raw.strip() else raw for raw in block]
+        floor = min(indents)
+        block = [
+            raw[floor:] if raw.strip() and (len(raw) - len(raw.lstrip())) >= floor else raw
+            for raw in block
+        ]
     fields = Frontmatter()
     #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
     flow: list[str] = []
@@ -683,15 +720,16 @@ def frontmatter(text: str) -> Frontmatter:
         # A node property on the KEY (`&a confidential: true`, `!!str confidential: true`)
         # names how the key is written; the key is what follows it.
         name = _key_name(_NODE_PREFIX.sub("", key))
-        scalar = _scalar(value)
-        if name in GUARD_KEYS and scalar.strip().startswith("*"):
-            # A YAML ALIAS (`a: &v true` then `confidential: *v`) resolves to a value this
-            # parser cannot see: `yaml.safe_load` reads `{'confidential': True}` while the
-            # literal `*v` is no declaration at all. That is the same UNKNOWN a flow
-            # collection is, so it takes the same arm (#15929 review, the last member of the
-            # node-property family this branch closes).
+        # ⛔ The ALIAS test reads the RAW value, before `_scalar` strips quotes: a quoted
+        # `confidential: "*v"` is the plain string `*v`, not an alias, and was refused as an
+        # unreadable form once the test ran on the parsed scalar (#15929 review).
+        if name in GUARD_KEYS and value.strip().startswith("*"):
             fields.unreadable_flow = True
             continue
+        scalar = _scalar(value)
+        # (An alias at the TOP of the value — `a: &v true` then `confidential: *v` — is
+        # caught above: it resolves to a value this parser cannot see, so it takes the same
+        # UNKNOWN arm as a flow collection.)
         if not scalar or scalar in BLOCK_SCALAR_INDICATORS:
             # The value, if any, is on the following INDENTED line(s) — `audience:` then
             # `  private`, or `audience: >` then `  private`. Read it; keep the indicator
@@ -699,6 +737,11 @@ def frontmatter(text: str) -> Frontmatter:
             value_block = _block_value(block, index)
             if value_block:
                 scalar = value_block
+                if name in GUARD_KEYS and scalar.strip().startswith("*"):
+                    # `confidential:` then `  *v` is an alias too, and it lives one line
+                    # below the key — the same UNKNOWN (#15929 review).
+                    fields.unreadable_flow = True
+                    continue
         fields[name] = scalar
     if flow and flow_depth > 0:
         # Unterminated inside the frontmatter block: a collection this parser cannot close
@@ -762,7 +805,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     2. a `public-repo-ok` marker                → allow (the author declared it, in the file)
     2b. a declaration in a form we cannot READ  → refuse, MARKER ONLY may lift it: it is an
        (a flow collection / JSON frontmatter,       unknown, not a violation, and it must sit
-        or an explicit `? key` block)                before 3 so `audience: public` cannot
+        an explicit `? key` block, an ALIAS value)    before 3 so `audience: public` cannot
                                                      outbid an unreadable private declaration
     2c. a guard-key block we cannot reduce      → refuse, MARKER ONLY may lift it: the SAME
        (a multi-line `>`/`|`, a nested mapping)      unknown as 2b, for the same reason —
@@ -800,7 +843,8 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
         return None
 
     # 2b. a declaration written in a form this parser cannot READ — a flow collection
-    #     naming a guard key, or a wholly-indented block — is refused rather than skipped.
+    #     naming a guard key, an explicit `? key` block, or an ALIAS value — is refused
+    #     rather than skipped.
     #     It is an UNKNOWN, not a violation: the marker above has already had its chance
     #     (the documented "the override beats an UNKNOWN"), and it sits BEFORE the
     #     `audience: public` arm so a readable public claim cannot outbid an unreadable
@@ -814,8 +858,8 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             reason=(
                 "the frontmatter declares `audience` / `confidential` / `type` in a form "
                 "this parser does not read — a flow collection (`{…}` / `[…]`, as fenced "
-                "JSON frontmatter does), or an explicit `? key` block. State that value "
-                "inline at the top level"
+                "JSON frontmatter does), an explicit `? key` block, or a value written as "
+                "an ALIAS (`confidential: *v`). State that value inline at the top level"
             ),
         )
 
@@ -889,8 +933,12 @@ def _filesystem_reader(root: Path) -> Reader:
         try:
             with full.open("rb") as handle:
                 return handle.read(HEAD_BYTES)
-        except (FileNotFoundError, NotADirectoryError):
-            # The only two answers that mean "there is no such object to grade".
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            # The answers that mean "there is no OBJECT to grade": absent, a path component
+            # that is not a directory, and the object being a directory (a tracked symlink
+            # that resolves to one). `IsADirectoryError` was left to the arm below, which
+            # turned `--all` — the CI command — into exit 2 on a repo that tracks such a link
+            # (#15929 review).
             return None
         except OSError as exc:
             # ⛔ NOT `None`. `None` is this Reader's "the object does not exist" answer, and

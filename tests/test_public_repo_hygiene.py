@@ -470,6 +470,9 @@ def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
         # …and the OVER-BLOCK direction: a quoted key that merely contains a guard key's
         # spelling (`x, type`) declares nothing about privacy.
         _write(repo, "docs/notes/flow-lookalike-key.md", '---\n{"x, type": "y"}\n---\n'),
+        # …and a QUOTED `*v` is the plain string `*v`, not a YAML alias (the alias arm must
+        # read the RAW value, not the already-unquoted scalar).
+        _write(repo, "docs/notes/quoted-star.md", '---\nconfidential: "*v"\n---\n'),
         _write(
             repo,
             "docs/notes/flow-note.md",
@@ -751,6 +754,15 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     repo = tmp_path / "scratch"
     _git_repo(repo)
     base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    # `--all` (the CI command) exited 2 on a tracked SYMLINK that resolves to a directory —
+    # a third "no object to grade" answer that had no remedy at all (#15929 review).
+    _write(repo, "realdir/f.md", "# f\n")
+    (repo / "linkdir").symlink_to("realdir", target_is_directory=True)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "a symlink to a directory")
+    code, out, err = _run(capsys, "--root", str(repo), "--all")
+    assert code == 0, out + err
 
     # 1. Staged: the file is in the index, not yet a commit.
     _write(repo, "product/strategy/launch.md", "# Sequencing\n")
