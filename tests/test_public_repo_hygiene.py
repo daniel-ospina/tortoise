@@ -327,11 +327,11 @@ def test_a_value_on_the_following_indented_line_is_read(
         _write(repo, "docs/notes/former-sentinel.md", "---\n__flow_mapping__: x\n---\n"),
         # A flow collection that names NONE of the keys this guard reads is not a privacy
         # declaration, so refusing it would block honest work for nothing.
-        _write(
-            repo,
-            "docs/notes/innocent-flow.md",
-            "---\naudience: public\n{tags: [docs, public]}\n---\n",
-        ),
+        # A standalone flow collection naming no guard key: valid YAML, declares nothing
+        # about privacy. (The previous fixture put it AFTER `audience: public` at the same
+        # level, which is not valid YAML — it exercised the regex against a document an
+        # author could not write.)
+        _write(repo, "docs/notes/innocent-flow.md", "---\n{tags: [docs, public]}\n---\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *declared)
@@ -347,6 +347,67 @@ def test_a_value_on_the_following_indented_line_is_read(
     assert code == 1, out
     for path in unreadable:
         assert f"── {path}" in out, path
+
+    code, out, err = _run(capsys, "--root", str(repo), *published)
+    assert code == 0, out + err
+
+
+def test_a_flow_or_json_frontmatter_cannot_hide_a_declaration(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flow collection that NAMES a guard key is a declaration in a form we cannot read.
+
+    JSON frontmatter (`{ "audience": "private", ... }`) is an ordinary Jekyll/Hugo form, and
+    the arm was line-local and bare-word: the key is usually on ANOTHER line and always
+    QUOTED there, so `---\n{\n  "audience": "private"\n}\n---` published. Measured at
+    #15929 review: four valid spellings — single-line, multi-line, quoted, and a flow
+    sequence — all exited 0 while `yaml.safe_load` read a private declaration.
+
+    Refused as a PRIVATE declaration (not as an unknown), because precedence is the point:
+    a readable `audience: public` in the same file must not outbid it, and the refusal must
+    not print the two escapes — neither can lift a private declaration, and offering them is
+    what teaches `--no-verify`. The working remedy (restate it inline) is printed instead.
+    """
+    declared = [
+        _write(repo, "docs/notes/flow-bare.md", "---\n{confidential: true}\n---\n"),
+        _write(repo, "docs/notes/flow-json.md", '---\n{"confidential": true}\n---\n'),
+        _write(
+            repo,
+            "docs/notes/flow-json-multiline.md",
+            '---\n{\n  "title": "Pricing",\n  "audience": "private"\n}\n---\n',
+        ),
+        _write(repo, "docs/notes/flow-multiline.md", "---\n{\n  confidential: true\n}\n---\n"),
+        _write(repo, "docs/notes/flow-sequence.md", "---\n[confidential: true]\n---\n"),
+        # A flow spelling of the PUBLIC declaration is still a form we cannot read, so it is
+        # refused with the one remedy that works rather than silently trusted.
+        _write(repo, "docs/notes/flow-public.md", "---\n{audience: public}\n---\n"),
+        # Precedence: a readable public claim cannot outbid an unreadable private one.
+        _write(
+            repo,
+            "docs/notes/flow-outbidden.md",
+            "---\naudience: public\n{confidential: true}\n---\n",
+        ),
+        # Nor can the marker: it is the escape for an UNKNOWN, never for a declaration.
+        _write(
+            repo,
+            "docs/notes/flow-marked.md",
+            "---\n{confidential: true}\n---\n# public-repo-ok: stale template marker\n",
+        ),
+    ]
+    # A flow collection that names none of the guard keys is not a privacy declaration.
+    published = [
+        _write(repo, "docs/notes/flow-tags.md", "---\n{tags: [docs, public]}\n---\n"),
+    ]
+
+    code, out, _ = _run(capsys, "--root", str(repo), *declared)
+    assert code == 1, out
+    for path in declared:
+        assert f"── {path}" in out, path
+        block = _refusal_for(out, path)
+        assert "flow mapping" in block, path
+        # The escapes cannot lift this finding, so they are not offered as the remedy.
+        assert "public-repo-ok" not in block, path
+        assert "restate the declaration as ONE inline" in block, path
 
     code, out, err = _run(capsys, "--root", str(repo), *published)
     assert code == 0, out + err
@@ -676,6 +737,14 @@ def test_a_positional_path_is_normalised_before_it_is_graded(
     code, _, err = _run(capsys, "--root", str(repo), str(repo.parent / outside))
     assert code == 2, err
 
+    # A DIRECTORY, an absent path and a Windows-spelled path are not files this run graded,
+    # and reporting them as `checked` was a pass over nothing (#15929 review).
+    (repo / "docs" / "notes").mkdir(parents=True, exist_ok=True)
+    for positional in ("docs/notes", "docs/notes/", "docs/notes/nope.md", "docs\\notes\\x.md"):
+        code, out, err = _run(capsys, "--root", str(repo), positional)
+        assert code == 2, f"{positional}: {out}{err}"
+        assert "does not name a file in the working tree" in err, positional
+
     # `--diff` and positional paths are different target sets; silently letting the
     # positional branch win would grade the working tree with both flags ignored.
     with pytest.raises(SystemExit) as caught:
@@ -773,6 +842,29 @@ def test_a_missing_merge_base_is_announced_and_bounded(
     # bound is not a pass over nothing.
     assert "product/strategy/retired.md" not in out
     assert "docs/gtm/current.md" in out
+
+
+def test_a_file_that_cannot_be_read_is_not_a_pass(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`None` from the reader means "does not exist", never "I could not read it".
+
+    A `chmod 000` document that declares `confidential: true` graded clean — path rules
+    only, no warning, exit 0 — because an `OSError` and an absent file took the same return
+    value. "I did not check this" reading as "this is clean" is the class the positional
+    `UsageError` closed on the other axis (#15929 review), so an unreadable file is exit 2:
+    a third state, distinguishable from both a pass and a refusal."""
+    if os.geteuid() == 0:  # root reads it anyway; the case needs a permission bit to bite
+        pytest.skip("running as root: file permissions cannot make a file unreadable")
+    unreadable = _write(repo, "docs/notes/unreadable.md", "---\nconfidential: true\n---\n")
+    (repo / unreadable).chmod(0o000)
+    try:
+        code, out, err = _run(capsys, "--root", str(repo), unreadable)
+    finally:
+        (repo / unreadable).chmod(0o644)
+    assert code == 2, out + err
+    assert "cannot grade" in err
+    assert "OK" not in out
 
 
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(

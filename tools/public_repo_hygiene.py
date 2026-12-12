@@ -236,6 +236,12 @@ class Finding:
     layer: str
     rule: str
     reason: str
+    #: Whether the two documented escapes (`audience: public`, a `public-repo-ok` marker)
+    #: can lift this finding. FALSE for an explicit private declaration, because the rule the
+    #: module docstring states is that a private declaration is NEVER overridden — printing
+    #: those two recipes there offered an author remedies that cannot work, which is how a
+    #: gate teaches `--no-verify` (#15929 review).
+    escapes: bool = True
 
     @property
     def destination(self) -> str:
@@ -346,8 +352,8 @@ def _decode(raw: bytes) -> str | None:
     bytes, so the binary test classified it as unreadable and EVERY content arm was
     skipped — the path rules were the only layer left, and the overrides the refusal
     prints did not work either. Measured at #15921 review: `\ufeff---\nconfidential:
-    true\n---` encoded UTF-16LE and UTF-16BE both returned None from `_head_text` (so
-    `--all`, `--staged` and `--diff` all reported OK) while the byte-equivalent
+    true\n---` encoded UTF-16LE and UTF-16BE both returned None from the then-file-head
+    reader (so `--all`, `--staged` and `--diff` all reported OK) while the byte-equivalent
     UTF-8-BOM twin was refused. `Out-File`/`>` in PowerShell 5.1 and Notepad's
     "Unicode" produce exactly those bytes, so the population is the same one the
     `utf-8-sig` comment below names."""
@@ -372,10 +378,16 @@ def _decode(raw: bytes) -> str | None:
 #: silently ignored — the fail-closed direction, with `public-repo-ok` as the escape (see
 #: :func:`evaluate`'s step 6).
 GUARD_KEYS = frozenset({"audience", "confidential", "type"})
-#: A guard key named inside a FLOW collection (`{confidential: true}`), where the value is
-#: in a form this parser does not read. A flow collection that names none of them
-#: (`{tags: [public, docs]}`) is not a privacy declaration and is ignored.
-_GUARD_KEY_IN_FLOW = re.compile(r"(?:^|[{,\s])(audience|confidential|type)\s*:", re.IGNORECASE)
+#: A guard key named inside a FLOW collection (`{confidential: true}`, JSON frontmatter
+#: `{"confidential": true}`), where the value is in a form this parser does not read.
+#: Built FROM :data:`GUARD_KEYS` so a key added there cannot leave this arm blind, and
+#: tolerant of quotes (JSON keys) and of the collection spanning several lines.
+#: A flow collection that names none of them (`{tags: [public, docs]}`) is not a privacy
+#: declaration and is ignored.
+_GUARD_KEY_IN_FLOW = re.compile(
+    r"(?:^|[{,\[])\s*(?:" + "|".join(sorted(GUARD_KEYS)) + r")\s*:",
+    re.IGNORECASE,
+)
 BLOCK_SCALAR_INDICATORS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
 
 
@@ -438,6 +450,40 @@ def _scalar(value: str) -> str:
 _NESTED_VALUE = re.compile(r"(?:^[-?{\[])|(?:^[^\s#'\"][^:]*:(?:\s|$))")
 
 
+def _flow_depth(line: str) -> int:
+    """How many flow collections this line OPENS (negative when it closes more).
+
+    Quotes and a `#` comment are respected, because `{"a: b"}` opens one collection and a
+    `#` after a value opens nothing. `(`/`)` are not YAML flow delimiters and are ignored."""
+    depth = 0
+    quote = ""
+    for char in line:
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in {'"', "'"}:
+            quote = char
+        elif char == "#":
+            break
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+    return depth
+
+
+def _flow_names_guard_key(flow: Sequence[str]) -> bool:
+    """Does a flow collection (possibly spanning lines) name a key this guard reads?
+
+    ⛔ The `{`/`[` and the key are often on DIFFERENT lines, and a JSON key is QUOTED — a
+    line-local, bare-word scan missed `{\n  "audience": "private"\n}`, which is ordinary
+    Jekyll/Hugo JSON frontmatter and read as no declaration at all (#15929 review). Quotes
+    are stripped before the scan, and the whole collection is joined first.
+    """
+    text = "\n".join(flow)
+    return bool(_GUARD_KEY_IN_FLOW.search(text.replace('"', "").replace("'", "")))
+
+
 def _block_value(lines: Sequence[str], index: int) -> str:
     """The value a `key:` wrote on the FOLLOWING indented line(s).
 
@@ -494,23 +540,34 @@ def frontmatter(text: str) -> Frontmatter:
     if start >= len(lines) or lines[start].strip() != "---":
         return Frontmatter()
     fields = Frontmatter()
+    #: Lines of an open flow collection; a `{…}` may span several lines (JSON frontmatter).
+    flow: list[str] = []
+    flow_depth = 0
     for index in range(start + 1, len(lines)):
         line = lines[index]
         if line.strip() in {"---", "..."}:
             break
+        if flow_depth > 0:
+            flow.append(line)
+            flow_depth += _flow_depth(line)
+            if flow_depth <= 0:
+                if _flow_names_guard_key(flow):
+                    fields.unreadable_flow = True
+                flow, flow_depth = [], 0
+            continue
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
             continue
-        # A FLOW collection (`{confidential: true}`) has no `key:` line at all, so every
-        # declaration inside it is invisible to this parser — recorded as unreadable rather
-        # than skipped, because skipping it is the fail-open direction.
+        # A FLOW collection (`{confidential: true}`, `{"confidential": true}`) has no
+        # `key:` line at all, so every declaration inside it is invisible to this parser.
+        # It is a DECLARATION only if it names a key this guard reads; a collection that
+        # names none of them (`{tags: [public, docs]}`) declares nothing and is ignored.
         if line[:1] in {"{", "["}:
-            # A flow collection is not parsed here. It is a DECLARATION only if it names a
-            # key this guard reads: `{confidential: true}` is a declaration in a form we
-            # cannot verify (and, per precedence, is then treated as private), while
-            # `{tags: [public, docs]}` declares nothing about privacy and refusing it would
-            # block honest work for nothing.
-            if _GUARD_KEY_IN_FLOW.search(line):
-                fields.unreadable_flow = True
+            flow_depth = _flow_depth(line)
+            flow = [line]
+            if flow_depth <= 0:
+                if _flow_names_guard_key(flow):
+                    fields.unreadable_flow = True
+                flow, flow_depth = [], 0
             continue
         key, sep, value = line.partition(":")
         if not sep:
@@ -525,6 +582,10 @@ def frontmatter(text: str) -> Frontmatter:
             if block:
                 scalar = block
         fields[name] = scalar
+    if flow and flow_depth > 0:
+        # Unterminated inside the frontmatter block: a collection this parser cannot close
+        # is one it cannot read, so it is refused rather than dropped on the floor.
+        fields.unreadable_flow = True
     return fields
 
 
@@ -551,11 +612,15 @@ def override_reason(text: str) -> str | None:
     return None
 
 
-def _hard_private_declaration(fields: dict[str, str]) -> str | None:
+def _hard_private_declaration(fields: Frontmatter) -> str | None:
     """Why the frontmatter declares this document private, or None.
 
-    These two beat every override — see the module docstring — because publishing
-    is the failure that cannot be undone by a later commit."""
+    THREE arms, and they beat every override — see the module docstring — because
+    publishing is the failure that cannot be undone by a later commit. The third is the one
+    that needs the :class:`Frontmatter` type rather than a plain `dict`: a flow collection
+    that names a guard key is a declaration in a form this parser cannot read, and treating
+    it as PRIVATE (rather than as unknown) is what keeps `---\naudience: public\n
+    {confidential: true}\n---` from publishing while its inline twin is refused."""
     if fields.get("audience", "").strip().lower() == "private":
         return "the file's YAML frontmatter declares `audience: private`"
     if fields.get("confidential", "").strip().lower() in _TRUE_VALUES:
@@ -616,6 +681,7 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             layer="path/frontmatter",
             rule="private-frontmatter",
             reason=declared,
+            escapes=False,
         )
 
     if lenient is not None and override_reason(lenient) is not None:
@@ -647,9 +713,10 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             ),
         )
 
-    # 6. a guard key whose value this parser cannot READ → refuse. `type: >` with the
-    #    value on the next (indented, therefore skipped) line is a declaration the guard
-    #    would otherwise ignore, and ignoring a declaration is the fail-open direction.
+    # 6. a guard key whose value this parser cannot READ → refuse. A block whose value is
+    #    a nested mapping, a sequence, or more than one line is a declaration the guard
+    #    cannot reduce, and ignoring a declaration is the fail-open direction. (A value on
+    #    ONE indented line IS read — `_block_value` — so it never reaches here.)
     #    A `public-repo-ok` marker still lifts it, because it is not a known-private
     #    declaration — the override beats an UNKNOWN, never a violation of the rule above.
     #    (`unreadable_flow` is NOT here: a flow collection that names a guard key is refused
@@ -695,8 +762,13 @@ def _filesystem_reader(root: Path) -> Reader:
         try:
             with full.open("rb") as handle:
                 return handle.read(HEAD_BYTES)
-        except OSError:
-            return None
+        except OSError as exc:
+            # ⛔ NOT `None`. `None` is this Reader's "the object does not exist" answer, and
+            # a file that cannot be READ is not a file with nothing to say: `None` graded it
+            # clean (path rules only, no warning, exit 0), so a `chmod 000` document that
+            # declared `confidential: true` reported "OK — nothing private-looking" (#15929
+            # review). "I could not read this" must never read as "this is clean".
+            raise UsageError(f"{path}: {exc}") from exc
 
     return read
 
@@ -745,7 +817,19 @@ def _git_blob_reader(root: Path, spec: str) -> Reader:
         except OSError as exc:  # git absent
             raise UsageError(f"cannot run git: {exc}") from exc
         if proc.returncode != 0:
-            return None
+            # `git show` fails for two different reasons and only ONE of them means "not
+            # part of this artifact": a missing object is an answer, a broken one is not.
+            detail = proc.stderr.decode("utf-8", "replace").strip()
+            absent = (
+                "does not exist" in detail
+                or "not in the index" in detail
+                or "exists on disk, but not in" in detail
+                or "unknown revision" in detail
+                or "invalid object name" in detail
+            )
+            if absent:
+                return None
+            raise UsageError(f"cannot read {path} at {spec}: {detail or 'git show failed'}")
         return proc.stdout[:HEAD_BYTES]
 
     return read
@@ -903,6 +987,10 @@ def render(findings: Sequence[Finding]) -> str:
                 "   WHERE TO PUT IT INSTEAD:",
                 f"        {finding.destination}",
                 f"        (in a sibling checkout of the private repo: ../{finding.destination})",
+            ]
+        )
+        lines.extend(
+            [
                 "   HOW TO OVERRIDE (only if this file really is safe to publish):",
                 "        markdown -> add `audience: public` to the YAML frontmatter, e.g.",
                 "            ---",
@@ -912,6 +1000,14 @@ def render(findings: Sequence[Finding]) -> str:
                 f"            # {OVERRIDE_MARKER} <one-line reason this is safe to publish>",
                 "        An `audience: private` / `confidential: true` in the same file wins over",
                 "        both: an explicit private declaration is never overridden.",
+                "",
+            ]
+            if finding.escapes
+            else [
+                "   HOW TO FIX (this one is not overridable):",
+                "        restate the declaration as ONE inline `key: value` line — an explicit",
+                "        private declaration is refused outright, because publishing cannot be",
+                "        undone by a later commit.",
                 "",
             ]
         )
@@ -1088,8 +1184,6 @@ def semantic_findings(
         if text is None:
             continue
         fields = frontmatter(text)
-        if _hard_private_declaration(fields) is not None:
-            continue  # a refusal Layer 1 already produced; never silently skipped
         if _declares_public(fields):
             continue
         # ⛔ The SAME override Layer 1 honours, or a Layer 1.5 refusal would tell an
@@ -1293,7 +1387,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     deterministic: dict[str, Finding] = {}
     for path in targets:
-        finding = evaluate(path, root, reader)
+        try:
+            finding = evaluate(path, root, reader)
+        except UsageError as exc:
+            # A file the reader could not read is a file this run could not grade; the
+            # third state is the honest answer, never a pass over it.
+            _warn(f"cannot grade {exc}")
+            return 2
         if finding is not None:
             deterministic[path] = finding
 
