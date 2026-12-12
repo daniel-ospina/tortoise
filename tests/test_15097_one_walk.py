@@ -326,13 +326,17 @@ def test_a_source_payload_is_not_handed_to_the_expand_arm(sdk):
     url = "doc://15097-payload-bearing.md"
     point = sdk._create_point("statement", "a claim with a payload-bearing source",
                              extractedFrom=url)["id"]
-    _graph(sdk).query(
-        "MATCH (s:Source {url:$u}) SET s.text = $secret, s.content = $secret",
+    # ⛔ #15735 — the neighbour is identified by its CANONICAL id now; the url
+    # rides `related_content` (the entry's legitimate text). Reading the url out
+    # of `related_id` was asserting the pre-slice-2 `id == url` shape.
+    src_id = _graph(sdk).query(
+        "MATCH (s:Source {url:$u}) "
+        "SET s.text = $secret, s.content = $secret "
+        "RETURN s.id",
         params={"u": url, "secret": "UNPUBLISHABLE-SOURCE-PAYLOAD"},
-    )
-
+    ).result_set[0][0]
     entries = sdk.explore_connections(point, include_content=True)
-    source_entries = [e for e in entries if e["related_id"] == url]
+    source_entries = [e for e in entries if e["related_id"] == src_id]
     assert source_entries, f"the Source neighbour vanished: {entries!r}"
     assert all("UNPUBLISHABLE-SOURCE-PAYLOAD" not in e["related_content"]
                for e in source_entries), (

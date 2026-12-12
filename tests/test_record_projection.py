@@ -519,7 +519,8 @@ def test_9881_the_semantic_layer_keys_on_id_and_the_reader_sees_the_forward_ddl(
     # addressed by `id`.
     assert key_props["Point"] == "id"
     assert key_props["Event"] == "id"
-    assert key_props["Source"] == "url"
+    # #15702 slice 2 — `Source` joins every other canonical label on `id`.
+    assert key_props["Source"] == "id"
     assert key_props["Session"] == "id"
 
 
@@ -1698,7 +1699,9 @@ def test_a_record_sourced_rebuild_materialises_the_provenance_edge():
     })
     built = cp.relation_statement(rel)
     assert built.cypher == (
-        "MATCH (src:Point {id:$src_key}), (tgt:Source {url:$tgt_key}) "
+        # #15702 slice 2 — a `:Source` is addressed by its `id`, the same
+        # property `NODE_TABLES["source"]` keys the row on.
+        "MATCH (src:Point {id:$src_key}), (tgt:Source {id:$tgt_key}) "
         "MERGE (src)-[r:extractedFrom {idx:$idx}]->(tgt) SET r += $props"
     ), built.cypher
     assert built.params["src_key"] == _SNAPSHOT["id"]
@@ -3369,15 +3372,33 @@ def test_a_present_but_unusable_source_url_is_refused_not_silently_repaired():
     transaction. The module's rule is to fail where the record is known
     (#9200 review, P2).
     """
-    for unusable in ("", None):
+    # ⛔ #15735 review (P0) — `None` is NOT in this list any more, and that is a
+    # MEASUREMENT, not a concession: `EventAPI.add_document` and every `tortoise
+    # ingest` door always EMIT `source_url`, with `None` when the caller named no
+    # provenance. Reading a present-but-`None` key as "a producer that named an
+    # identity it cannot express" refused every such document record for ever —
+    # `plan_refused` is a counter plus a warning, never a raise, and a replay of
+    # the same line re-refuses. The arm is for a value the producer MEANT.
+    for unusable in ("", 7):
         record = {"type": "DocumentCreated", "ts": "T", "id": "d1",
                   "url": unusable, "title": "t"}
         with pytest.raises(rp.RecordProjectionError, match="no usable 'url' key"):
             rp.mutations_for(record, org_id="o", graph_id="g")
 
-    # ABSENCE is the shape a producer really emits (`add_document` sends `id`
-    # and no `url`), and it still projects — with the key column agreeing with
-    # the resolved key, which is the invariant the schema pins.
+    # …and an EXPLICIT `None` is the absent shape, so it projects.
+    blank = {"type": "DocumentCreated", "ts": "T", "id": "d1", "url": None,
+             "source_url": None, "title": "t"}
+    assert list(rp.mutations_for(blank, org_id="o", graph_id="g")), (
+        "a producer that always emits the key with `None` must still project")
+
+    # ABSENCE is the shape a producer really emits, and it still projects — with
+    # the key column agreeing with the resolved key, which is the invariant the
+    # schema pins. ⛔ #15735 review (P0): `add_document` and every `tortoise
+    # ingest` door emit `source_url` ALWAYS, with value `None` when the caller
+    # named no provenance — so "present but unusable" must mean a value the
+    # producer MEANT (`""`, a non-string), never an explicit `None`. Treating
+    # `None` as unusable refused every such document record permanently
+    # (`plan_refused` is a counter, not a raise, and a replay re-refuses).
     absent = {"type": "DocumentCreated", "ts": "T", "id": "d1", "title": "t"}
     source = next(s for s in rp.mutations_for(absent, org_id="o", graph_id="g")
                   if s.sql.startswith("INSERT INTO public.source"))

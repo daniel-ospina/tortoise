@@ -453,26 +453,36 @@ class TestIdentityIsKindPlusId:
             "live Point destroyed on replay: the fold matched a node it does "
             "not own — #3860")
 
-    def test_source_url_delete_not_suppressed_by_later_point_same_id(self, env):
-        """T1 + T2 for the OTHER public non-namespaced producer: a Source's
-        id IS the raw ingestion URL (``create_source`` → ``_create_entity
-        ("Source", url, ...)``). No raw journal needed."""
+    def test_source_id_delete_not_suppressed_by_later_point_same_id(self, env):
+        """T1 + T2 for the OTHER public non-namespaced producer: ``create_source``
+        mints a canonical id, and a POINT may later claim the SAME id string.
+
+        ⛔ #15735 — the collision is the test's subject, not the spelling of the
+        id: a `:Source`'s id is now the opaque canonical `src_…` (it was the raw
+        ingestion URL), so the shared string the Point is created with is the
+        Source's own canonical id. The invariant is unchanged: a Source delete
+        must be KIND-scoped, or a same-id Point suppresses it and the deleted
+        Source resurrects (#3860).
+        """
         sdk, events = env
         proj = sdk._get_proj()
         url = "https://collide.test/3860-source-url"
-        sdk.register_source(url, "document")
-        assert _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id", i=url)
+        collide_id = sdk.register_source(url, "document")["id"]
+        assert _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id", i=collide_id)
 
         assert sdk._delete_entity(url) is True
-        assert not _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id", i=url)
+        assert not _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id",
+                        i=collide_id)
 
-        sdk._create_point("statement", "collide-point", id=url)
-        assert _point(proj, url)
+        sdk._create_point("statement", "collide-point", id=collide_id)
+        assert _point(proj, collide_id)
 
         proj.rebuild_all(str(events), confirm_destructive=True)
-        assert not _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id", i=url), (
-            "deleted Source (id == URL) resurrected — #3860")
-        assert _point(proj, url), (
+        assert not _ids(proj, "MATCH (s:Source {id:$i}) RETURN s.id",
+                        i=collide_id), (
+            "deleted Source resurrected when a Point later claimed its id — "
+            "#3860")
+        assert _point(proj, collide_id), (
             "live Point destroyed on replay — #3860")
 
     def test_rebuild_dispatch_arm_is_kind_scoped(self, env):

@@ -929,10 +929,12 @@ def test_a_title_held_by_THREE_document_Sources_wires_them_ALL(wired) -> None:
     """
     sdk, proj, events, journal = wired
     urls = set()
+    ids = set()
     for i in range(3):
         row = sdk.register_source(f"https://example.test/same/{i}", "document",
                                 title="Same Title", documentKind="report")
         urls.add(row.get("url") or _nid(row))
+        ids.add(row["id"])
     assert len(urls) == 3, f"the carriers collapsed: {urls}"
 
     sdk._create_event("titled", "event", aboutDocument="Same Title")
@@ -950,7 +952,10 @@ def test_a_title_held_by_THREE_document_Sources_wires_them_ALL(wired) -> None:
 
     link = _event_records(journal, "titled")[0]["aboutLinks"][0]
     assert link["rel"] == "aboutDocument", f"wrong rel: {link!r}"
-    assert sorted(link["targets"]) == sorted(urls), (
+    # #15702 slice 2 — the descriptor carries each carrier's canonical `id`,
+    # which is the property every writer and the record's `node_key` address it
+    # by. The url is the lookup a caller names it with, not the identity.
+    assert sorted(link["targets"]) == sorted(ids), (
         "the record pinned a subset of the carriers live addressed — an "
         f"append-only journal cannot repair that: {link!r}")
     assert link["mint_if_absent"] is False, (
@@ -1482,8 +1487,9 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
 
     sdk, proj, events, journal = wired
     url = "https://example.test/docs/5265-reach"
-    sdk.register_source(url, "document", title="Reach Doc 5265",
-                      documentKind="report")
+    _src = sdk.register_source(url, "document", title="Reach Doc 5265",
+                              documentKind="report")
+    sid = _src["id"]
     sdk._create_event("reach-5265", "event", aboutDocument="Reach Doc 5265")
     assert _counts(proj)["aboutDocument"] == 1, (
         "live did not wire the document link")
@@ -1492,8 +1498,10 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
     pinned = [r for r in records if r.get("type") == "EventRecorded"]
     assert len(pinned) == 1, pinned
     link = pinned[0]["aboutLinks"][0]
+    # #15702 slice 2 — the descriptor is addressed by the canonical `id`, which
+    # is what the graph's replay match and the record's `node_key` both use.
     assert (link["rel"], link["target_label"], link["resolve_key"]) == (
-        "aboutDocument", "Source", url), link
+        "aboutDocument", "Source", sid), link
     link["targets"] = ["ghost-id-not-a-node"]
     with open(journal, "w", encoding="utf-8") as fh:
         for record in records:
@@ -1509,7 +1517,7 @@ def test_the_name_path_aboutdocument_arm_reaches_the_kind_guarded_resolver(
     monkeypatch.setattr(edges_mod, "resolve_structural_target", spy)
     proj.rebuild_all(str(events), confirm_destructive=True)
 
-    assert ("Source", url, "aboutDocument") in calls, (
+    assert ("Source", sid, "aboutDocument") in calls, (
         "the name-path aboutDocument arm no longer resolves through the "
         f"documentKind-guarded resolver: {calls}")
     assert _counts(proj)["aboutDocument"] == 1, (

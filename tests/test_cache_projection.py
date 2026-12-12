@@ -530,13 +530,16 @@ def test_key_properties_are_the_interface_e_contract_read_from_the_ddl():
         "Event": "id",
         "Subject": "id",
         "Object": "id",
-        "Source": "url",
+        # #15702 slice 2 — `Source` keys on its immutable `id`; `url` is the
+        # mutable lookup property (`20261212000001_record_source_id_key.sql`).
+        "Source": "id",
         "Session": "id",
     }
     assert expected == cp.KEY_PROPERTY
     for name in ("20261012000001_record_event_stream.sql",
                  "20261027000001_record_semantic_id_key.sql",
-                 "20261210000005_record_event_id_key.sql"):
+                 "20261210000005_record_event_id_key.sql",
+                 "20261212000001_record_source_id_key.sql"):
         sql = (MIGRATIONS / name).read_text()
         assert "key_property" in sql, "the DDL moved — re-read the parser"
     # The pre-move declaration is still ON DISK (append-only history) and the
@@ -551,7 +554,7 @@ def test_a_node_key_is_the_labels_contract_key():
     # natural key, so it can no longer BE the key.
     assert _node("Subject", {"id": "acme", "name": "acme"}).key == "acme"
     assert _node("Point", {"id": "1a-1"}).key == "1a-1"
-    assert _node("Source", {"url": "https://x"}).key == "https://x"
+    assert _node("Source", {"id": "src_1", "url": "https://x"}).key == "src_1"
     assert _node("Event", {"id": "ev-1", "event_id": "ev-1"}).key == "ev-1"
     with pytest.raises(cp.UnprojectableRecord):
         _node("Point", {"id": None})
@@ -560,7 +563,7 @@ def test_a_node_key_is_the_labels_contract_key():
 def test_the_key_property_is_projected_as_a_property_too():
     """`id`/`name`/`url` are PRIMARY properties, not only MERGE coordinates."""
     assert _node("Subject", {"id": "acme", "name": "acme"}).props["name"] == "acme"
-    assert _node("Source", {"url": "https://x"}).props["url"] == "https://x"
+    assert _node("Source", {"id": "src_1", "url": "https://x"}).props["url"] == "https://x"
 
 
 def test_the_props_tail_keeps_its_verbatim_property_names():

@@ -377,7 +377,12 @@ def test_a_reserved_envelope_prop_cannot_forge_or_suppress_the_record(env):
         _kw = {"props": {name: _value}} if name == "self" else {name: _value}
         sdk.register_source(url, "document", **_kw)
         _bypass[url] = name
-    _src = {e.get("id"): e for e in _journal(events)
+    # ⛔ #15735 — the record is keyed on the node's CANONICAL id, and the url it
+    # was addressed by rides the payload's `url` field (the lookup property). The
+    # loop below is keyed by the url it passed, so it must read that field: an
+    # `e.get("id")` lookup was asserting the pre-slice-2 `id == url` shape and
+    # reported a MISSING record for every name.
+    _src = {(e.get("url") or e.get("id")): e for e in _journal(events)
             if e.get("type") == "SourceCreated"}
     for url, name in _bypass.items():
         src = _src.get(url)
