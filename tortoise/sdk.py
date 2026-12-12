@@ -11679,7 +11679,24 @@ _CREATE_ENTITY_TYPE_ARMS = (*_ENTITY_ITEM_LABELS, "point", "diary")
 #: would delete one of them — the write is the fact, not the sentence. Read by
 #: ``_create_point``, which is why the rule reaches every door that writes one
 #: (`tortoise_diary_write`, `create_entity(type='diary')`, `create_point`).
-_JOURNAL_KINDS = frozenset({"diary"})
+#:
+#: ⛔ ``assessment`` IS A JOURNAL TOO, and for the same reason (#15700 review
+#: P1). An assessment records that a measurement was MADE of ONE named source by
+#: ONE named assessor, with its own ``createdAt`` and a ``assessorReputation``
+#: SNAPSHOT taken at write time — so its identity is the TRIPLE
+#: (targetSource, assessor, measurement instant), and NOT its free-text
+#: ``rationale``. Two assessments of two different sources can legitimately carry
+#: the same rationale sentence, and folding them does not delete a duplicate
+#: sentence: it DELETES AN ASSESSMENT, then rewrites the survivor's
+#: ``targetSource``/``score``/``assessorReputation``/``createdAt`` from the second
+#: caller's props. That is three documented invariants broken by one fold
+#: (latest-wins per (url, assessor); reputation snapshotted, never rewritten;
+#: and the ``p.id <> $new_id`` outdated-sweep then excludes the wrong row), so
+#: two independent source assessments silently became one. Stated at the WRITER
+#: so every spelling is covered, and pinned by
+#: `tests/test_15700_unified_dedup.py::
+#: test_two_source_assessments_with_one_rationale_stay_distinct`.
+_JOURNAL_KINDS = frozenset({"diary", "assessment"})
 
 
 def _indefinite(phrase: str) -> str:
@@ -19253,6 +19270,8 @@ class TortoiseSDK:
         #     caller named (measured: a caller-minted point vanished,
         #     `test_prior_bound_4509`).
         _dedup_asked = "dedup" in props
+        # (see `_JOURNAL_KINDS` immediately below for the kinds that never fold,
+        # `assessment` included — its identity is the measurement, not its prose)
         dedup = props.pop("dedup", True)
         # ⛔ A JOURNAL KIND NEVER FOLDS, whatever the default is and whatever the
         # caller asks for. `diary` is the kind `tortoise_diary_write` writes, and

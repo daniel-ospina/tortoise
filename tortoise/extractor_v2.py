@@ -10696,6 +10696,56 @@ def _pure_single_slot_substitution(a: str, b: str) -> bool:
             and not inserted and not deleted)
 
 
+def _pure_block_substitution(a: str, b: str) -> bool:
+    """True when the pair differs by a MULTI-TOKEN content block swap.
+
+    The N>=2 form of :func:`_pure_single_slot_substitution`, and the fix for the
+    fold leak #15700's review found (P1): dropping the generic two-way arm
+    (`generic_substitution=False`) let a pair differing ONLY in a two-word
+    predicate/subject noun phrase fold whenever the values agreed —
+    ``"zebra migration claim number 00"`` onto ``"zebra sighting report number
+    00"``. Those are two different claims (a DIFFERENT thing was reported), and
+    D12/O4 forbids folding "across differences in … names … scopes".
+
+    The discriminator is the same one the single-slot arm uses, read at any
+    block size: a pure SWAP — one contiguous replace block, the SAME number of
+    tokens on both sides, and NO insert and NO delete anywhere. A genuine
+    paraphrase is not that shape, because re-wording ADDS or DROPS material
+    (all four committed paraphrase fixtures do: `validated` -> `that meets …
+    requirement` inserts, `we need 22 more` -> `22 are outstanding` drops, the
+    corpus pair does both). A minimal pair at any arity swaps a block and leaves
+    every other position identical — which is a substitution, not a re-wording.
+
+    Deliberately NOT a general "one-sided tokens must overlap" rule: every real
+    paraphrase has disjoint one-sided tokens by construction (that is what
+    re-wording means), so such a rule would refuse all four fixtures and reverse
+    #14691's fix. The structure — not the token overlap — is the signal.
+
+    Residual, stated rather than claimed away: an UNEQUAL-length disjoint
+    substitution with no insert/delete (``"migration claim"`` -> ``"sighting
+    report log"``) does not read as a swap and still folds; it is narrower than
+    the arm this predicate closes and is carried by the same disclosed residual
+    as before.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
+    replaced_a = replaced_b = inserted = deleted = 0
+    replace_blocks = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            replace_blocks += 1
+            replaced_a += i2 - i1
+            replaced_b += j2 - j1
+        elif tag == "insert":
+            inserted += j2 - j1
+        elif tag == "delete":
+            deleted += i2 - i1
+    return (replace_blocks == 1 and replaced_a == replaced_b
+            and replaced_a >= 2 and not inserted and not deleted)
+
+
 def _reordered_content(a: str, b: str) -> bool:
     """True when the pair carries the SAME content words in a DIFFERENT order.
 
@@ -10861,11 +10911,25 @@ def supersede_allowed(a: str, b: str) -> bool:
 #     call, and it is deliberately narrow — a pair whose values disagree, or
 #     which shares no content token, stays NEW.
 #
+# ⛔ THE SUBSTITUTION ARITY.  Dropping the generic two-way arm did NOT licence a
+# name/predicate substitution: the guard keeps a minimal pair at EVERY arity,
+# via `_pure_single_slot_substitution` (one token swapped) and
+# `_pure_block_substitution` (N>=2 swapped with nothing added or dropped).  The
+# first draft carried only the arity-1 arm, and the #8447 fixture's own diff
+# showed what that cost — "zebra migration claim number 00" folded onto "zebra
+# sighting report number 00" because a two-word predicate substitution shares a
+# value and a subject anchor.  A fold there retires a claim the caller wrote
+# about a DIFFERENT thing, which D12/O4 forbids by name ("names … scopes").
+#
 # ⛔ WHAT THIS DOES NOT CLAIM: that a guard-clean pair with equal values is
-# ALWAYS one claim.  A predicate substitution between two value-equal, name-free
-# statements ("we hold 18 accounts" / "we hold 18 customers") shares no
-# distinguishing dimension the deterministic vocabulary can read, and it is the
-# ONE residual this arm carries.  It is bounded by the value-agreement
+# ALWAYS one claim.  An UNEQUAL-length predicate substitution between two
+# value-equal, name-free statements ("we hold 18 accounts" / "we hold 18
+# customers") is a swap the alignment cannot read as a minimal pair, so it
+# shares no distinguishing dimension the deterministic vocabulary can see.  It is
+# the ONE residual `value_anchored_paraphrase` still carries — now bounded to
+# UNEQUAL-length swaps only, because the equal-length multi-token case is refused
+# by `_pure_block_substitution` (a one-slot or N-slot minimal pair is a
+# substitution at every arity).  It is bounded further by the value-agreement
 # precondition (the first dimension D12/O4 names) and by the shared-anchor
 # precondition, it is disclosed in `docs/architecture/DEDUP-SERVICE.md`, and it
 # is measurable: `tests/test_15700_unified_dedup.py` pins the guard against the
@@ -10910,6 +10974,15 @@ def hard_never_across_difference(a: str, b: str) -> str | None:
         if date_a != date_b:
             return "date"
         if _reordered_content(a, b) or _reversed_shared_content(a, b):
+            return "substituted_content"
+        if _pure_block_substitution(a, b):
+            # A MULTI-token minimal pair — a name/predicate noun phrase standing
+            # where a different one stood, with nothing added or dropped. The
+            # single-slot arm below answers only arity 1; without this arm a
+            # two-word substitution folded whenever its values agreed, which is
+            # exactly the leak #15700's review measured on the #8447 fixture
+            # ("migration claim" onto "sighting report"). D12/O4 names that as a
+            # distinguishing difference at any arity.
             return "substituted_content"
         if _pure_single_slot_substitution(a, b):
             # A minimal pair is a SUBSTITUTION: one content word stands where

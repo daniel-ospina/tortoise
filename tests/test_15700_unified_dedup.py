@@ -223,6 +223,57 @@ def test_a_paraphrase_folds_and_attaches_without_touching_the_canonical(a, b):
     assert canon["content"] == before
 
 
+def test_a_multi_token_predicate_substitution_never_folds():
+    """A two-word subject/predicate swap with an EQUAL value is two claims.
+
+    ⛔ The #8447 review finding (P1), pinned at the decision layer: dropping the
+    generic two-way arm must not licence a name/predicate substitution. These
+    pairs report on a DIFFERENT thing (a migration claim vs a sighting report)
+    and carry the same number, so every other guard is satisfied — only the
+    substitution arm can refuse them. Both write directions are asserted, because
+    the leak was symmetric and a one-directional pin would miss half of it.
+
+    D12/O4 names the dimension directly ("never fold across differences in …
+    names … scopes"), so a fold here retires a claim the caller wrote, which the
+    ruling calls memory loss. A false KEEP is the acceptable side of that
+    asymmetry — which is why the committed paraphrase fixtures (all of them
+    insert or drop material) still fold, asserted in the same test so a fix that
+    narrowed paraphrases too would be visible here rather than in a recall number.
+    """
+    for a, b in (
+        ("zebra migration claim number 00",
+         "zebra sighting report number 00"),
+        ("zebra sighting report number 00",
+         "zebra migration claim number 00"),
+        ("the northern route cost 12 units",
+         "the southern track cost 12 units"),
+    ):
+        for mode in (CallerMode.EXTRACTION, CallerMode.AUTHORED):
+            decision = resolve_claim(
+                {"content": b}, [_prior(a)], mode=mode,
+                # a hostile arbiter must not rescue a substitution either
+                merge_flagged=True)
+            assert decision.outcome not in svc.FOLD_OUTCOMES, (
+                f"a multi-token substitution folded in {mode}: "
+                f"{a!r} -> {b!r} ({decision.outcome})")
+
+    # …and the genuine paraphrases still fold, so the refusal is about the
+    # SUBSTITUTION shape and not about length or noun phrases in general.
+    for a, b in (
+        ("Our goal is to reach 40 restaurant accounts by December.",
+         "We are still chasing the same number as at the start of the year, "
+         "forty restaurant accounts by the end of December."),
+        ("ColdPath Logistics offers a 9pm cutoff and a validated cold-chain "
+         "certificate.",
+         "ColdPath Logistics offers a 9pm cutoff that meets the cold-chain "
+         "certificate requirement."),
+    ):
+        decision = resolve_claim(
+            {"content": b}, [_prior(a)], mode=CallerMode.EXTRACTION)
+        assert decision.outcome in svc.FOLD_OUTCOMES, (
+            f"a genuine paraphrase stopped folding: {a!r} -> {b!r}")
+
+
 def test_an_unrelated_claim_and_a_value_change_are_not_folds():
     """The control: a claim sharing nothing must mint, and a changed VALUE is a
     revision (SUPERSEDE) — never a fold, never a silent retirement of a rival."""
@@ -282,6 +333,50 @@ def test_the_authored_door_dedups_by_default_and_says_so(sdk_factory):
             type="point", name=PARAPHRASE, props={"dedup": False})
         assert bypass["node"]["id"] != first_id, (
             "dedup=False must mint a distinct claim: " + repr(bypass))
+    finally:
+        sdk.close()
+
+
+def test_two_source_assessments_with_one_rationale_stay_distinct(sdk_factory):
+    """`assessment` is a JOURNAL kind: an equal rationale never folds two rows.
+
+    ⛔ The #15700 review's second P1. An assessment's identity is the measurement
+    (targetSource, assessor, instant), NOT its free-text rationale, so folding on
+    matching prose deletes an assessment and REWRITES the survivor's
+    `targetSource`/`score`/`assessorReputation`/`createdAt` from a second
+    caller's props. That breaks three documented invariants at once (latest-wins
+    per (url, assessor); reputation snapshotted at write time; the outdated sweep
+    excluding the right row), so the assertion is the full row set per source —
+    not merely that two ids exist.
+    """
+    sdk = sdk_factory()
+    try:
+        shared_rationale = "primary filing, domain-authoritative"
+        first = sdk.manage_source_trust(
+            "https://u1.test/doc", score=0.8, assessor="assessor-a",
+            rationale=shared_rationale)
+        second = sdk.manage_source_trust(
+            "https://u2.test/doc", score=0.1, assessor="assessor-b",
+            rationale=shared_rationale)
+        assert first.get("folded_into") is None
+        assert second.get("folded_into") is None, (
+            "an assessment of a DIFFERENT source folded onto the first: "
+            + repr(second))
+
+        rows = sdk._get_proj().g.query(
+            "MATCH (p:Point {pointKind:'assessment'}) "
+            "RETURN p.id, p.targetSource, p.assessor, p.score, p.createdAt"
+        ).result_set
+        by_source = {r[1]: r for r in rows if r[1] in
+                     ("https://u1.test/doc", "https://u2.test/doc")}
+        assert len(rows) == 2, f"two assessments became one: {rows!r}"
+        assert by_source["https://u1.test/doc"][2] == "assessor-a"
+        assert by_source["https://u1.test/doc"][3] == 0.8
+        assert by_source["https://u2.test/doc"][2] == "assessor-b"
+        assert by_source["https://u2.test/doc"][3] == 0.1
+        # …and each keeps its OWN write instant (never rewritten onto a survivor).
+        assert by_source["https://u1.test/doc"][4]
+        assert by_source["https://u2.test/doc"][4]
     finally:
         sdk.close()
 
