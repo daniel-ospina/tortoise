@@ -152,9 +152,13 @@ mode → teach-human fallback).
 > required, and enabled plugins can add their own `mcp_config.json`). The
 > optional local capture seam is a hook pair in
 > `hooks.json`: `Stop` files the session, `SessionStart` fires the install
-> probe. `tortoise install antigravity` writes both halves;
-> `tortoise install antigravity --uninstall` removes both, and
-> `tortoise record off --harness antigravity` stops only the recorder. Two
+> probe. Hook scope depends on where `hooks.json` lives: `~/.gemini/config/hooks.json`
+> applies to all workspaces for your current OS user only (never system-wide or
+> other/admin users), while `<project>/.agents/hooks.json` scopes hooks to that
+> single repository only. `tortoise install antigravity` (or
+> `tortoise record on --harness antigravity`) supports `--scope workspace --dir <repo>`
+> for repo-only hooks, `tortoise install antigravity --uninstall` removes both
+> halves, and `tortoise record off --harness antigravity` stops only the recorder. Two
 > client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
 > by **hook name**, so ours is a hook named `tortoise` (not an event at the top
 > level), and MCP tools are **lazy-loaded** by default — reach them through

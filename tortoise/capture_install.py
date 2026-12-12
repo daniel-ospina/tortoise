@@ -1091,13 +1091,22 @@ def antigravity_home(home: Path) -> Path:
     ``tortoise hooks status|upgrade`` and ``session verify`` also use, so the
     installer and the readers can never disagree about where the seam lives.
 
-    ⛔ A WORKSPACE-scoped install (``<project>/.agents/hooks.json``) is
-    possible in Antigravity but is NOT what this seam writes: a project-level
-    hook fires only inside that project, while capture must work in every
-    project the user opens. The global file is the one the installer owns.
+    For repo-only hooks, use :func:`antigravity_workspace_root` via
+    ``scope="workspace"`` (#16017).
     """
     return hook_install.default_root(
         hook_install.get_layout("antigravity"), home)
+
+
+def antigravity_workspace_root(workspace: Path) -> Path:
+    """Resolve Antigravity's WORKSPACE config root: ``<workspace>/.agents``.
+
+    #16017: workspace-scoped Antigravity hooks live in
+    ``<workspace>/.agents/hooks.json`` with scripts under
+    ``<workspace>/.agents/hooks/``, firing only inside that repository without
+    touching ``~/.gemini/config/hooks.json``.
+    """
+    return Path(workspace).resolve() / ".agents"
 
 
 def pi_home(home: Path) -> Path:
@@ -1302,19 +1311,22 @@ def merge_cursor_capture_hooks(data: dict, *, command: str,
 
 def _install_home_scoped(harness: str, home: Path, *,
                          dry_run: bool,
-                         introduce_read_seam: bool = True) -> InstallResult:
-    """Install a HOME-scoped hook seam described by its HarnessLayout.
+                         introduce_read_seam: bool = True,
+                         target_root: Path | None = None) -> InstallResult:
+    """Install a HOME-scoped (or workspace-override) hook seam described by its HarnessLayout.
 
-    ONE implementation for every HOME-scoped harness (Codex #3818, Cursor
-    #3819): the layout supplies the root env var, hooks dir, registration
-    file, entry shape, and shipped scripts, so the seams cannot drift.
+    ONE implementation for every layout-based harness (Codex #3818, Cursor
+    #3819, Antigravity #15607/#16017): the layout supplies the root env var,
+    hooks dir, registration file, entry shape, and shipped scripts, so the seams
+    cannot drift. ``target_root`` overrides ``default_root(layout, home)`` for
+    workspace-scoped installs such as Antigravity ``<workspace>/.agents``.
 
     When ``introduce_read_seam=False`` (e.g. ``tortoise record on``), optional
     ``capability == "inject"`` scripts are refreshed if already installed on
     disk but never newly introduced (#15816).
     """
     layout = hook_install.get_layout(harness)
-    root = hook_install.default_root(layout, home)
+    root = target_root if target_root is not None else hook_install.default_root(layout, home)
     hooks_dir = layout.hooks_root(root)
     settings_path = layout.settings_path(root)
     assert settings_path is not None  # every HOME-scoped layout declares one
@@ -4166,6 +4178,7 @@ def install_capture(
     dry_run: bool = False,
     introduce_read_seam: bool = True,
     enable_capture: bool = True,
+    scope: str | None = None,
 ) -> InstallResult:
     """Install (or upgrade) the capture seam for ``harness``.
 
@@ -4177,6 +4190,20 @@ def install_capture(
         known = ", ".join(sorted(CAPTURE_SEAM))
         return InstallResult(harness, error=(
             f"no capture seam for harness {harness!r} (known: {known})"))
+    if scope is not None:
+        if harness != "antigravity":
+            return InstallResult(harness, error=(
+                f"--scope {scope!r} is only supported for antigravity "
+                "(for claude, pass --dir <project>)"))
+        if scope not in ("global", "workspace", "both"):
+            return InstallResult(harness, error=(
+                f"invalid scope {scope!r} for antigravity "
+                "(expected 'global', 'workspace', or 'both')"))
+    ag_target_root = (
+        antigravity_workspace_root(Path(root))
+        if harness == "antigravity" and scope == "workspace"
+        else None
+    )
     if harness == "claude":
         try:
             result = _install_claude(
@@ -4194,7 +4221,8 @@ def install_capture(
                 harness,
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,
-                introduce_read_seam=introduce_read_seam)
+                introduce_read_seam=introduce_read_seam,
+                target_root=ag_target_root)
         except MemoryError:
             raise
         except Exception as e:
@@ -4268,6 +4296,8 @@ def install_capture(
         _layout = hook_install.get_layout_optional(harness)
         if _layout is None or harness == "claude":
             effective_root = Path(root)
+        elif ag_target_root is not None:
+            effective_root = ag_target_root
         else:
             effective_root = hook_install.default_root(_layout, resolved_home)
         # Best-effort and unable to fail the install: a record-write raise
@@ -4940,7 +4970,8 @@ def _disable_plugin_capture(harness: str, plugin_entry: Path, home: Path, *,
 
 def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
                    home: str | os.PathLike[str] | None = None,
-                   dry_run: bool = False) -> InstallResult:
+                   dry_run: bool = False,
+                   scope: str | None = None) -> InstallResult:
     """Stop recording this harness on THIS machine (``tortoise record off``)."""
     if harness not in RECORD_SEAMS:
         if harness in ("codexDesktop", "codex-desktop"):
@@ -4952,6 +4983,15 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
         return InstallResult(harness, error=(
             f"{harness} has no recorder `tortoise record` can stop on this "
             f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). " + hint))
+    if scope is not None:
+        if harness != "antigravity":
+            return InstallResult(harness, error=(
+                f"--scope {scope!r} is only supported for antigravity "
+                "(for claude, pass --dir <project>)"))
+        if scope not in ("global", "workspace", "both"):
+            return InstallResult(harness, error=(
+                f"invalid scope {scope!r} for antigravity "
+                "(expected 'global', 'workspace', or 'both')"))
     try:
         resolved_home = Path(home) if home is not None else Path.home()
         if harness == "pi":
@@ -4968,6 +5008,8 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
         layout = hook_install.get_layout(harness)
         if harness == "claude":
             resolved_root = Path(root)
+        elif harness == "antigravity" and scope == "workspace":
+            resolved_root = antigravity_workspace_root(Path(root))
         else:
             resolved_root = hook_install.default_root(layout, resolved_home)
         return _remove_layout_seam(
@@ -5002,6 +5044,8 @@ __all__ = [
     "PI_EXTENSION_NAME",
     "RECORD_SEAMS",
     "InstallResult",
+    "antigravity_home",
+    "antigravity_workspace_root",
     "assert_seam_target",
     "codex_home",
     "cursor_home",

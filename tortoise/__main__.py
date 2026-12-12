@@ -7271,13 +7271,25 @@ def _cmd_install_antigravity(args) -> int:
         # Registrations/artifacts first (the recorder), then the tool entry:
         # a failed MCP removal must not leave the user believing capture is
         # still on, and vice versa — every action is printed either way.
-        result = remove_capture(harness, home=Path.home(), dry_run=dry_run)
-        for action in result.actions:
-            print(action)
-        if not result.ok:
-            print(f"Uninstall FAILED for the {harness} recorder: {result.error}",
-                  file=sys.stderr)
-            rc = 1
+        # #16017: respect --scope for hooks too. `workspace` touches only
+        # <dir>/.agents/hooks.json; `global` touches only ~/.gemini/config/hooks.json;
+        # `both` cleans global and any workspace hooks in <dir>/.agents/.
+        hook_scopes = ("workspace",) if scope == "workspace" else (
+            ("global",) if scope == "global" else ("global", "workspace")
+        )
+        capture_changed = False
+        for h_scope in hook_scopes:
+            result = remove_capture(
+                harness, root=Path(workspace), home=Path.home(),
+                dry_run=dry_run, scope=h_scope)
+            for action in result.actions:
+                print(action)
+            if not result.ok:
+                print(f"Uninstall FAILED for the {harness} recorder ({h_scope}): {result.error}",
+                      file=sys.stderr)
+                rc = 1
+            elif result.changed:
+                capture_changed = True
         entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
                                     scope=scope, dry_run=dry_run)
         for action in entry.actions:
@@ -7297,7 +7309,7 @@ def _cmd_install_antigravity(args) -> int:
             # (#3808 R13).
             print("(dry run — nothing was changed)")
             return 0
-        if rc == 0 and not (result.changed or entry.changed):
+        if rc == 0 and not (capture_changed or entry.changed):
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
         elif rc == 0:
@@ -7339,12 +7351,25 @@ def _cmd_install_antigravity(args) -> int:
         "Organization you are onboarding, then Authorize. View MCP servers in "
         "Antigravity App via Customizations → Installed → MCP Servers (or "
         "… → MCP Servers in IDE, /mcp and /hooks in CLI).")
+    if scope == "workspace":
+        scope_note = (
+            f"Hook scope: workspace only ({Path(workspace).resolve() / '.agents' / 'hooks.json'}). "
+            "Global ~/.gemini/config/hooks.json was not modified."
+        )
+        stop_cmd = f"tortoise record off --harness antigravity --scope workspace --dir {Path(workspace).resolve()}"
+    else:
+        scope_note = (
+            "Hook scope: global for your current OS user only (~/.gemini/config/hooks.json; "
+            "does not affect other or admin OS users). Pass --scope workspace --dir <repo> "
+            "to limit hooks to a single repository."
+        )
+        stop_cmd = "tortoise record off --harness antigravity"
+    print(scope_note)
     print(
         "Capture is opt-in on this machine: without "
         f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
         "Stop hook files nothing (a credential alone never enables capture). "
-        "`tortoise record off --harness antigravity` stops it later without "
-        "disconnecting the tools.")
+        f"`{stop_cmd}` stops it later without disconnecting the tools.")
     return 0
 
 
@@ -7932,11 +7957,13 @@ def _install_capture_seam(args, install_capture) -> int:
     """
     from pathlib import Path as _P
 
-    result = install_capture(
-        args.harness,
-        root=_P(getattr(args, "dir", ".")),
-        dry_run=getattr(args, "dry_run", False),
-    )
+    install_kwargs = {
+        "root": _P(getattr(args, "dir", ".")),
+        "dry_run": getattr(args, "dry_run", False),
+    }
+    if args.harness == "antigravity" and getattr(args, "scope", None) == "workspace":
+        install_kwargs["scope"] = "workspace"
+    result = install_capture(args.harness, **install_kwargs)
     if not result.ok:
         # The actions are printed BEFORE the failure line (#10241): a failed
         # install can still have written state — a `.bak` of the user's own
@@ -8161,6 +8188,7 @@ def _cmd_record(args) -> int:
 
     harness = args.harness
     dry_run = bool(getattr(args, "dry_run", False))
+    scope = getattr(args, "scope", None)
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
@@ -8176,12 +8204,13 @@ def _cmd_record(args) -> int:
         # the flag means), so a repair path is unaffected.
         result = install_capture(
             harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
-            introduce_read_seam=False)
+            introduce_read_seam=False, scope=scope)
     else:
         from tortoise.capture_install import remove_capture
 
         result = remove_capture(
-            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
+            scope=scope)
 
     if not result.ok:
         # Actions first, then the failure (#10241): a failed run can still have
@@ -8235,6 +8264,19 @@ def _cmd_record(args) -> int:
             f" in {_root} (a project-local copy that `tortoise install hermes "
             "--dir <project>` wrote is separate — remove it with `tortoise "
             "install hermes --dir <project> --uninstall`)")
+    elif harness == "antigravity":
+        if scope == "workspace":
+            _ws_root = Path(getattr(args, "dir", ".")).resolve() / ".agents"
+            scope_phrase = (
+                f" in {_ws_root} (scoped to this repository only; "
+                "global ~/.gemini/config/hooks.json untouched)"
+            )
+        else:
+            scope_phrase = (
+                " in ~/.gemini/config/hooks.json (current OS user only, not "
+                "admin or other users; pass --scope workspace --dir <repo> to "
+                "limit to one repository)"
+            )
     else:
         scope_phrase = " on this machine"
 
@@ -8246,7 +8288,7 @@ def _cmd_record(args) -> int:
         if gated and not opt_in_present:
             # The recorder IS installed (that is what this verb did); recording
             # is not yet happening, and the sentence says exactly that.
-            print(f"{harness}'s recorder is installed on this machine — it "
+            print(f"{harness}'s recorder is installed{scope_phrase} — it "
                   "files nothing until the machine opts in.")
             print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
                   f"launches {harness} (a credential alone never enables it).")
@@ -20788,9 +20830,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
-        help="Project directory the Claude Code recorder installs into "
+        help="Project directory for Claude Code or Antigravity --scope workspace "
              "(default: cwd). Ignored by the HOME-scoped harnesses, which "
              "resolve $CODEX_HOME / ~/.cursor / ~/.pi / $HERMES_HOME")
+    rec.add_argument(
+        "--scope", default=None, choices=["global", "workspace"],
+        help="Antigravity hook scope: global (~/.gemini/config/hooks.json, "
+             "current OS user only) or workspace (<dir>/.agents/hooks.json, "
+             "this repository only). Default: global")
     rec.add_argument(
         "--dry-run", action="store_true",
         help="Print what would change without touching anything")
