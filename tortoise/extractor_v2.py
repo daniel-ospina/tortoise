@@ -15880,19 +15880,15 @@ def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
     return edus
 
 
-#: The three keys that state provenance on an EXTRACTION ITEM — the model may not
-#: supply them (see :func:`_without_model_provenance`).
-_ITEM_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
-
-
 def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     """The batch with every model-emitted provenance key REMOVED.
 
-    ⛔ IDENTITY IS ESTABLISHED AT EXTRACTION TIME, NEVER ASKED OF THE MODEL.
-    `extract_session_v2` has said so in a comment since `#15892`; the code did not enforce
-    it, because `complete_list`'s items are the extraction model's own JSON, an unknown key
-    is VALID and rides through, and :func:`stamp_batch_source_identity` keeps any identity
-    an item already states. So a model that emitted `doc_id` decided its item's source, and
+    ⛔ THE MODEL MAY NOT STATE A SOURCE **KEY** — the identity comes from the turn, and its
+    `quote` is the only thing the model contributes to the anchor. `extract_session_v2` has
+    said so in a comment since `#15892`; the code did not enforce it, because
+    `complete_list`'s items are the extraction model's own JSON, an unknown key is VALID and
+    rides through, and :func:`stamp_batch_source_identity` keeps any identity an item
+    already states. So a model that emitted `doc_id` decided its item's source, and
     the cross-document replacement `#14924` forbids landed through the guard that exists to
     refuse it — measured, two documents: without the key `stamps=['doc-a','doc-b']`,
     verdict `contradiction`, zero supersessions; with `"doc_id": "doc-a"` on each point the
@@ -15913,9 +15909,9 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
         cleaned: list[Any] = []
         for item in items:
             if isinstance(item, Mapping) and any(
-                    key in item for key in _ITEM_PROVENANCE_KEYS):
+                    key in item for key in _PROVENANCE_KEYS):
                 cleaned.append({k: v for k, v in item.items()
-                                if k not in _ITEM_PROVENANCE_KEYS})
+                                if k not in _PROVENANCE_KEYS})
             else:
                 cleaned.append(item)
         out[section] = cleaned
@@ -18979,7 +18975,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # emitted: `connection_dispatch.admissible_predicates()` is the whole
     # universe the search may answer with.
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
-                                 "warnings": []}
+                                 "supersede_pairs": [], "warnings": []}
     #: `#15701`: the already-stored containers stage 3 may offer a new part as its
     #: parent, read ONCE here and reused by the write leg (`execute_embed`), so the
     #: candidate the dispatch chose and the endpoint the writer resolves are the same
@@ -18996,8 +18992,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `complete_list` carries is the OUTPUT_CONTRACT shape, which states NONE of the
     # three, so every pair used to take `_same_source`'s both-unstated arm and Guard 5
     # could never fire on the shipped write path. The identity comes from the TURN each
-    # point resolved to (`edus`), determined at extraction time — never asked of the
-    # model, which would let a wrong self-report decide a write.
+    # point resolved to (`edus`), determined at extraction time. The model is never asked
+    # for a source KEY, because a wrong self-report would decide a write — and the one thing
+    # it does contribute is the `quote`, which is the item's EVIDENCE for that turn. ⚠️ NAMED
+    # RESIDUAL: a model that quotes document A's sentence while asserting document B's claim
+    # is anchored to A, so the multi-source arm (a caller that states turn identity) can
+    # still be defeated by a mis-quote; the default one-source capture cannot reach it, and
+    # grounding the item's CONTENT in the matched turn is the follow-up that closes it
+    # (#16040). This strip closes the KEY channel, which needed no new measurement to be a
+    # write the model decided.
     _stamp_warnings: list[str] = []
     if complete_list:
         #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
@@ -19125,6 +19128,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
+                #: ⛔ THE REBUILD MUST NOT LOSE A DOCUMENTED KEY (#16005 review). The
+                #: `dispatch_connections` docstring lists `supersede_pairs`, so a caller
+                #: following it indexed a key this rebuild dropped — and it raised
+                #: `KeyError` on the SUCCESS path, not only on a guarded failure. The
+                #: pairs themselves also ride into `complete_list` below for the write
+                #: leg; this is the receipt half, which is what a caller reads.
+                "supersede_pairs": _cd.get("supersede_pairs") or [],
                 "warnings": (list(connection_dispatch.get("warnings") or ())
                              + _arm_warnings + list(_cd.get("warnings") or ())),
             }

@@ -1181,7 +1181,7 @@ class TestCaptureProvenanceThreading15892:
     @classmethod
     def _capture(cls, monkeypatch, *, document: bool = False,
                  extra_point: dict | None = None,
-                 model_point_identity: str | None = None):
+                 model_point_identity: tuple[str, str] | None = None):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
@@ -1206,9 +1206,12 @@ class TestCaptureProvenanceThreading15892:
         if model_point_identity is not None:
             #: ⛔ THE MODEL'S OWN KEY. `_OUTPUT_SCHEMA` accepts unknown keys and the
             #: stamper keeps an identity an item already states, so this is the shape a
-            #: self-report takes on the shipped path (#16005 review).
+            #: self-report takes on the shipped path (#16005 review). The KEY SPELLING is a
+            #: parameter because the reader accepts three and the strip must cover all
+            #: three — a one-spelling mutant stayed green in the first version of this arm.
+            _key, _value = model_point_identity
             for _p in _points:
-                _p["doc_id"] = model_point_identity
+                _p[_key] = _value
         if extra_point:
             _points.append(extra_point)
         embed = {
@@ -1261,22 +1264,34 @@ class TestCaptureProvenanceThreading15892:
         one-source capture still replaces (`test_one_session_…` above). So the fix cannot
         be read as "no replacement ever".
         """
-        out, _ = self._capture(monkeypatch, document=True,
-                               model_point_identity="doc-a")
-        assert not out["errors"], out["errors"]
-        assert [p.get("doc_id") for p in out["embed_list"]["points"]] == [None, None], (
-            "the model's `doc_id` reached the batch — the identity is supposed to come "
-            f"from the TURN, never the model; got {out['embed_list']['points']}")
-        verdict = out["connection_dispatch"]["nand"][0]
-        assert verdict["verdict"] == NLI_CONTRADICTION, verdict
-        assert verdict.get("provenance_downgraded") is True, verdict
-        assert list(out["embed_list"].get("supersede_pairs") or ()) == [], (
-            "a model-emitted `doc_id` decided a cross-document replacement — the write "
-            f"#14924 forbids, through the guard that exists to refuse it; got "
-            f"{out['embed_list'].get('supersede_pairs')!r}")
-        assert list((out.get("payload") or {}).get("supersessions") or ()) == [], (
-            "the CORRECTS record landed behind the refused NAND; got "
-            f"{(out.get('payload') or {}).get('supersessions')!r}")
+        from tortoise.extractor_v2 import _PROVENANCE_KEYS
+        for key in _PROVENANCE_KEYS:
+            out, _ = self._capture(monkeypatch, document=True,
+                                   model_point_identity=(key, "doc-a"))
+            assert not out["errors"], out["errors"]
+            #: The identity on each item must be the TURN's — `source_ref` is the stamper's
+            #: own output key, so "absent" is the wrong test for it; the model's VALUE must
+            #: not be what the dispatcher grades.
+            stamped_ids = [p.get("source_ref") for p in out["embed_list"]["points"]]
+            assert stamped_ids == ["doc-a", "doc-b"], (
+                f"the model's `{key}` reached the batch — the identity comes from the "
+                f"TURN, so the two documents must stay apart; got {stamped_ids}")
+            verdict = out["connection_dispatch"]["nand"][0]
+            assert verdict["verdict"] == NLI_CONTRADICTION, (key, verdict)
+            assert verdict.get("provenance_downgraded") is True, (key, verdict)
+            assert list(out["embed_list"].get("supersede_pairs") or ()) == [], (
+                f"a model-emitted `{key}` decided a cross-document replacement — the write "
+                "#14924 forbids, through the guard that exists to refuse it; got "
+                f"{out['embed_list'].get('supersede_pairs')!r}")
+            assert list((out.get("payload") or {}).get("supersessions") or ()) == [], (
+                f"the CORRECTS record landed behind the refused NAND; got "
+                f"{(out.get('payload') or {}).get('supersessions')!r}")
+            #: AND THE CALLER-FACING RECEIPT MUST CARRY THE DOCUMENTED KEY. The rebuild in
+            #: `extract_session_v2` dropped `supersede_pairs`, so following the
+            #: `dispatch_connections` docstring raised KeyError — on the SUCCESS path too
+            #: (#16005 review).
+            assert out["connection_dispatch"]["supersede_pairs"] == [], (
+                "the rebuilt dispatch receipt lost a key its own docstring documents")
 
     def test_one_session_stamps_its_session_and_its_replacement_lands(
             self, monkeypatch) -> None:
