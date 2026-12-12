@@ -605,7 +605,12 @@ def _payload_items(embed_list: dict, label: str, key: str) -> list[dict]:
                 # `matched=False` for a claim the graph holds (round-8 review P1).
                 continue
         seen.add(folded)
-        out.append(item)
+        # ⛔ the LANDED content, not the emitted one: the writer stores the CLAMPED text
+        # and keys `point_ids`/`event_ids` on `_norm` of THAT, so a credit or an operator
+        # endpoint read against the unclamped field describes a string the graph does not
+        # hold — in both directions (a row matching only past the cut scored a match; an
+        # endpoint spelled as the clamped text credited nothing). (round-15 review)
+        out.append({**item, "content": content})
     return out
 
 
@@ -877,6 +882,16 @@ def _operator_admitted(op: dict, atom_names: set[str] | None = None,
         # same gate the operator leg applies to it (round-12 review).
         if _fold(t_src) == _fold(t_dst):
             return False
+        if atom_names is not None:
+            # the mint pre-pass applies `_mint_endpoint` to a MITIGATES' TARGET sides
+            # too, and its entity guard returns "" — so a target side naming an emitted
+            # Object drops the WHOLE operator (`_mitigation_target_warning` for
+            # `not (t_src and t_dst)`). The leg keys the same refusal on the unresolved
+            # side; the count must not disagree with it (round-15 review).
+            for side in (t_src, t_dst):
+                folded = _fold(side)
+                if folded not in atom_names and folded in (entity_names or set()):
+                    return False
     return True
 
 

@@ -1630,6 +1630,48 @@ def test_identity_and_text_are_the_fields_the_writer_lands():
                     "about_entities": ["0"]}]}, 0.45, menu=MENU)
     assert coerced["items"][0]["linked"] is False, coerced["items"][0]
 
+
+    # ── a MITIGATES whose TARGET pair names an emitted Object is dropped whole ──
+    # The mint pre-pass applies the entity guard to the target sides too, so the
+    # operator never reaches the payload — the leg models it, and the COUNT must not
+    # disagree with the leg (round-15 review).
+    mit_target = probe.score([_row(5, "A", "retention is ninety days", "`agent-ops:rule`")], {
+        "entities": [{"name": "Retention", "kind": "core:other"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"op_type": "MITIGATES", "src": "retention is ninety days",
+                       "dst": "the schema freeze",
+                       "target_edge": {"src": "Retention", "dst": "ghost two",
+                                       "op_type": "IMPL"}}]}, 0.45, menu=MENU)
+    assert mit_target["emitted_operators"] == 0, mit_target
+
+    # ── the CREDIT text and the operator IDENTITY are the LANDED (clamped) text ──
+    filler = "zzz qqq " * 200
+    over_cap = filler + "the release gate requires a second approval"
+    long_row = _row(6, "A", "the release gate requires a second approval", "`core:statement`")
+    long_pt = probe.score([long_row], {"points": [{"content": over_cap,
+                                                  "pointKind": "statement"}]},
+                          0.45, menu=MENU)
+    # the row's words do NOT survive the writer's 1000-char clamp (points: token-safe)
+    assert long_pt["items"][0]["matched"] is False, long_pt["items"][0]
+    # …and the CREDIT path reads the LANDED text, which is what `point_ids` is keyed on
+    landed = probe._payload_items({"points": [{"content": over_cap,
+                                               "pointKind": "statement"}]},
+                                  "point", "points")[0]["content"]
+    assert landed != over_cap and len(landed) <= 1000, (len(landed), over_cap[:40])
+    credit_texts = [text for _l, _i, text, _k, _n
+                    in probe._candidates({"points": [{"content": over_cap,
+                                                      "pointKind": "statement"}]})]
+    assert credit_texts == [landed], credit_texts
+
+    # ── a NAMELESS entity is dropped, so a claim naming it fails Layer 1 ───────
+    nameless = probe.score([_row(7, "A", "Zzz Corp owns retention", "`core:target`")], {
+        "entities": [{"name": "", "content": "Zzz Corp", "kind": "core:target"}],
+        "points": [{"content": "Zzz Corp owns retention", "pointKind": "statement",
+                    "about_entities": ["Zzz Corp"]}]}, 0.45, menu=MENU)
+    assert nameless["emitted_entities"] == 0, nameless
+    assert nameless["dangling_entity_refs"] == ["Zzz Corp"], nameless
+
     # ── an operator naming an emitted ENTITY is refused by the mint ──────────
     ent_op = probe.score([_row(4, "A", "retention is ninety days", "`agent-ops:rule`")], {
         "entities": [{"name": "Retention", "kind": "core:other"}],
