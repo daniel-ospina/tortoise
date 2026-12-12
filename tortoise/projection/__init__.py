@@ -5251,7 +5251,7 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
     the distinction §2.4/§17.5 exists to keep. It would also write `ep_*` onto
     the row's prop map, which `chk_point_props_no_derived` refuses.
 
-    TWO targeted queries, both index-anchored on `:Point`, and the conditions
+    THREE targeted queries, all index-anchored on `:Point`, and the conditions
     are disjoint by construction:
 
       * author-set — the pair is restored verbatim;
@@ -5261,6 +5261,11 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         freshly created one. Gated on `baseline_source IS NULL` because the
         record refuses the recomputable token, so an absent token plus the birth
         marker IS the system-default shape.
+      * a DERIVED JUDGEMENT claim (#11935 L6) — its prior is re-derived through
+        `goal_judgement.prior_for` from the `judgementState` / `judgementStrength`
+        the claim itself declares, because `record_judgement` writes it through
+        `_set_point_baseline(source='system-default')` and that writer clears
+        `baseline_alpha`/`baseline_beta` — the record carries no pair to restore.
 
     Returns the per-arm counts so a caller can report what it hydrated.
 
@@ -5320,9 +5325,86 @@ def _hydrate_rebuilt_point_baselines(graph) -> dict[str, int]:
         "RETURN count(n)",
         params={"alpha": default_alpha, "beta": default_beta},
     ).result_set
+
+    # ── Arm 3 (#11935 L6): derived judgement claims ──────────────────────
+    # `goal_judgement.record_judgement` writes its prior through
+    # `_set_point_baseline(..., source='system-default')`, which CLEARS
+    # `baseline_alpha` / `baseline_beta` for a non-author source — so the
+    # record carries NO storable pair for these rows, and `ep_alpha` /
+    # `ep_beta` / `baseline_set` are all in `_POINT_DENY`. Without this arm a
+    # replay left every derived judgement uncalibrated: the goal posterior
+    # collapsed back to 0.500 and `compute_confidence(require_calibration=True)`
+    # raised `CalibrationError` over a graph whose LIVE prior was intact — the
+    # derived-property parity break this arm closes.
+    #
+    # The pair is re-derived from the CLAIM's own declared inputs
+    # (`judgementState` + the #11935 `judgementStrength` the prior was built
+    # from) through the SAME `prior_for` the live writer used, so a
+    # non-default strength round-trips exactly instead of silently reverting
+    # to `DEFAULT_STRENGTH`. Disjoint from the two arms above by construction:
+    # the author arm keys on `baseline_source = 'set-by-author'` (and a
+    # claimed pair), and the system-default arm on
+    # `baseline_system_default = true`, which `_set_point_baseline` CLEARS for
+    # every non-inherited source — a judgement claims neither.
+    #
+    # ⛔ GATED ON NO SOURCE EVIDENCE, the SAME guard arm 2 carries and for the
+    # same measured reason (review finding 3). `baseline_source` does not survive
+    # a replay — `_set_point_baseline` emits no `PointAdded`/`PointRevised` for
+    # this write and the prop is not journaled — so after a replay EVERY derived
+    # judgement satisfies `baseline_source IS NULL` whatever the live row holds.
+    # Without the guard this arm would claim a source-bearing derived judgement
+    # and stamp `system-default` over its inherited prior, putting the point in
+    # the FROZEN provenance class so `_apply_source_inheritance` then skips it and
+    # the inherited belief is lost for ever — arm 2's documented failure, one
+    # claim class over. A point with source evidence is left inherit-eligible,
+    # which is the pre-hydration state the recompute already restores.
+    from tortoise.goal_judgement import (
+        DEFAULT_STRENGTH,
+        JUDGEMENT_STATES,
+        prior_for,
+    )
+
+    judgement_rows = graph._query(
+        "MATCH (n:Point) WHERE n.claimClass = 'derived' "
+        "AND n.judgementState IS NOT NULL "
+        "AND (n.baseline_source = 'system-default' "
+        "     OR n.baseline_source IS NULL) "
+        "AND n.baseline_set IS NULL "
+        "AND NOT (n)-[:extractedFrom]->(:Source) "
+        "RETURN n.id, n.judgementState, n.judgementStrength",
+        params={},
+    ).result_set
+    judgement_params = []
+    for jid, state, raw_strength in judgement_rows or ():
+        if state not in JUDGEMENT_STATES:
+            continue
+        strength = float(raw_strength) if raw_strength is not None else DEFAULT_STRENGTH
+        try:
+            j_alpha, j_beta = prior_for(state, strength)
+        except ValueError:
+            # A malformed strength (out of `(0.5, 1)`) must not brick a
+            # rebuild of an otherwise faithful graph: fall back to the
+            # default prior the claim would have been born with.
+            j_alpha, j_beta = prior_for(state, DEFAULT_STRENGTH)
+        judgement_params.append({"id": jid, "a": j_alpha, "b": j_beta})
+    derived_judgement_count = 0
+    if judgement_params:
+        j_written = graph._query(
+            "UNWIND $rows AS r "
+            "MATCH (n:Point {id: r.id}) "
+            "SET n.ep_alpha = r.a, n.ep_beta = r.b, n.baseline_set = true, "
+            "n.baseline_source = 'system-default' "
+            "RETURN count(n)",
+            params={"rows": judgement_params},
+        ).result_set
+        derived_judgement_count = (
+            int(j_written[0][0]) if j_written and j_written[0] else 0
+        )
+
     return {
         "author_set": int(author_rows[0][0]) if author_rows and author_rows[0] else 0,
         "system_default": int(default_rows[0][0]) if default_rows and default_rows[0] else 0,
+        "derived_judgement": derived_judgement_count,
     }
 
 
@@ -20536,6 +20618,22 @@ class FalkorProjection(
             config_reset_read_failed = True
         if snapshot_pending:
             _clear_prewipe_snapshot(snapshot_path)
+        # ── #11935 L6 / #13207: re-derive the EP baseline scalars ─────
+        # `ep_alpha` / `ep_beta` / `baseline_set` are DERIVED (§2.0 / §17.5)
+        # and in `_POINT_DENY`, so a replay materialises every `:Point` with
+        # no belief pair — including every DERIVED JUDGEMENT, whose prior the
+        # record states only as `judgementState` + `judgementStrength`. Left
+        # un-hydrated, a rebuild changed derived properties across a journal
+        # replay: the goal posterior collapsed to 0.500 and
+        # `compute_confidence(require_calibration=True)` raised on a graph
+        # whose live prior was intact. Runs AFTER every replay pass and
+        # inside the caller's `_replay_write_scope()`, exactly as
+        # `rebuild_from_record` does it.
+        self._hydrated_baselines = _hydrate_rebuilt_point_baselines(self.g)
+        if any(self._hydrated_baselines.values()):
+            logger.info(
+                "rebuild_all: re-derived EP pairs from the journal's recorded "
+                "priors — %s (#11935 L6)", self._hydrated_baselines)
         # Both counts are pure READS, so they go to the read-only verb (with a
         # `.query` fallback for test doubles that do not define `ro_query`).
         node_count = self._ro_query(
@@ -20557,6 +20655,13 @@ class FalkorProjection(
                 # graph is missing records the journal once held.
                 "corrupt_lines": corrupt_lines,
                 "torn_lines": torn_lines,
+                # #11935 L6: the EP pairs this replay re-derived from the
+                # journal's recorded priors, per arm (`author_set` /
+                # `system_default` / `derived_judgement`) — the same reporting
+                # shape `rebuild_from_record` uses (#13207), for the same
+                # reason: a rebuild that re-baselined N points is a fact an
+                # operator must be able to see.
+                "baselines_hydrated": self._hydrated_baselines,
                 # #2814: additive. `config_expected`/`config_restored` are
                 # COUNTS of (label, identity) pairs (the staged marker is in
                 # neither); `config_reset` is a BOOL — named distinctly from
@@ -20984,7 +21089,8 @@ class FalkorProjection(
             "dropped_vectors": dropped_vector_total,
             "dropped_vector_labels": sorted(dropped_vectors),
             # #13207: the EP pairs this rebuild re-derived from the record's
-            # PRIMARY baseline triple, per arm (`author_set` / `system_default`).
+            # PRIMARY baseline triple, per arm (`author_set` / `system_default`
+            # / `derived_judgement` — the third arm is #11935 L6).
             # Reported rather than swallowed, for the same reason the vector
             # drop one field up is: a rebuild that re-baselined N points is a
             # fact an operator must be able to see, and an unread attribute is

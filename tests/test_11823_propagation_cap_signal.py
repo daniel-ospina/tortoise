@@ -28,7 +28,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
 from tortoise.dream import TRIVIAL_STAMP_PREDICATE
-from tortoise.live import EPISTEMIC_LABELS
+from tortoise.live import (
+    EPISTEMIC_LABELS,
+    TERMINAL_EXCLUDED_STATUSES,
+    TERMINAL_STAGE_SLOT,
+)
 from tortoise.sdk import (
     DEFAULT_PROPAGATION_CENSUS_MAX_POINTS,
     TortoiseSDK,
@@ -43,6 +47,22 @@ def sdk():
     yield s
     s.close()
     shutil.rmtree(d, ignore_errors=True)
+
+
+def _live_sql(alias: str) -> str:
+    """The LIVE clause, spelled INDEPENDENTLY of ``live._live_only``'s own text.
+
+    #11935 L4: built from the VOCABULARY constants (``'draft'`` by name, the
+    terminal set from ``TERMINAL_EXCLUDED_STATUSES``) rather than by importing
+    the predicate — so a `_live_only` that silently drops a terminal status is
+    still observable here, while the rule the tests pin is the shared one.
+    """
+    statuses = ["draft", *sorted(TERMINAL_EXCLUDED_STATUSES)]
+    status_clause = " AND ".join(f"{alias}.status <> '{s}'" for s in statuses)
+    return (f"(({alias}.status IS NULL OR ({status_clause})) "
+            f"AND coalesce({alias}.outdated, false) = false "
+            f"AND coalesce({alias}.isClosed, false) = false "
+            f"AND coalesce({alias}.pipelineSlot, '') <> '{TERMINAL_STAGE_SLOT}')")
 
 
 def _claim(sdk, content):
@@ -108,7 +128,7 @@ def test_counts_match_an_independent_query(sdk):
     g = sdk._get_proj().g
     live = int(g.query(
         "MATCH (n:Point) WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-        "AND (n.status IS NULL OR n.status <> 'draft') RETURN count(n)"
+        f"AND {_live_sql('n')} RETURN count(n)"
     ).result_set[0][0])
     assert p["graph_live_claims"] == live == 9
     # The denominator's rule, spelled from the LABEL LIST rather than from
@@ -120,14 +140,14 @@ def test_counts_match_an_independent_query(sdk):
     edged = int(g.query(
         "MATCH (n:Point)-[:IMPL|NAND]-() "
         "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-        "AND (n.status IS NULL OR n.status <> 'draft') "
+        f"AND {_live_sql('n')} "
         "WITH DISTINCT n RETURN count(n)"
     ).result_set[0][0])
     reach = g.query(
         "MATCH (n:Point)-[:IMPL|NAND]-(m) "
         "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-        "AND (n.status IS NULL OR n.status <> 'draft') "
-        "AND (m.status IS NULL OR m.status <> 'draft') "
+        f"AND {_live_sql('n')} "
+        f"AND {_live_sql('m')} "
         f"AND {labels} "
         f"WITH DISTINCT n, ({ep_has_belief_cypher('n')}) AS has_belief "
         "RETURN count(n), sum(CASE WHEN has_belief THEN 1 ELSE 0 END)"
@@ -711,7 +731,7 @@ def test_the_three_counts_partition_the_live_points(sdk):
     edged = int(g.query(
         "MATCH (n:Point)-[:IMPL|NAND]-() "
         "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-        "AND (n.status IS NULL OR n.status <> 'draft') "
+        f"AND {_live_sql('n')} "
         "WITH DISTINCT n RETURN count(n)").result_set[0][0])
     assert p["operator_less_claims"] == p["graph_live_claims"] - edged
     assert p["unclassified_claims"] == edged - p["ep_reachable_claims"]
@@ -782,6 +802,13 @@ def test_untested_operator_less_population_matches_trivial_stamp(sdk):
     # 2 and this test GREEN) — see `dream.py`'s residual note.
     sdk._create_point("statement", "un-edged draft", dedup=False,
                      status="draft")
+    # #11935 L4: the TERMINAL observable — an un-edged RETIRED claim. The
+    # constant's status conjunct is now `live._live_only`, which excludes
+    # `TERMINAL_EXCLUDED_STATUSES` as well as drafts; reverting it to a
+    # draft-only spelling counts this node and reddens the equality below
+    # (2 vs 3), which the draft-only fixture could not observe.
+    retired = _claim(sdk, "un-edged retired claim")
+    sdk._retract_point(retired)
     # The NAND observable: a claim whose only `IMPL|NAND` edge is a NAND one, so
     # narrowing the constant's edge alternation to `IMPL` counts it and reddens.
     a, b = _islands(sdk, 2)
@@ -847,3 +874,41 @@ def test_the_alarm_verdict_is_unchanged_by_the_new_fields(sdk):
     h = sdk._dream_health_check()
     assert h["alarm_verdict"] is False
     assert h["propagation"]["no_belief"] == 0
+
+
+def test_retired_and_superseded_claims_are_excluded_from_propagation_denominator(sdk):
+    """#11935 L4 (Gap 2): a retracted claim whose IMPL operator stays attached
+    (the #11926 L5 shape) and a superseded claim must NOT inflate
+    `ep_reachable_claims` or `graph_live_claims` — EP excludes both via
+    `live._live_only`.
+
+    The census used to spell its own predicate (`status <> 'draft'` only), so
+    a retired claim that still carried its operator edge was counted in the
+    honest-coverage denominator that the metric exists to report truthfully:
+    EP can never compute a terminal node's belief, yet the denominator grew by
+    one for each retirement — the denominator this block publishes precisely so
+    it is NOT the pass radius.
+    """
+    _chain(sdk, 3)
+    goal = sdk._create_object("CI is fast", objectKind="goal", goalState="active")
+    retracted_j = _claim(sdk, "old derived judgement retracted on target revision")
+    sdk._set_point_baseline(retracted_j, 9.0, 1.0, source="system-default")
+    sdk._create_operator("IMPL", retracted_j, [goal["id"]], direction="->")
+    sdk._retract_point(retracted_j)
+
+    superseded_old = _claim(sdk, "old superseded judgement")
+    superseded_new = _claim(sdk, "new live judgement")
+    sdk._supersede_point(superseded_old, superseded_new)
+
+    p = _prop(sdk)
+    # Only the 3 live chain claims + 1 live successor (operator-less) are live.
+    assert p["graph_live_claims"] == 4, p
+    assert p["ep_reachable_claims"] == 3, p
+    assert p["operator_less_claims"] == 1, p
+    assert p["unclassified_claims"] == 0, p
+    assert (
+        p["ep_reachable_claims"]
+        + p["operator_less_claims"]
+        + p["unclassified_claims"]
+        == p["graph_live_claims"]
+    )

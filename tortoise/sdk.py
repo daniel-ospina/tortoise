@@ -44005,12 +44005,19 @@ class TortoiseSDK:
         Used by :meth:`_metrics_coverage` (the ``coverage_pct`` ratio) and by
         :meth:`_propagation_counts` (which publishes the same two numbers as
         ``graph_live_claims`` / ``stamped``), so the two cannot drift apart.
+
+        #11935 L4: ``live._live_only`` is the ONE live predicate — it excludes
+        the DRAFT vocabulary AND every terminal status
+        (``TERMINAL_EXCLUDED_STATUSES``), which is what EP itself refuses to
+        compute. This surface used to spell ``status <> 'draft'`` on its own, so
+        a retracted or superseded claim inflated ``graph_live_claims`` — the
+        honest-coverage denominator the propagation block exists to report.
         """
         proj = self._get_proj()
         rows = proj.g.query(
             "MATCH (n:Point) "
             "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
-            "AND (n.status IS NULL OR n.status <> 'draft') "
+            f"AND {_live_only('n.status')} "
             "RETURN count(n), "
             "  sum(CASE WHEN n.lastDreamedAt IS NOT NULL THEN 1 ELSE 0 END)"
         ).result_set
@@ -44129,8 +44136,12 @@ class TortoiseSDK:
         """
         from .search_engine import ep_has_belief_cypher  # #11702 shared gate
         proj = self._get_proj()
-        live = "(n.status IS NULL OR n.status <> 'draft')"
-        live_m = "(m.status IS NULL OR m.status <> 'draft')"
+        # #11935 L4: ONE live predicate (`live._live_only`) on every leg — the
+        # census used to spell DRAFT-only, so a retracted/superseded claim whose
+        # operator edge stayed attached was counted in `graph_live_claims` and
+        # `ep_reachable_claims` even though EP can never compute its belief.
+        live = _live_only("n.status")
+        live_m = _live_only("m.status")
         non_op = "(n.is_operator IS NULL OR n.is_operator = false)"
         # #12116 review P2 — the census is BOUNDED before the expensive reads.
         # The census is O(points + edges) and rides a POLLED endpoint; measured

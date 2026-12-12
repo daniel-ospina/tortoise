@@ -634,6 +634,14 @@ _UNRESOLVED = {
     # the function still performs one id scan per call.
     "_edged_claim_ids",
     "_propagation_counts",
+    # #11935 L4: `_stamp_counts` interpolates `live._live_only('n.status')`
+    # into its population query, so the census cannot unfold the statement and
+    # counts it as unresolved. Checked by hand: the only handle reach is that
+    # ONE `MATCH (n:Point) WHERE … RETURN count(n), sum(…)` read — no
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
+    # record. It is the cheap O(points) population probe two surfaces share
+    # (`coverage_pct`, and `_propagation_counts` via `stamp_pair`).
+    "_stamp_counts",
     # #3590: `_refuse_ambiguous_rename` interpolates the LABEL into its probe
     # (`f"MATCH (n:{label} {{id: $id}}) RETURN n.name"` over a literal
     # `("Object", "Subject")` loop), so the resolver cannot unfold the
