@@ -109,7 +109,14 @@ def test_fallback_snapshot_parity_with_legacy(sdk, monkeypatch):
 def test_fallback_snapshot_status_and_kind_semantics(sdk):
     """include_terminal + exclude_status + kind mirror the legacy semantics."""
     a = sdk._create_point("statement", "onboarding zero cost strategy")
-    b = sdk._create_point("statement", "onboarding zero cost strategy")
+    # ⛔ The same content a SECOND time, on purpose: the fixture needs one LIVE
+    # and one SUPERSEDED row with identical text, because it grades the status
+    # filter. Since #15700 ``create_point`` folds identical content by default,
+    # so ``b`` would BE ``a`` and the supersede below refused (`old_id and
+    # new_id must differ`). ``dedup=False`` asks for the twin; assertions
+    # unchanged.
+    b = sdk._create_point("statement", "onboarding zero cost strategy",
+                          dedup=False)
     c = sdk._create_point("decision", "onboarding zero cost strategy")  # other kind
     sdk._supersede_point(b["id"], a["id"])  # b → superseded (terminal)
 

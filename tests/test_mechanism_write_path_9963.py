@@ -49,9 +49,21 @@ def sdk(tmp_path):
 
 
 def _two_points(sdk):
+    """A FRESH pair of claim points with the two fixture sentences.
+
+    ⛔ ``dedup=False`` is the HELPER's contract, not a product claim: several
+    tests call it more than once per test to get a pair that is NOT already
+    mechanised (a pair carries at most one mechanism, #12067's closed set), and
+    the `IMPL`/`NAND` spellings must reach the WRITE under test rather than the
+    pair that already carries the other mechanism. Since #15700 ``create_point``
+    folds identical content by default, so the second call returned the first
+    pair's ids. Every assertion is unchanged.
+    """
     return (
-        sdk._create_point("statement", "the migration finished")["id"],
-        sdk._create_point("statement", "the migration did not finish")["id"],
+        sdk._create_point("statement", "the migration finished",
+                         dedup=False)["id"],
+        sdk._create_point("statement", "the migration did not finish",
+                         dedup=False)["id"],
     )
 
 

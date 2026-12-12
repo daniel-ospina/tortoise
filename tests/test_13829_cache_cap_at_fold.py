@@ -350,7 +350,10 @@ def test_create_point_asks_the_fold_before_it_touches_the_cache():
     """
     from tortoise.sdk import TortoiseSDK
 
-    source = inspect.getsource(TortoiseSDK._create_point)
+    # #15700: `_create_point` is a lock WRAPPER now (it takes the claim-write
+    # lock and delegates to the body), so the source-order pin is made on the
+    # body that implements the write. The ordering invariant is unchanged.
+    source = inspect.getsource(TortoiseSDK._create_point_locked)
     assert "cache_fold_denial" in source, (
         "create_point no longer consumes the derived-cache verdict — the door "
         "opted into truth_carried=True in mcp_server and would then never skip "
@@ -381,7 +384,9 @@ def test_the_record_append_precedes_the_cache_write():
     """
     from tortoise.sdk import TortoiseSDK
 
-    source = inspect.getsource(TortoiseSDK._create_point)
+    # #15700: the seam moved one function down — `_create_point` is the lock
+    # wrapper. The append-before-cache ordering is asserted on the body.
+    source = inspect.getsource(TortoiseSDK._create_point_locked)
     assert source.index("_emit_event") < source.index(
         '_live_write_scope("create_point")')
 

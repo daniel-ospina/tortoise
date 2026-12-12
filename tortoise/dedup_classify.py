@@ -52,8 +52,12 @@ from __future__ import annotations
 from tortoise.extractor_v2 import (  # stdlib-only top-level imports (safe)
     NOOP_MIN_OVERLAP,
     _norm,
-    _token_overlap,
-    fold_allowed,
+    # ⛔ RE-EXPORTED ON PURPOSE, never a private copy: this module IS one of the
+    # seam's published surfaces, and `test_never_across_fold_5080`'s "both sites
+    # use the canonical predicate" pin reads `dedup_classify.fold_allowed is
+    # extractor_v2.fold_allowed` to prove the two cannot drift. Dropping the
+    # import as "unused" breaks that pin without changing one decision.
+    fold_allowed,  # noqa: F401 — re-export, see above
 )
 from tortoise.ids import content_hash
 from tortoise.write_verb import (
@@ -118,19 +122,28 @@ def rephrase_hit(
     node's own ``aboutObject`` edges. Tracked as #9437; do not read #5006 as
     having closed fold-side evidence loss generally.
     """
+    # ── #15700 WU 5: DELEGATED ──────────────────────────────────────────────
+    # The fold test is `dedup_service.canonical_fold`, the ONE composition of
+    # the value-anchored arm and the committed lexical band. Composing it here
+    # again (as this function used to) is how the in-capture seam could disagree
+    # with the against-store classifier about the very same pair — the seam
+    # would refuse a re-wording the write path folds, so the capture minted a
+    # duplicate the service would have attached to.
+    #
+    # ⛔ D12/O4 (#5080) is unchanged and unbypassable: `canonical_fold` consults
+    # `fold_allowed` (the strict boundary) for its lexical arm and
+    # `hard_never_across_difference` for its value-anchored arm, so a
+    # restatement that negates, re-conditions, re-subjects, re-dates, re-numbers
+    # or re-scopes a claim it resembles stays its own point.
+    from tortoise.dedup_service import canonical_fold
+
     best: tuple[float, str] | None = None
     norm = _norm(content)
     for cid, ccontent in canonical_contents[:_MAX_PARAPHRASE_CANDIDATES]:
         if _norm(ccontent) == norm:
             continue  # exact text — the content-hash leg owns it
-        if not fold_allowed(ccontent, content):
-            # D12/O4 (#5080): a fold may not cross a distinguishing
-            # difference.  This is the same boundary the against-store
-            # classifier enforces, from its one implementation (a
-            # restatement must not silently delete its rival).
-            continue
-        ov = _token_overlap(ccontent, content)
-        if ov < NOOP_MIN_OVERLAP:
+        may_fold, _basis, ov = canonical_fold(ccontent, content)
+        if not may_fold:
             continue
         if best is None or ov > best[0]:
             best = (ov, cid)

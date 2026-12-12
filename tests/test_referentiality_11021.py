@@ -1304,11 +1304,22 @@ def test_the_mention_record_reaches_the_claim_point_and_says_so():
     # #12901 FINAL batch: every one of these three is now spelled with the leading
     # underscore (`_create_point`, `_update_point`) — the bodies are unchanged and the
     # public spellings are tombstones, so the seam to inspect is the private one.
-    for door in ("_create_point", "_update_point", "_update_entity"):
+    # #15700: `_create_point` is now a WRAPPER (it takes the claim-write lock that
+    # closes #9879's check-then-create window and delegates to the body), so the
+    # encoder lives in `_create_point_locked`. The assertion is unchanged and is
+    # made on the function that actually implements the write — the behaviour this
+    # test guards (the engine is never handed an array of maps) is exactly as
+    # before; only the name of the body moved.
+    for door in ("_create_point_locked", "_update_point", "_update_entity"):
         assert "_encode_json_record_props" in inspect.getsource(
             getattr(TortoiseSDK, door)), (
             f"{door} no longer encodes `mentions`, so the engine is handed an "
             "array of maps and the live write diverges from every rebuild")
+    # …and the wrapper must still reach it, or the assertion above would be made
+    # on a body nothing calls.
+    assert "_create_point_locked" in inspect.getsource(
+        TortoiseSDK._create_point), (
+        "`_create_point` no longer delegates to the body that encodes `mentions`")
     # 4. the declaration the writer reads — and the checker reads FROM it.
     assert "mentions" in _POINT_JSON_RECORD_PROPS
     assert "mentions" in _EntityHandlers._POINT_DECLARED_PROPS, (

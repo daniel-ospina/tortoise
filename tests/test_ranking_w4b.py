@@ -610,9 +610,14 @@ def _seed_twin_conflict(sdk, counter_content: str) -> tuple[str, str, str]:
     """
     # #10121: the CONTESTED twin holds the LOWER ulid, so the recency/id DESC
     # tie-break puts it LAST on the page — the end the boost must lift.
-    hot = sdk._create_point("statement", _TWIN_CONTENT)
+    # ⛔ ``dedup=False``: the premise of this fixture IS "twin claim points
+    # (IDENTICAL content, different persisted EP variance)" — the W4-b boost is
+    # what must separate them, so a fold that merged them would grade nothing.
+    # Since #15700 ``create_point`` folds identical content by default, so the
+    # twins became one point and the assertion below read `hot == calm`.
+    hot = sdk._create_point("statement", _TWIN_CONTENT, dedup=False)
     time.sleep(0.002)  # cross an ulid() millisecond boundary — see docstring
-    calm = sdk._create_point("statement", _TWIN_CONTENT)
+    calm = sdk._create_point("statement", _TWIN_CONTENT, dedup=False)
     assert hot["id"] < calm["id"], (
         f"the contested twin must hold the LOWER ULID (#10121's tie is "
         f"recency-then-id DESC, so the LOWEST id lands last — the 0 end of "
