@@ -72,10 +72,13 @@ import {
 const here = dirname(fileURLToPath(import.meta.url))
 const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json'), 'utf8'))
 
-// Harnesses with a live wizard surface. `antigravity` joined in #16016: it is a
-// `HARNESS_SELF_INSTALL` leaf (harnesses.js:1178) rendered at main.jsx:9964/9972,
-// so its prompt was a live surface with no pin — the #4885 failure mode.
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'antigravity', 'claude-desktop', 'claude-web', 'chatgpt']
+// Harnesses with a live wizard surface, DERIVED from the declaration that makes
+// a harness one (`HARNESS_SELF_INSTALL`) rather than hand-listed (#16038 review,
+// cycle 4): the Antigravity prompt shipped unpinned because a hand-list is not
+// forced to grow with a new self-install leaf, which is the #4885 gap itself.
+// Deriving keeps a DELETED prompt loud: its harness stays in the declaration, so
+// `REQUIRED_SURFACES` below still reds.
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
 // #3430: the ONE config block still rendered (Codex Desktop). The per-harness
 // universal commands for agent-driven harnesses were deleted — they reached no
 // user, and pinning them let the suite assert a claim the product stopped making.

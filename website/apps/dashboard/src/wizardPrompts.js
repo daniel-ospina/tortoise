@@ -208,7 +208,7 @@ export function wizardPromptText(harness, step, key, mode) {
     // local CLI/hook setup needs a key.
     const antigravityKeyBlock = keyIncluded
       ? `Key: ${key}\nSave it to my shell profile (export TORTOISE_API_KEY=...). Antigravity also supports OAuth without an API key.`
-      : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key: ${SEPARATE_KEY_GUIDANCE}`
+      : `Antigravity supports OAuth without an API key.\nIf local CLI or hook setup needs my Tortoise API key:\n${SEPARATE_KEY_GUIDANCE}`
     if (step === 1) return `Add Tortoise MCP at ${url} (global config: ~/.gemini/config/mcp_config.json).\n${antigravityKeyBlock}\nThen install the Tortoise skills (${SKILLS_LIST}) from ${SKILLS_INSTALL_URL}.\n${onboardingInstructions}\n${restartCue('antigravity')}\n${docs}`
     if (step === 2) return WIZARD_STEP2_TEXT
   }

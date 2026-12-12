@@ -10231,8 +10231,9 @@ function claimIntentInFlight() {
                                   rendered unless a key was in the browser's
                                   memory — the only user who ever saw them was a
                                   first-run org creator. The keyless prompt
-                                  variant already exists ("I'll give you the API
-                                  key when you need it"), and the prompt mode is
+                                  variant already exists (SEPARATE_KEY_GUIDANCE,
+                                  #16016: keep the key out of chat and store it
+                                  in a password manager), and the prompt mode is
                                   derived from the key actually being in hand. */}
                               <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}

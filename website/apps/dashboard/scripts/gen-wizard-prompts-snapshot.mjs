@@ -47,19 +47,20 @@ import {
   HARNESS_CAPTURE_INSTALL,
   HARNESS_INTRO,
   HARNESS_NAMES,
+  HARNESS_SELF_INSTALL,
   HARNESS_STEPS,
   PI_CAPTURE_INSTALL,
   SKILLS_LIST,
   CODEX_DESKTOP_COMMAND,
 } from '../src/harnesses.js'
 
-// The harnesses with a live dashboard surface. #9660 owner ruling: `chatgpt`
-// JOINED this list — it is a live chooser family now (the paste-only docs
-// carrier is gone as its sole path). It renders step 1 (the first-job prompt)
-// and step 2 (the shared verify/file body). #16016: `antigravity` was MISSING
-// from this list while being a live surface (`HARNESS_SELF_INSTALL`, rendered at
-// main.jsx:9964/9972), so its whole #16022 copy change shipped unpinned.
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'antigravity', 'claude-desktop', 'claude-web', 'chatgpt']
+// The harnesses with a live dashboard surface, DERIVED from `HARNESS_SELF_INSTALL`
+// (the declaration that makes a harness a live self-install leaf) rather than
+// hand-listed — a hand-list is not forced to grow with a new leaf, which is how
+// the Antigravity prompt shipped unpinned (#16038 review, cycle 4). Plus the
+// config-writing and connector leaves that are not self-install: #9660's
+// `chatgpt` family (steps 1 and 2), and the two OAuth connectors.
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
 // Both are live: main.jsx:2906 `useState('included')`, passed to every prompt.
 const MODES = ['included', 'separate']
 const KEY = 'tk_snapshot' // deterministic: the renders must not depend on a real key
