@@ -1489,7 +1489,7 @@ function WizardPromptCard({ text, label, region, onCopied }) {
 // connect step (a Back/Continue round trip keeps it), is never persisted to
 // localStorage, and is dropped by wizardComplete, any wizard exit, or the key
 // row's revoke/rotate.
-const KEY_VISIBILITY_NOTE = `Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create or rotate keys anytime on the API Keys page.`
+const KEY_VISIBILITY_NOTE = `Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.`
 
 // #2912: one numbered block of the connect step ("1 Get your API key" →
 // "2 Set up Claude Code"). Before this the step was a flat run of captions,
@@ -9890,9 +9890,9 @@ function claimIntentInFlight() {
                         && (onboarding.capture_extract !== false)
                       // #14907: the prompt MODE for `wizardPromptText`. Until a key
                       // is in hand the prompt must carry the existing KEYLESS
-                      // variant ("I'll give you the API key when you need it") —
-                      // passing 'included' with an empty key rendered a bare
-                      // `Key: ` line.
+                      // variant (`SEPARATE_KEY_GUIDANCE`, #16016: keep the key out
+                      // of chat, store it in a password manager) — passing
+                      // 'included' with an empty key rendered a bare `Key: ` line.
                       const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
                       // #14907: block numbering is DERIVED from the blocks
                       // actually rendered, never hand-assembled per branch (the
@@ -10402,7 +10402,7 @@ function claimIntentInFlight() {
 
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
-  // connect step exposes it behind "I already have a key — paste it instead"
+  // connect step exposes it behind "Paste a saved key" (#16016)
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
   //

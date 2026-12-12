@@ -72,8 +72,10 @@ import {
 const here = dirname(fileURLToPath(import.meta.url))
 const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json'), 'utf8'))
 
-// Harnesses with a live wizard surface (chatgpt renders on none — #2698).
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'claude-desktop', 'claude-web', 'chatgpt']
+// Harnesses with a live wizard surface. `antigravity` joined in #16016: it is a
+// `HARNESS_SELF_INSTALL` leaf (harnesses.js:1178) rendered at main.jsx:9964/9972,
+// so its prompt was a live surface with no pin — the #4885 failure mode.
+const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'antigravity', 'claude-desktop', 'claude-web', 'chatgpt']
 // #3430: the ONE config block still rendered (Codex Desktop). The per-harness
 // universal commands for agent-driven harnesses were deleted — they reached no
 // user, and pinning them let the suite assert a claim the product stopped making.
@@ -90,6 +92,9 @@ const REQUIRED_SURFACES = [
   'claude/1', 'claude/2',
   'codex/1', 'codex/2',
   'hermes/1', 'hermes/2',
+  // #16016: `antigravity` is a HARNESS_SELF_INSTALL leaf rendered live by
+  // main.jsx, so both of its surfaces are pinned (it was absent entirely).
+  'antigravity/1', 'antigravity/2',
   'claude-desktop/2', 'claude-web/2',
   // #9660 owner ruling: the ChatGPT journey renders both its first-job prompt
   // and the shared verify/file body, so both are pinned. Listing it here is

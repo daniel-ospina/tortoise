@@ -2056,7 +2056,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     # DEFAULT mode: no separate key row, but the note must still be on screen.
     assert page.locator(".key-row").count() == 0, \
         "the default 'included' mode hides the separate key row"
-    note = page.locator(".wizard-note", has_text="Visible while you're on this step")
+    note = page.locator(".wizard-note", has_text="Visible only while you're on this step")
     expect(note).to_be_visible(timeout=5_000)
     note_text = note.inner_text()
     assert "API Keys page" in note_text, note_text
@@ -2067,7 +2067,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     expect(row).to_contain_text("Your API key:", timeout=5_000)
     assert "shown once" not in row.inner_text(), \
         "the row must not claim 'shown once'"
-    assert page.locator(".wizard-note", has_text="Visible while you're on this step").count() == 1, \
+    assert page.locator(".wizard-note", has_text="Visible only while you're on this step").count() == 1, \
         "exactly ONE visibility note may render (not one per key surface)"
 
 
