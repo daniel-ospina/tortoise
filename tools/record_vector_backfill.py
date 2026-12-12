@@ -169,10 +169,23 @@ extra for the model: `uv sync --extra embeddings --extra postgres`.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE the imports below — a module-level
+# 3.12-only import would fail first, and the operator would get an unattributed
+# traceback instead of this sentence (the `tools/` entry-point contract;
+# `tests/test_entry_point_python_guard.py` pins it for the corpus). This file has a
+# concrete instance of the hazard: `from datetime import UTC, datetime` is 3.11+.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/record_vector_backfill.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/record_vector_backfill.py`"
+    )
+
 import argparse
 import contextlib
 import json
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -846,6 +859,14 @@ def main(argv: list[str] | None = None) -> int:
         surfaces = _parse_labels(args.label) if args.label else list(SURFACES)
     except argparse.ArgumentTypeError as exc:
         return _usage(str(exc))
+    if not surfaces:
+        # ⛔ A `--label` that parses to NO table (`","`, `" "`) would otherwise run over
+        # an EMPTY population and report `empty` / exit 0 — "there was nothing NULL to
+        # begin with" — without opening the record at all (`_connection` is lazy). A
+        # pipeline gating on the exit code would read that as "the record is dense-
+        # complete", which is the false green this tool exists to prevent.
+        return _usage("--label selected no table — omit it to repair all four, or "
+                      f"name at least one of {sorted(SURFACES_BY_TABLE)}")
     if args.batch_size < 1 or args.batch_size > MAX_BATCH:
         return _usage(f"--batch-size must be between 1 and {MAX_BATCH}")
     if args.limit is not None and args.limit < 1:

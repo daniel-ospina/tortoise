@@ -20,7 +20,7 @@ marked ⛔:
 | ⛔ `test_a_document_row_is_not_filled_without_an_explicit_opt_in` | the unobservable arm is a DEFAULT skip | a `DocumentCreated` row is encoded and reported filled with no opt-in |
 | `test_the_door_reapplies_its_statement_bound_on_every_batch` | the per-batch bound survives the `COMMIT` | `_scoped_cursor` stops re-applying `statement_timeout`, or stops using the door's constant |
 | `test_a_refusal_after_a_committed_batch_reports_what_is_durable` | a mid-run refusal is not reported as "nothing was written" | a run that filled rows reports an empty table list |
-| `test_a_bad_flag_leaves_through_the_report_not_through_argparse` | exit 1 `usage`, never argparse's 2 | a bad `--label`/missing scope exits 2 and shares the refused code |
+| `test_a_bad_flag_leaves_through_the_report_not_through_argparse` | exit 1 `usage`, never argparse's 2 | a bad `--label`/missing scope exits 2 and shares the refused code, or an empty `--label` selection reports `empty` |
 | `test_the_scratch_postgres_round_trip_makes_the_row_dense_searchable` | end to end on `pgvector/pgvector:pg16` | a repaired row is still invisible to the dense leg |
 | `test_the_file_is_selected_by_the_ci_surface_for_its_own_diff` | the file is reachable at all (the `#10371` shape) | a `tools/`-only diff never selects this suite |
 
@@ -476,6 +476,7 @@ def test_a_bad_flag_leaves_through_the_report_not_through_argparse(capsys):
     in a `type=` callable, i.e. by argparse, which is the path this pin removes.
     """
     for argv in (["--org-id", "o", "--graph-id", "g", "--label", "bogus"],
+                 ["--org-id", "o", "--graph-id", "g", "--label", " "],
                  ["--graph-id", "g"],                                  # no --org-id
                  ["--org-id", "o", "--graph-id", "g", "--batch-size", "0"],
                  ["--org-id", "o", "--graph-id", "g", "--limit", "0"]):
