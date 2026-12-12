@@ -20329,6 +20329,9 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                 priced_from_table = succeeded
                 producer_unpriced = 0
         unpriced = producer_unpriced + failed
+        calls_without_usage = (
+            calls if not (prompt or completion) else max(0, calls - succeeded)
+        )
         bucket = _empty_cost_bucket()
         bucket["calls"] = calls
         bucket["prompt_tokens"] = prompt
@@ -20338,7 +20341,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         bucket["cost_usd"] = round(float(charge_usd or 0.0), 6)
         bucket["calls_without_cost"] = unpriced
         bucket["calls_priced_from_table"] = priced_from_table
-        bucket["calls_without_usage"] = max(0, calls - succeeded)
+        bucket["calls_without_usage"] = calls_without_usage
         # ⛔ A CHARGE IS NOT A USAGE BLOCK (`#15701` review round 4). `usage_present`
         # ANDs conservatively across a lane ("any usage-less call ⇒ never silently
         # priced"), and a rung that materialised `cost_usd: 0.0` with no tokens used to
@@ -20351,9 +20354,12 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                 "calls": calls,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
+                "prompt_cache_hit_tokens": 0,
+                "prompt_cache_miss_tokens": prompt,
                 "cost_usd": float(charge_usd or 0.0),
                 "calls_without_cost": unpriced,
                 "calls_priced_from_table": priced_from_table,
+                "calls_without_usage": calls_without_usage,
                 "by_route": {provider: {model: bucket}},
             },
         }

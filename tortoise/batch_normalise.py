@@ -554,7 +554,9 @@ def _majority_choice(
                    # and vanished from the session spend row, reading as "never asked"
                    # (`#15701` review round 3).
                    "attempted": 0, "failed": 0,
-                   "cost_reported": False}
+                   "cost_reported": False,
+                   "calls_without_cost": 0,
+                   "provider": None, "model": None}
     if decider is None or len(offered) < 2:
         return None, stats
     votes: dict[str, int] = {}
@@ -563,17 +565,34 @@ def _majority_choice(
         try:
             got, sub = decider([(item_id, text, list(offered))])
         except Exception as exc:
+            stats["attempted"] += 1
+            stats["failed"] += 1
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
         sub = sub or {}
-        stats["calls"] += int(sub.get("calls") or 0)
-        stats["cost_usd"] += float(sub.get("cost_usd") or 0.0)
+        round_calls = int(sub.get("calls") or 0)
+        unavail = int(sub.get("unavailable") or 0)
+        round_attempted = max(
+            round_calls, int(sub.get("attempted") or 0) + unavail)
+        round_failed = int(sub.get("failed") or 0) + unavail
+        round_charge = float(sub.get("cost_usd") or 0.0)
+        stats["calls"] += round_calls
+        stats["cost_usd"] += round_charge
         stats["input_tokens"] += int(sub.get("input_tokens") or 0)
         stats["output_tokens"] += int(sub.get("output_tokens") or 0)
-        stats["attempted"] += int(sub.get("attempted") or 0)
-        stats["failed"] += int(sub.get("failed") or 0)
+        stats["attempted"] += round_attempted
+        stats["failed"] += round_failed
         if sub.get("cost_reported"):
             stats["cost_reported"] = True
+        if "calls_without_cost" in sub:
+            stats["calls_without_cost"] += int(sub.get("calls_without_cost") or 0)
+        elif round_charge == 0.0 and not sub.get("cost_reported"):
+            stats["calls_without_cost"] += round_calls
+        if not stats["provider"] and sub.get("provider"):
+            stats["provider"] = sub["provider"]
+        _sub_model = sub.get("model_served") or sub.get("model")
+        if not stats["model"] and _sub_model:
+            stats["model"] = _sub_model
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1

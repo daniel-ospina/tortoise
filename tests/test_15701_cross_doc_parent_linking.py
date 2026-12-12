@@ -877,3 +877,141 @@ class TestTheWriteLegResolvesReadOnly:
             {}, session_id="s-15701")
         assert out["relations"] == []
         assert out["resolved_store_entities"] == {}
+
+
+class TestPostMergeFixes15953:
+    """Regression coverage for the three #15953 defects caught in #15931 review."""
+
+    def test_multi_level_hierarchy_links_intermediate_node_upward_regardless_of_order(self) -> None:
+        """`already_scoped` checks ONLY the part end, never the container end."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        stored_theme = {
+            "id": "obj-theme-1",
+            "name": "Reliability Theme",
+            "kind": "dev:theme",
+        }
+
+        def _decider(items):
+            ans = {}
+            for item_id, _text, offered in items:
+                ans[item_id] = (
+                    "Reliability Theme"
+                    if "Reliability Theme" in offered
+                    else offered[0]
+                )
+            return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+
+        # Case 1: child listed BEFORE intermediate parent (`[issue, epic]`)
+        # with no pre-existing relations — iteration 1 emits (epic -> issue),
+        # which must NOT block iteration 2 from linking epic upward to theme.
+        embed_order = {
+            "entities": [
+                {"name": "Fix retry loop", "kind": "dev:issue"},
+                {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+            ],
+            "points": [
+                {"content": "Fix retry loop belongs to Retry Hardening Epic.",
+                 "pointKind": "statement",
+                 "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                 "quote": "belongs to Retry Hardening Epic"},
+                {"content": "Retry Hardening Epic advances Reliability Theme.",
+                 "pointKind": "statement",
+                 "about_entities": ["Retry Hardening Epic"],
+                 "quote": "advances Reliability Theme"},
+            ],
+            "events": [],
+            "relations": [],
+        }
+        res_order = dispatch_connections(
+            embed_order, decider=_decider,
+            store_entities={"reliability theme": dict(stored_theme)})
+        rels_order = {(r["src"], r["dst"], r["predicate"])
+                      for r in res_order["relations"]}
+        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_order
+
+        # Case 2: pre-existing child edge (`epic --decomposesInto--> issue`)
+        # in embed_list["relations"] must NOT mark epic as already having a parent.
+        embed_child = dict(embed_order)
+        embed_child["relations"] = [{
+            "src": "Retry Hardening Epic",
+            "dst": "Fix retry loop",
+            "predicate": "decomposesInto",
+        }]
+        res_child = dispatch_connections(
+            embed_child, decider=_decider,
+            store_entities={"reliability theme": dict(stored_theme)})
+        rels_child = {(r["src"], r["dst"], r["predicate"])
+                      for r in res_child["relations"]}
+        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_child
+
+    def test_jev_spend_preserves_unavailable_mixed_partial_unpriced_and_route_meta(self) -> None:
+        """Live `classify_tail` `unavailable`, mixed outcomes, partial unpriced rounds,
+        NAND `cost_reported`, and `provider`/`model` survive into `rollup_dispatch_spend`."""
+        from tortoise.batch_normalise import closed_choice
+        from tortoise.connection_dispatch import _jev_totals
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        # 1. `classify_tail` failure shape (`calls: 0, unavailable: 1`) must NOT vanish.
+        def _unavail_decider(_items):
+            return {}, {"calls": 0, "cost_usd": 0.0, "unavailable": 1,
+                        "provider": "typesafe", "model_served": "jev-v2"}
+
+        ans, st_fail = closed_choice("k1", "text", ["A", "none"], _unavail_decider)
+        assert ans is None
+        assert st_fail["attempted"] == 3 and st_fail["failed"] == 3
+        assert st_fail["provider"] == "typesafe" and st_fail["model"] == "jev-v2"
+
+        # 2. Mixed rounds: 1 priced round + 2 unpriced rounds preserves partial `calls_without_cost`.
+        round_idx = {"n": 0}
+
+        def _mixed_decider(items):
+            round_idx["n"] += 1
+            item_id = items[0][0]
+            if round_idx["n"] == 1:
+                return {item_id: "A"}, {
+                    "calls": 1, "cost_usd": 0.001, "cost_reported": True,
+                    "input_tokens": 100, "output_tokens": 10,
+                    "provider": "openrouter", "model": "deepseek-v3",
+                }
+            return {item_id: "A"}, {
+                "calls": 1, "cost_usd": 0.0, "cost_reported": False,
+                "calls_without_cost": 1, "input_tokens": 100, "output_tokens": 10,
+                "provider": "openrouter", "model": "deepseek-v3",
+            }
+
+        ans_mix, st_mix = closed_choice("k2", "text", ["A", "none"], _mixed_decider)
+        assert ans_mix == "A"
+        assert st_mix["calls"] == 3 and st_mix["calls_without_cost"] == 2
+        assert st_mix["provider"] == "openrouter" and st_mix["model"] == "deepseek-v3"
+
+        # 3. Mixed succeeded (no explicit `attempted`) + failed records must not cancel failed attempts.
+        tot = _jev_totals([
+            {"choice": {"calls": 3, "cost_usd": 0.003, "cost_reported": True,
+                        "input_tokens": 300, "output_tokens": 30,
+                        "provider": "openrouter", "model": "deepseek-v3"}},
+            {"choice": st_fail},
+        ])
+        assert tot["calls"] == 3 and tot["attempted"] == 6
+        assert tot["provider"] == "openrouter" and tot["model"] == "deepseek-v3"
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(llm, {"jev": tot})
+        assert llm["calls"] == 6
+        assert llm["calls_without_cost"] == 3
+        # Session-level `llm_stats` parity with `by_stage` (#15953 P2).
+        assert llm["calls_without_usage"] == 3
+        assert llm["prompt_cache_miss_tokens"] == 300
+        assert "openrouter" in llm["by_stage"]["dispatch_jev"]
+        assert "deepseek-v3" in llm["by_stage"]["dispatch_jev"]["openrouter"]
+
+        # 4. Usage-less succeeded call counts toward `calls_without_usage` on both bucket & top-level.
+        llm_nousage = _empty_llm_stats()
+        rollup_dispatch_spend(llm_nousage, None, escalate_stats={
+            "calls": 2, "attempted": 2, "cost_usd": 0.0, "cost_reported": False,
+            "input_tokens": 0, "output_tokens": 0,
+            "provider": "deepseek", "model": "deepseek-chat",
+        })
+        assert llm_nousage["calls_without_usage"] == 2
+        b = llm_nousage["by_stage"]["dispatch_escalate"]["deepseek"]["deepseek-chat"]
+        assert b["calls_without_usage"] == 2

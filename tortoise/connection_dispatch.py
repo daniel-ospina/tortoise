@@ -1257,11 +1257,19 @@ def _dispatch_part_of(
         if not part.get("kind"):
             continue
         part_fold = _fold(part.get("name"))
-        # ⛔ THE PARENT-SCOPE GUARD (#15701). A part the document already placed
+        # ⛔ THE PARENT-SCOPE GUARD (#15701 / #15953). A part the document already placed
         # under a declared container has no open question; offering the stored
         # population beside an answered one is how one feature acquires two parents.
+        # Check ONLY the PART end of each emitted containment edge — matching the
+        # container end suppresses upward parent linking for intermediate hierarchy
+        # nodes (e.g. dev:epic in theme->epic->issue, venture:program in
+        # investment<-program->asset) and makes linking depend on entity list order.
         already_scoped = any(
-            part_fold in (edge[0], edge[1]) and edge[2] in CONTAINMENT_DIRECTION
+            edge[2] in CONTAINMENT_DIRECTION
+            and part_fold == (
+                edge[0] if CONTAINMENT_DIRECTION[edge[2]] == PART_FIRST
+                else edge[1]
+            )
             for edge in emitted)
         claim_tokens = _part_claim_tokens(embed_list, part)
         candidates = part_of_candidates(
@@ -3280,7 +3288,8 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
                     "input_tokens": 0, "output_tokens": 0,
                     "attempted": 0, "cost_reported": False,
-                    "calls_without_cost": 0}
+                    "calls_without_cost": 0,
+                    "provider": None, "model": None}
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -3288,10 +3297,13 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         if not isinstance(choice, Mapping):
             continue
         calls = int(choice.get("calls") or 0)
-        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` — and
-        # dropping it here reported the spend as NEVER ASKED, the exact `#15633`
-        # confusion the `attempted` counter exists to prevent.
-        attempted = int(choice.get("attempted") or 0)
+        unavail = int(choice.get("unavailable") or 0)
+        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` (or
+        # `unavailable: n` from `s2_decision_seam.classify_tail`) — and dropping it
+        # here reported the spend as NEVER ASKED. Taking `max(calls, ...)` per record
+        # ensures a succeeded decision without an explicit `attempted` key never
+        # cancels a failed decision's attempts when summed across records (#15953).
+        attempted = max(calls, int(choice.get("attempted") or 0) + unavail)
         if not calls and not attempted:
             continue
         totals["attempted"] += attempted
@@ -3302,14 +3314,19 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
-        # call. `llm_choice` carries `cost_reported`; `s2_decision_seam` reports the
-        # endpoint's own charge and nothing when it has none. The flag is a SESSION
-        # fact — true only if some call reported — so a caller can price the tokens
-        # from the rate table instead of rendering the rung as free.
+        # call. Prefer the producer's exact `calls_without_cost` when present so
+        # partial unpriced rounds are never hidden by another round's charge (#15953).
         if choice.get("cost_reported"):
             totals["cost_reported"] = True
-        if charge == 0.0 and not choice.get("cost_reported"):
+        if "calls_without_cost" in choice:
+            totals["calls_without_cost"] += int(choice.get("calls_without_cost") or 0)
+        elif charge == 0.0 and not choice.get("cost_reported"):
             totals["calls_without_cost"] += calls
+        if not totals["provider"] and choice.get("provider"):
+            totals["provider"] = choice["provider"]
+        _choice_model = choice.get("model_served") or choice.get("model")
+        if not totals["model"] and _choice_model:
+            totals["model"] = _choice_model
     return totals
 
 
@@ -3638,6 +3655,11 @@ def dispatch_connections(
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
                  "input_tokens", "output_tokens"):
         jev[_key] += _nand_jev[_key]
+    if _nand_jev.get("cost_reported"):
+        jev["cost_reported"] = True
+    for _meta in ("provider", "model"):
+        if not jev.get(_meta) and _nand_jev.get(_meta):
+            jev[_meta] = _nand_jev[_meta]
     jev["cost_usd_incl_nand"] = round(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev
