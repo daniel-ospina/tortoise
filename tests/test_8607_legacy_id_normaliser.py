@@ -545,7 +545,12 @@ def test_a_co_label_cannot_suppress_a_missing_in_scope_key_in_either_order():
 
 def test_an_ambiguous_multi_label_identity_is_refused():
     dump = _dump()
-    dump["nodes"].append(_node(10_004, ["Point", "Event"], id="p-0000999", eventId="EV-2026-9999"))
+    # Two in-scope labels with DISTINCT contract keys (`Point.id` vs `Source.url`).
+    # `Point` + `Event` no longer exercises this: #15734 moved `:Event` onto the
+    # canonical `id`, so a node carrying both labels claims ONE key property and
+    # is unambiguous by construction — the old fixture would pass without the
+    # refusal it names being reachable at all.
+    dump["nodes"].append(_node(10_004, ["Point", "Source"], id="p-0000999", url="https://example.test/9999"))
     dump["node_count"] = len(dump["nodes"])
     with pytest.raises(LegacyIdError) as exc:
         build_plan(dump)
@@ -833,7 +838,9 @@ def test_every_node_lands_in_exactly_one_bucket():
 def test_the_ledger_holds_for_a_malformed_snapshot_too():
     dump = _dump()
     dump["nodes"].append("not a node")  # a row that is not an object at all
-    dump["nodes"].append(_node(10_020, ["Point", "Event"], id="p-0000777", eventId="EV-2026-7777"))
+    # Two in-scope labels with distinct contract keys (`Point.id` vs `Source.url`;
+    # `Event` moved onto canonical `id` in #15734 so Point+Event shares one key).
+    dump["nodes"].append(_node(10_020, ["Point", "Source"], id="p-0000777", url="https://example.test/7777"))
     dump["nodes"].append(_node(10_021, ["Point"]))  # in scope, no key
     dump["node_count"] = len(dump["nodes"])
     found = census(dump)

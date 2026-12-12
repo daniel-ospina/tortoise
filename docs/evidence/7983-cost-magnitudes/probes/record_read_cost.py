@@ -199,6 +199,12 @@ MIGRATIONS = [
     # very capability the text move must not lose. Listed for the registry reason every
     # entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). The
+    # contract key is parsed from these FILES, so omitting it would have this
+    # probe cost a read against a schema that keys `:Event` by `eventId` while
+    # the projection writes by `id`. Listed for the registry reason every entry
+    # above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261210000005_record_event_id_key.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

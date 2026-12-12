@@ -168,7 +168,7 @@ def label_for_entity_type(entity_type: str) -> str:
 #: renamed — and be counted as never-read, which is the flattering direction.
 KEY_FIELDS: dict[str, str] = {
     "Point": "id",
-    "Event": "eventId",
+    "Event": "id",
     "Subject": "id",
     "Object": "id",
     "Source": "url",

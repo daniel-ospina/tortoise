@@ -2098,6 +2098,17 @@ def _record_point_vector_keys(keys) -> frozenset[str]:
 _CONFIG_RESET_KEY = "config_reset"
 _CONFIG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+#: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
+#:
+#: Module-level and IMPORTED by the export predicate rather than re-typed there:
+#: it is a RUNTIME watermark (re-derived on projection open, like
+#: `point_fts_v2`), so a backup must neither count it as user content nor
+#: materialise it into a restored graph — a target carrying it would claim to
+#: have run the heal, and the legacy `eventId`-only nodes the restore just
+#: brought in would then never be repaired. Two spellings of this string is how
+#: the second one goes stale silently.
+EVENT_ID_IDENTITY_HEAL_META_KEY = "event_id_canonical_v1"
+
 
 class _ConfigClass(NamedTuple):
     """One authoritative class the config sidecar preserves.
@@ -9003,21 +9014,34 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
 # ``sdk._delete_entity`` and ``sdk._update_entity``.
 _CANONICAL_ENTITY_ID_PROPS: tuple[tuple[str, str], ...] = (
     ("Point", "id"), ("Subject", "id"), ("Object", "id"),
-    ("Source", "id"), ("Event", "eventId"),
+    ("Source", "id"), ("Event", "id"),
 )
 #: #4649 — the SECOND identity key a canonical label may be addressed by, so the
-#: write paths agree with the read path on what an entity's identity is. Only
-#: ``Source`` has one: ``url`` is a Source's canonical identity (``#5012``), and
-#: ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO ``id`` —
-#: yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every write to
-#: one matched nothing and ``_update_entity``'s ``return self._get_entity(...)``
-#: handed the caller the UNCHANGED node with no error (a silent write loss).
+#: write paths agree with the read path on what an entity's identity is. Two
+#: labels have one:
+#:
+#: * ``Source`` → ``url``: ``url`` is a Source's canonical identity (``#5012``),
+#:   and ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO
+#:   ``id`` — yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every
+#:   write to one matched nothing and ``_update_entity``'s
+#:   ``return self._get_entity(...)`` handed the caller the UNCHANGED node with
+#:   no error (a silent write loss).
+#: * ``Event`` → ``eventId``: ``id`` became the Event's canonical key in #15734,
+#:   and ``eventId`` became its mirrored READ ALIAS — the property every caller
+#:   and every legacy node still names it by. Without this row a
+#:   ``update_knowledge(eventId, …)`` would match NOTHING on any ``:Event`` that
+#:   carries only the alias (a PRE-#15734 node minted by `session_indexer`, or
+#:   one a raw writer created after `_heal_event_identity` had already run its
+#:   one-shot pass) — and that is the SAME silent write loss this tuple exists
+#:   to close, one label over. ⛔ It is a FALLBACK, never a second identity:
+#:   consumers try the primary key first, so the primary MATCH text — and its
+#:   #327 index plan — is unchanged for every id-carrying node.
+#:
 #: The read path has always resolved them (``_RESOLVE_BRANCHES``'s own comment
-#: names the case). Consumers try the primary key first and fall back to these
-#: ONLY on a miss, so the primary MATCH text — and its #327 index plan — is
-#: unchanged for every id-carrying node.
+#: names the case).
 _CANONICAL_ENTITY_SECONDARY_ID_PROPS: tuple[tuple[str, str], ...] = (
     ("Source", "url"),
+    ("Event", "eventId"),
 )
 _CANONICAL_ENTITY_LABELS: frozenset[str] = frozenset(
     label for label, _ in _CANONICAL_ENTITY_ID_PROPS)
@@ -9077,8 +9101,10 @@ _NAME_KEYED_ENTITY_LABELS: frozenset[str] = frozenset({"Object", "Subject"})
 #: boundary :func:`journal_epistemic_existence` builds is keyed on the node's
 #: ``id`` property for EVERY one of them, because ``_fold_confidence_changed``
 #: matches ``MATCH (n:{label} {id:$rid})`` for all four (#7903 P1a/P1b).
-#: ``Event`` is the one label whose GRAPH state-op / delete key is a DIFFERENT
-#: property (``eventId``), so its simulation carries both coordinates.
+#: Since #15734 ``Event`` is no longer the exception it used to be: its graph
+#: write key IS ``id`` (``eventId`` is the mirrored read alias), so the belief
+#: fold's anchor and the writer's key are the same property for all four
+#: labels — which is the divergence this slice removes.
 _EPISTEMIC_BOUNDARY_LABELS: frozenset[str] = frozenset(
     {"Point", "Subject", "Object", "Event"})
 #: The non-Point canonical labels the REFERENCE entity fold models. This is
@@ -12790,6 +12816,15 @@ class FalkorProjection(
         # residual 2) after a knob that does not deliver on its own.
         if ensure_indexes:
             self._ensure_indexes()
+            # ⛔ #15734 — the LEGACY-SHAPE heal for `:Event` identity. It runs
+            # here, before any write this handle can issue, because the write
+            # paths now `MERGE (e:Event {id: …})`: on a graph still holding a
+            # node with `eventId` and no `id` (this CLI's own pre-#15734
+            # session Events) that MERGE would CREATE a SECOND node instead of
+            # finding the first, turning a key change into a duplicate. Guarded
+            # by a `:Meta` watermark, so it is one keyed read per construction
+            # after the first pass. See `_heal_event_identity`.
+            self._heal_event_identity()
 
         # Lifecycle hardening (plan Task 4 + issue #1005):
         # - _closed flag for idempotent close()
@@ -20467,10 +20502,12 @@ class FalkorProjection(
             config_reset_read_failed = True
         if snapshot_pending:
             _clear_prewipe_snapshot(snapshot_path)
-        node_count = self.g.query(
+        # Both counts are pure READS, so they go to the read-only verb (with a
+        # `.query` fallback for test doubles that do not define `ro_query`).
+        node_count = self._ro_query(
             "MATCH (n:Point) RETURN count(n)"
         ).result_set[0][0]
-        edge_count = self.g.query(
+        edge_count = self._ro_query(
             "MATCH ()-[r]->() RETURN count(r)"
         ).result_set[0][0]
         # #3947: no post-wipe assertion — a failure here would leave the
@@ -21835,12 +21872,20 @@ class FalkorProjection(
 
     #: (label, key-property) branches for _resolve_entity — every branch is
     #: backed by a RANGE index created in _ensure_indexes (issue #327).
-    #: Event matches by eventId (Event.id == eventId for all current writes;
-    #: eventId-only legacy nodes are covered). Source matches by id and/or url
-    #: (url-only ingestion stubs from _link_source have no id).
+    #: Event matches by canonical id first, then legacy eventId alias (#15734).
+    #: Source matches by id and/or url (url-only ingestion stubs from
+    #: _link_source have no id).
     _RESOLVE_BRANCHES = (
         ("Point", "id"), ("Subject", "id"), ("Object", "id"),
         ("Source", "id"),
+        # ⛔ #15734: `Event` is a canonical `id`-keyed label now, so it gets an
+        # `id` branch of its OWN rather than relying on the `eventId` branch's
+        # `by_id` shortcut (which existed because the two used to be
+        # interchangeable). The alias stays a branch too — a caller may still
+        # hand an `eventId`, and a PRE-#15734 node may carry only that — and it
+        # comes SECOND, so a resolved id names the canonical key first and
+        # `_resolve_entity` dedupes the two hits by node identity.
+        ("Event", "id"),
         ("Event", "eventId"), ("Source", "url"),
     )
 
@@ -21862,10 +21907,10 @@ class FalkorProjection(
         may be PUBLISHED must grade `labels`; `label` keeps its branch meaning so
         no existing caller's shape moves.
 
-        ``by_id`` also covers Events via their eventId branch: Event nodes
-        always carry id == eventId (both set by _upsert_event; eventId-only
-        legacy nodes exist), so matching ``Event {eventId:$id}`` reproduces
-        the legacy ``n.id = $id`` lookup for Events exactly.
+        ``by_id`` matches Events directly via their canonical ``("Event", "id")``
+        branch (#15734) and also covers pre-#15734 ``eventId``-only legacy nodes
+        via ``("Event", "eventId")``, reproducing the legacy ``n.id = $id``
+        lookup for Events without missing unhealed nodes.
 
         Per-call-site OR-sets (issue #327 scope table; ``_update/_delete_entity``
         widened to include ``url`` by #4649 — the write path must agree with the
@@ -22441,6 +22486,11 @@ class FalkorProjection(
             )
             logger.log(_level, _msg)
 
+    def _ro_query(self, cypher: str, params: dict | None = None):
+        """Run a read-only Cypher statement, falling back to `query` for test doubles."""
+        fn = getattr(self.g, "ro_query", None) or self.g.query
+        return fn(cypher) if params is None else fn(cypher, params=params)
+
     def _fts_flag(self, key: str) -> bool:
         """Is this fulltext migration/retirement watermark SET on this graph?
 
@@ -22448,7 +22498,7 @@ class FalkorProjection(
         five call sites that used to spell the Cypher themselves are one row.
         `#15597` folded the retirement marker into the same idiom.
         """
-        return bool(self.g.query(
+        return bool(self._ro_query(
             "MATCH (m:Meta {key:$k}) RETURN m.v AS v", params={"k": key},
         ).result_set)
 
@@ -22810,6 +22860,142 @@ class FalkorProjection(
             f"fulltext index MIGRATION could not run for {label}, so the legacy "
             f"content-only index REMAINS (its sparse path covers retrieval): {exc}"
         )
+
+    #: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
+    #: Versioned because the heal is a SHAPE repair: a future shape change ships
+    #: a new key rather than editing this one, exactly as the FTS watermarks do.
+    _EVENT_ID_HEAL_FLAG = EVENT_ID_IDENTITY_HEAL_META_KEY
+
+    def _heal_event_identity(self) -> None:
+        """Make `id` and `eventId` agree on every `:Event` this graph holds.
+
+        WHY IT EXISTS (#15734). `:Event` identity is being unified onto `id` —
+        the property `_fold_confidence_changed` matches, the record keys its
+        `public.event` row on, and every identity registry names. Two writers
+        left nodes that violate that:
+
+        * `session_indexer` created `(:Event {eventId: $eid})` with NO `id`;
+        * `_event_guarded_merge`'s suffix branch wrote `id = <candidate>` beside
+          `eventId = <suffixed>`, so two distinct Events shared one `id`.
+
+        Both are FIXED at their writers, but the nodes they already minted stay
+        broken until something rewrites them. That is not cosmetic once the
+        write paths MERGE on `{id: …}`: a node with `eventId` and no `id` is
+        invisible to the new key, so the very next write CREATES a second node
+        carrying the same `eventId` — a key change that mints the duplicate it
+        was supposed to remove.
+
+        TWO LANES, and they are not interchangeable. The `SET` is recoverable
+        CORPUS state — the exact property pair a replayed `EventRecorded`
+        produces, since that record carries both `id` and `eventId`
+        (`sdk._journal_event_raw_write` stamps `eventId`; the envelope carries
+        `id`). `_graph_metadata_write_scope`'s own contract refuses corpus
+        writes (`#9068`), so claiming the metadata lane for the `SET` would be
+        the widening its docstring forbids; and this is emphatically NOT
+        admitted to `_ensure_indexes`' pinned "exactly ONE corpus data write"
+        contract. So the `SET` keeps `_replay_write_scope()`.
+
+        ⛔ THE WATERMARK IS THE OTHER LANE. `_set_fts_flag` writes a
+        `:Meta{key: …}` row — RUNTIME state, not corpus: no journal record
+        describes it, a rebuild legitimately resets it, and nothing reconciles
+        over its value (`_graph_metadata_write_scope`'s two obligations,
+        verbatim). That is exactly the metadata lane, which is why every
+        SIBLING one-shot watermark (`point_fts_v2`, `event_fts_v2`) is minted
+        under `_graph_metadata_write_scope("schema-ddl")` inside
+        `_ensure_indexes_declared`. Minting this one under the REPLAY lane
+        instead declared a corpus write the watermark is not — and the replay
+        lane's permission is the one that would have covered a real corpus
+        write made by mistake in the same block. The two are split at their own
+        boundary so each write's declared lane matches what it actually is.
+
+        `eventId` WINS as the canonical value where the two disagree. It is the
+        key the node was MERGEd/created under, so it is the identifier the
+        writer actually intended; the disagreeing `id` is either absent or the
+        candidate the suffix branch failed to advance.
+
+        DEGRADES, NEVER RAISES. A construction that threw here would take the
+        whole SDK down over a legacy-shape repair, and the write path is still
+        correct for every node that already has an `id`. The watermark is set
+        ONLY on success, so a failed pass simply retries on the next
+        construction — an error is logged naming the duplicate risk, never
+        swallowed into a false success.
+        """
+        try:
+            if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
+                return
+            # Pre-flight collision check (mirrors migration `20261210000005`'s
+            # `dup_ids` gate): if two distinct `:Event` nodes would converge
+            # onto the SAME canonical `id` (e.g. a legacy `{id:'X'}` node beside
+            # `{eventId:'X'}`), REFUSE rather than minting a duplicate canonical
+            # `id` and sealing the watermark over it.
+            collisions = self._ro_query(
+                "MATCH (e:Event) "
+                "WITH CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                "          THEN e.eventId ELSE e.id END AS target_id "
+                "WHERE target_id IS NOT NULL AND target_id <> '' "
+                "WITH target_id, count(*) AS cnt "
+                "WHERE cnt > 1 "
+                "RETURN target_id, cnt "
+                "LIMIT 10"
+            ).result_set
+            if collisions:
+                logger.error(
+                    "event-identity heal REFUSED: %d target canonical id(s) "
+                    "would collide across distinct `:Event` nodes (sample: %r); "
+                    "leaving `:Event` nodes untouched and `%s` watermark unset "
+                    "so no duplicate canonical `id` is minted (#15734).",
+                    len(collisions), collisions, self._EVENT_ID_HEAL_FLAG,
+                )
+                return
+        except Exception as exc:  # noqa: BLE001, RUF100
+            logger.warning(
+                "event-identity heal: could not check the %s watermark/collisions, "
+                "so the legacy `:Event` id repair is SKIPPED for this handle: %s",
+                self._EVENT_ID_HEAL_FLAG, exc)
+            return
+        try:
+            with _replay_write_scope():
+                # ONE statement, TWO directions: `eventId` is canonical where it is
+                # present (the key the node was written under), and an `id`-only
+                # node gets the alias stamped. Both arms are expressed in the SET
+                # itself so the pass is a single scan — `e.eventId` is read before
+                # either target is compared and the CASEs resolve to the value the
+                # other arm already agrees on, so the assignment ORDER cannot matter.
+                res = self.g.query(
+                    "MATCH (e:Event) "
+                    "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "       AND (e.id IS NULL OR e.id <> e.eventId)) "
+                    "   OR ((e.eventId IS NULL OR e.eventId = '') "
+                    "       AND e.id IS NOT NULL AND e.id <> '') "
+                    "SET e.id = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "                THEN e.eventId ELSE e.id END, "
+                    "    e.eventId = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "                   THEN e.eventId ELSE e.id END "
+                    "RETURN count(e)")
+                healed_count = (
+                    int(res.result_set[0][0])
+                    if getattr(res, "result_set", None) else 0
+                )
+                if healed_count:
+                    logger.info(
+                        "event-identity heal repaired %d `:Event` node(s) onto "
+                        "canonical `id` (#15734)", healed_count,
+                    )
+            # The watermark is runtime schema/migration bookkeeping (sibling to
+            # `point_fts_v2` / `event_fts_v2`), not a journal-replayed corpus
+            # write, so it rides `_graph_metadata_write_scope("schema-ddl")`
+            # rather than `_replay_write_scope()`. Still minted ONLY on success:
+            # a refused or failed heal returns/raises before here, so the pass
+            # simply retries on the next construction.
+            with _graph_metadata_write_scope("schema-ddl"):
+                self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
+        except Exception as exc:  # noqa: BLE001, RUF100
+            logger.error(
+                "event-identity heal FAILED, so this graph may still hold "
+                "`:Event` nodes whose `id` is absent or disagrees with "
+                "`eventId`; the next write of such an event can CREATE a "
+                "second node carrying the same `eventId` (#15734). Re-run by "
+                "reopening the projection: %s", exc)
 
     def _ensure_indexes(self) -> None:
         """Create the store's schema — DECLARED to §17.1 as graph metadata.

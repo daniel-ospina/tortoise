@@ -188,6 +188,13 @@ MIGRATIONS = [
     # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses` on
     # `main` (#15644) — the list stood one migration short of the registry.
     "20261209000002_record_point_text_includes_quote.sql",
+    # #15734 — `Event` keys on `id`, not `event_id` (parent #15702 slice 1). It
+    # RE-DECLARES `node_identity.key_property` (`Event -> 'id'`) and back-fills
+    # the column, and the shipped read parses the contract key from these FILES —
+    # so a probe Postgres without it would key `:Event` by `eventId` while the
+    # projection writes and reads by `id`. Listed for the reason every entry above
+    # is: this list is `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261210000005_record_event_id_key.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

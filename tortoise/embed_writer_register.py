@@ -791,7 +791,7 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             "`set_embedding_clause(\"e\")` — over an event whose vector the `#5008` session chain "
             "computed; the fold stores the carrier value",
             "#11085",
-            stores=("Event",),  # `MERGE (e:Event {eventId:$eid})` + `set_embedding_clause("e")`
+            stores=("Event",),  # `MERGE (e:Event {id:$eid})` + `set_embedding_clause("e")`
         ),
     ),
     (

@@ -248,28 +248,28 @@ map took it over, and #11602 bought the room back by raising `fast_shards` 9 →
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 12`** — the shipped shape — the row reads: 5 m
 last-failed pre-phase + the emitted **31 m** per-shard
-watchdog + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
+watchdog (`origin/main` at `69dcc57e1fa` — the base this branch was rebased onto — reading; THIS head emits **30 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
 suite's first line — the 10:24:32 → 10:28:58 window of 266 s MINUS the embedder's own measured 12 s,
 whose 6 m cap is already a term above; run 42000057137, job `test (d)`, `actions/jobs/127165076497`)
 plus **an 8 m cache-write term (1 m prune + 7 m save)** and ~0.4 m last-failed save = **57.6 m against
 90, x 1.5 = 86.5** — **3.5 m** of headroom (the x 1.5 is taken on the 2-dp total, 57.64 m = the 58.64 m this section records less the 1 m the watchdog gave back → 86.46, headroom 90 − 86.46 = 3.54; ⛔ the 1-dp `57.6 × 1.5 = 86.4 / 3.6` overstates the headroom by 0.06 m, the same ROUNDED-SUM path the `59.6` re-cut below forbids), where the refreshed map at 9 shards stood at
 **63.6 m, x 1.5 = 95.5** and reded
-`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** at
-this merge head, worst shard **907.3 s** against the 930.0 s boundary. ⛔ **THE MERGE DID NOT MOVE
+`test_the_test_job_carries_no_unbounded_cache_post_step`. ⛔ The emission quoted above is **31 m** on
+`origin/main` at `69dcc57e1fa`, worst shard **907.5 s** against the 930.0 s boundary. ⚠️ **UNGRADED since `#14948`**: the arm that compared this restated figure to `--emit-push-matrix` was retired with the documentation-measuring pin family, so re-read the emission before quoting the number — nothing reds when it rots. ⛔ **THIS PR IS WHAT MOVES THE TERM AT THIS HEAD — `31 m` → `30 m`, worst shard `907.5 s` → `895.3 s`, 12 shards either way** (re-derived with `--emit-push-matrix` on each tree; against that base the pools differ by exactly the two retired suites). ⛔ **EVERY FIGURE IN THIS PARAGRAPH IS PINNED TO THE SHA IT WAS MEASURED ON, NEVER TO THE MOVING REF `origin/main`** — `main` takes pool members most days, so a count stated against the ref is false a merge later; `69dcc57e1fa` is the base this branch was rebased onto and the tree these numbers name. ⛔ **SO THE TRIO, THE x 1.5 AND THE HEADROOM ABOVE ARE THAT BASE'S READING AND ARE DELIBERATELY NOT RE-CUT HERE**: this section's own rule is that they are hand re-added per re-cut, so a reader who wants them at THIS head's term re-derives them with the verb rather than reading a figure restated twice. At `#15840`'s head **THE MERGE DID NOT MOVE
 THIS TERM: `origin/main` — the fold's main-side parent — already emitted it.** Measured by packing
 each tree's OWN manifest (`git show <c>:config/ci-surfaces.yml` through `ci_selection.push_legs`;
-the control is the same call on this tree, which returns 12 shards / 907.3 s / every row 31 m —
-identical to `--emit-push-matrix`): this head's parsed manifest IS `origin/main`'s document, so the
-delta against it is **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
+the control is the same call on that tree, which returned 12 shards / 907.3 s / every row 31 m —
+identical to `--emit-push-matrix`): that head's parsed manifest WAS `origin/main`'s document, so the
+delta against it was **0.0 s** — ⛔ and that pair is `main`'s OWN move, not a joint one: packing each
 tree's manifest gives `aa31e7de365b0` **906.0 s on a 1395 pool**, `8173eef975ce` **906.1 s on 1396**
 (the +1 is `tests/test_ci_storage_retention.py`, which `#15859` added), `7703849e6ea` **906.3 s on
 1397** (`#15838`), `7bb48f0b025` **906.6 s on 1399** (`#15873`'s
 `tests/test_14718_doc_parser_and_bulk_ingest.py` and `#15885`'s
 `tests/test_15761_tabular_ingest.py`), `e9628dce047` **907.1 s on 1402** (`#15847`'s three
 auto-inject suites) and `898e69bbc2f` **907.3 s on 1403** (`#15808`'s
-`tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` here because both are now `main`'s
-document.
+`tests/test_14198_hybrid_seam.py`), so BOTH sides read `907.3 s` on THAT base because both were then
+`main`'s document — ⛔ and neither is THIS head's reading, which is `895.3 s`.
 ⛔ READ THAT CHAIN AS MEASUREMENTS OF NAMED TREES, never as live readings — `main` takes new pool
 members most days, so the figure on any later tree is whatever `--emit-push-matrix` prints THERE, and
 the base this was taken on is `898e69bbc2f`. ⛔ The pre-rebase figure is scoped the same way: the tip
@@ -291,9 +291,11 @@ pool, and **32 m** at 9 shards on that refreshed map — re-packing into 10 shar
 **28 m** (59.6 m, x 1.5 = 89.5), because one more file in `fast_pool()` re-packs the worst
 shard across a whole minute, and this paragraph restates that emission rather than owning it:
 `tools/ci_selection.py --emit-push-matrix` is the authority, and `tests/test_ci_selection.py`
-reds the moment **the emitted term** and the emission disagree again — that pin compares the
+used to red the moment **the emitted term** and the emission disagreed — that pin compared the
 per-shard minute and nothing else (measured at the `58.6 m` revision: reverting that SUM to
-`57.6 m` left the suite fully green, `510 passed`). ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
+`57.6 m` left the suite fully green, `510 passed`); ⛔ it retired with the documentation-measuring
+pin family under `#14948`, so **nothing compares this minute to the emission now** — see the
+`UNGRADED since #14948` note above. ⛔ **So the SUM, the x 1.5 and the headroom above are re-added by
 hand on every re-cut and are NOT pinned**: the arm-2 assertion recomputes its own total from file
 facts, so a stale SUM here cannot produce a false PASS on the cap — it can only mislead the
 next reader, which is exactly how this one was found. ⛔ **#11576 then re-broke it the same way, one merge
@@ -448,7 +450,7 @@ trio beside a **27 m** emission of the 2026-11-30 map; a reader who checks the b
 finds 27 m there and that is the dated copy it is, not a disagreement. Neither is a second reading of
 the shipped tree, so no number above has to agree with either.)
 `tests/test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step` pins
-that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — and it also holds this section's emitted-watchdog figure to the emission. The watchdog itself comes from
+that shape — no implicit `actions/cache@` post step anywhere in the job, `~/.cache/uv` written by exactly one `actions/cache/save@` that is time-bounded, `cache-hit`-gated and preceded by a bounded `uv cache prune`, and `~/.cache/pip` restore-only (two other jobs own that key) — ⛔ it NO LONGER holds this section's emitted-watchdog figure to the emission: that arm retired under `#14948` with the documentation-measuring pin family, which is why the figure above is marked UNGRADED. The watchdog itself comes from
 `uv run python tools/ci_selection.py --emit-push-matrix`, never from `WATCHDOG_FLOOR_MIN`: 19 is the
 clamp the carve-out shards land on, not the fast shards' budget, and restating a clamp as a budget
 is how a constant goes stale. At the first pass FOUR rows did NOT clear it, and all four were

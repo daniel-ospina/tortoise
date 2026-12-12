@@ -7474,8 +7474,8 @@ def test_any_ci_surfaces_line_citation_here_resolves_to_a_durations_row() -> Non
     was the evidence for stayed put. No pin read citations inside a test docstring, so
     it would have shipped silently. ⚠️ NOT "the map pins its own citations, for the same
     reason" — a first draft said that and named a pin that reads a DIFFERENT artifact:
-    `tests/test_substrate_map.py::test_every_cited_line_in_this_section_still_carries_the_prose_it_describes`
-    resolves the SUBSTRATE map's `cache_eviction.py:<n>` pointers, and
+    the since-retired `tests/test_substrate_map.py` resolved the SUBSTRATE map's
+    `cache_eviction.py:<n>` pointers (#14948 deleted that file's doc pins), and
     `tests/test_deploy_workflow.py` pins its own workflow citations. Neither reads
     `config/ci-surfaces.yml`, which had no citation pin at all — that absence is exactly
     why the pin below exists instead of an existing one being pointed at.

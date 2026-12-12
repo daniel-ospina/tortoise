@@ -1756,7 +1756,12 @@ def _delete_graph_events(graph, statement: str, params: dict) -> int:
     batch that landed but reported nothing is not a shortfall this function can
     see; the caller's own verification is what proves the population).
     """
-    rows = graph.query(statement, params=params).result_set
+    # §17.1 (#9124): `:GraphEvent` cutover strip is store bookkeeping (the same
+    # lane the retention purges declare), so it enters `_graph_metadata_write_scope`
+    # instead of arriving at a journal-backed handle undeclared.
+    from .projection import _graph_metadata_write_scope
+    with _graph_metadata_write_scope("event-store-cutover-strip"):
+        rows = graph.query(statement, params=params).result_set
     return int(rows[0][0]) if rows and rows[0][0] is not None else 0
 
 

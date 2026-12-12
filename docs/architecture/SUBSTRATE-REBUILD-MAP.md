@@ -380,9 +380,11 @@ in a file this population had not reached at all, so it lifts the FILE count too
 All ten are the point
 rather than an accident: this population grows for good reasons, so the figure tracks the tree
 and not a past commit.
-`tests/test_substrate_map.py` re-derives both numbers over the **same**
-population this sentence is stated in — every *tracked* file under `tortoise/`,
-any suffix, not a `.py` walk — so the figure cannot go stale silently. Every one
+The figure is **UNGRADED** as of `#14948`, which retired
+`tests/test_substrate_map.py` — the file that used to re-derive both numbers over the
+**same** population this sentence is stated in (every *tracked* file under `tortoise/`,
+any suffix, not a `.py` walk). Re-derive it by `git grep`/`git ls-files` whenever that
+population moves; nothing reds when it rots. Every one
 of those lines is prose that *names the retired label* —
 a docstring, a comment, a printed message, or an RST literal in
 `migrate_kinds.py` describing the pre-D10 shape. A pattern loose enough to

@@ -4487,10 +4487,13 @@ def test_the_event_store_declares_every_writer():
             f"{name}:{fact['lineno']} {fact['writes'][0][1]}: "
             f"{fact['writes'][0][2]!r}" for name, fact in undeclared.items()))
     # The store is small enough to pin exactly: a NEW write here must be a
-    # deliberate declaration, never an accident.
+    # deliberate declaration, never an accident. `#15857` consolidated
+    # `purge_expired`, `purge_overflow`, and `delete_graph_events`'s `:GraphEvent`
+    # delete call into the single `_delete_graph_events` helper (which declares
+    # `_graph_metadata_write_scope`).
     assert set(surface) == {
         "ensure_event_schema", "next_seq", "reestablish_watermark",
-        "append_event", "purge_expired", "purge_overflow", "_refresh_first_seq",
+        "append_event", "_delete_graph_events", "_refresh_first_seq",
     }, f"unexpected event_store handle surface: {sorted(surface)}"
 
 

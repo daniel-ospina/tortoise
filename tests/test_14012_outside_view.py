@@ -436,7 +436,7 @@ def test_every_label_keys_the_graph_by_its_CONTRACT_property():
                 f"{prop!r}: {key_statements[:2]}"
             )
         seen[label] = KEY_PROPERTY[label]
-    assert seen["Event"] == "eventId" and seen["Source"] == "url"
+    assert seen["Event"] == "id" and seen["Source"] == "url"
 
 
 def test_a_key_property_that_is_not_the_labels_contract_key_is_a_usage_error():
@@ -447,9 +447,9 @@ def test_a_key_property_that_is_not_the_labels_contract_key_is_a_usage_error():
     the truncation guard does not look at.
     """
     with pytest.raises(ValueError) as exc:
-        _view(_Graph(["p0"]), _Conn(_record_rows(["p0"])), label="Event", key_prop="id")
+        _view(_Graph(["p0"]), _Conn(_record_rows(["p0"])), label="Event", key_prop="eventId")
     text = str(exc.value)
-    assert "contract key" in text and "eventId" in text, text
+    assert "contract key" in text and "'id'" in text, text
 
 
 def test_a_graph_reporting_residents_it_cannot_key_is_unmeasured_never_everything_outside():
@@ -723,7 +723,7 @@ def test_the_span_read_uses_the_labels_OWN_timestamp_end_to_end():
             return super().query(statement, params=params)
 
     conn = _Conn(_record_rows(["e1"], kind="event"))
-    view = _view(_EventGraph(["e1"]), conn, label="Event", key_prop="eventId")
+    view = _view(_EventGraph(["e1"]), conn, label="Event", key_prop="id")
     issued = [sql for sql, _params in conn.executed]
     span = [sql for sql in issued if "min(" in sql]
     assert span, f"no span statement was issued (view reason: {view.reason!r})"

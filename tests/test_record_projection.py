@@ -512,10 +512,13 @@ def test_9881_the_semantic_layer_keys_on_id_and_the_reader_sees_the_forward_ddl(
     key_props = rp.key_properties()
     assert key_props["Object"] == "id", key_props
     assert key_props["Subject"] == "id", key_props
-    # The OTHER labels are untouched: this was a two-label key move, not a
-    # re-spelling of the whole contract.
+    # The OTHER labels are untouched by the #9881 move: it was a
+    # two-label key move, not a re-spelling of the whole contract. `Event` was
+    # still `eventId` then and moved to `id` in #15734 — the LAST label whose
+    # key was not its own identity, and the one the belief fold already
+    # addressed by `id`.
     assert key_props["Point"] == "id"
-    assert key_props["Event"] == "eventId"
+    assert key_props["Event"] == "id"
     assert key_props["Source"] == "url"
     assert key_props["Session"] == "id"
 
@@ -4432,10 +4435,11 @@ def test_the_input_endpoint_resolves_each_labels_canonical_key():
         "FROM public.subject WHERE org_id = %s AND graph_id = %s AND id = %s",
         "SELECT 'Object' AS node_label, id AS node_key, 2 AS pref "
         "FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s",
-        # Event: keyed on `event_id` and matched on the SAME column — `event.id`
-        # is nullable and the dominant producers leave it NULL
-        # (`test_the_event_endpoint_matches_a_column_the_record_fills`).
-        "SELECT 'Event' AS node_label, event_id AS node_key, 3 AS pref "
+        # Event: keyed on `id` and matched on the SAME column since #15734 (the
+        # schema pins `node_key = id`, and the record fills `id` for every
+        # producer shape — `test_the_event_endpoint_matches_a_column_the_record_
+        # fills`). `event_id` is the mirrored alias, not the key.
+        "SELECT 'Event' AS node_label, id AS node_key, 3 AS pref "
         "FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s",
         # First label wins; the whole probe is one derived table per endpoint.
         "ORDER BY pref LIMIT 1) src",
@@ -4447,19 +4451,21 @@ def test_the_input_endpoint_resolves_each_labels_canonical_key():
 
 
 def test_the_event_endpoint_matches_a_column_the_record_fills():
-    """`event.id` is NULL for the dominant producers, so matching it loses the edge.
+    """Every column the resolver matches must be a column the insert FILLS.
 
-    `_upsert_event` keys the graph node `id == eventId` unconditionally
-    (`props["id"] = eid`), so the fold's `s.id = $sid` probe MATCHES a recorded
-    event whose producer emitted no `id` (`mining._make_event`'s nested
-    `{eventId: …}`, `github_map.issue_to_event`/`pr_to_event`) and writes both
-    edges. The record, matching `event.id`, matched no row at all and filed no
-    `relation` row — R5 class 3, silently still open on the Event arm.
+    The defect this pins (#9078 R5 class 3) was a MISMATCH between the two: the
+    fold probed `s.id`, the record matched `event.id`, and the dominant
+    producers left `event.id` NULL — so the subselect returned no row and the
+    endpoint was `absent` for a node the graph had wired.
+
+    Since #15734 the two agree the other way: `id` IS the Event's canonical key
+    (`node_key` is pinned to it), and the record writes it for every producer
+    shape — including the dominant nested `{event: {eventId: …}}` one, whose
+    `id` is resolved from the alias. `event_id` rides beside it as the mirror.
 
     The assertion is the INVARIANT rather than the fix's text: every column the
-    resolver matches on must be a column the record's own Event insert FILLS for
-    this producer shape. It fails on the pre-fix code (`id` is not written at
-    all) and stays honest if the resolver's spelling changes.
+    resolver matches on must be a column this insert writes for this producer
+    shape, so it stays honest if the resolver's spelling changes.
     """
     records = [
         # The dominant shape: `eventId` nested under `event`, NO `id` — the fold
@@ -4472,8 +4478,10 @@ def test_the_event_endpoint_matches_a_column_the_record_fills():
     event_insert = next(
         s for s in plan if s.sql.startswith("INSERT INTO public.event "))
     written = set(re.search(r"\(([^)]*)\)", event_insert.sql).group(1).split(", "))
-    assert "id" not in written, (written, event_insert.sql)
-    assert {"node_key", "event_id"} <= written, written
+    # The canonical key and its mirror are BOTH written for this shape: `id` is
+    # resolved from the nested `eventId` (#15734), and `event_id` keeps the
+    # alias every `.eventId` reader still uses.
+    assert {"node_key", "event_id", "id"} <= written, written
 
     relation_sql = _relation_statements(records[1])[0].sql
     # Just the Event subselect: from its `SELECT 'Event'` to the derived table's

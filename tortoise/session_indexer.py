@@ -770,6 +770,19 @@ def main():
                             metadata.get("topics", []),
                         )
                     props = {
+                        # ⛔ #15734 — `id` is the Event's CANONICAL identity
+                        # and `eventId` its mirrored read alias, so BOTH are
+                        # written here. This CLI used to stamp `eventId` only
+                        # (the CREATE below bound it as the pattern key), which
+                        # left every session-indexed `:Event` with NO `id` at
+                        # all — and the belief fold addresses an Event's belief
+                        # as `MATCH (n:Event {id:$rid})`
+                        # (`projection._fold_confidence_changed`), so a
+                        # confidence change on a session Event matched NOTHING
+                        # and was silently dropped. The re-index arm (`SET e +=
+                        # $props`) heals a node an older build minted that way.
+                        "id": event_id,
+                        "eventId": event_id,
                         "name": metadata.get("summary", file_path.stem),
                         "eventKind": "AgentSession",
                         "session_id": session_id or f"file_{file_path.stem}",
@@ -806,8 +819,13 @@ def main():
                         stored = exists[0][0] or {}
                     else:
                         props["startedAt"] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
+                        # #15734: keyed on the canonical `id`; `props` carries
+                        # `id` and the mirrored `eventId` (see the props dict
+                        # above). The read arm above stays on `eventId` — that
+                        # alias is present on a node of either vintage, so the
+                        # branch decision is correct across the heal boundary.
                         statement = (
-                            "CREATE (e:Event {eventId: $eid}) SET e += $props, "
+                            "CREATE (e:Event {id: $eid}) SET e += $props, "
                             + set_embedding_clause("e", preserve_on_null=False)
                         )
                         stored = {}
