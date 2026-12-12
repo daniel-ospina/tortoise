@@ -1240,27 +1240,27 @@ warning ahead of it.
 Since #16025 the balance is read on a schedule rather than only by a human, and
 the operator is paged **before** the cliff:
 
-* **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
+- **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
   `workflow_dispatch` with a `dry_run` input). Out-of-band on purpose — a monitor
   inside the Fly process is blind to a crash-loop, an OOM, or a machine that is
   not serving at all, which is exactly the outage class this exists for.
-* **Reading:** `GET https://api.deepseek.com/user/balance` with the *hosted* key
+- **Reading:** `GET https://api.deepseek.com/user/balance` with the *hosted* key
   (the same secret `deploy-hosted.yml` syncs), selecting the row whose `currency`
   matches `DEEPSEEK_BALANCE_CURRENCY` (default `USD`). A missing row raises rather
   than coercing — a CNY balance is never read as dollars. `is_available: false`
   is authoritative: it fires the critical tier whatever the rows say.
-* **Tiers (defaults, not policy):** `DEEPSEEK_THRESHOLD_WARN_USD` = 100,
+- **Tiers (defaults, not policy):** `DEEPSEEK_THRESHOLD_WARN_USD` = 100,
   `DEEPSEEK_THRESHOLD_URGENT_USD` = 50, `DEEPSEEK_THRESHOLD_CRITICAL_USD` = 0
   (critical also covers `is_available: false`). They must stay strictly descending;
   a bad value refuses to run (exit 2) instead of comparing against a number nobody
   chose. Set them as repository **variables**, not secrets.
-* **Channels — BOTH:** Telegram (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) and
+- **Channels — BOTH:** Telegram (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) and
   Resend email (`RESEND_API_KEY`/`BILLING_NOTIFY_TO`/`RESEND_FROM_EMAIL`). The
   owner decided this on 2026-12-12: given that a hosted credits outage is a
   full-customer outage, one channel is not enough. Each channel is attempted
   independently — a dead Telegram leg never suppresses the email, and vice versa —
   and the run exits non-zero when a configured channel fails.
-* **Dedup and re-arm:** the state lives in the PRIVATE R2 object
+- **Dedup and re-arm:** the state lives in the PRIVATE R2 object
   `ops/provider-balance/deepseek.json` (outside the `backups/` lock prefix, so
   nothing else writes there). Each tier latches independently and never re-pages
   while the balance stays inside it; it re-arms once the balance is back above
@@ -1268,11 +1268,11 @@ the operator is paged **before** the cliff:
   to be strictly above the cushion). A brand-new monitor pages the DEEPEST
   breached tier immediately rather than waiting for a crossing it never saw, and a
   jump ($150 → $40) pages only the tier that matters.
-* **Dry run / drilling:** dispatch the workflow with `dry_run: true`. It polls,
+- **Dry run / drilling:** dispatch the workflow with `dry_run: true`. It polls,
   reads state, evaluates the tiers and prints ONE line of metadata-only JSON — and
   sends nothing and writes nothing. Exact balances and recipients never appear in
   the log: this repository is public, so the Actions log is a publication.
-* **Blind is loud:** an unreadable balance increments a persisted failure count
+- **Blind is loud:** an unreadable balance increments a persisted failure count
   and pages after 3 consecutive failures (immediately on 401/403, since no retry
   fixes a revoked key) with a 6 h cooldown, auto-clearing on recovery; an R2
   outage never reads as "no state yet" (that would re-page every tier each poll)
