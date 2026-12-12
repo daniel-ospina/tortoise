@@ -1972,6 +1972,14 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
     return rows
 
 
+#: The three keys an assertion may state its source with, in precedence order. ⛔ ONE
+#: spelling per module, ASSERTED equal to `extractor_v2._PROVENANCE_KEYS` in
+#: `tests/test_14198_hybrid_seam.py`: the strip that removes a model's keys and the reader
+#: that grades them must never grow apart — a fourth spelling read-but-not-stripped is the
+#: exact hole `#16005` closed (#16005 review).
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
 def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     """An assertion's source identity, or ``None`` when it states none (#15892).
 
@@ -1986,7 +1994,7 @@ def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     precedence order: the capture stamps a turn's identity onto every item it emits,
     and the reader that grades it must not prefer a different key than the writer did.
     """
-    for key in ("doc_id", "source_id", "source_ref"):
+    for key in _PROVENANCE_KEYS:
         value = item.get(key)
         if value is None or isinstance(value, bool):
             continue

@@ -1181,7 +1181,9 @@ class TestCaptureProvenanceThreading15892:
     @classmethod
     def _capture(cls, monkeypatch, *, document: bool = False,
                  extra_point: dict | None = None,
-                 model_point_identity: tuple[str, str] | None = None):
+                 model_point_identity: tuple[str, str] | None = None,
+                 model_supersede_pairs: list[dict] | None = None,
+                 s4_empty_delta: bool = False):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
@@ -1221,11 +1223,23 @@ class TestCaptureProvenanceThreading15892:
             "operators": [], "chain_notes": [], "link_before_create": [],
             "relations": [],
         }
+        if model_supersede_pairs is not None:
+            #: ⛔ A MODEL-EMITTED TOP-LEVEL STATE-CHANGE CHANNEL. `supersede_pairs` is read by
+            #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`),
+            #: it is not in `_OUTPUT_SCHEMA`, and unknown top-level keys are VALID — so the
+            #: model could write CORRECTS records the `#14924` gate never saw (#16005 review).
+            embed["supersede_pairs"] = model_supersede_pairs
 
         class _Model:
             route = "mock"
 
             def complete(self, *, system: str, user: str, max_tokens=None) -> str:
+                #: ⛔ THE GAP REVIEWER ANSWERS THE EMPTY DELTA (its documented "no changes"
+                #: answer). `merge_embed_lists` is then SKIPPED, so the model's own batch is
+                #: what the write leg reads — the path on which a model-seeded top-level key
+                #: reaches `_resolve_dispatch_supersessions` (#16005 review).
+                if s4_empty_delta and "GAP REVIEWER" in system:
+                    return "{}"
                 if "STORY SUMMARIZER" in system:
                     return " ".join(cls.LEASE)
                 if "ENTITY RESOLUTION" in system:
@@ -1264,7 +1278,34 @@ class TestCaptureProvenanceThreading15892:
         one-source capture still replaces (`test_one_session_…` above). So the fix cannot
         be read as "no replacement ever".
         """
+        #: ⛔ AND THE ONE SPELLING IS SHARED, NOT COPIED. The strip that removes the model's
+        #: keys and the reader that grades them are two modules; a fourth spelling
+        #: read-but-not-stripped is the hole this whole commit closes (#16005 review).
+        from tortoise import connection_dispatch as _cd_keys
         from tortoise.extractor_v2 import _PROVENANCE_KEYS
+        assert tuple(_cd_keys._PROVENANCE_KEYS) == tuple(_PROVENANCE_KEYS), (
+            "the reader and the strip disagree about which keys carry a source: "
+            f"{_cd_keys._PROVENANCE_KEYS} vs {_PROVENANCE_KEYS}")
+
+        #: ⛔ THE MODEL MAY NOT DECIDE A BELIEF-STATE WRITE EITHER. `supersede_pairs` is read
+        #: by the WRITE leg, is not in `_OUTPUT_SCHEMA`, and an unknown top-level key is
+        #: VALID — so a model that emitted one wrote CORRECTS records with its own `reason`,
+        #: never touching the `#14924` gate, and the dispatch receipt stayed empty
+        #: (#16005 review, measured). Asserted on the WRITE the capture would perform.
+        #: `document=True` so the DISPATCH refuses its own replacement — any supersession in
+        #: the payload is then the model's, which is the write under test.
+        out_sup, _ = self._capture(monkeypatch, document=True, s4_empty_delta=True,
+                                   model_supersede_pairs=[{
+            "superseded_content": self.LEASE[0],
+            "supersedes_by_content": self.LEASE[1],
+            "reason": "the model says so"}])
+        assert not out_sup["errors"], out_sup["errors"]
+        assert list((out_sup.get("payload") or {}).get("supersessions") or ()) == [], (
+            "a model-emitted `supersede_pairs` wrote a CORRECTS record the provenance gate "
+            f"never saw; got {(out_sup.get('payload') or {}).get('supersessions')!r}")
+        assert not (out_sup["embed_list"].get("supersede_pairs")), (
+            "the model's state-change channel survived into the batch the write leg reads")
+
         for key in _PROVENANCE_KEYS:
             out, _ = self._capture(monkeypatch, document=True,
                                    model_point_identity=(key, "doc-a"))

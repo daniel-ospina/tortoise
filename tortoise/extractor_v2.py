@@ -15902,6 +15902,14 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     keeps "the caller may state it" and "the model may not" from collapsing into one rule.
     """
     out = dict(embed_list)
+    #: ⛔ THE TOP-LEVEL CHANNEL TOO (#16005 review, measured). `supersede_pairs` is read by
+    #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`), it is
+    #: not in `_OUTPUT_SCHEMA`, and an unknown top-level key is VALID — so a model that
+    #: emitted one wrote CORRECTS records with its own `reason`, never touching the `#14924`
+    #: gate and leaving the dispatch receipt empty (measured on a default one-source capture:
+    #: `payload supersessions` held one pair, `receipt supersede_pairs: []`). The state-change
+    #: channel is the DISPATCH's verdict, never the model's assertion.
+    out.pop("supersede_pairs", None)
     for section in ("points", "events"):
         items = embed_list.get(section)
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
@@ -19152,6 +19160,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 #: `KeyError` on the SUCCESS path, not only on a guarded failure. The
                 #: pairs themselves also ride into `complete_list` below for the write
                 #: leg; this is the receipt half, which is what a caller reads.
+                #: ⚠️ THIS RECEIPT IS A SUBSET, deliberately: `relations` and `operators`
+                #: are not repeated here because they ride `complete_list` into the write
+                #: leg, where the capture actually consumes them. `dispatch_connections`'
+                #: `Returns:` block documents the DISPATCH's dict; this is the capture's.
                 "supersede_pairs": _cd.get("supersede_pairs") or [],
                 "warnings": (list(connection_dispatch.get("warnings") or ())
                              + _arm_warnings + list(_cd.get("warnings") or ())),
