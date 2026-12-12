@@ -5053,6 +5053,20 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
     # reach the write handle.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
+    # #15700 Rung 2 — the CLAIM-candidate window an authored write folds onto.
+    # Its ONLY handle reach is one `ro_query` (the vendor's READ verb):
+    # `MATCH (n:Point) WHERE <the caller's pointKind + the shared non-operator
+    # predicate> AND n.content IS NOT NULL RETURN n.id, n.content,
+    # n.content_hash, n.status ORDER BY n.updatedAt DESC LIMIT $limit`. No
+    # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and the function
+    # appends no record — it returns the candidate rows the dedup service then
+    # judges. ⛔ NOT an `_UNRESOLVED` row, for the reason the `_hydrate_evidence`
+    # entry above gives: that inventory satisfies the census test but leaves the
+    # flip gate permanently unproven. The statement is BUILT (its WHERE clause is
+    # `" AND ".join(clauses)`), which is why the census cannot flatten it — the
+    # clauses themselves are `_dedup_match_clauses`', the one identity predicate
+    # the fold and the probe share.
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -5117,6 +5131,10 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
     # `_is_unresolved_only` True.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
+    # ONE, and it is the claim-candidate window's only handle reach (#15700
+    # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
+    # is: a READ must not reach the write handle (§17.1's own subject).
+    ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
 }
 
 

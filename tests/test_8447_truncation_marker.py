@@ -514,6 +514,23 @@ class TestAScoreFloorIsNotProofOfCompleteness:
         # its rank is NOT monotone in term coverage, so on a live dense leg an
         # inversion of the band is possible — it reds loudly below (the five
         # scores are printed) rather than silently weakening the pin.
+        # #15700: the two tiers must not be ONE claim under the fold rules — an
+        # authored repeat now dedups by default, and this fixture is the
+        # regression pair that keeps the arm HONEST about it.
+        # ⛔ THE ORDINALS ARE SHARED ACROSS THE TIERS ON PURPOSE (restored after
+        # the #15700 review): 00/01/02 appears in BOTH the migration-claim tier
+        # and the sighting-report tier, so the pairs differ ONLY by a two-word
+        # predicate substitution ("migration claim" / "sighting report") and an
+        # EQUAL value. The only thing keeping the five rows five is the fold
+        # guard refusing a multi-token substitution (see
+        # `_pure_block_substitution`) — two DIFFERENT things were reported. The
+        # previous `i + 10` made the fixture pass for the wrong reason, on the
+        # value guard rather than the substitution guard, so the leak the review
+        # found was invisible here and a regression would be too.
+        # `tests/test_15700_unified_dedup.py::
+        # test_a_multi_token_predicate_substitution_never_folds` pins the same
+        # shape directly, so neither fixture can silently start depending on the
+        # number to stay distinct.
         for i in range(3):
             sdk._create_point(kind="statement",
                              content=f"zebra migration claim number {i:02d}",

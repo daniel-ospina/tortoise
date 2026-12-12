@@ -274,7 +274,12 @@ def test_order_by_graph_surfaces_contestation_without_penalty():
         sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
         # Identical content → identical FTS/vector similarity.
         pa = sdk._create_point("statement", "zebra finch migration phenology contested claim")
-        pb = sdk._create_point("statement", "zebra finch migration phenology contested claim")
+        # #15700: identical content means the second write folds by default, so
+        # the TWIN (which is the whole premise — two rows, identical similarity)
+        # is asked for explicitly.
+        pb = sdk._create_point(
+            "statement", "zebra finch migration phenology contested claim",
+            dedup=False)
         proj = sdk._get_proj()
         for pid, a, b in [(pa["id"], 10.0, 10.0), (pb["id"], 2.0, 2.0)]:
             proj.g.query(

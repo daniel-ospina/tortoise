@@ -9666,6 +9666,33 @@ surfaces:
   # measurement's own control (identical folds, unrelated does not), so a ledger
   # that folded everything could not read as a product finding.
   - test_15700_baseline_script.py
+  # #15700 (new file, Work Units 1-5): the unified write-time deduplication
+  # SERVICE and the coarse behaviours it exists to produce. Registered `core`
+  # for the same reason as its siblings: the code under test
+  # (`tortoise/dedup_service.py`, `extractor_v2.py`, `dedup_classify.py`,
+  # `batch_normalise.py`) is not a SHARED_MODULE, so a diff touching only those
+  # selects `core` — and an unregistered file is the `ci_selection.py
+  # --integrity` drift the `manifest-integrity` required check reds on (#10475).
+  #
+  # What it covers, one test per FUNCTIONALITY (never one per assertion):
+  #   * the never-across guard against the WHOLE committed #5080 corpus, plain
+  #     AND under a hostile adjudicator that answers "same claim" to everything,
+  #     plus a closed-choice adjudicator that returns prose (discarded);
+  #   * exact re-ingest across a NEW location, including an SDK-minted
+  #     (non-`pt_`) prior — the WU 0 witness-loss class — and the alias fold
+  #     (#15794);
+  #   * a paraphrase fold: 0 new Points, the canonical text UNCHANGED, the new
+  #     Source attached (D12/O4), and the union when the candidate names an
+  #     entity the prior does not;
+  #   * the authored door: `dedup=True` default folds with `folded_into`,
+  #     `dedup=False` mints, a value revision stays a separate claim with a
+  #     `possible_update` advisory;
+  #   * the Rung 0 document fingerprint: identical bytes skip re-extraction,
+  #     different extractor version/packs do not, a new URL attaches.
+  # ⛔ It never asserts a NUMBER the baseline receipt carries (those live in
+  # `tests/test_15700_baseline_script.py` as properties), and it never pins a
+  # private helper's shape.
+  - test_15700_unified_dedup.py
   # #5329: the vocabulary-gap census on the SAME seam as the two files below —
   # `extractor_v2._boundary` is the one place every fold/supersede decision
   # passes through, and the census counts the one-sided tokens a FOLD absorbed.

@@ -1,0 +1,258 @@
+---
+title: "The unified write-time deduplication service"
+type: engineering
+domain: platform
+doc_status: live
+created: 2026-12-11
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: dedup_service.py, write path, D12/O4, Rung 0-3
+---
+
+# The unified write-time deduplication service (`#15700`)
+
+> **Status:** implemented in `tortoise/dedup_service.py`. This document is the
+> design record: what the service decides, in what order, what constrains it, and
+> what it does **not** claim.
+
+## 1. Why one service
+
+Before `#15700` the write path held five deduplication implementations, and they
+disagreed about defaults, about matching, and about what a fold may touch:
+
+| site | what it matched | its problem |
+|---|---|---|
+| `sdk._resolve_dedup_hit` | `(pointKind, key)` / `(pointKind, content_hash)` | exact only, and its NOOP handler gated the fold on the surviving Point's `pt_` id, so a cross-document re-ingest of an SDK-minted claim **lost the new Source** |
+| `dedup_classify` | in-capture exact + word overlap | a second composition of the same primitives, so it could disagree with the classifier about the same pair |
+| `extractor_v2.classify_consolidation` | cross-capture lexical ladder | the conservative two-way content arm refused every genuine re-wording |
+| `batch_normalise.identity_outcome` | the SOURCE axis of a fold | derived separately from the node axis |
+| `near_dup_merge` | attachment-union fusion, gated on `flagged` | off by default |
+
+One engine, one vocabulary, one guard. Every site above now calls
+`dedup_service` (or `canonical_fold`, its single fold test), and
+`tests/test_15700_unified_dedup.py` pins the behaviours;
+`tools/measure_reingest_dedup.py` measures them. **`near_dup_merge` included**:
+its safety guard is re-derived from the two claims by
+`hard_never_across_difference` + `canonical_fold` (see §4.1), so the
+`flagged`/`difference`/`identity` operands its caller passes are an optimisation
+and never the guarantee — a direct caller passing an empty identity set cannot
+fuse a distinguishing pair.
+
+## 2. The five outcomes
+
+| outcome | mints a Point? | what happens |
+|---|---|---|
+| `NOOP` | no | the claim exists **and already carries this source** |
+| `ATTACH_SOURCE` | no | the claim exists; the new `Source` is linked to it |
+| `MERGE_ATTACHMENTS` | no | the claim exists and its attachment set must be **unioned** onto the survivor |
+| `SUPERSEDE` | yes | a value revision: a new claim for a changed value |
+| `NEW` | yes | nothing matched |
+
+`DedupDecision.decision` maps these onto the legacy four-word classifier
+vocabulary in exactly one place (`_LEGACY_WORD`), so a caller that still branches
+on `NOOP`/`MERGE`/`UPDATE`/`ADD` keeps working and the two vocabularies cannot
+drift.
+
+## 3. The four rungs
+
+The order is a **cost ladder**: each rung is more expensive than the one above.
+
+**Rung 0 — document fingerprint (extraction mode).** `compute_extraction_fingerprint`
+hashes the document bytes **together with** the extractor version and the active
+packs' hash. Identical bytes shipped under a new extractor or a new pack set do
+**not** match, because those change the claims the bytes produce — a
+bytes-only fingerprint is a stale cache, and a stale cache silently drops
+knowledge. A hit means the extraction already happened: the new `Source` is
+attached to the surviving (non-terminal) claims and no model call is made.
+
+The two version inputs are computed, never defaulted (#15700 review P2):
+
+- **extractor version** — `sdk._v2_extractor_version_token()`, a cached digest
+  over the extractor's own prompt/contract constants (`S1_TMPL`, `S2_TMPL`,
+  `S4_TMPL`, the output contracts, the untrusted-data clause and
+  `_prompt_contract()`) plus the selected `TORTOISE_EXTRACT_MODEL`. A prompt or
+  contract edit therefore changes the token at the next process start — which is
+  the deploy boundary — instead of leaving it pinned at the literal `"v2"`.
+- **packs hash** — `_v2_fingerprint_packs_hash(master)` over the master the
+  extraction ran against; the capture lane builds it with
+  `build_master_list(sdk)` when no master was threaded, so a pack install or
+  uninstall invalidates the fingerprint instead of degenerating to `""`.
+
+⛔ **The stamp is an EPHEMERAL graph-cache hint, not journalled state.**
+`record_document_fingerprint` writes `SET s.lastExtractedFingerprint` through the
+vendor write verb and emits no `:GraphEvent`, so `derived == replay(journal)`
+does **not** hold for it: a rebuilt graph loses every stamp and Rung 0 simply
+re-extracts once. The bounded cost is the reason that is acceptable; the
+`extractedFrom` source link is the durable half and it IS journalled (#7704).
+
+*Availability:* `sdk._extract_session_v2(..., document_fingerprint=False)`.
+**Off by default**, deliberately: the fast path replaces the extractor's own
+per-capture receipt (the money abstention, the §4.7 value-without-instant
+notice), and the re-capture receipt-parity contract is pinned by
+`test_capture_session.py`. A caller that wants "+0 claims, +0 model calls" asks
+for it; `force_reextract=True` overrides even that.
+
+**Rung 1 — exact identity (zero model cost).** `(pointKind, key)`,
+`(pointKind, content_hash)`, the user-forced `aliases[]` fold (`#15794`), and the
+parent-scoped entity identity. The entity leg **delegates** to
+`entity_identity.resolve_fold_name` and never mints (a fold-time mint cannot be
+journaled, so replay would produce a different id).
+
+⛔ An exact content match is **not automatically a fold**: if the candidate names
+an entity the prior does not, folding would drop that evidence, so the decision
+falls through to the ladder where `merge_flagged` can authorise the lossless
+union.
+
+**Rung 2 — hybrid candidate retrieval, on a dedicated claim budget.**
+`retrieve_claim_candidates` ranks the graph-neighbourhood rows (`#15456`) by
+lexical overlap, by an exact alias match (a user-forced merge ranks above any
+similarity), and by cosine similarity **when the caller has embeddings**.
+`budget` is a budget for **claim** candidates specifically, so entity work can
+never spend it. In the extractor, `_leg_order` serves the claim leg first and
+`_LEG_RESERVED` caps each leg, because either half alone reintroduces starvation
+from the other side.
+
+**Rung 3 — the guard, then the decision.** In this order, and the order is the
+safety property:
+
+1. **`hard_never_across_difference`** — the unbypassable guard. It keeps every
+   dimension D12/O4 names (numbers, names, negations, conditions, dates, scopes,
+   role inversions, language, possessive/connective/polarity substitutions) and
+   drops only the generic two-way content arm, which is the arm that made a
+   re-wording indistinguishable from a substitution.
+2. **`value_anchored_paraphrase`** — the deterministic high-confidence arm: same
+   value **sequence**, same absolute dates, a shared content anchor. This is the
+   "deterministic semantic-threshold auto-fold" the issue names as the
+   offline/keyless alternative to a model call.
+3. **the adjudicator** — an OPTIONAL injected closed-choice callable, bounded by
+   `DedupPolicy.adjudicator_timeout_s`. It may answer only a boolean
+   `same_claim` (with a `prior_id`) or `updates_prior`; a free-form verdict is
+   **discarded**, because a verdict that can return prose is a verdict that can
+   rewrite a canonical claim. A timeout, an exception or an absent adjudicator
+   degrades to `NEW` + `possible_duplicate` — the fail-safe direction.
+   ⛔ **Its `prior_id` is validated against the guard-clean candidate set** and
+   nothing wider: an id the guard refused, or one that names no candidate at
+   all, is a refusal (`NEW` + `possible_duplicate`), never a fold. The
+   adjudicator is an injected model call, i.e. exactly the component D12/O4
+   assumes may be degraded or prompt-injected, so the reply may not choose a
+   prior the deterministic guard did not clear.
+
+### Which caller supplies which rung's inputs
+
+⛔ Stated explicitly so the doc does not over-claim wiring (#15700 review P3).
+`resolve_claim` is an internal seam with keyword-only capability inputs; a rung
+runs only when the caller supplies what it reads.
+
+| rung | input | supplied today by |
+|---|---|---|
+| 1 | `key`, `prior_keys` | `_create_point` / `_resolve_dedup_hit` (key identity); `prior_keys` — **no caller yet** |
+| 1 | `prior_aliases` (user-forced fold) | **no caller yet** — the alias leg of Rung 2 retrieval (`retrieve_claim_candidates`) is the wired path |
+| 2 | candidate rows + `embeddings` | `_claim_candidate_rows` (authored door); embeddings only when the caller holds them |
+| 3 | `merge_flagged` | the extractor's `S2.2b VET` fusion path |
+| 3 | `source`, `prior_sources` | `_create_point`'s fold branch and `_extract_session_v2`'s NOOP loop — the two write seams that own the source axis |
+| 3 | `adjudicator` | **no production caller today** — an exported, optionally-injected seam; its safety contract is pinned by test |
+
+A rung with no caller is inert by construction (nothing supplies its input), and
+that is the honest state: the parameter exists so a caller can arm the rung
+without a second implementation, not because it is already armed.
+
+## 4. What constrains it
+
+**D12/O4 — union the attachments, never fuse the claim.** `Point.content` is
+canonical and no outcome here rewrites it. A fold attaches the incoming `Source`;
+when the candidate names an entity the prior does not, the outcome is
+`MERGE_ATTACHMENTS` carrying the union, never a `NOOP` that silently drops the
+candidate's evidence.
+
+⛔ **The union and the source link are TWO axes, and `MERGE_ATTACHMENTS` carries
+both.** They are independent: a claim can arrive from a source the prior does
+not carry *and* name a new entity. `_source_outcome` therefore measures the
+source axis FIRST and reports it as `source_state` (`absent`/`present`/`unknown`)
+alongside `MERGE_ATTACHMENTS`, so the write seam attaches the source as well as
+unions the entities. Returning the union "instead of" the source answer is how
+the provenance loss #7704 fixed for the exact-match fold came back through the
+union door, and `batch_normalise.identity_outcome` measures the same axis on its
+`merge` rung for the same reason.
+
+**Write-time only.** Nothing here runs in `dream.py`, which stays Belief
+recomputation. The service is called by the write door that already holds the
+candidate.
+
+**No public surface growth.** The service is internal: it unifies behaviour
+*behind* the existing write doors, so `TOOL_REGISTRY`, the SDK's public method
+set and `docs/ONTOLOGY.md` are untouched.
+
+**Authored writes.** `dedup=True` is the default for `create_entity(type="point")`
+and `create_point`. A fold returns `folded_into`, `dedup_outcome`, `dedup_match`
+and a `dedup_folded` advisory naming the `dedup=False` bypass. A value revision
+is deliberately stored as a **new** claim with `possible_update` instead of
+superseding: an 800 ms adjudicator guess must never retire a live authored
+belief.
+
+## 4.1 The fusion (`near_dup_merge`) asks the same guard
+
+The `MERGE` verdict from `S2.2b VET` authorises a lossless FUSION: the prior's
+text survives byte-identical and the union of both sides' attachments is written
+onto it. Because a fusion WRITES, its guard is re-derived inside
+`near_dup_merge._service_never_across` from the two claims themselves —
+`hard_never_across_difference` refuses any D12/O4-named dimension (numbers,
+dates, negations, conditions, scopes, languages, role inversions), and
+`canonical_fold` decides the `substituted_content` class, which is where the pure
+token REORDER the lexical band has always folded on the capture lane lives
+(`#5329`). The caller's pre-computed `identity`/`difference` operands are still
+honoured, but they are an OPTIMISATION: the re-derivation is what makes
+`flagged=True` + an empty identity set insufficient to fuse two rival claims.
+
+## 5. The residuals, stated rather than hidden
+
+1. **A non-contiguous multi-position substitution** between two value-equal
+   statements still folds. "The deploy succeeded under load at 3pm" and "the
+   deploy failed under stress at 3pm" change TWO separate content positions and
+   nothing is inserted or dropped, so the alignment is two independent
+   one-token swaps rather than one swapped block — and the fold guard's
+   substitution arms read a contiguous block (`_pure_single_slot_substitution`
+   for arity 1, `_pure_block_substitution` for arity ≥ 2). The same holds for an
+   UNEQUAL-length substitution with nothing added or dropped ("migration claim" →
+   "sighting report log"). Both are bounded by the value-agreement precondition
+   (the first dimension D12/O4 names) and by the shared anchor; a CONTIGUOUS
+   substitution of any arity is refused, a re-ordering is refused
+   (`_reordered_content`), and a re-bound value pair is refused (the
+   anchor-permutation check). Measured against the whole committed `#5080`
+   corpus: **0 of 77** rows are folded by the arm.
+2. **The authored candidate window** is the most recently updated live claims of
+   the same `pointKind`, capped by the policy budget's fan-out. A paraphrase
+   whose prior falls outside it is minted, not folded — the fail-safe direction
+   — and the miss is visible as a duplicate rather than as silence. On a
+   Postgres-backed deployment the claim text is full-text indexed
+   (`record_lexical`) and the FTS/vector leg should seed the window.
+3. **`claim_write_lock` is process-local.** It serialises the check-then-create
+   window inside one process (`#9879`), and it is WIRED into `._create_point`'s
+   check-then-create window (the wrapper whose key is the claim's identity:
+   the caller's `id`, else its `key`, else the content hash); across processes
+   the backstop is the identity itself (a content-addressed id makes the
+   duplicate impossible) and the caller's idempotent merge. A distributed lock
+   is not claimed. Journal kinds and `dedup=False` writes take no lock — they
+   mint by definition and have no check-then-create window.
+4. **Rung 0 is opt-in** (see §3), so the "+0 model calls" indicator is delivered
+   to callers that ask for it rather than to every existing capture.
+
+## 6. How the change was graded
+
+`tools/measure_reingest_dedup.py` is the instrument (`#15770`). Before and after
+this change, on the same tree family:
+
+| metric | before | after |
+|---|---|---|
+| `paraphrase_duplicate_points` | 2 | **0** |
+| `paraphrase_source_attachments` | 0 | **2** |
+| `exact_minted_id_skipped_folds` (witness lost) | 3 | **0** |
+| `exact_minted_id_source_link_delta` | 0 | **3** |
+| `paraphrase_narrow_folded` | False | **True** |
+| `authored_paraphrase_folded` | False | **True** |
+| `never_across_unsafe_folds` / hostile / collapsed / rivals closed | 0 | **0** |
+
+`precision_clean=True recall_clean=True`, `improvements=6 regressions=none`.
+
+⛔ The instrument grades the **strict** ladder on axis 3 while the new arm's
+precision is pinned by `tests/test_15700_unified_dedup.py`; both readings are
+published in the receipt's `coverage`, and neither is a substitute for the other.

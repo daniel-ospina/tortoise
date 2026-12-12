@@ -167,6 +167,7 @@ extractor/indexer, update the catalog reference.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import inspect
 import json
@@ -4280,6 +4281,31 @@ def _current_entity_priors(sdk, rows: list[dict],
     return out
 
 
+#: #15700 Rung 2 — the per-leg reserved query budgets for S3 retrieval.
+#: ``point`` is the CLAIM leg (the dedup candidates), so it is reserved FIRST and
+#: largest: "is this claim already here" is the question the write path cannot
+#: answer from anywhere else. ``event`` is next (it feeds domain scoping), and
+#: the entity legs share the remainder.
+_LEG_RESERVED = {"point": 10, "event": 3}
+_ENTITY_LEG_RESERVED = 6
+
+
+def _leg_order(queries: dict) -> list[tuple[str, list]]:
+    """The retrieval legs in SERVICE order — claim first (#15700 Rung 2).
+
+    Deterministic, and the remaining legs keep ``_derive_queries``' own
+    insertion order so two runs over the same embed list retrieve the same
+    priors in the same order (the classifier's fold decisions read this list).
+    """
+    ordered: list[tuple[str, list]] = []
+    for preferred in ("point", "event"):
+        if preferred in queries:
+            ordered.append((preferred, queries[preferred]))
+    ordered.extend((leg, qs) for leg, qs in queries.items()
+                   if leg not in ("point", "event"))
+    return ordered
+
+
 def search_graph(sdk, embed_list: dict, story: str, *,
                  max_queries: int = 15, limit: int = 3,
                  session_id: str | None = None) -> dict:
@@ -4407,6 +4433,18 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     queries = _derive_queries(embed_list, story)
     # Bound the query budget deterministically.
     budget = max_queries
+    # ── #15700 Rung 2 — the CLAIM leg gets its own reservation ─────────────
+    # This loop used to spend ONE shared budget in `_derive_queries`' insertion
+    # order (object/event/point), so an entity-heavy query set reached the cap
+    # before the point leg ever ran and the claim candidates were never
+    # retrieved at all — the "claim-dedup starvation" #15700 names, and the
+    # reason `#14691`'s re-ingests kept re-minting claims the graph already
+    # held. Two halves fix it, and both are needed: the legs are ORDERED so the
+    # claim leg is served first, and each leg is CAPPED so it cannot spend the
+    # whole budget on its own (an uncapped point leg over a wide embed list would
+    # starve the entity leg in the other direction). Unused reservation rolls
+    # forward because the global `budget` is still the outer cap.
+    leg_order = _leg_order(queries)
     bucket = {"object": "entities", "subject": "entities",
               "event": "events", "point": "points"}
     results: dict[str, dict] = {"entities": {}, "points": {}, "events": {}}
@@ -4440,11 +4478,16 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     degraded: str | None = None
     try:
         first = True
-        for entity_type, qs in queries.items():
+        for entity_type, qs in leg_order:
+            leg_quota = min(len(qs), _LEG_RESERVED.get(
+                entity_type, _ENTITY_LEG_RESERVED))
+            coverage.setdefault("reserved", {})[entity_type] = leg_quota
+            leg_ran = 0
             for q in qs:
-                if q_run >= budget:
+                if q_run >= budget or leg_ran >= leg_quota:
                     break
                 q_run += 1
+                leg_ran += 1
                 # #14691: the POINT leg reads its own window — "is this claim
                 # already here" is a near-duplicate SEARCH over sentences, and a
                 # 3-row window returned the true prior in 3 of 30 measured
@@ -10445,7 +10488,9 @@ def _scripts(content: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> frozenset[str]:
+def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
+                          *, generic_substitution: bool = True,
+                          fold_pronouns: bool = False) -> frozenset[str]:
     """Every identity dimension in which ``a`` and ``b`` differ.
 
     Deliberately independent of the value dimensions.  Asking only for the
@@ -10457,6 +10502,19 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
     ``absorbed`` (#5329 out-param, never read by this function's answer): the
     pair's ONE-SIDED content tokens, which a fold therefore discards.  See the
     vocabulary-gap census appended at the end of this module.
+
+    ⛔ The two keyword flags are #15700's FOLD-guard posture and they default to
+    the pre-#15700 reading, so every existing caller (``_boundary`` and the
+    three predicates built on it) is byte-identical.  ``generic_substitution``
+    selects the two-way content arm (``only_a and only_b``): it is the
+    conservative answer to "may these be SUBSTITUTED for one another", and the
+    wrong question for "is this the same claim re-worded" — that question is
+    the arbiter's, and the fold guard's job is only to make sure nothing
+    DISTINGUISHING is lost. ``fold_pronouns`` narrows the one-sided
+    pronoun/name arm to the pronouns that carry a distinguishing referent: the
+    authorial first person ("our goal" vs "the goal") and the bare
+    demonstratives ("a cutoff that meets it" vs "a cutoff and it") are the
+    speaker's own voice and a determiner, not a re-subjected claim.
     """
     out: set[str] = set()
     neg_a, neg_b = _negation_markers(a), _negation_markers(b)
@@ -10474,9 +10532,11 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
     if absorbed is not None:  # #5329: deterministic order; never a decision
         absorbed.extend(sorted(one_sided))
     named = _proper_nouns(a) | _proper_nouns(b)
-    if only_a and only_b:
+    _pronoun_arm = (_ENTITY_PRONOUNS - _FOLD_NEUTRAL_PRONOUNS
+                    if fold_pronouns else _ENTITY_PRONOUNS)
+    if only_a and only_b and generic_substitution:
         out.add("substituted_content")
-    elif (one_sided & _ENTITY_PRONOUNS) or (one_sided & named):
+    elif (one_sided & _pronoun_arm) or (one_sided & named):
         # A pronoun on ONE side re-subjects the claim, and so does a name: "the
         # manager approved the plan" and "his manager approved the plan" are
         # not one claim in two spellings, and neither are "the deploy failed"
@@ -10542,6 +10602,184 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
             and _marker_scope(a) != _marker_scope(b):
         out.add("scope")
     return frozenset(out)
+
+
+#: Pronouns and demonstratives that do NOT carry a distinguishing referent when
+#: they appear on ONE side of a paraphrase: the authorial first person ("our
+#: goal" / "we are chasing" name the same speaker, and eliding the possessive
+#: leaves the same noun as the claim's subject) and the bare demonstratives
+#: ("a cutoff that meets the requirement" is a relative pronoun, not an entity).
+#: Only the #15700 FOLD guard subtracts these; `_ENTITY_PRONOUNS` is unchanged
+#: and `_boundary` still treats every one of them as entity-bearing, which is
+#: what keeps `fold_allowed` / `supersede_allowed` and the #5080 pins intact.
+_FOLD_NEUTRAL_PRONOUNS = frozenset({
+    "i", "me", "my", "mine", "myself",
+    "we", "us", "our", "ours", "ourselves",
+    "this", "that", "these", "those",
+})
+
+#: Relative-day words that frame the PRESENT rather than naming a date.  "We
+#: hold eighteen today" and "we currently hold 18" assert the same value at the
+#: same (unstated) instant, so a one-sided "today" is not a date difference for
+#: the FOLD guard.  Absolute months/days are never dropped.
+_FOLD_DATE_FRAME = frozenset({"today"})
+
+
+def _fold_values(content: str) -> tuple[str, ...]:
+    """The claim's value sequence — ``_value_bindings`` without the anchors.
+
+    ORDER is kept and the anchor noun is dropped, and both halves are the point:
+    a paraphrase re-words the noun beside a value ("40 restaurant accounts by
+    December" / "forty accounts by the end of December") while a genuine
+    re-binding swaps which value belongs to which: "we have 2 cats and 3 dogs"
+    against "we have 3 cats and 2 dogs" carries one value MULTISET and two
+    claims, and only the sequence sees it.
+    """
+    return tuple(value for _anchor, value in _value_bindings(content))
+
+
+def _reversed_shared_content(a: str, b: str) -> bool:
+    """True when the two claims' SHARED content tokens occur in reverse order.
+
+    A role inversion that swaps the whole frame ("We supply 12 crates to
+    NordicFreight" / "NordicFreight supplies 12 crates to us") defeats both
+    ``_role_inversion`` (which needs ONE frame multiset, and the verbs differ)
+    and the value comparison (the numbers agree).  What it does not defeat is the
+    ORDER of the tokens the two sides still share: they appear reversed.
+
+    Deliberately narrow — an EXACT reversal of the shared subsequence, at least
+    two tokens long.  A paraphrase that merely reorders clauses ("backpressure
+    control is missing from the ingest queue" / "the ingest queue is missing
+    backpressure control") is not a reversal of its shared subsequence, and
+    ``_identity_differences`` already refuses the true multiset exchanges.
+    """
+    seq_a = [t for t in _content_token_seq(a) if t in _content_tokens(b)]
+    if len(seq_a) < 2:
+        return False
+    seq_b = [t for t in _content_token_seq(b) if t in _content_tokens(a)]
+    return len(seq_b) == len(seq_a) and seq_b == list(reversed(seq_a))
+
+
+def _pure_single_slot_substitution(a: str, b: str) -> bool:
+    """True when the pair differs by EXACTLY ONE content word in ONE slot.
+
+    This is the discriminator between a SUBSTITUTION and a re-wording, and it is
+    the one the generic two-way arm could not make: that arm refuses both, which
+    is why it also refused every genuine paraphrase. The measurement is the
+    alignment, not the token sets — a minimal pair swaps one content word and
+    leaves every other position identical, while a paraphrase that changes one
+    word also ADDS or DROPS material ("a validated certificate" -> "meets the
+    certificate requirement", "our cash buffer" -> "the 31,000 pound cash
+    buffer"). So the test is: one replaced token on each side, and NO insert and
+    NO delete anywhere.
+
+    Measured against the committed #5080 corpus (53 identity rows): every row the
+    value-anchored arm would otherwise fold is a pure one-slot substitution
+    ("the deploy succeeded at 3pm" / "the deploy failed at 3pm", "alice best 5k"
+    / "bob best 5k", "the flag is on" / "the flag is off", "bob's report" /
+    "alice's report"), and NOT ONE of the four paraphrase fixtures is.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
+    replaced_a = replaced_b = inserted = deleted = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            replaced_a += i2 - i1
+            replaced_b += j2 - j1
+        elif tag == "insert":
+            inserted += j2 - j1
+        elif tag == "delete":
+            deleted += i2 - i1
+    return (replaced_a <= 1 and replaced_b <= 1
+            and not inserted and not deleted)
+
+
+def _pure_block_substitution(a: str, b: str) -> bool:
+    """True when the pair differs by a MULTI-TOKEN content block swap.
+
+    The N>=2 form of :func:`_pure_single_slot_substitution`, and the fix for the
+    fold leak #15700's review found (P1): dropping the generic two-way arm
+    (`generic_substitution=False`) let a pair differing ONLY in a two-word
+    predicate/subject noun phrase fold whenever the values agreed —
+    ``"zebra migration claim number 00"`` onto ``"zebra sighting report number
+    00"``. Those are two different claims (a DIFFERENT thing was reported), and
+    D12/O4 forbids folding "across differences in … names … scopes".
+
+    The discriminator is the same one the single-slot arm uses, read at any
+    block size: a pure SWAP — one contiguous replace block, the SAME number of
+    tokens on both sides, and NO insert and NO delete anywhere. A genuine
+    paraphrase is not that shape, because re-wording ADDS or DROPS material
+    (all four committed paraphrase fixtures do: `validated` -> `that meets …
+    requirement` inserts, `we need 22 more` -> `22 are outstanding` drops, the
+    corpus pair does both). A minimal pair at any arity swaps a block and leaves
+    every other position identical — which is a substitution, not a re-wording.
+
+    Deliberately NOT a general "one-sided tokens must overlap" rule: every real
+    paraphrase has disjoint one-sided tokens by construction (that is what
+    re-wording means), so such a rule would refuse all four fixtures and reverse
+    #14691's fix. The structure — not the token overlap — is the signal.
+
+    Residual, stated rather than claimed away: an UNEQUAL-length disjoint
+    substitution with no insert/delete (``"migration claim"`` -> ``"sighting
+    report log"``) does not read as a swap and still folds; it is narrower than
+    the arm this predicate closes and is carried by the same disclosed residual
+    as before.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
+    replaced_a = replaced_b = inserted = deleted = 0
+    replace_blocks = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            replace_blocks += 1
+            replaced_a += i2 - i1
+            replaced_b += j2 - j1
+        elif tag == "insert":
+            inserted += j2 - j1
+        elif tag == "delete":
+            deleted += i2 - i1
+    return (replace_blocks == 1 and replaced_a == replaced_b
+            and replaced_a >= 2 and not inserted and not deleted)
+
+
+def _reordered_content(a: str, b: str) -> bool:
+    """True when the pair carries the SAME content words in a DIFFERENT order.
+
+    One content multiset in two orders is a re-binding, not a re-wording:
+    "we have 2 cats and 3 dogs" against "we have 2 dogs and 3 cats" is the
+    canonical case (both value sequences agree, both anchors draw from the same
+    four words, and the claims are rivals). It is also the shape a swapped pair
+    of ROLES takes when the frame is token-identical.
+
+    ⛔ It refuses a fold, never a keep: a pair that merely reorders its clauses
+    ("backpressure control is missing from the ingest queue" / "the ingest queue
+    is missing backpressure control") is refused by THIS guard but still folded
+    by the committed lexical band (`fold_allowed` + `NOOP_MIN_OVERLAP`), because
+    the guard only gates the value-anchored arm. Measured on the #5080 corpus:
+    it is the arm's last identity hole and it closes it without touching one
+    paraphrase fixture.
+    """
+    sa, sb = _content_token_seq(a), _content_token_seq(b)
+    if not sa or not sb or sa == sb:
+        return False
+    return sorted(sa) == sorted(sb)
+
+
+def _content_token_seq(content: str) -> list[str]:
+    """``_content_tokens`` as an ORDERED sequence (first occurrence wins)."""
+    _frame, tokens = _frame_and_content(content)
+    seen: set[str] = set()
+    out: list[str] = []
+    for _pos, t in tokens:
+        if t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out
 
 
 def _boundary(a: str, b: str) -> tuple[str | None, frozenset[str]]:
@@ -10648,6 +10886,138 @@ def supersede_allowed(a: str, b: str) -> bool:
     verdict, not a promise about what the pipeline may do with a declaration.
     """
     return not _boundary(a, b)[1]
+
+
+# ── #15700 — the FOLD guard and the value-anchored paraphrase arm ──────────
+# The three predicates above answer "may one of these replace the other".  A
+# deduplication FOLD asks a different question: "is this the same claim, said
+# again" — and the conservative two-way content arm (`only_a and only_b`) is
+# the wrong instrument for it.  It refuses every genuine re-wording (#14691's
+# measured 29 of 30 two-way paraphrases), because a paraphrase re-words nearly
+# every token by construction while a MINIMAL PAIR differs in exactly one.  The
+# arm is right about the substitution question and blind to the paraphrase one.
+#
+# So the fold path is split in two, and the split is the safety property:
+#
+#   * `hard_never_across_difference` is the UNBYPASSABLE guard.  It keeps every
+#     dimension D12/O4 names — numbers, names, negations, conditions, dates,
+#     scopes, role inversions, language, possessive/connective/polarity
+#     substitutions — and drops ONLY the generic two-way arm.  Nothing may fold
+#     while it reports a dimension, including under a hostile adjudicator.
+#   * `value_anchored_paraphrase` is the deterministic HIGH-CONFIDENCE arm the
+#     guard admits: same value sequence, a shared content anchor, and nothing
+#     distinguishing lost.  It is the "deterministic semantic-threshold
+#     auto-fold" #15700 lists as the offline/keyless alternative to a model
+#     call, and it is deliberately narrow — a pair whose values disagree, or
+#     which shares no content token, stays NEW.
+#
+# ⛔ THE SUBSTITUTION ARITY.  Dropping the generic two-way arm did NOT licence a
+# name/predicate substitution: the guard keeps a minimal pair at EVERY arity,
+# via `_pure_single_slot_substitution` (one token swapped) and
+# `_pure_block_substitution` (N>=2 swapped with nothing added or dropped).  The
+# first draft carried only the arity-1 arm, and the #8447 fixture's own diff
+# showed what that cost — "zebra migration claim number 00" folded onto "zebra
+# sighting report number 00" because a two-word predicate substitution shares a
+# value and a subject anchor.  A fold there retires a claim the caller wrote
+# about a DIFFERENT thing, which D12/O4 forbids by name ("names … scopes").
+#
+# ⛔ WHAT THIS DOES NOT CLAIM: that a guard-clean pair with equal values is
+# ALWAYS one claim.  An UNEQUAL-length predicate substitution between two
+# value-equal, name-free statements ("we hold 18 accounts" / "we hold 18
+# customers") is a swap the alignment cannot read as a minimal pair, so it
+# shares no distinguishing dimension the deterministic vocabulary can see.  It is
+# the ONE residual `value_anchored_paraphrase` still carries — now bounded to
+# UNEQUAL-length swaps only, because the equal-length multi-token case is refused
+# by `_pure_block_substitution` (a one-slot or N-slot minimal pair is a
+# substitution at every arity).  It is bounded further by the value-agreement
+# precondition (the first dimension D12/O4 names) and by the shared-anchor
+# precondition, it is disclosed in `docs/architecture/DEDUP-SERVICE.md`, and it
+# is measurable: `tests/test_15700_unified_dedup.py` pins the guard against the
+# committed adversarial fixture, plain and with a hostile adjudicator.
+
+def hard_never_across_difference(a: str, b: str) -> str | None:
+    """The distinguishing dimension that forbids a FOLD, else ``None``.
+
+    Fail-closed toward KEEP, exactly like :func:`fold_allowed`: an unreadable
+    pair, a differing identity dimension, a differing value sequence or a
+    differing absolute date all refuse.  The ONLY arm it drops, relative to
+    ``_boundary``'s identity set, is the generic two-way content substitution —
+    which is precisely the arm that made a re-wording indistinguishable from a
+    substitution.  Every dimension D12/O4 names by name is retained, and the
+    pronoun/name arm is compared with ``fold_pronouns`` (the authorial first
+    person and bare demonstratives are not re-subjections; every third-person
+    pronoun, name and possessive still is).
+    """
+    try:
+        ta, tb = _guard_tokens(a), _guard_tokens(b)
+        if not ta or not tb:
+            return "unreadable"
+        identity = _identity_differences(
+            a, b, generic_substitution=False, fold_pronouns=True)
+        if identity:
+            return sorted(identity)[0]
+        if _fold_values(a) != _fold_values(b):
+            return "number"
+        # ⛔ AND THE BINDING ORDER, when the anchors are the SAME tokens. The
+        # sequence above drops the anchor noun on purpose (a paraphrase re-words
+        # the word beside a value), which leaves one hole open: a PERMUTATION of
+        # which value belongs to which noun. "we have 2 cats and 3 dogs" and
+        # "we have 2 dogs and 3 cats" carry one value sequence and one anchor
+        # multiset, and two different claims — so an anchor multiset that agrees
+        # while its ORDER does not is a re-binding, not a re-wording.
+        anchors_a = tuple(anchor for anchor, _ in _value_bindings(a))
+        anchors_b = tuple(anchor for anchor, _ in _value_bindings(b))
+        if anchors_a != anchors_b and sorted(anchors_a) == sorted(anchors_b):
+            return "number"
+        date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
+        date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
+        if date_a != date_b:
+            return "date"
+        if _reordered_content(a, b) or _reversed_shared_content(a, b):
+            return "substituted_content"
+        if _pure_block_substitution(a, b):
+            # A MULTI-token minimal pair — a name/predicate noun phrase standing
+            # where a different one stood, with nothing added or dropped. The
+            # single-slot arm below answers only arity 1; without this arm a
+            # two-word substitution folded whenever its values agreed, which is
+            # exactly the leak #15700's review measured on the #8447 fixture
+            # ("migration claim" onto "sighting report"). D12/O4 names that as a
+            # distinguishing difference at any arity.
+            return "substituted_content"
+        if _pure_single_slot_substitution(a, b):
+            # A minimal pair is a SUBSTITUTION: one content word stands where
+            # another stood and nothing else moved. D12/O4 names that as a
+            # distinguishing difference, and it is the half the generic two-way
+            # arm was right about — this is that half, without also refusing
+            # every re-wording.
+            return "substituted_content"
+        return None
+    except Exception:  # noqa: BLE001, RUF100 — total, fail-closed
+        return "unreadable"
+
+
+def value_anchored_paraphrase(a: str, b: str) -> str | None:
+    """``"value_anchored"`` when ``a`` and ``b`` are one claim in two wordings.
+
+    Both preconditions are deterministic and model-free:
+
+    1. :func:`hard_never_across_difference` reports nothing — no name, negation,
+       condition, scope, role inversion, language, possessive or connective
+       difference, and the two value SEQUENCES agree;
+    2. the value sequence is NON-EMPTY (an unvalued pair is the overlap band's
+       job, not this arm's) and the two claims share at least one content token
+       (an anchor: the assertion is about the same thing).
+
+    Returns the basis string, or ``None``.
+    """
+    values = _fold_values(a)
+    if not values:
+        return None
+    if hard_never_across_difference(a, b) is not None:
+        return None
+    if not (_content_tokens(a) & _content_tokens(b)):
+        return None
+    return "value_anchored"
 
 
 # ── D12/O4 (#5006) — a fold may not lose EVIDENCE either ───────────────────
@@ -13465,11 +13835,23 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # normalised content (`_norm`), not by list index: VET's item ids are
         # index-shaped and `apply_vet` removes DISCARDed items from the list,
         # so an index-based read would silently flag the WRONG candidate.
-        decision = classify_consolidation(
+        # ── #15700 WU 3: the ONE service, not this module's ladder directly ──
+        # `resolve_claim` runs the strict ladder above AS ITS FIRST DECISION
+        # RUNG and then adds the rungs this classifier has no vocabulary for:
+        # the value-anchored paraphrase arm (the same fact, re-worded, which the
+        # two-way content arm refuses by construction) and, when a caller injects
+        # one, the bounded closed-choice adjudicator. It returns the same record
+        # shape, so every branch below is unchanged — the difference is that the
+        # decision is now the service's five-outcome answer instead of one
+        # module's four-word one.
+        from tortoise.dedup_service import CallerMode, resolve_claim
+
+        decision = resolve_claim(
             {"content": content, "about_entities": about_list,
              "search_keys": search_keys, "when": when_valid,
              "tier": str(p.get("tier") or "")},
-            idx["points"], entity_mentions=about_list,
+            idx["points"], mode=CallerMode.EXTRACTION,
+            entity_mentions=about_list,
             # Probe with the SAME key `_merge_flagged_contents` emits
             # (`_merge_verdict_keys`): the un-clipped content, and the item
             # text VET actually keyed on (`name or content`). A single clipped
@@ -13522,6 +13904,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "evidence": decision.evidence,
                 "content": _prior_row_content(idx["points"], pid, content),
                 "identity_outcome": _stage2,
+                # #15700: the service's five-outcome word rides beside the
+                # legacy one, so a receipt can say WHICH rung resolved the fold
+                # (an exact identity, the lexical band, the value-anchored arm,
+                # a user-forced alias) instead of only "paraphrase".
+                "dedup_outcome": decision.outcome.value,
+                "dedup_match": decision.match_method,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
             link_before_create.append({
@@ -13932,10 +14320,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # `classify_consolidation` documents and implements "DELETE is NEVER
         # produced from content alone" (D5 — only explicit retractions), so
         # only UPDATE is checked.
-        _decision = classify_consolidation(
+        from tortoise.dedup_service import CallerMode, resolve_claim
+
+        _decision = resolve_claim(
             {"content": content, "about_entities": [], "search_keys": [],
              "when": None, "tier": ""},
-            idx["points"], entity_mentions=None, current_date=session_date)
+            idx["points"], mode=CallerMode.EXTRACTION,
+            entity_mentions=None, current_date=session_date)
         # #15428: same record, same reasons — the mint is a second
         # `classify_consolidation` caller and a diagnostic that covered only one
         # of them would report a partial decision set as the whole one.

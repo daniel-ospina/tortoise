@@ -187,9 +187,12 @@ def test_span_is_a_pointer_not_a_payload(sdk):
     """
     plain = sdk._create_point("statement", "p99 was 480 ms",
                              source_turn_id=4)["id"]
+    # #15700: the two nodes differ only by the span, so an authored repeat folds
+    # by default — the twin is asked for explicitly, or there is only one node
+    # and no comparison to make.
     pid = sdk._create_point(
         "statement", "p99 was 480 ms", source_turn_id=4,
-        span_start=7, span_end=30,
+        span_start=7, span_end=30, dedup=False,
     )["id"]
     q = "MATCH (p:Point {id:$id}) RETURN properties(p) AS p"
     with_span = sdk._get_proj().g.query(q, params={"id": pid}).result_set[0][0]

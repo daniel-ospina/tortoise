@@ -5118,7 +5118,7 @@ def test_capture_session_hands_both_lanes_the_shared_extraction_window(
     from tortoise import sdk as sdk_mod
     seen: list = []
 
-    def spy(self, conversation, session_id, now, master=None):
+    def spy(self, conversation, session_id, now, master=None, **_kw):
         seen.append([t["content"] for t in conversation])
         return [], {"provider": None, "route": None, "failover_used": False,
                     "errors": [], "warnings": [], "mode": "llm", "stats": {}}
@@ -5366,9 +5366,11 @@ def test_capture_extraction_input_and_stored_turn_agree_with_the_marker(
     seen: list = []
     orig = sdk_mod.TortoiseSDK._extract_session_v2
 
-    def spy(self, conversation, session_id, now):
+    def spy(self, conversation, session_id, now, **_kw):
+        # **_kw: the seam grew `#15700`'s `document_fingerprint`; the spy grades
+        # the CONVERSATION window, which the keyword does not touch.
         seen.append([t["content"] for t in conversation])
-        return orig(self, conversation, session_id, now)
+        return orig(self, conversation, session_id, now, **_kw)
 
     monkeypatch.setattr(sdk_mod.TortoiseSDK, "_extract_session_v2", spy)
     content = "reasoning about the storage redesign. " * 400   # far past the cap
@@ -5442,9 +5444,11 @@ def test_capture_extraction_input_is_stored_window(sdk, monkeypatch):
     seen: list = []
     orig = sdk_mod.TortoiseSDK._extract_session_v2
 
-    def spy(self, conversation, session_id, now):
+    def spy(self, conversation, session_id, now, **_kw):
+        # **_kw: the seam grew `#15700`'s `document_fingerprint`; the spy grades
+        # the CONVERSATION window, which the keyword does not touch.
         seen.append([t["content"] for t in conversation])
-        return orig(self, conversation, session_id, now)
+        return orig(self, conversation, session_id, now, **_kw)
 
     monkeypatch.setattr(sdk_mod.TortoiseSDK, "_extract_session_v2", spy)
 

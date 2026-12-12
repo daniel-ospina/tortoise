@@ -356,31 +356,62 @@ def test_v2_seam_cross_id_content_hit_no_phantom_no_churn(sdk, monkeypatch):
     assert phantom == 0, "no phantom content-addressed node may exist"
 
 
-def test_v2_noop_gate_only_surfaces_capture_provenanced_identical(sdk, monkeypatch):
-    """Review fix (P1/P2): consolidation noops are surfaced ONLY for the
-    sanctioned content-addressed re-ingest — reason=identical AND a
-    capture-minted (eventId-carrying) pt_ canonical.  Paraphrase folds and
-    priors without capture provenance stay extractor-side with an additive
-    warning (cross-session rephrase dedup is deferred; never a fabricated
-    verdict)."""
-    import tortoise.extractor_v2 as ev2
-    # paraphrase fold → NOT surfaced
-    para = _stub_extractor([], noops=[
-        {"point_id": "pt_deadbeef", "reason": "paraphrase",
-         "overlap": 0.8, "evidence": "value-signature equal"}])
-    monkeypatch.setattr(ev2, "extract_session_v2", para)
-    res = sdk._capture_session([{"role": "user", "content": "hello"}])
-    assert res["points"] == [], res["points"]
-    assert any("not surfaced" in w for w in res["warnings"]), res["warnings"]
+def test_v2_every_fold_onto_a_live_canonical_is_surfaced_and_attaches_its_source(
+        sdk, monkeypatch):
+    """⛔ #15700 review P1 — THE GATE IS GONE; the only refusal left is a MISSING node.
 
-    # identical fold onto a node WITHOUT capture provenance → NOT surfaced
+    This test used to pin the opposite: consolidation noops were surfaced ONLY for
+    ``reason == "identical"`` on a capture-minted (``eventId``-carrying) ``pt_``
+    canonical, because "cross-session rephrase dedup is deferred". That gate was
+    the defect — a paraphrase fold happens at decision time, so its provenance
+    must be written at decision time too, and a prior minted by the authored door
+    (commit/mine/m2) carries Sources and no ``eventId`` at all.
+
+    Both populations the gate refused are now surfaced and ATTACH the capture's
+    source: a paraphrase fold, and an ``eventId``-less prior. The surviving refusal
+    is a deleted canonical (the W6 race): linking a Source to an id nothing holds
+    would mint a dangling reference, and the receipt says exactly that.
+    """
+    import tortoise.extractor_v2 as ev2
+
+    # 1. A PARAPHRASE fold onto an eventId-less canonical that CARRIES a source
+    #    (the authored/commit/mine/m2 shape) → surfaced + the new source attached.
+    para_prior = sdk._create_point("statement", "the deploy succeeded under load",
+                                   session_id="prior-session")
+    monkeypatch.setattr(ev2, "extract_session_v2", _stub_extractor([], noops=[
+        {"point_id": para_prior["id"], "reason": "paraphrase",
+         "overlap": 0.8, "evidence": "value-signature equal"}]))
+    res = sdk._capture_session([{"role": "user", "content": "hello"}])
+    assert res["sources_attached"] == 1, res
+    assert res["points"], "the paraphrase fold was not surfaced"
+    assert not any("not surfaced" in w for w in res["warnings"]), res["warnings"]
+    urls = {str(r[0]) for r in sdk._get_proj().g.ro_query(
+        "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) RETURN s.url",
+        params={"pid": para_prior["id"]}).result_set}
+    assert urls, "the paraphrase fold dropped the capture's source"
+
+    # 2. An identical fold onto a prior with NO source at all → surfaced, and the
+    #    source axis stays HONEST: an unknown source set never fabricates an
+    #    attach (`_source_outcome`'s rule), it says so instead.
     orphan = sdk._create_point("statement", "unprovenanced identical claim")
-    noops = [{"point_id": orphan["id"], "reason": "identical",
-              "overlap": 1.0, "evidence": "exact"}]
-    monkeypatch.setattr(ev2, "extract_session_v2", _stub_extractor([], noops))
+    monkeypatch.setattr(ev2, "extract_session_v2", _stub_extractor([], noops=[
+        {"point_id": orphan["id"], "reason": "identical",
+         "overlap": 1.0, "evidence": "exact"}]))
     res2 = sdk._capture_session([{"role": "user", "content": "hello"}])
-    assert res2["points"] == [], res2["points"]
-    assert any("not surfaced" in w for w in res2["warnings"]), res2["warnings"]
+    assert res2["points"], "the identical fold was not surfaced"
+    assert not any("not surfaced" in w for w in res2["warnings"]), res2["warnings"]
+    assert res2["points"][0]["identity_outcome"]["source_state"] == "unknown", res2
+    assert res2["sources_attached"] == 0, (
+        "an unknown source set fabricated an attach: " f"{res2['points']}")
+
+    # 3. A DELETED canonical (the id names no node) → skipped, and the receipt
+    #    names the real cause (a missing node), never a policy about provenance.
+    monkeypatch.setattr(ev2, "extract_session_v2", _stub_extractor([], noops=[
+        {"point_id": "pt_deadbeef", "reason": "identical",
+         "overlap": 1.0, "evidence": "exact"}]))
+    res3 = sdk._capture_session([{"role": "user", "content": "hello"}])
+    assert any("missing/unreadable" in w for w in res3["warnings"]), res3["warnings"]
+    assert res3["points"] == [], res3["points"]
 
 
 def test_v2_fold_lane_reports_stored_passthrough_props(sdk, monkeypatch):
@@ -642,8 +673,29 @@ def test_capture_promotes_operator_when_all_payload_folds_are_paraphrase(
     monkeypatch.setattr(ev2, "extract_session_v2",
                         _stub_extractor([], noops=noops, operators=operators))
     second = sdk._capture_session([{"role": "user", "content": "hello"}])
-    assert second["points"] == [], (
-        "paraphrase folds must never be surfaced: " + repr(second["points"]))
+    # ⛔ #15700 WU 3 REVERSED THE OLD CONTRACT, on purpose. Before it, this block
+    # pinned "paraphrase folds must never be surfaced": the capture skipped every
+    # NOOP whose reason was not `identical`, so a folded claim's new Source had
+    # nowhere to land (the WU 0 witness-loss class). A paraphrase fold is now
+    # SURFACED and its source attached, decided by `dedup_service`, so the
+    # property to pin is the one that actually matters and is strictly stronger
+    # than an empty list: NO new Point was minted, and every folded claim says
+    # what happened to its provenance.
+    assert len(second["points"]) == 2, (
+        "both paraphrase folds must be surfaced with their source decision: "
+        + repr(second["points"]))
+    canonicals = proj.g.ro_query(
+        "MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+        params={"ids": [pid_a, pid_b]}).result_set[0][0]
+    assert canonicals == 2, (
+        f"a paraphrase fold must never mint a Point (got {canonicals})")
+    assert {row["id"] for row in second["points"]} == {pid_a, pid_b}, (
+        "a folded claim must resolve to an EXISTING canonical, never a new id: "
+        + repr([row["id"] for row in second["points"]]))
+    for row in second["points"]:
+        outcome = (row.get("identity_outcome") or {}).get("outcome")
+        assert outcome == "attach_source", (
+            f"a fold onto a new session source must ATTACH it, not no-op: {row}")
 
     rows = proj.g.query(
         "MATCH (o:Point {is_operator:true, op_type:'IMPL'})"

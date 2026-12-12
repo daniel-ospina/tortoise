@@ -181,6 +181,53 @@ def _entity_names(value: object) -> dict[str, str] | None:
     return names
 
 
+def _service_never_across(candidate: dict, prior: dict) -> str | None:
+    """The dedup SERVICE's verdict for this pair, or ``None`` when it admits.
+
+    ⛔ THE FUSION'S GUARD IS THE SERVICE'S, NOT THIS MODULE'S (#15700 review
+    P2). `difference` / `identity` arrive pre-computed from the caller, which
+    makes them an OPTIMISATION and not a guarantee: a direct caller can pass
+    ``identity=frozenset(), difference=None`` for a pair that IS distinguishing,
+    and the fusion would then union two rival claims' attachments onto one
+    survivor. Asking the service's own predicate here closes that hole and makes
+    "all five sites share one resolution contract" true rather than claimed.
+
+    ⛔ TWO QUESTIONS, and the fusion asks BOTH because they are different:
+
+    * ``hard_never_across_difference`` answers "is a D12/O4-named dimension
+      differing" (numbers, dates, negations, conditions, scopes, languages,
+      role inversions). ANY of those is an absolute refusal here.
+    * ``canonical_fold`` is the service's single "may these be ONE claim"
+      composition (the value-anchored arm, then the committed lexical band). It
+      is what decides the ``substituted_content`` class — which includes the
+      pure token REORDER the band has always folded on the capture lane
+      (#5329) and which the fusion exists to make lossless. The fusion keeps
+      that long-standing answer deliberately: refusing reorders here would
+      narrow the capture lane's volume for no safety gain, because a fusion
+      keeps the prior's text and unions the attachments either way.
+
+    So: a named distinguishing dimension refuses; ``substituted_content`` is
+    left to the shared fold test; anything the fold test refuses refuses.
+
+    Lazy imports: `extractor_v2` imports THIS module at module scope, so a
+    top-level import back would close the cycle.
+    """
+    from tortoise.dedup_service import canonical_fold, hard_never_across_difference
+
+    prior_text = str(prior.get("content") or "")
+    cand_text = str(candidate.get("content") or "")
+    if not prior_text.strip() or not cand_text.strip():
+        # Nothing to compare — the fusion writes, so unknown means refuse. The
+        # overlap operand cannot rescue an unreadable pair either.
+        return "unreadable"
+    dimension = hard_never_across_difference(prior_text, cand_text)
+    if dimension is not None and dimension != "substituted_content":
+        return dimension
+    if not canonical_fold(prior_text, cand_text)[0]:
+        return dimension or "not_one_claim"
+    return None
+
+
 def near_dup_merge(candidate: dict, prior: dict, *, overlap: float,
                    difference: str | None,
                    identity: frozenset[str] | set[str],
@@ -198,7 +245,9 @@ def near_dup_merge(candidate: dict, prior: dict, *, overlap: float,
     1. ``flagged`` — no `MERGE` verdict from `S2.2b`, no fusion (D12: the
        verdict is the arbiter's; a mechanical bar cannot stand in for it).
     2. ``identity`` non-empty — a distinguishing difference (negation,
-       condition, scope, language, substituted content). Absolute.
+       condition, scope, language, substituted content). Absolute — AND
+       re-derived from the two texts by the SERVICE's guard, so a caller that
+       passed an empty set cannot bypass it.
     3. ``difference`` not None — a value difference (number/quantity or date).
     4. ``overlap < MERGE_MIN_OVERLAP`` — not near-identical enough.
     5. an unreadable attachment set on either side — the union is unknown, so
@@ -219,6 +268,18 @@ def near_dup_merge(candidate: dict, prior: dict, *, overlap: float,
             False, reason="distinguishing_difference",
             evidence=f"refused across {', '.join(differences)} "
                      "(§16.4 never-across)")
+
+    # ⛔ THE SERVICE'S GUARD, ASKED HERE TOO (#15700 review P2). `identity` and
+    # `difference` above are the caller's pre-computed operands — an
+    # OPTIMISATION. This is the guaranteed one: the same predicate every other
+    # fold site asks, re-derived from the two claims, so no caller can fuse a
+    # distinguishing pair by passing an empty identity set.
+    service_dimension = _service_never_across(candidate, prior)
+    if service_dimension is not None:
+        return MergePlan(
+            False, reason="distinguishing_difference",
+            evidence=f"refused across {service_dimension} "
+                     "(dedup_service never-across guard)")
 
     if difference is not None:
         return MergePlan(

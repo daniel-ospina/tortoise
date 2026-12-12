@@ -222,7 +222,7 @@ class TestThePriorSetNeverCarriesARetiredNode:
                               {"id": "obj-d0", "name": "deep 0",
                                "kind": "core:plan"}])
         search = v2.search_graph(sdk, {"entities": [{"name": "the ledger"}]},
-                                 "the story", max_queries=1, limit=3)
+                                 "the story", max_queries=15, limit=3)
         assert search["degraded"] is False, search
         assert [r["id"] for r in search["entities"]] == ["obj-good"], search
         assert "prior-set fold" in (search["reason"] or "")
@@ -296,7 +296,7 @@ class TestThePriorSetNeverCarriesARetiredNode:
             lambda *a, **kw: [{"id": "obj-acme", "name": "Acme",
                                "kind": "core:org"}])
         search = v2.search_graph(sdk, {"entities": [{"name": "Acme"}]},
-                                 "the story", max_queries=1, limit=3)
+                                 "the story", max_queries=15, limit=3)
         assert search["degraded"] is False, search
         assert search["entities"] == [], search
         assert search.get("entities_unresolved") == ["Acme"], search
@@ -309,7 +309,7 @@ class TestThePriorSetNeverCarriesARetiredNode:
         # way the control must keep its own fixtures.
         monkeypatch.setattr(v2, "_entity_facts", lambda *a, **kw: {})
         ok = v2.search_graph(sdk, {"entities": [{"name": "Acme"}]},
-                             "the story", max_queries=1, limit=3)
+                             "the story", max_queries=15, limit=3)
         assert ok["degraded"] is False, ok
         assert "entities_unresolved" not in ok, ok
 
@@ -489,7 +489,7 @@ class TestThePriorSetNeverCarriesARetiredNode:
             lambda *a, **kw: [{"id": "obj-carrier", "name": "the team",
                                "kind": "core:plan"}])
         search = v2.search_graph(sdk, {"entities": [{"name": "the team"}]},
-                                 "the story", max_queries=1, limit=3)
+                                 "the story", max_queries=15, limit=3)
         assert [r["id"] for r in search["entities"]] == ["obj-survivor"], search
         assert "team" in search["entities"][0]["aliases"], search["entities"]
         res = v2.resolve_entities(
@@ -509,7 +509,7 @@ class TestThePriorSetNeverCarriesARetiredNode:
             lambda *a, **kw: [{"id": "obj-carrier", "name": "the team",
                                "kind": "core:plan"}])
         search = v2.search_graph(sdk, {"entities": [{"name": "the team"}]},
-                                 "the story", max_queries=1, limit=3)
+                                 "the story", max_queries=15, limit=3)
         assert [r["id"] for r in search["entities"]] == ["obj-survivor"], search
         assert search["entities"][0]["name"] == "Acme Holdings"
 
@@ -1561,7 +1561,7 @@ class TestTheResolverBands:
             lambda *a, **kw: [{"id": "obj-orphan", "name": "the team",
                                "kind": "core:plan"}])
         search = v2.search_graph(sdk, {"entities": [{"name": "the team"}]},
-                                 "the story", max_queries=1, limit=3)
+                                 "the story", max_queries=15, limit=3)
         assert search["degraded"] is False, search
         assert search["entities"] == [], search
         assert search.get("entities_unresolved") == ["the team"], search
