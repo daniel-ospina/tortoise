@@ -15884,7 +15884,8 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     """The batch with every model-emitted provenance key REMOVED.
 
     ⛔ THE MODEL MAY NOT STATE A SOURCE **KEY** — the identity comes from the turn, and its
-    `quote` is the only thing the model contributes to the anchor. `extract_session_v2` has
+    `quote` and `content` are what the model contributes to the anchor, and neither may
+    PIN on its own (`content` only grows a quote-derived match). `extract_session_v2` has
     said so in a comment since `#15892`; the code did not enforce it, because
     `complete_list`'s items are the extraction model's own JSON, an unknown key is VALID and
     rides through, and :func:`stamp_batch_source_identity` keeps any identity an item
@@ -15920,6 +15921,7 @@ def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
     #: field deciding a write is the shape this whole seam exists to remove, so it is popped
     #: here and the stamper writes its own fact after this call.
     out.pop("_multi_source", None)
+
     for section in ("points", "events"):
         items = embed_list.get(section)
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
@@ -16105,12 +16107,20 @@ def stamp_batch_source_identity(
         #: not simply unioned:
         #:   * quote matches something and is a SUBSET of the content's match → the quote is the
         #:     more specific evidence, so it is kept;
-        #:   * otherwise (a genuine disagreement, or nothing quoted) → the union, which the arm
-        #:     below turns into AMBIGUOUS and the `multi_source` arm refuses.
+        #:   * otherwise (a genuine disagreement between two non-empty sets) → the union, which
+        #:     the arm below turns into AMBIGUOUS and the `multi_source` arm refuses;
+        #:   * NOTHING QUOTED → nothing to anchor on. The content is evidence for the turn a
+        #:     QUOTE matched, never an anchor of its own — the rule this seam implements is a
+        #:     UNIQUE VERBATIM QUOTE before a source is pinned. Measured before this gate, an
+        #:     item quoting no turn whose content was a substring of doc-A was stamped
+        #:     `doc-a` and a cross-document replacement landed with NO warning; unstated, the
+        #:     multi-source arm refuses it.
         #: Both properties hold: a mis-quote still becomes unstated, and a shared phrase no
         #: longer discards a unique anchor. Neither branch can pin a source the quote did not
         #: already match on its own.
-        _matched = _quoted if _quoted and _quoted <= _asserted else _quoted | _asserted
+        _matched = (_quoted if _quoted <= _asserted else _quoted | _asserted) \
+            if _quoted else set()
+
         if len(_matched) == 1:
             _resolved = next(iter(_matched))
         elif len(_matched) > 1:

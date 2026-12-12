@@ -1183,7 +1183,8 @@ class TestCaptureProvenanceThreading15892:
                  extra_point: dict | None = None,
                  model_point_identity: tuple[str, str] | None = None,
                  model_supersede_pairs: list[dict] | None = None,
-                 s4_empty_delta: bool = False):
+                 s4_empty_delta: bool = False,
+                 model_batch_keys: dict | None = None):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
@@ -1223,6 +1224,8 @@ class TestCaptureProvenanceThreading15892:
             "operators": [], "chain_notes": [], "link_before_create": [],
             "relations": [],
         }
+        if model_batch_keys:
+            embed.update(model_batch_keys)
         if model_supersede_pairs is not None:
             #: ⛔ A MODEL-EMITTED TOP-LEVEL STATE-CHANGE CHANNEL. `supersede_pairs` is read by
             #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`),
@@ -1294,6 +1297,40 @@ class TestCaptureProvenanceThreading15892:
         #: (#16005 review, measured). Asserted on the WRITE the capture would perform.
         #: `document=True` so the DISPATCH refuses its own replacement — any supersession in
         #: the payload is then the model's, which is the write under test.
+        #: ⛔ AND THE BATCH'S OWN FACT IS NOT THE MODEL'S TO SUPPLY EITHER. `_multi_source`
+        #: is written by the stamper; a model that supplied it flipped its own permissible
+        #: CORRECTS into a fabricated NAND (#16005 review, measured) — a NAND for two
+        #: same-source statements over-records a conflict, the expensive direction.
+        out_ms, _ = self._capture(monkeypatch, model_batch_keys={"_multi_source": True})
+        assert not out_ms["errors"], out_ms["errors"]
+        assert out_ms["embed_list"].get("_multi_source") is False, (
+            "the model's `_multi_source` reached the batch the dispatch grades; got "
+            f"{out_ms['embed_list'].get('_multi_source')!r}")
+        assert not [v for v in out_ms["connection_dispatch"]["nand"]
+                    if v.get("verdict") == NLI_CONTRADICTION], (
+            "a model-supplied batch fact fabricated a NAND on a one-source capture; got "
+            f"{out_ms['connection_dispatch']['nand']}")
+        assert len(out_ms["embed_list"].get("supersede_pairs") or ()) == 1, (
+            "the one-source replacement this capture is entitled to did not land; got "
+            f"{out_ms['embed_list'].get('supersede_pairs')!r}")
+
+        #: …AND A QUOTE-LESS ITEM IS NOT PINNED BY ITS CONTENT ALONE. `content` is evidence
+        #: for the turn the QUOTE matched, never an anchor of its own: measured before this
+        #: was gated, a quote matching no turn but whose content was a substring of doc-A was
+        #: stamped doc-a, and a cross-document replacement landed with no warning.
+        out_ql, _ = self._capture(
+            monkeypatch, document=True,
+            extra_point={"content": "says 1000", "pointKind": "statement",
+                         "about_entities": ["the lease"]})
+        stray = [p for p in out_ql["embed_list"]["points"]
+                 if p.get("content") == "says 1000"]
+        assert stray and stray[0].get("source_ref") in (None, ""), (
+            "a quote-less item was pinned to a source by its CONTENT alone; got "
+            f"{stray}")
+        assert list(out_ql["embed_list"].get("supersede_pairs") or ()) == [], (
+            "a content-only pin let a cross-document replacement land; got "
+            f"{out_ql['embed_list'].get('supersede_pairs')!r}")
+
         out_sup, _ = self._capture(monkeypatch, document=True, s4_empty_delta=True,
                                    model_supersede_pairs=[{
             "superseded_content": self.LEASE[0],
@@ -1646,21 +1683,6 @@ class TestCaptureProvenanceThreading15892:
         assert subset["points"][0].get("source_ref") == "doc-a", (
             "a unique quote was discarded because the content held a clause BOTH documents "
             f"share, so a resolvable anchor became unstated: {subset['points']}")
-
-        # ── ⛔ AND THE MODEL MAY NOT SEED THE BATCH'S OWN MULTI-SOURCE FACT. `_multi_source`
-        #: is a TOP-LEVEL key that tolerant model output can carry, and the stamper reads it:
-        #: measured, a default ONE-source capture whose JSON said `"_multi_source": true`
-        #: went `['session:s1','session:s1'] → [None,None]` and fabricated a NAND between two
-        #: statements of the same conversation. Fail-closed, but still a model-supplied field
-        #: deciding a write, so the capture path strips it.
-        seeded = v2._without_model_provenance({
-            "points": [{"content": "the lease is annual"},
-                       {"content": "the lease is monthly"}],
-            "events": [], "supersede_pairs": [{"a": 0, "b": 1}],
-            "_multi_source": True,
-        })
-        assert "_multi_source" not in seeded and "supersede_pairs" not in seeded, (
-            f"a model-supplied write channel survived the strip: {sorted(seeded)}")
 
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
