@@ -968,20 +968,28 @@ def identity_outcome(
         (decision or {}).get("evidence")
         or (decision or {}).get("reason")
         or "D1 consolidation verdict")
-    sources = {str(s) for s in (prior_sources.get(prior_id) or ())}
-    if not source or not sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact; source state unknown",
-                   "source_state": "unknown"}
+    # ── #15700 WU 5: DELEGATED, never re-derived ──────────────────────────
+    # The NOOP-vs-ATTACH_SOURCE question is the SOURCE axis of the one
+    # deduplication decision, so it is answered by the one service
+    # (`dedup_service._source_outcome`) rather than by a second copy of the
+    # rule here. Before this delegation the seam, the authored door and the
+    # classifier each answered it independently — which is how "the same fact
+    # from a new document" could be an attach on one surface and a silent no-op
+    # on another.
+    from .dedup_service import DedupOutcome, _source_outcome
+
+    outcome, source_state = _source_outcome(
+        prior_id, prior_sources=prior_sources, source=source, mode=None)
+    if outcome is DedupOutcome.ATTACH_SOURCE:
+        record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
+                   "band": "attach", "reason": "same fact, new source",
+                   "source_state": source_state}
         return record
-    if str(source) in sources:
-        record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
-                   "reason": "same fact + same source",
-                   "source_state": "present"}
-        return record
-    record |= {"outcome": ATTACH_SOURCE, "prior_id": prior_id,
-               "band": "attach", "reason": "same fact, new source",
-               "source_state": "absent"}
+    record |= {"outcome": NOOP, "prior_id": prior_id, "band": "noop",
+               "reason": ("same fact + same source"
+                          if source_state == "present"
+                          else "same fact; source state unknown"),
+               "source_state": source_state}
     return record
 
 
@@ -995,7 +1003,12 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
     """
     if not content.strip():
         return None
-    from .extractor_v2 import NOOP_MIN_OVERLAP, fold_allowed
+    # ── #15700 WU 5: DELEGATED to the one composition ───────────────────────
+    # `canonical_fold` is the same test the in-capture seam and the authored
+    # door use, so "same fact" cannot mean one thing here and another there. Its
+    # lexical arm is still `fold_allowed` (the strict #5080 boundary) plus
+    # `NOOP_MIN_OVERLAP`; its value-anchored arm is the service's.
+    from .dedup_service import canonical_fold
 
     best: dict | None = None
     for prior in priors:
@@ -1006,12 +1019,10 @@ def _same_fact_prior(content: str, priors: Sequence[Mapping]) -> dict | None:
             continue
         if _fold(other) == _fold(content):
             return {**dict(prior), "_overlap": 1.0, "_why": "exact same fact"}
-        if not fold_allowed(other, content):
-            continue
-        ov = _token_overlap(other, content)
-        if ov < NOOP_MIN_OVERLAP:
+        may_fold, basis, ov = canonical_fold(other, content)
+        if not may_fold:
             continue
         if best is None or ov > float(best.get("_overlap") or 0.0):
             best = {**dict(prior), "_overlap": ov,
-                    "_why": f"paraphrase of the same fact (overlap {ov:.2f})"}
+                    "_why": f"{basis} of the same fact (overlap {ov:.2f})"}
     return best

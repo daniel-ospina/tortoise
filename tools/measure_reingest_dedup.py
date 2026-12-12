@@ -147,7 +147,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: on the D12/O4 property, now declared in `coverage.does_not_measure`), and
 #: `exact_different_url_skipped_folds` was graded — the axis published the
 #: primary leg's skipped folds and no metric read them.
-SCHEMA_VERSION = 4
+#: 5 — Work Unit 3 REPLACED the transcription (#15700). The ledger no longer
+#: re-implements the rung order and no longer transcribes `sdk._extract_session_v2`'s
+#: inline NOOP filter; it calls `tortoise.dedup_service.resolve_claim`, the one
+#: engine every write-path site now delegates to. A row therefore carries the
+#: service's five-outcome `outcome`/`leg` beside the legacy `decision`, and
+#: `skipped_fold` is structurally always False (the service has no such state —
+#: what it decides, the caller applies). Version 5 keeps a pre-WU3 receipt from
+#: being graded against these rows.
+SCHEMA_VERSION = 5
 ISSUE = "15700"
 TOOL = "measure_reingest_dedup"
 
@@ -525,124 +533,101 @@ class _ClaimLedger:
     def ingest(self, content: str, source_url: str) -> dict[str, Any]:
         """Resolve ONE claim heard at ``source_url`` and apply the real outcome.
 
+        ⛔ THE DECISION IS THE SERVICE'S, not a transcription of it. Before
+        #15700 this ledger re-implemented the shipped write path's rung order
+        (``exact_hit_id``, then ``classify_consolidation``, then
+        ``identity_outcome``) and TRANSCRIBED the SDK's inline NOOP filter
+        (`reason == "identical"` + the ``pt_`` id prefix + capture provenance) —
+        a filter that was INLINE in ``sdk._extract_session_v2`` and therefore
+        unimportable. Work Unit 3 deletes that filter and routes every fold
+        through ``tortoise.dedup_service``, so the transcription is replaced by
+        a CALL: this ledger now asks the product's one engine what happens, and
+        reports its five-outcome answer.
+
+        That replacement is the instrument's own instruction
+        (``coverage.transcribed_seams`` said the lane removing the gate must not
+        trust ``exact_minted_id_skipped_folds`` until the transcription went with
+        it). It also makes the measurement STRONGER: `skipped_fold` is no longer
+        a locally-derived flag — the service has no such state, so the row is
+        always ``False`` and a fold can never be lost between the decision and
+        the write without the graph delta showing it.
+
         Returns the decision record plus the deltas it produced — that pair is
-        the measurement: an ``ADD`` mints a Point and links the Source to it; a
-        fold (``NOOP``/``MERGE``) mints nothing and attaches the Source — unless
-        the shipped handler's own gate refuses it, which is reported separately
-        as ``skipped_fold`` rather than silently counted as an attach.
+        the measurement: ``NEW`` mints a Point and links the Source; a fold
+        (``NOOP`` / ``ATTACH_SOURCE`` / ``MERGE_ATTACHMENTS``) mints nothing and,
+        on ``ATTACH_SOURCE``, links the new document to the surviving claim.
         """
-        from tortoise import dedup_classify as dedup
-        from tortoise.extractor_v2 import classify_consolidation
+        from tortoise.dedup_service import (
+            CallerMode,
+            DedupOutcome,
+            resolve_claim,
+        )
+        from tortoise.ids import content_hash
 
         before_points = self.point_count()
         before_links = self.source_link_count()
 
-        exact_id = dedup.exact_hit_id(self._by_hash, content)
-        if exact_id is not None:
-            # The content-addressed leg: byte-identical content resolves to the
-            # Point that already holds that hash (the leg `_create_point` and
-            # the v2 seam share), with NO classifier call at all.
-            decision: dict[str, Any] = {
-                "leg": "content_hash", "decision": "NOOP",
-                "reason": "identical", "overlap": 1.0,
-                "prior_id": exact_id, "near_miss": None}
-            prior_id = exact_id
-        else:
-            rec = classify_consolidation({"content": content}, self.priors())
-            decision = {"leg": "classifier", "decision": rec.decision,
-                        "reason": rec.reason, "overlap": rec.overlap,
-                        "prior_id": rec.prior_id, "near_miss": rec.near_miss}
-            prior_id = rec.prior_id if rec.decision != "ADD" else ""
+        priors = self.priors()
+        decision = resolve_claim(
+            {"content": content},
+            priors,
+            mode=CallerMode.EXTRACTION,
+            prior_sources={pid: tuple(p["sources"])
+                           for pid, p in self.points.items()},
+            source=source_url,
+        )
+        outcome = decision.outcome
+        prior_id = decision.prior_id
 
         minted: str | None = None
-        skipped_fold = False
         same_source_noop = False
         attached = False
-        outcome = decision["decision"]
-        if outcome in ("NOOP", "MERGE"):
-            prior = self.points.get(prior_id) if prior_id else None
-            # ── the ATTACH decision is the SHIPPED one, not a copy ──
-            # `batch_normalise.identity_outcome` is what `sdk._extract_session_v2`
-            # calls to decide NOOP vs ATTACH_SOURCE from what the graph actually
-            # holds, so the idempotence (a source the prior ALREADY carries is
-            # not linked twice) is the production rule rather than this tool's.
-            stage2 = None
-            if prior is not None:
-                from tortoise.batch_normalise import identity_outcome
-
-                stage2 = identity_outcome(
-                    {"content": content}, [],
-                    decision={"decision": "NOOP", "prior_id": prior_id,
-                              "reason": decision["reason"]},
-                    prior_sources={prior_id: tuple(prior["sources"])},
-                    source=source_url)
-            # ── the NOOP FILTER is transcribed, and named as such ──
-            # `sdk._extract_session_v2` skips every NOOP that is not `identical`,
-            # whose prior id is not content-addressed, or whose canonical row has
-            # no capture provenance ON THE EVENT AXIS (`n.eventId`, not "the
-            # point has Sources" — a mined/commit/m2 node carries Sources and no
-            # eventId, and is exactly the population the shipped gate drops).
-            # ⛔ That filter is INLINE in `sdk.py`, so it cannot be imported;
-            # Work Unit 3 DELETES it — `coverage.transcribed_seams` publishes this
-            # so the lane that removes it knows to re-measure rather than trust a
-            # transcription of a gate that no longer exists.
-            # ⛔ THE GATE COMES FIRST. It is source-INDEPENDENT: it refuses a
-            # NOOP whatever source the re-ingest came from, so a refused fold
-            # must never be relabelled "already had this source" — that reported
-            # a fold the product cannot perform, the exact confusion the two-row
-            # `by_id_style` design exists to prevent (measured in review: the
-            # minted same-URL row read `folded=3, skipped=0` while the shipped
-            # handler skips all three).
-            gate_admits = (
-                outcome == "NOOP" and decision["reason"] == "identical"
-                and prior_id.startswith("pt_") and prior is not None
-                and prior["event_id"])
-            stage2_outcome = (stage2 or {}).get("outcome")
-            if not gate_admits:
-                skipped_fold = True
-                self.skipped_folds += 1
-            elif stage2_outcome == "attach_source":
-                # ── the SHIPPED word decides, not a local re-derivation ──
-                # `identity_outcome` said ATTACH_SOURCE: same fact, new source.
-                # `attached` records that this row really linked one, so the
-                # receipt's attachment count can differ from its fold count (an
-                # idempotent same-source re-read folds and attaches NOTHING).
-                prior["sources"].append(source_url)
-                attached = True
-            elif stage2_outcome == "noop":
-                # The gate admits it and the prior ALREADY carries this source:
-                # nothing happens, and nothing is lost — a re-read of the SAME
-                # document. It folded; it attached nothing.
-                same_source_noop = True
-                self.same_source_noops += 1
-            else:
-                # ⛔ FAIL-CLOSED VOCABULARY GUARD, not a reachable state today.
-                # With the gate admitting, `prior` is non-None and
-                # `prior_sources == {prior_id: tuple(prior["sources"])}` is never
-                # empty, so `identity_outcome` returns ATTACH_SOURCE or NOOP and
-                # nothing else. If that vocabulary ever grows a third word, this
-                # fold would otherwise be counted as folded-but-attached-nothing
-                # SILENTLY; instead it surfaces as a skipped fold (the
-                # witness-loss state this ledger exists to report).
-                skipped_fold = True
-                self.skipped_folds += 1
-        else:
-            # ADD, and UPDATE (a SUPERSEDE in the service's vocabulary: the
-            # successor is a new Point and the prior survives as its history).
+        if outcome is DedupOutcome.NEW:
             minted = self._new_id(content)
             # `event_id` models the capture lane's provenance stamp: a Point the
             # extractor minted under a session carries one; an authored point
             # does not (that is the `minted` id style here).
             self.points[minted] = {"content": content, "sources": [source_url],
                                    "event_id": self.id_style == self.CONTENT_ADDRESSED}
-            self._by_hash[dedup.content_hash(content)] = minted
+            self._by_hash[content_hash(content)] = minted
+        elif outcome is DedupOutcome.ATTACH_SOURCE:
+            self.points[prior_id]["sources"].append(source_url)
+            attached = True
+        elif outcome is DedupOutcome.NOOP:
+            same_source_noop = True
+            self.same_source_noops += 1
+        elif outcome is DedupOutcome.MERGE_ATTACHMENTS:
+            # D12/O4's UNION: the survivor keeps its canonical text and gains the
+            # candidate's attachments. In this ledger's model the attachment is
+            # the Source link, so an absent one is attached and a present one is
+            # an idempotent no-op — exactly the split above.
+            if source_url in self.points[prior_id]["sources"]:
+                same_source_noop = True
+                self.same_source_noops += 1
+            else:
+                self.points[prior_id]["sources"].append(source_url)
+                attached = True
+        else:  # SUPERSEDE — a value revision: a new claim for a changed value.
+            minted = self._new_id(content)
+            self.points[minted] = {"content": content, "sources": [source_url],
+                                   "event_id": self.id_style == self.CONTENT_ADDRESSED}
+            self._by_hash[content_hash(content)] = minted
 
         return {
-            **decision,
+            "leg": decision.match_method or "service",
+            "decision": decision.decision,
+            "outcome": decision.outcome.value,
+            "reason": decision.reason,
+            "overlap": decision.overlap,
+            "prior_id": decision.prior_id,
+            "near_miss": dict(decision.near_miss) if decision.near_miss else None,
             "content": content,
             "source_url": source_url,
             "minted": minted,
-            "skipped_fold": skipped_fold,
+            # ⛔ The service has NO skipped-fold state: a fold it decides is
+            # applied by the caller, so a fold can no longer be decided and then
+            # dropped by a handler gate. Reported for schema stability.
+            "skipped_fold": False,
             "same_source_noop": same_source_noop,
             "attached": attached,
             "point_delta": self.point_count() - before_points,
@@ -1128,6 +1113,16 @@ COVERAGE: dict[str, Any] = {
         "PROVENANCE: per-link quotes, `Point.quote` vs `public.relation.quote`, "
         "`lastExtractedFingerprint` replay (Work Units 1.2/1.3) — no metric here "
         "reads either store.",
+        "THE PARAPHRASE TIER'S OWN PRECISION. Axis 3 grades the STRICT ladder "
+        "(`extractor_v2.classify_consolidation`) — the conservative boundary this "
+        "instrument has always graded — while the fold that clears axis 2 is "
+        "`dedup_service.resolve_claim`'s value-anchored arm, which is ADMITTED by "
+        "`hard_never_across_difference`. Those are two different predicates, so "
+        "`precision_clean` here is NOT evidence that the new arm refuses the "
+        "adversarial fixture. That evidence is "
+        "`tests/test_15700_unified_dedup.py`, which drives the SERVICE against the "
+        "same fixture, plain and with a hostile adjudicator. Read the two "
+        "together or not at all.",
         "ENTITY identity (Rung 1's `(kind, folded_name)` / `aliases[]` half in "
         "`tortoise/entity_identity.py`): every axis here is CLAIM-only, so a "
         "lane must not read `measures: exact/content-addressed resolution` as "
@@ -1151,17 +1146,22 @@ COVERAGE: dict[str, Any] = {
         "skip.",
     ],
     "transcribed_seams": [
-        "`_ClaimLedger.ingest` also transcribes the ladder's decision WORDS "
-        "(`NOOP`/`MERGE` for a fold, `ADD` for a mint) and the SDK gate's "
-        "`reason == \"identical\"` string, which this tool cannot import. A "
-        "rename of any of them changes what the transcription MEANS without "
-        "changing this file — re-measure, do not read the old numbers.",
-        "`_ClaimLedger.ingest` transcribes the NOOP FILTER inline in "
-        "`sdk._extract_session_v2` (`reason == \"identical\"` + `pt_` id prefix + "
-        "capture provenance on the `eventId` axis). It is INLINE in the product, "
-        "so it cannot be imported; Work Unit 3 DELETES it. ⛔ The lane that "
-        "removes that gate must not trust `exact_minted_id_skipped_folds` as an "
-        "'after' number until this transcription is removed with it.",
+        "`_ClaimLedger.ingest` still transcribes the FIVE-OUTCOME vocabulary: it "
+        "branches on `DedupOutcome.NEW` / `ATTACH_SOURCE` / `NOOP` / "
+        "`MERGE_ATTACHMENTS` / `SUPERSEDE` to decide what to do to its in-process "
+        "ledger. The DECISION is the service's (imported, not re-implemented); "
+        "what is transcribed is the ledger's own write side. A rename of an "
+        "outcome changes what this file MEANS without changing the file — "
+        "re-measure, do not read the old numbers.",
+        "⛔ `exact_minted_id_skipped_folds` and `paraphrase_skipped_folds` are "
+        "STRUCTURALLY zero at schema 5, and that is not a measurement that the "
+        "product improved: `sdk._extract_session_v2`'s inline NOOP filter "
+        "(`reason == \"identical\"` + the `pt_` id prefix + capture provenance on "
+        "the `eventId` axis) is DELETED in Work Unit 3, and this ledger's "
+        "transcription of it went with it (replaced by the service call, as this "
+        "entry used to instruct). The write-side proof is NOT here — it is "
+        "`tests/test_15700_unified_dedup.py`, which drives the REAL capture lane "
+        "and asserts a cross-URL, non-`pt_`-id fold LINKS its new Source.",
     ],
 }
 
@@ -1863,6 +1863,18 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
 
 # ── Rendering ───────────────────────────────────────────────────────────────
 
+def _skipped_note(skipped: int) -> str:
+    """The witness-loss note, stated ONLY when there is a loss to state.
+
+    It used to be unconditional, so a receipt with `0` skipped folds still read
+    "0 fold(s) skipped → witness lost" — a green number carrying a red
+    consequence, which is the shape a reader quotes.
+    """
+    if skipped:
+        return f"{skipped} fold(s) skipped → witness lost"
+    return "no fold skipped"
+
+
 def render_summary(receipt: dict[str, Any]) -> str:
     m = receipt["metrics"]
     v = receipt["verdict"]
@@ -1883,12 +1895,12 @@ def render_summary(receipt: dict[str, Any]) -> str:
         f"{m['exact_same_url_source_link_delta']} |",
         f"| 1 exact (other URL, SDK-minted id) | source-link delta | "
         f"{m['exact_minted_id_source_link_delta']} "
-        f"({m['exact_minted_id_skipped_folds']} fold(s) skipped → witness lost) |",
+        f"({_skipped_note(m['exact_minted_id_skipped_folds'])}) |",
         f"| 1 exact (other URL) | point delta | "
         f"{m['exact_different_url_point_delta']} |",
         f"| 1 exact (other URL) | source-link delta | "
         f"{m['exact_different_url_source_link_delta']} "
-        f"({m['exact_different_url_skipped_folds']} fold(s) skipped → witness lost) |",
+        f"({_skipped_note(m['exact_different_url_skipped_folds'])}) |",
         f"| 2 paraphrase | duplicate points | "
         f"{m['paraphrase_duplicate_points']} |",
         f"| 2 paraphrase | source attachments | "

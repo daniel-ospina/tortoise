@@ -13363,11 +13363,23 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # normalised content (`_norm`), not by list index: VET's item ids are
         # index-shaped and `apply_vet` removes DISCARDed items from the list,
         # so an index-based read would silently flag the WRONG candidate.
-        decision = classify_consolidation(
+        # ── #15700 WU 3: the ONE service, not this module's ladder directly ──
+        # `resolve_claim` runs the strict ladder above AS ITS FIRST DECISION
+        # RUNG and then adds the rungs this classifier has no vocabulary for:
+        # the value-anchored paraphrase arm (the same fact, re-worded, which the
+        # two-way content arm refuses by construction) and, when a caller injects
+        # one, the bounded closed-choice adjudicator. It returns the same record
+        # shape, so every branch below is unchanged — the difference is that the
+        # decision is now the service's five-outcome answer instead of one
+        # module's four-word one.
+        from tortoise.dedup_service import CallerMode, resolve_claim
+
+        decision = resolve_claim(
             {"content": content, "about_entities": about_list,
              "search_keys": search_keys, "when": when_valid,
              "tier": str(p.get("tier") or "")},
-            idx["points"], entity_mentions=about_list,
+            idx["points"], mode=CallerMode.EXTRACTION,
+            entity_mentions=about_list,
             # Probe with the SAME key `_merge_flagged_contents` emits
             # (`_merge_verdict_keys`): the un-clipped content, and the item
             # text VET actually keyed on (`name or content`). A single clipped
@@ -13420,6 +13432,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "evidence": decision.evidence,
                 "content": _prior_row_content(idx["points"], pid, content),
                 "identity_outcome": _stage2,
+                # #15700: the service's five-outcome word rides beside the
+                # legacy one, so a receipt can say WHICH rung resolved the fold
+                # (an exact identity, the lexical band, the value-anchored arm,
+                # a user-forced alias) instead of only "paraphrase".
+                "dedup_outcome": decision.outcome.value,
+                "dedup_match": decision.match_method,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
             link_before_create.append({
@@ -13830,10 +13848,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # `classify_consolidation` documents and implements "DELETE is NEVER
         # produced from content alone" (D5 — only explicit retractions), so
         # only UPDATE is checked.
-        _decision = classify_consolidation(
+        from tortoise.dedup_service import CallerMode, resolve_claim
+
+        _decision = resolve_claim(
             {"content": content, "about_entities": [], "search_keys": [],
              "when": None, "tier": ""},
-            idx["points"], entity_mentions=None, current_date=session_date)
+            idx["points"], mode=CallerMode.EXTRACTION,
+            entity_mentions=None, current_date=session_date)
         # #15428: same record, same reasons — the mint is a second
         # `classify_consolidation` caller and a diagnostic that covered only one
         # of them would report a partial decision set as the whole one.

@@ -8769,6 +8769,34 @@ def _merge_advisories(*payloads: dict) -> dict:
     return {"advisories": merged} if merged else {}
 
 
+def _dedup_folded_advisory(fields: dict, pid: str) -> dict:
+    """#15700's AX advisory for a dedup fold at the authored door.
+
+    The owner ruling makes the fold a SUCCESS state, so it is never an error and
+    never a 409 — but it must also never be silent: a caller whose claim folded
+    onto a different id than they expected has to be able to (a) see which claim
+    now holds their knowledge and (b) re-submit with ``dedup=False`` if they
+    intended a SEPARATE claim. Both halves ride ONE advisory, and it is emitted
+    only when this write actually resolved through the service
+    (``fields`` non-empty), so an ordinary create's receipt is unchanged.
+    """
+    if not fields:
+        return {}
+    outcome = str(fields.get("dedup_outcome") or "")
+    match = str(fields.get("dedup_match") or "")
+    return {"advisories": [{
+        "code": "dedup_folded",
+        "message": (
+            f"this write folded onto existing claim {pid} ({outcome} via "
+            f"{match}) — no new Point was created. Re-submit with "
+            "dedup=False to create a distinct claim."),
+        "folded_into": pid,
+        "dedup_outcome": outcome,
+        "dedup_match": match,
+        "remedy": {"dedup": False},
+    }]}
+
+
 def _payload_entity_kind(e: dict) -> str | None:
     """The payload entity's kind to write, or ``None`` when it must NOT be.
 
@@ -19154,7 +19182,7 @@ class TortoiseSDK:
         # dedup=True).
         explicit_id = props.pop("id", None)
         # Idempotency guard: dedup by content hash when requested
-        dedup = props.pop("dedup", False)
+        dedup = props.pop("dedup", True)
         # #1088 / #6107: LIVE is the default for everything added to the
         # graph; an agent that deliberately asks for draft gets draft, and it
         # is honoured. "Was status given?" is decided BEFORE the pop so an
@@ -19265,8 +19293,34 @@ class TortoiseSDK:
                     "repair; returning %s. Re-key the extras or delete them "
                     "(#6110)",
                     len(_key_hits), _supplied_key, kind, _key_hits, _key_hits[0])
+            # ── #15700 Rung 2/3: the PARAPHRASE fold, through the one service ──
+            # Rung 1 above answers "byte-identical, or the same key". It cannot
+            # answer "the same fact, said again", which is what an authored
+            # re-write of a claim usually is — and that gap is why the authored
+            # door minted a second Point for a re-worded belief while the
+            # extraction door folded (§#15700's `authored_paraphrase_not_folded`).
+            #
+            # The service decides; this door only executes. On a fold the write
+            # CONTINUES INTO THE EXISTING FOLD BRANCH below, so the terminal
+            # guards (#7819/#10368), the key audits (#6110), the journaled
+            # `_fold_source_evidence` (#7704) and the authored-word rules (#7980)
+            # all apply to a paraphrase hit exactly as they apply to an exact
+            # one. A second write path here would be the sixth divergent dedup
+            # site this issue exists to remove.
+            _dedup_fields: dict = {}
+            if not existing_id:
+                _paraphrase = self._resolve_authored_paraphrase(
+                    content, kind, exclude_id=explicit_id)
+                if _paraphrase is not None:
+                    existing_id = _paraphrase.prior_id
+                    _dedup_fields = {
+                        "dedup_outcome": _paraphrase.outcome.value,
+                        "dedup_match": _paraphrase.match_method,
+                    }
             if existing_id:
                 pid = existing_id
+                if _dedup_fields:
+                    _dedup_fields["folded_into"] = pid
                 # ── #7819 + #10368: a dedup hit must not WRITE onto a dead claim
                 # The check sits at the TOP of this branch because the fold has
                 # two write legs and only one of them is `update_point`: the
@@ -19425,6 +19479,7 @@ class TortoiseSDK:
                     _discard_published_cache_fold_denial()
                     return _with_end_receipt({
                         **self._get_point(pid),
+                        **_dedup_fields,
                         **_merge_advisories(
                             self._temporal_not_applied_advisory(pid),
                             _kind_layer_advisory(_layer_note, pid)),
@@ -19825,14 +19880,17 @@ class TortoiseSDK:
                     _discard_published_cache_fold_denial()
                 return _with_end_receipt(
                     {**self._get_point(pid), **_revision_applied,
+                     **_dedup_fields,
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
                      # `advisories` key, and a splat would REPLACE the list and
-                     # drop one (#9964).
+                     # drop one (#9964). #15700's fold advisory joins them here
+                     # for the same reason.
                      **_merge_advisories(
                          _kind_layer_advisory(_layer_note, pid),
                          (self._terminal_fold_refused_advisory(pid)
-                          if _terminal_fold_refused else {}))},
+                          if _terminal_fold_refused else {}),
+                         _dedup_folded_advisory(_dedup_fields, pid))},
                     _end_receipt)
 
         # #13035 (review P1, PR #13065): THIS door can be an UPDATE in disguise
@@ -23583,10 +23641,27 @@ class TortoiseSDK:
                     continue
                 reason = str(nop.get("reason") or "")
                 row = canonical_rows.get(nid)
-                if (reason != "identical" or not nid.startswith("pt_")
-                        or row is None or not row[1]):
-                    # Deleted prior (W6 race), paraphrase fold, or a prior
-                    # without capture provenance — never surfaced.
+                # ── #15700 WU 3: THE GATE IS GONE ────────────────────────────
+                # This block used to refuse a NOOP unless it was `identical`
+                # AND the surviving Point carried a content-addressed `pt_` id
+                # AND the row carried a capture `eventId`. Three refusals, and
+                # every one of them LOST a witness:
+                #   * `pt_` — a cross-document re-ingest of an SDK-minted claim
+                #     folded the decision and then dropped the new Source, which
+                #     is the WU 0 baseline's "3 fold(s) skipped → witness lost";
+                #   * `reason == "identical"` — a PARAPHRASE fold, which the
+                #     dedup service now decides and folds, was never surfaced at
+                #     all (the correction to `#14910`'s "deferred" note: the fold
+                #     happens at decision time, so the fold's provenance must be
+                #     written at decision time too);
+                #   * `eventId` — a prior minted by commit/mine/m2 carries
+                #     Sources and no eventId, and was treated as un-surfaceable.
+                # All three are replaced by the SERVICE's own answer: it decided
+                # the fold, so it owns the fold's source axis. A deleted prior
+                # (the W6 race) is still skipped — that is a missing node, not a
+                # policy, and linking a Source to an id nothing holds would mint
+                # a dangling reference.
+                if row is None or not row[1]:
                     skipped_noops += 1
                     continue
                 content_txt, _event_id = row
@@ -23594,28 +23669,30 @@ class TortoiseSDK:
                     "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
                     "MERGE (s)-[:CONTAINS]->(p)",
                     params={"sid": session_id, "pid": nid})
-                # #14910 stage 2 — the SOURCE axis. The ordinary fold links the
-                # claim to THIS session and nothing else, so the new document's
-                # provenance never reaches the surviving claim: the fact gains a
-                # witness and the graph cannot say so. `identity_outcome` decides
-                # NOOP vs ATTACH_SOURCE from what the graph actually holds (the
-                # source set read above); on ATTACH_SOURCE the edge is written to
-                # the surviving claim's source — no new Point.
+                # #14910 stage 2 / #15700 Rung 3 — the SOURCE axis through the
+                # one service. `identity_outcome` no longer derives it here; it
+                # DELEGATES to `dedup_service._source_outcome`, so this seam, the
+                # in-capture classifier seam and the authored door cannot
+                # disagree about whether a source is already present.
                 _stage2 = identity_outcome(
                     {"content": content_txt}, [],
-                    decision={"decision": "NOOP", "prior_id": nid},
+                    decision={"decision": "NOOP", "prior_id": nid,
+                              "reason": reason},
                     prior_sources=canonical_sources,
                     source=f"session:{session_id}")
                 if _stage2["outcome"] == ATTACH_SOURCE:
                     try:
-                        # ⛔ The ONE source-link writer, not a hand-rolled
-                        # `MERGE` here: `_link_source` is idempotent, mints the
-                        # Source stub ONLY when it is genuinely absent (every
-                        # capture path already writes `session:{id}`), and
-                        # stamps the session-source properties a raw MERGE would
-                        # miss — and it is the same writer live wiring and
-                        # rebuild replay share, so the two cannot diverge.
-                        proj._link_source(nid, f"session:{session_id}")
+                        # ⛔ The ONE JOURNALED source-link writer (#7704), not a
+                        # raw `proj._link_source` here: the raw call writes the
+                        # edge and NOTHING replays it, so a rebuilt graph lost
+                        # every source this loop attached — live and rebuild
+                        # disagreed by construction. `_fold_source_evidence`
+                        # writes the accumulated ref AND appends the record that
+                        # makes the state replayable, and it decides per REF (an
+                        # already-held ref is a no-op, never a duplicate).
+                        self._fold_source_evidence(
+                            nid, sorted(canonical_sources.get(nid) or ()),
+                            [f"session:{session_id}"])
                         sources_attached += 1
                     except Exception as e:  # noqa: BLE001, RUF100 — additive
                         warnings.append(
@@ -47921,6 +47998,106 @@ class TortoiseSDK:
                     "predicate is the whole point of #2949")
         clauses.extend(extra_clauses)
         return clauses, params
+
+    def _claim_candidate_rows(self, point_kind: str | None, *,
+                              exclude_id: str | None = None,
+                              limit: int | None = None) -> list[dict]:
+        """#15700 Rung 2 — the CLAIM candidates an authored write may fold onto.
+
+        ⛔ A DEDICATED read with its own bounded budget: it takes no argument
+        from — and spends nothing on — the entity/event legs, which is the
+        starvation defect #15700 fixes (a shared query allowance let entity
+        lookup consume the budget so the claim leg never ran).
+
+        The scope is the caller's ``pointKind`` plus the shared non-operator
+        predicate (``_dedup_match_clauses``), so a claim can never fold onto an
+        operator node, and terminal rows are dropped here rather than at the
+        decision, because a terminal claim is not a fold target at all (T4).
+
+        ⚠️ STATED RESIDUAL — the candidate WINDOW. Today it is the most recently
+        updated live points of that kind, capped at the policy budget's fan-out.
+        On a Postgres-backed deployment the claim text is full-text indexed
+        (``record_lexical``) and the FTS/vector leg should seed this window; on a
+        record-less embedded graph there is no such index, which is why the
+        bounded window is the portable answer and not a placeholder. A paraphrase
+        whose prior falls outside the window is NOT folded — it is minted, which
+        is the fail-safe direction (a wrong keep is noise; a wrong fold is
+        memory loss) — and the miss is visible as a duplicate, not as silence.
+        """
+        from tortoise.dedup_service import (
+            _TERMINAL_STATUSES,
+            CLAIM_CANDIDATE_BUDGET,
+        )
+
+        cap = int(limit or CLAIM_CANDIDATE_BUDGET * 8)
+        clauses, params = self._dedup_match_clauses(
+            point_kind=point_kind, exclude_id=exclude_id)
+        params["limit"] = cap
+        rows = self._get_proj().g.query(
+            "MATCH (n:Point) WHERE " + " AND ".join(clauses)
+            + " AND n.content IS NOT NULL"
+            + " RETURN n.id, n.content, n.content_hash, n.status"
+            + " ORDER BY n.updatedAt DESC LIMIT $limit",
+            params=params,
+        ).result_set
+        out: list[dict] = []
+        for pid, content, content_hash, status in rows:
+            if not pid or not content:
+                continue
+            if str(status or "").strip().lower() in _TERMINAL_STATUSES:
+                continue
+            out.append({"id": str(pid), "content": str(content),
+                        "content_hash": str(content_hash or ""),
+                        "kind": "statement"})
+        return out
+
+    def _resolve_authored_paraphrase(self, content: str, point_kind: str, *,
+                                     exclude_id: str | None = None):
+        """#15700 Rung 3 at the authored door — ask the service, execute here.
+
+        Returns the service's ``DedupDecision`` when it FOLDS, else ``None``.
+        Deliberately returns the decision rather than performing the fold: the
+        caller continues into ``_create_point``'s existing fold branch, so a
+        paraphrase hit inherits every guard, audit, journaled source attach and
+        authored-word rule an exact hit has. A fold executed here would be the
+        sixth divergent dedup site #15700 removes.
+
+        Fails CLOSED toward create: a retrieval or resolution failure returns
+        ``None`` and the write mints, because a broken dedup lookup must never
+        lose a caller's claim.
+        """
+        from tortoise.dedup_service import (
+            AUTHORED_POLICY,
+            CallerMode,
+            resolve_claim,
+            retrieve_claim_candidates,
+        )
+
+        try:
+            rows = self._claim_candidate_rows(
+                point_kind, exclude_id=exclude_id)
+            if not rows:
+                return None
+            candidates = retrieve_claim_candidates(
+                rows,
+                content=content,
+                budget=AUTHORED_POLICY.claim_budget,
+                exclude_ids=(exclude_id,) if exclude_id else (),
+            )
+            if not candidates:
+                return None
+            decision = resolve_claim(
+                {"content": content},
+                candidates,
+                mode=CallerMode.AUTHORED,
+                policy=AUTHORED_POLICY,
+            )
+        except Exception:
+            _logger.debug(
+                "create_point: paraphrase dedup lookup failed — minting",
+                exc_info=True)
+            return None
+        return decision if decision.is_fold else None
 
     def _find_points_by_key(self, key: str,
                             pointKind: str | None = None,
