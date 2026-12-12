@@ -883,6 +883,12 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "subject.created_at",
     "subject.superseded_at",
     "subject.superseded_by",
+    # ── concept_scheme & concept (#15781) ───────────────────────────
+    "concept_scheme.created_at",   # database DEFAULT now()
+    "concept_scheme.updated_at",   # database DEFAULT now() / SQL now() on conflict
+    "concept.node_label",          # database DEFAULT 'Concept'
+    "concept.created_at",          # database DEFAULT now()
+    "concept.embedding_vec",       # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED
 })
 
 

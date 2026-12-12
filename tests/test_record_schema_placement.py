@@ -2948,7 +2948,9 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
     assert set(real) - set(independent) <= {
-        "session_narrative", "record_cursor", "graph_event"}, (
+        "session_narrative", "record_cursor", "graph_event",
+        "concept_scheme", "concept",
+    }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
         missing = independent[table] - real[table]
