@@ -3703,13 +3703,6 @@ def dispatch_connections(
     (the pre-stage-3 behaviour — a quality regression, not a correctness one).
     """
     warnings: list[str] = []
-    #: ⛔ BEFORE ANY READER: a one-shot `points`/`events` is exhausted by whichever stage
-    #: touches it first, so the remaining stages see an EMPTY batch and the receipt reads
-    #: clean over rows never examined (`#16005` review, measured). `edus` is deliberately
-    #: NOT in :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
-    #: `extractor_v2` owns it, `#15999`), so naming it here would claim a read that does
-    #: not happen.
-    embed_list = _materialised_sections(embed_list)
     stored = normalise_store_entities(store_entities)
     #: `#15701`/`#15635`: ONE escalation ceiling for the whole capture. The wrapped
     #: rung is what every family and the NAND triage receive, so the bound holds
@@ -3732,6 +3725,28 @@ def dispatch_connections(
         "store_parents_used": [],
         "store_partners_used": [],
     }
+    #: ⛔ BEFORE ANY READER, AND GUARDED LIKE EVERY OTHER READ HERE. A one-shot
+    #: `points`/`events`/`relations` is exhausted by whichever stage touches it first, so
+    #: the remaining stages see an EMPTY batch and the receipt reads clean over rows never
+    #: examined (`#16005` review, measured). `edus` is deliberately NOT in
+    #: :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
+    #: `extractor_v2` owns it, `#15999`), so naming it would claim a read that does not
+    #: happen.
+    #: ⛔ AND THE CALL IS GUARDED, NOT ONLY THE ITERATION (#16005 review, measured). It sat
+    #: outside every `try`, so a section whose iteration RAISED (a generator streaming from
+    #: a dead driver) propagated out of a function whose own docstring promises "Never
+    #: raises: a dispatch failure must not lose a capture" — the same shape `#14978` review
+    #: F5 fixed for the declared-relations loader. A malformed section (`points: 42`) raised
+    #: `TypeError` the same way.
+    try:
+        embed_list = _materialised_sections(embed_list)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: the batch's sections could not be read "
+            f"({type(exc).__name__}: {exc}) — no connection was proposed for "
+            "this capture")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "stats": stats, "warnings": warnings}
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:

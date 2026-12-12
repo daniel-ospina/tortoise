@@ -1645,6 +1645,30 @@ class TestCaptureProvenanceThreading15892:
             "the materialised edge set is not stable across reads, which is exactly what "
             "`emitted` relies on to avoid re-proposing a stated edge")
 
+        # ── ⛔ AND MATERIALISING MUST NOT BREAK THE "NEVER RAISES" CONTRACT. The batch is
+        #: materialised BEFORE the first reader, and that call sat outside every `try`, so a
+        #: section whose ITERATION raised escaped a function whose own docstring promises
+        #: "Never raises: a dispatch failure must not lose a capture": measured, a `points`
+        #: generator that yielded once and then raised `RuntimeError` propagated to the
+        #: caller, and `points: 42` raised `TypeError` — where a dead driver used to degrade
+        #: to "no connection was proposed" with the capture intact. Asserted as the OUTCOME
+        #: the docstring promises (a receipt with a warning, no exception), for the two
+        #: shapes that reach it.
+        def _raising():
+            yield {"content": "the lease is annual", "about_entities": ["the lease"]}
+            raise RuntimeError("driver gone")
+
+        guarded_base = {"events": [], "entities": [{"name": "the lease", "kind": ""}],
+                        "operators": [], "relations": [], "_multi_source": False}
+        for label, section in (("a section whose iteration raises", _raising()),
+                               ("a malformed section", 42)):
+            out = dispatch_connections({**guarded_base, "points": section},
+                                       escalate=stub_label("contradiction"))
+            assert out["nand"] == [] and out["relations"] == [], (
+                f"{label} produced a receipt over a batch that could not be read: {out}")
+            assert any("could not be read" in w for w in out["warnings"]), (
+                f"{label} did not report itself in warnings: {out['warnings']}")
+
         # ── ⛔ AND "ONE-SHOT" IS NOT THE SAME TEST AS "IS AN Iterator". An object whose
         #: `__iter__` returns one already-started iterator has no `__next__`, so an
         #: `isinstance(…, Iterator)` guard left it unmaterialised and produced the very
