@@ -15916,13 +15916,15 @@ def stamp_batch_source_identity(
     given, receives every such decision a reader would otherwise have to re-derive; a
     caller that passes nothing loses the record, never the rule.
 
-    ⛔ **THE CALLER'S CONTRACT: a MULTI-SOURCE capture exists only when the conversation's
-    turns state an identity.** The default turn is ``{"role", "content"}`` (the SDK's
-    documented conversation shape, and the only two keys the capture spool serialises), so
-    a default capture is ONE source — every item stamps ``session:<id>`` and a replacement
-    within it is correctly permitted. Stating ``doc_id`` / ``source_id`` / ``source_ref``
-    on a turn is what makes two sources distinguishable, and from there the ``#14924``
-    ruling bites. Nothing in this function can invent that identity, and it must not.
+    ⛔ **THE CALLER'S CONTRACT: a MULTI-SOURCE capture exists only when a turn OR an item
+    states an identity.** The default turn is ``{"role", "content"}`` (the SDK's documented
+    conversation shape, and the only two keys the capture spool serialises), so a default
+    capture is ONE source — every item stamps ``session:<id>`` and a replacement within it is
+    correctly permitted. Stating ``doc_id`` / ``source_id`` / ``source_ref`` on a turn makes
+    two sources distinguishable, and so does stating one on a single ITEM (that item keeps
+    it, and the batch now names two — see :data:`_PROVENANCE_KEYS`); from there the
+    ``#14924`` ruling bites. Nothing in this function can invent that identity, and it must
+    not.
 
     ⛔ **A MULTI-SOURCE BATCH WITH AN UNANCHORABLE ITEM STAMPS NOTHING ON IT**
     (``fallback_source`` is ``""`` whenever the batch names more than one source).

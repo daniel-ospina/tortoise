@@ -305,11 +305,12 @@ def batch_for(case: dict) -> dict:
     ``{"role", "content"}`` (`TortoiseSDK.commit_session`; the capture spool serialises
     exactly those two keys), so a DEFAULT capture is ONE source and Guard 5 correctly
     cannot fire on it — there is no second source to disagree. The gate is reachable
-    exactly when a caller states a turn's identity (``doc_id`` > ``source_id`` >
-    ``source_ref``), which is the contract `extractor_v2._PROVENANCE_KEYS` now reads. This
-    shape models that caller, because it is the only shape on which the cross-source
-    question is decidable at all; the plain-turn capture is the single-source answer
-    (``session:<id>``), and the eval's one-author cases are it.
+    exactly when a caller states a turn's OR an item's identity (``doc_id`` > ``source_id`` >
+    ``source_ref``), which is the contract `extractor_v2._PROVENANCE_KEYS` now reads — an
+    explicit identity on one item alone already makes the batch name two sources. This shape
+    models that caller, because it is the only shape on which the cross-source question is
+    decidable at all; the plain-turn capture is the single-source answer (``session:<id>``),
+    and the eval's one-author cases are it.
 
     ⛔ BEFORE ``#15892`` THE ``production`` SHAPE STAMPED NOTHING, and that was a
     MEASUREMENT of the shipped path, not a modelling choice: the capture handed

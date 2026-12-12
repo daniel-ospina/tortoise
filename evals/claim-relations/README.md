@@ -75,8 +75,9 @@ PRE-FIX record; the figure for the current head is a re-measurement of `--shape 
 with a live chat-model credential, and no number is claimed for it here. The deterministic
 measurement that DOES discriminate needs no chat-model credential at all and is quoted where
 it belongs below: `author: different` cases reaching Guard 5's precondition went `0/25` →
-`25/25`, and `author: same` graded *SAME standing source/conversation.* `58/58` — in BOTH
-shapes.
+`25/25`, and `author: same` graded *SAME standing source/conversation.* `57/57` — in BOTH
+shapes (`nothing-001` is the 58th `author: same` case and is NOT counted: the generators form
+no pair for it, so the eval grades nothing there — see the `nothing-001` note below).
 
 ⛔ **AND THE PRECONDITION THAT MAKES THOSE NUMBERS A CONDITIONAL, NOT A GUARANTEE: the
 multi-source arm needs a caller that LABELS TURNS.** A capture is a conversation, and the
@@ -231,8 +232,8 @@ them as one conversation; …)"* — a sentence this eval's labelled shape never
    capture path it was a PROMPT sentence, not a code gate. `extract_session_v2` now stamps the
    identity before the batch reaches the dispatch, so the gate is reachable there: measured
    deterministically (no model, all 83 cases) `0/25` → `25/25` on the `author: different`
-   cases, `58/58` *SAME standing source/conversation.* on the `author: same` ones, in BOTH
-   shapes.
+   cases, `57/57` *SAME standing source/conversation.* on the PAIR-FORMING `author: same`
+   ones (`nothing-001` forms no pair), in BOTH shapes.
 
 **`report-005` therefore also reappeared on the pre-fix production shape**, which is why the
 paragraph below was corrected: its absence was measured under the labelled sentence. It is a
