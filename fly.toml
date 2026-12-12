@@ -606,6 +606,14 @@ kill_timeout = 30
   TORTOISE_USAGE_SIGNAL = "1"
   TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
   TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
+  # ── #13094 / #15857 — `:GraphEvent` cutover to Postgres `public.graph_event` ─
+  # All production graphs with `:GraphEvent` rows were backfilled and verified
+  # 100% covered in `public.graph_event` (`org_3326a01ea34ae595d84de5d8f9`
+  # 115,141/115,141, `org_59a88b6b79294ec3b12cc36abe` 2/2,
+  # `org_e9b0791fa4d5cff8516927c9bd` 1/1). `record_only` routes all change-feed
+  # reads and writes exclusively to `public.graph_event`, freezing FalkorDB's
+  # `:GraphEvent` set for final delta backfill + digest-bound strip.
+  TORTOISE_RECORD_GRAPH_EVENT_MODE = "record_only"
 
 [deploy]
   wait_timeout = "5m"
