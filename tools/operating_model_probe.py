@@ -87,9 +87,10 @@ WHAT IT DOES NOT DO
   operator connectivity errs in BOTH directions, in more than one state. It
   UNDER-counts where the writer MINTS an endpoint it cannot resolve (#2552); it
   OVER-counts where the mint is instead REFUSED or HELD — a `MITIGATES` target pair
-  carrying a mechanism a target cannot declare, a target naming an emitted (or graph)
-  ENTITY (#4716), and an `unresolved`/`partial` identity lookup that HOLDS the
-  endpoint with its edge (#10997 S3). `_operator_endpoints` is the authoritative
+  carrying a mechanism a target cannot declare, a target naming a GRAPH entity that
+  was not re-emitted this session (#4716 — the emitted-entity refusal IS modelled
+  statically), and an `unresolved`/`partial` identity lookup that HOLDS the endpoint
+  with its edge (#10997 S3). `_operator_endpoints` is the authoritative
   enumeration of those arms. Operator-derived `linked` is therefore not a
   conservative bound in either direction: read it as approximate, and read
   relation-derived connectivity as the exact half.
@@ -157,17 +158,26 @@ NAME_MATCH_MIN_WORDS = 2
 OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
 
 
-def _as_dicts(value) -> list[dict]:
+def _as_dicts(value, *, mapping_ok: bool = True) -> list[dict]:
     """A section as a list of mappings.
 
     Two shapes are tolerated: an id-keyed mapping (ALL of whose values are
     mappings) is unwrapped, and a SINGLE item emitted where a list was asked for is
-    kept as one item. The second is not hypothetical — the writer's own relation
+    kept as one item. The second is not hypothetical — the writer's own RELATION
     reader recovers "the realistic mistype (the triple where a list was asked for)",
     so treating such a mapping as its VALUES (three strings) would silently drop an
     item the product keeps.
+
+    ⛔ ``mapping_ok=False`` for every section the writer does NOT recover that
+    mistype in. The recovery is relations-only (`_relation_candidates`), and
+    `_assemble_relations` is handed the RAW embed list so it applies its own;
+    `points`/`entities`/`events`/`operators` are read by the pipeline as plain
+    sequences, so a bare triple there yields ZERO items and no edge. Tolerating it
+    credited connectivity the graph never receives (#15960 review).
     """
     if isinstance(value, dict):
+        if not mapping_ok:
+            return []
         value = (list(value.values())
                  if value and all(isinstance(v, dict) for v in value.values())
                  else [value])
@@ -334,8 +344,8 @@ def _operator_endpoints(embed_list: dict,
       is a safe local default, not a model of that path — an emission in that shape
       is a `s5_failed` capture, and this instrument still scores the rest of it.
     """
-    points = _as_dicts(embed_list.get("points") or [])
-    events = _as_dicts(embed_list.get("events") or [])
+    points = _as_dicts(embed_list.get("points") or [], mapping_ok=False)
+    events = _as_dicts(embed_list.get("events") or [], mapping_ok=False)
     atoms = points + events
     resolve = _resolver([_name_of(a) for a in atoms])
     entities = {_fold(n) for n in entity_names if n}
@@ -353,7 +363,7 @@ def _operator_endpoints(embed_list: dict,
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
         return "point" if _fold(resolved) in point_names else "event"
-    for op in _as_dicts(embed_list.get("operators") or []):
+    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
         op_type = str(op.get("op_type") or "").upper()
         if op_type not in OPERATOR_TYPES:
             continue
@@ -402,7 +412,11 @@ def _operator_endpoints(embed_list: dict,
             # because both sides resolve to nothing, so the test below cannot see it.
             if t_src is None and t_dst is None and _fold(raw_src) == _fold(raw_dst):
                 continue
-            if t_src is not None and t_src == t_dst:
+            # ⛔ FOLD equality: the writer's identity here is `_norm`, and the pair is
+            # compared by id. Two emitted spellings that fold together are ONE node, so
+            # the pair is never in `emitted_edges` and `_mitigation_target_warning`
+            # drops the WHOLE operator — its own edge included (#15960 review).
+            if t_src is not None and t_dst is not None and _fold(t_src) == _fold(t_dst):
                 continue
             for n in (t_src, t_dst):
                 if n:
@@ -427,7 +441,11 @@ def _referenced_names(embed_list: dict) -> set[str]:
             _walk_names(item.get("about_entities"), out)
             slots = item.get("slots") or {}
             if isinstance(slots, dict):
-                for part in ("subject", "object", "event"):
+                # ⛔ subject/object ONLY. `slots.event` binds event-as-CONTENT
+                # (#1417 B2) and nothing resolves it against emitted entities, so a
+                # held SURFACE name there is not a reference to an Object (#11021);
+                # the writer's `_SLOT_ENTITY_ROLES` is the same pair.
+                for part in ("subject", "object"):
                     for entry in _as_dicts(slots.get(part) or []):
                         _walk_names(entry.get("name"), out)
     return out
@@ -622,7 +640,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     index = oracle.kind_index(menu)
     candidates = _candidates(embed_list)
     referenced = _referenced_names(embed_list)
-    entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [])]
+    entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [], mapping_ok=False)]
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
@@ -709,14 +727,14 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         x["gold_kind"] for x in results if x["population"] == "ambiguous")
     return {
         "threshold": threshold,
-        "emitted_points": len(_as_dicts(embed_list.get("points") or [])),
-        "emitted_entities": len(_as_dicts(embed_list.get("entities") or [])),
-        "emitted_events": len(_as_dicts(embed_list.get("events") or [])),
+        "emitted_points": len(_as_dicts(embed_list.get("points") or [], mapping_ok=False)),
+        "emitted_entities": len(_as_dicts(embed_list.get("entities") or [], mapping_ok=False)),
+        "emitted_events": len(_as_dicts(embed_list.get("events") or [], mapping_ok=False)),
         "emitted_relations": len(_as_dicts(embed_list.get("relations") or [])),
         # the writer's own answer, not the emission's claim: a relation it drops is
         # not an edge, so it cannot be what connects a row.
         "kept_relations": len(kept_relations),
-        "emitted_operators": len(_as_dicts(embed_list.get("operators") or [])),
+        "emitted_operators": len(_as_dicts(embed_list.get("operators") or [], mapping_ok=False)),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
         "alias_gold_kinds": dict(sorted(alias_gold.items())),

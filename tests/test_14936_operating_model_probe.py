@@ -585,6 +585,53 @@ def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
     assert item["matched"] and item["linked"] is True, item
 
 
+def test_connectivity_is_scoped_to_the_bucket_the_edge_actually_reaches():
+    """An operator wires ONE node per id space, so a name match is not an edge.
+
+    The writer resolves operators bucket-ORDERED (`point_ids` before `event_ids`)
+    and the two id spaces are distinct (`_content_id("pt", …)` vs
+    `_content_id("ev", …)`). Dual emission — the typed Event plus a `statement`
+    point paraphrasing it — is the NORMAL case here, so crediting an Event because
+    a Point of the same text is wired would inflate `matched_and_linked`, the
+    epic's end-goal number. The event-only control keeps the fix from becoming an
+    over-correction, and the last arm pins the MITIGATES target pair's FOLD
+    self-test, which the writer also drops.
+    """
+    text = "we decided to freeze the schema"
+    row = _row(1, "A", text, "`core:decision`")
+    wired_by_a_point = {
+        "points": [{"content": text, "pointKind": "statement"}],
+        "events": [{"content": text, "eventKind": "core:decision"}],
+        "operators": [{"src": text, "dst": "something else", "op_type": "IMPL"}],
+    }
+    item = probe.score([row], wired_by_a_point, 0.45, menu=MENU)["items"][0]
+    assert item["bucket"] == "event" and item["linked"] is False, item
+
+    # control: the same text wired as an EVENT does connect the Event
+    wired_by_an_event = {
+        "points": [{"content": "something else", "pointKind": "statement"}],
+        "events": [{"content": text, "eventKind": "core:decision"}],
+        "operators": [{"src": text, "dst": "something else", "op_type": "IMPL"}],
+    }
+    item = probe.score([row], wired_by_an_event, 0.45, menu=MENU)["items"][0]
+    assert item["bucket"] == "event" and item["linked"] is True, item
+
+    # a MITIGATES target pair whose two sides are fold-equal spellings is ONE node,
+    # so the writer never gets a target edge and drops the whole operator
+    mit_row = _row(2, "A", "retention is ninety days", "`agent-ops:rule`")
+    mit = {
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"},
+                   {"content": "RETENTION  IS NINETY DAYS", "pointKind": "statement"},
+                   {"content": "the schema freeze", "pointKind": "statement"}],
+        "operators": [{"src": "the schema freeze", "dst": "at risk", "op_type": "MITIGATES",
+                       "target_edge": {"src": "retention is ninety days",
+                                       "dst": "RETENTION  IS NINETY DAYS",
+                                       "op_type": "IMPL"}}],
+    }
+    item = probe.score([mit_row], mit, 0.45, menu=MENU)["items"][0]
+    assert item["matched"] and item["linked"] is False, item
+
+
 def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():
     """A kept relation names its endpoints EXACTLY (#15960 review).
 
