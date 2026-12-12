@@ -3784,23 +3784,15 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # and the core fallback stays alive.
              "integrations/cli-extraction/extract_turns.py",
              # #5086 review P1-2: the substrate map's drift guard
-             # (`tests/test_substrate_map.py`, registered `core` + `tier1`) has TWO
-             # arms a filter can swallow, and this entry closes the tool half.
-             # `tools/` is a flat NON_PYTHON_PREFIXES entry and nothing in
-             # SOURCE_PATTERNS matches the tool, so a `tools/substrate_map_check.py`
-             # -only diff came back `changed == []`, took the docs-only early
-             # return and fell to tier-1 smoke — the tool's own test would not run
-             # on the PR editing the tool. MEASURED before this entry
-             # (`select()` in-process): `select(["tools/substrate_map_check.py"])`
-             # → surfaces=[], full=False, and the pin ABSENT from test_files.
-             # After: surfaces=['core'], pin present. The DOC half
-             # (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`) is deliberately NOT
-             # claimed here: a docs-only diff must stay on the tier-1 path, which is
-             # why the file is dual-registered there — see the `tier1` row's comment
-             # and config/ci-surfaces.yml's `core`-home row.
-             # Pinned by tests/test_ci_selection.py::
-             # test_substrate_map_guard_runs_on_the_diffs_it_guards.
-             "tools/substrate_map_check.py",
+             # (`tests/test_substrate_map.py`, registered `core` + `tier1`) used to
+             # be the second arm this entry served; `#14948` retired that unit
+             # suite with the documentation-measuring pin family, so the entry and
+             # its justification are gone too. The tool itself still runs in the
+             # REQUIRED, path-filter-free `docs` job on every push
+             # (`tools/substrate_map_check.py --check`), so a `tools/`-only diff
+             # loses no ENFORCEMENT by falling back to tier-1 smoke — but it DOES lose
+             # coverage: the tool's own negative controls (its exit-code contract, the
+             # drift arms) retired with that unit suite and nothing grades them now.
              # #2820 review round 11 (P3): the memory-substrate map's drift guard
              # has the SAME two arms, and the same hole — `tools/` is a flat
              # NON_PYTHON_PREFIXES entry and no SOURCE_PATTERNS row matches the

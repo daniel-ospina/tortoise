@@ -213,6 +213,18 @@ would put a *second* value on Fly, which the next deploy overwrites with
 GitHub's: a rotation that never actually rotated. The `NEW=` line below is that
 rule, not decoration.
 
+> ⛔ **Read the two rules above as UN-ENFORCED, with exactly one narrow exception — they are on the
+> reader.** `#14948` retired the guards that graded THIS document: the **derived** Secrets Matrix
+> column pins (every `gh-secret:` name whose GitHub Actions cell read `—`/`-`/`n/a`/`none` instead of
+> `✅`) and the recipe scan (a `fly`/`flyctl secrets set <gh-secret>=$(…)` inline-minted value). Their
+> only repair was editing this document, which is the re-pin treadmill that ruling ends. **The
+> exception, stated so this is not an overclaim:** `tests/test_deploy_workflow.py` hardcodes
+> `TORTOISE_RECORD_DSN` and still asserts that its row exists **and** that its GitHub Actions cell
+> reads `✅` — flip THAT one cell and CI reds. Every other row, and the inline-`$(…)` recipe rule in
+> full, is on you. The consequence is concrete and it is the #8614 silent-revert class: write
+> `fly secrets set FASTAPI_INTERNAL_KEY=$(openssl rand -hex 32)` here and **nothing reds** — the next
+> deploy silently re-stages GitHub's value over it. Check your own edit against both rules.
+
 ```bash
 # Rotate FASTAPI_INTERNAL_KEY (no downtime — old key works during deploy)
 NEW=$(openssl rand -hex 32)
@@ -4868,57 +4880,33 @@ operator who read the line above as "CI defends this" would never run it.
 >    `:1636` (#13528);
 > 4. the **HOSTED (production) lifespan pre-warm** — `tortoise/hosted_api.py::_lifespan`,
 >    `:3860-3864` (the reader that runs on the deployed box — the `elif` that CALLS the flag and
->    the thread it starts; the import and the comment above it are not the reader);
+>    the thread it starts; the import and the comment above it are not the reader). ⚠️ Re-pinned
+>    here by hand: before this, entry 4 cited lines 3818 to 3822 — `_logger.info("… deferred …")`,
+>    `except`, `_logger.warning(…)` — until `#14948` retired the arm that flagged it, which is why
+>    `main` was red. ⛔ The old range is spelled as PROSE here on purpose: in the arm's own
+>    `` `:NNNN-NNNN` `` form this sentence would itself be a non-resolving cite — the exact shape it
+>    is describing — and the repaired entry above would be one character from red again. The other
+>    four entries and the resolver cite above were re-read at the same time and still resolve.
 > 5. the boot pre-warm in the shell — `entrypoint.sh::_prewarm_embedder`, `:426-446`, the `_flag`
 >    read at `:432`.
 >
 > ⛔ Count these in the right UNIT: **three warm-up surfaces** (1, 4, 5) **+ two readiness bounds**
 > (2, 3) **= five read sites**. "Five warm-up surfaces" is wrong; "three read sites" omits the bound
-> pair. The **function names** are the invariant — the line numbers are a convenience and they move
-> whenever `embeddings.py` grows, so re-pin them on a merge. ⛔ **This copy is the only line-citing
-> one left, and it is pinned:** `tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_resolve_to_the_flag_readers`
-> resolves each cite above by NAME↔NUMBER **and requires the cited span to CALL the reader** — an
-> import or a comment that spells the identifier is not a flag read (entry 4 above cited exactly such
-> a span while the real gate had moved below it, and every other check passed) — so a merge that
-> moves the code reds instead of rotting it silently. The CALL rule is an AST check and applies to the
-> Python cites, which must make a **DECIDING** call — a bare log/print statement, and a definition-time call
-> (a decorator argument, a parameter default, an annotation, a return type, a class base, a class keyword)
-> only report the flag; entry 5 is a shell read (`_flag` assigned from the variable, then dispatched by `case`
-> on it), so it is held to the needle on lines that neither comment on it nor print it at line start
-> (optionally behind leading `NAME=value` assignments, a wrapper — `command`/`builtin`/`exec`/`sudo`/`env`/
-> `nohup`/`nice`/`time`, **with or without its own options** — or any path). The resolver's own cite (the
-> `def`) has no call site inside it, so it is held to the read the resolver performs — the flag's NAME
-> handed as the FIRST argument to a declared environment accessor (`env_flag` — bare or on any receiver,
-> since the name is unambiguous; `getenv`/`os.getenv`; and the mapping form `environ.get`/`os.environ.get`).
-> The last two are matched on the RECEIVER as well as the callee, because both are ordinary method names —
-> which is why a resolver that stopped reading the variable reds instead of
-> passing on its `def` line's name. (The CALLEE is checked, because a call that merely CARRIES the name
-> is not a resolution of it: `str(NAME)`, `_HELP.get(NAME)` and `raise E(NAME)` all received the literal
-> and read no environment, so an argument-only rule let a resolver with no env access in it stay green.)
-> A span that only spells the
-> variable in a comment, an import, a log line or an `echo` no longer satisfies the arm (#15335).
-> Residual, on both arms — named so it cannot be read as a stronger promise than the code makes: a line that
-> mentions the variable for some other purpose (`export NAME=…`, `: "${NAME}"`, a bare literal) still passes
-> the needle; so does a shell print that is not at line start (`… && echo …`, `if …; then echo …; fi`,
-> `{ echo …; }`) or that is another command (`cat <<<`, `logger`), one behind a wrapper **outside the closed
-> set above** (`timeout`, `setsid`, `bash -c`, a leading `!`) or behind an option that CARRIES the command
-> (`env -S "echo …"`, `env --split-string=…`), and a TRAILING comment on a line of code
-> (only whole-line comments are dropped); and on the Python arm a call inside a
-> LAMBDA BODY counts, a call in a DECIDING position whose value is only reported (`if _logger.debug(…)`)
-> counts, a RESOLVER spelling outside that CLOSED accessor set over-blocks (fail-closed, the
-> same direction as an aliased/`getattr` dispatch), a flag name passed by KEYWORD is not read, and a name
-> supplied INDIRECTLY (a constant or variable holding it) over-blocks too — the literal must be inline.
-> The manifest used to carry a sibling copy and
-> its own pin; **this change** deletes the
-> `fly-only:#13674` block that carried it (#13926 had already taken the name to route (b), and that
-> block landed on top of it seven minutes later — which is what produced the duplicate), so there is
-> no second copy to keep in step: do not reintroduce one without its own arm.
+> pair. The **function names** are the invariant; the line numbers are a convenience and they MOVE
+> whenever `embeddings.py` grows.
 >
-> ⛔ **What that arm does NOT cover.** Its region stops at the "When to flip it" sentence, so the three
-> timing/cold-load cites further down this section — the `_prewarm_embedder` window in `entrypoint.sh`,
-> the cold-load timing in `embeddings.py`, and the boot override beside it — are read by NO test and rot
-> silently: re-pinning one to a neighbouring line leaves the suite green (measured). The manifest
-> paragraph that used to disclose this went with the `fly-only:` block, so the disclosure lives here now.
+> ⛔ **Nothing checks these line numbers any more — re-pin them from your own read.** `#14948` retired
+> the arm that used to (`tests/test_fly_secret_drift.py::test_the_embedder_warmup_runbook_citations_…`):
+> it resolved each cite above by NAME↔NUMBER and required the cited span to CALL the reader, and it went
+> RED on `main` when a merge moved the code — because its only repair was editing this document, which
+> is the re-pin treadmill that ruling ends. So the cites below are a HAND-MEASURED convenience, kept
+> because an operator wants a starting point, and a merge that moves the code will NOT red anything.
+> Trust the function names in each entry, which is what the anchors below are for.
+>
+> The manifest used to carry a sibling copy and its own pin; this change deletes the `fly-only:#13674`
+> block that carried it (#13926 had already taken the name to route (b), and that block landed on top
+> of it seven minutes later — which is what produced the duplicate), so there is no second copy to keep
+> in step: do not reintroduce one without its own arm.
 >
 > Number 4 is the one an operator is most likely to miss: it is the production pre-warm, not the SDK
 > path, so a box that looks quiet to an SDK-based check can still be paying the load.
@@ -4979,9 +4967,10 @@ here: its cost is behavioural (flag unset ⇒ warm-up ON ⇒ the ~196 s cold loa
 correction) and the order is prescribed by the manifest's route-(b) block, **not enforced by a red**.
 Do not read a green run as permission to unset first. What is NOT green, and must never be merged as
 if it were, is DELETING the declaration while the secret lives — that is row 2 above, `UNDECLARED`.
-The quotes above are bound to the messages the gate **actually prints** by
-`tests/test_fly_secret_drift.py::test_the_warmup_revert_guidance_names_both_red_states`, so a reworded
-violation reds here instead of leaving the runbook quoting a sentence no operator will ever see.
+The quotes above are HAND-MEASURED from the messages the gate prints. ⛔ **Nothing binds them any
+more:** `#14948` retired the arm that did (`test_fly_secret_drift.py::test_the_warmup_revert_guidance_…`)
+because its only repair was editing this document. A reworded violation will therefore NOT red
+anything — if you change a violation message in `check-fly-secret-drift.py`, re-read these quotes.
 
 ⛔ **And the transition must be PERFORMED AND VERIFIED — but it cannot START from `main`, and that is
 the requirement the LANDING satisfies.** While the manifest is
