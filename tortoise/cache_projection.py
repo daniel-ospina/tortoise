@@ -764,10 +764,12 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   It is out of scope for this gap (#9721 review cycle 5, P3-1 — an earlier
 #:   revision cited it, wrongly).
 #:
-#:   Those six are therefore a DECLARED RESIDUAL, and their repair is on the
-#:   WRITE side (make every record-producing writer emit the same create-time
-#:   props, or teach the fold to stop emitting them), not in this table:
-#:   `#15937` review finding 1 / `#15940`.
+#:   Those six are therefore a DECLARED RESIDUAL, and they do not share ONE
+#:   repair: the five writer-class names are fixed on the WRITE side (make every
+#:   record-producing writer emit the same create-time props, or teach the fold
+#:   to stop emitting them), while `classificationLevel` needs no write-side
+#:   change and is simply declared LAST — when the five are decidable. Neither
+#:   belongs in this table yet: `#15937` review finding 1 / `#15940`.
 #:
 #: ⛔ `eventKind` IS decidable, and it is the one the issue was opened for. It
 #: is ONTOLOGY §4.5-REQUIRED, EVERY writer above supplies it, and the only

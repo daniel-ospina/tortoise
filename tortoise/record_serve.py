@@ -377,18 +377,27 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   ``FOLD_ON_CREATE_DEFAULTS['Event']`` now supplies the ONE name the record
 #:   can DECIDE — the ONTOLOGY §4.5-REQUIRED ``eventKind``, which every
 #:   ``:Event`` writer supplies and which only the fold ever writes as ``''``.
-#:   The other six (``subject``, ``object``, ``startedAt``, ``participants``,
-#:   ``classificationLevel``, ``format``) are NOT declared, because ``:Event``
-#:   has other writers — the session capture (`sdk._session_event_write`,
-#:   `session_indexer`, `hosted_api`) and the corpus `DocumentCreated` — that
-#:   journal an `EventRecorded` row and never write those names at all, so a
-#:   NULL column names EITHER "the fold wrote its default" OR "another writer
-#:   wrote nothing" and the row cannot tell them apart. Filling them would put
-#:   a property on a node the LIVE writer left bare — a warm/cold disagreement
-#:   this door exists to forbid, and invisible to :func:`parity_difference`,
-#:   which skips a declared default in BOTH directions. The repair is on the
-#:   WRITE side (one set of create-time props across every `:Event` writer), so
-#:   it is `#15940`, not a table entry. ``id`` is NOT part of any gap any more:
+#:   FIVE of the other six (``subject``, ``object``, ``startedAt``,
+#:   ``participants``, ``format``) are NOT declared, because ``:Event`` has
+#:   other RECORD-PRODUCING writers — `sdk._session_event_write`,
+#:   `session_indexer`, and the corpus `DocumentCreated` — that journal an
+#:   `EventRecorded` row through the raw-Event door and never write those names
+#:   at all, so a NULL column names EITHER "the fold wrote its default" OR
+#:   "another writer wrote nothing" and the row cannot tell them apart. Filling
+#:   them would put a property on a node the LIVE writer left bare — a
+#:   warm/cold disagreement this door exists to forbid, and invisible to
+#:   :func:`parity_difference`, which skips a declared default in BOTH
+#:   directions. ⚠️ `hosted_api`'s capture is NOT one of those writers: it
+#:   writes its two ``:Event`` nodes by raw Cypher and journals no
+#:   `EventRecorded` at all, so it produces no row and cannot make a column
+#:   NULL. The sixth, ``classificationLevel``, is a DIFFERENT case: every
+#:   record-producing writer supplies ``'internal'``, so it IS decidable now
+#:   that the fold's absent-vs-present-null split is closed — it is withheld
+#:   only so the residual closes as one unit rather than one name of a set whose
+#:   siblings still fabricate. So the repair for the five is on the WRITE side
+#:   (one set of create-time props across every record-producing ``:Event``
+#:   writer) and ``classificationLevel`` follows it, inside the same issue:
+#:   `#15940`, not a table entry. ``id`` is NOT part of any gap any more:
 #:   #15734 made it the Event's contract KEY and a NOT-NULL column, so a row
 #:   always carries it (the issue's ``id`` claim predates that move).
 #:   ``endedAt``/``parentEvent`` are not defaults at all: ``SET e += $props``
