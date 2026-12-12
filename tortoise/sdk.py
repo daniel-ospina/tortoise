@@ -55887,13 +55887,18 @@ class TortoiseSDK:
         min_confidence: float = 0.7,
         max_pointers: int = 3,
         why: bool = True,
+        delivered_ids: list[str] | None = None,
+        turn_index: int | None = None,
+        session_start_injected: bool = False,
+        turn_policy: str = "balanced",
     ) -> dict:
         """Volunteer memory context for a turn window (issue #2103 §6.3).
 
         ONE code path with POST /v1/context (the shared canonical pipeline in
         tortoise/volunteer.py). In-process, fully stateless per call
-        (``session_id``/``prior_context`` are continuity inputs only — zero
-        graph writes).
+        (``session_id``/``prior_context``/``delivered_ids``/``turn_index``/
+        ``session_start_injected``/``turn_policy`` are continuity inputs only —
+        zero graph writes).
 
         - Raises ValueError (VolunteerValidationError) on invalid window /
           budgets BEFORE any graph work (SDK validates first — issue §6.3).
@@ -55909,11 +55914,17 @@ class TortoiseSDK:
         validate_request(
             window, session_id=session_id, prior_context=prior_context,
             min_confidence=min_confidence, max_pointers=max_pointers, why=why,
+            delivered_ids=delivered_ids, turn_index=turn_index,
+            session_start_injected=session_start_injected,
+            turn_policy=turn_policy,
         )
         proj = self._get_proj()
         return run_volunteer_pipeline(
             proj, window, session_id=session_id, prior_context=prior_context,
             min_confidence=min_confidence, max_pointers=max_pointers, why=why,
+            delivered_ids=delivered_ids, turn_index=turn_index,
+            session_start_injected=session_start_injected,
+            turn_policy=turn_policy,
             # #12297: the volunteer resolve pool is another page whose ORDER
             # this read does not own — the pipeline re-sorts the pool (stage 6)
             # before the cut, so a pre-cut re-pick moves MEMBERSHIP only.

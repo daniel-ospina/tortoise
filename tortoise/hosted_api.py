@@ -24177,6 +24177,12 @@ class VolunteerContextRequest(BaseModel):
     # (fail-closed) so older hooks/clients omitting the field still obey the
     # Organization -> Graph server ceiling.
     intent: Literal["auto", "manual"] = "auto"
+    # #15948: stateless typed continuity & Turn-2+ AX decay inputs (optional,
+    # additive, backward-compatible — older clients omit them cleanly).
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
 
 
 class ContextSubscriptionRequest(BaseModel):
@@ -44964,6 +44970,10 @@ async def volunteer_context(
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
@@ -45007,6 +45017,8 @@ async def volunteer_context(
                 window,
                 body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )

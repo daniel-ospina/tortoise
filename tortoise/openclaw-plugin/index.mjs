@@ -1,4 +1,4 @@
-// tortoise-hook-version: 3
+// tortoise-hook-version: 4
 // Tortoise volunteering-memory seam for OpenClaw (epic #2080, issue #2120).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -363,11 +363,18 @@ export function resolveInjectSettings(opts = {}) {
     state.mode = "off";
   }
   const bits = MODE_BITS[state.mode] ?? 0;
+  let sensitivity = "custom";
+  if (Math.abs(state.minConfidence - 0.85) < 1e-9 && state.maxPointers === 1) {
+    sensitivity = "quiet";
+  } else if (Math.abs(state.minConfidence - 0.7) < 1e-9 && state.maxPointers === 3) {
+    sensitivity = "balanced";
+  }
   return {
     mode: state.mode,
     minConfidence: state.minConfidence,
     maxPointers: state.maxPointers,
     visibility: state.visibility,
+    sensitivity,
     allowsSessionStart: Boolean(bits & 1),
     allowsPerTurn: Boolean(bits & 2),
   };
@@ -447,25 +454,158 @@ export function readConfig(apiConfig, env = process.env, opts = {}) {
  * runs, while an unknown FLAG is an argparse error — which `runCommand`'s
  * fail-open turns into no injection at all, silently, on every turn.
  */
-export function reflexPayload(prompt, { sessionId, priorContext } = {}) {
-  return JSON.stringify({
+const MAX_DELIVERED_IDS = 500;
+const MAX_TURN1_COMBINED_CHARS = 7600;
+const UNTRUSTED_CLOSE_MARKER = "<!-- end retrieved brain context -->";
+const ENTITY_REF_RE = /^(?:(?:point|object|event|subject)\/)?[A-Za-z0-9_.:-]{4,128}$/;
+const TYPED_REF_RE = /\b(point|object|event|subject)\/([A-Za-z0-9_.:-]{3,127}[A-Za-z0-9_-])/g;
+
+function validEntityRef(ref) {
+  if (typeof ref !== "string") return "";
+  const s = ref.trim();
+  return s.length > 0 && s.length <= 128 && ENTITY_REF_RE.test(s) ? s : "";
+}
+
+function extractTypedRefs(text) {
+  if (typeof text !== "string" || !text) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of text.matchAll(TYPED_REF_RE)) {
+    const ref = validEntityRef(`${m[1]}/${m[2]}`);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+      if (out.length >= MAX_DELIVERED_IDS) break;
+    }
+  }
+  return out;
+}
+
+function refsFromResponseBody(body, block) {
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const ref = validEntityRef(raw);
+    if (ref && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+    }
+  };
+  if (Array.isArray(body?.pointers)) {
+    for (const p of body.pointers) {
+      if (p && typeof p === "object" && typeof p.id === "string" && p.id.trim()) {
+        const et = ["point", "object", "event", "subject"].includes(p.entity_type)
+          ? p.entity_type
+          : "point";
+        push(`${et}/${p.id.trim()}`);
+      }
+    }
+  }
+  if (Array.isArray(body?.surfaced_ids)) {
+    for (const sid of body.surfaced_ids) push(sid);
+  }
+  if (out.length === 0 && typeof block === "string" && block) {
+    for (const ref of extractTypedRefs(block)) push(ref);
+  }
+  return out.slice(-MAX_DELIVERED_IDS);
+}
+
+export function combineTurn1Blocks(digestBlock, turnBlock, maxChars = MAX_TURN1_COMBINED_CHARS) {
+  const d = typeof digestBlock === "string" ? digestBlock.trim() : "";
+  const t = typeof turnBlock === "string" ? turnBlock.trim() : "";
+  if (!d) return t && t.length <= maxChars ? t : "";
+  if (!t) return d.length <= maxChars ? d : "";
+  const combined = `${d}\n\n${t}`;
+  if (combined.length <= maxChars) return combined;
+  if (d.length <= maxChars && (d.includes(UNTRUSTED_CLOSE_MARKER) || !d.includes("<!-- retrieved brain context"))) {
+    return d;
+  }
+  return "";
+}
+
+export function reflexPayload(
+  prompt,
+  { sessionId, priorContext, deliveredIds, turnIndex, sessionStartInjected, turnPolicy } = {},
+) {
+  const payload = {
     window: [{ role: "user", content: prompt }],
     session_id: boundedSessionId(sessionId),
     prior_context: priorContext ? String(priorContext) : null,
-  });
+  };
+  if (Array.isArray(deliveredIds)) {
+    payload.delivered_ids = deliveredIds.map((id) => validEntityRef(id)).filter(Boolean).slice(-MAX_DELIVERED_IDS);
+  }
+  if (typeof turnIndex === "number" && Number.isInteger(turnIndex) && turnIndex >= 1 && turnIndex <= 10000) {
+    payload.turn_index = turnIndex;
+  }
+  if (typeof sessionStartInjected === "boolean") {
+    payload.session_start_injected = sessionStartInjected;
+  }
+  if (turnPolicy === "balanced" || turnPolicy === "guardrail_only") {
+    payload.turn_policy = turnPolicy;
+  }
+  return JSON.stringify(payload);
 }
 
-/** Run the ONE canonical reflex: `tortoise volunteer` over one turn's window. */
-export function runCommand(command, prompt, timeoutMs, continuity = {}) {
+function parseCommandOutput(stdout) {
+  const raw = String(stdout ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if (parsed.policy_disabled === true || parsed.status === "error") {
+        return {
+          ok: parsed.status !== "error",
+          block: "",
+          surfacedIds: [],
+          degradedReason: null,
+          policyDisabled: Boolean(parsed.policy_disabled),
+        };
+      }
+      const degradedReason = typeof parsed.degraded_reason === "string" && parsed.degraded_reason.trim()
+        ? parsed.degraded_reason.trim()
+        : null;
+      if (degradedReason) {
+        process.stderr.write(`tortoise: volunteer degraded: ${degradedReason}\n`);
+      }
+      const block = typeof parsed.block === "string" ? parsed.block : "";
+      return {
+        ok: true,
+        block,
+        surfacedIds: refsFromResponseBody(parsed, block),
+        degradedReason,
+        policyDisabled: false,
+      };
+    }
+  } catch {
+    // Plain-text fallback for older CLIs / stubs.
+  }
+  return {
+    ok: true,
+    block: raw,
+    surfacedIds: extractTypedRefs(raw),
+    degradedReason: null,
+    policyDisabled: false,
+  };
+}
+
+function runCommandDetailed(command, prompt, timeoutMs, continuity = {}) {
   return new Promise((resolve) => {
     const child = execFile(
       command,
-      ["volunteer", "--auto", "--harness", "openclaw"],
+      ["volunteer", "--auto", "--harness", "openclaw", "--json"],
       { timeout: timeoutMs, maxBuffer: 1 << 20 },
-      (error, stdout) => resolve(error ? "" : String(stdout ?? "")),
+      (error, stdout) => {
+        if (error) {
+          resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
+          return;
+        }
+        resolve(parseCommandOutput(stdout));
+      },
     );
     if (!child.stdin) {
-      resolve("");
+      resolve({ ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false });
       return;
     }
     child.stdin.on("error", () => {});
@@ -473,16 +613,43 @@ export function runCommand(command, prompt, timeoutMs, continuity = {}) {
   });
 }
 
-/**
- * Run the reflex over the hosted pipeline: `POST /v1/context`.
- *
- * The body is the DOCUMENTED request contract
- * (``VolunteerContextRequest`` in ``tortoise/hosted_api.py``): a ``window`` of
- * ``{role, content}`` turns (required — a bare ``{prompt}`` is a 422 and the
- * fail-open catch would silently inject nothing) plus the optional
- * ``session_id`` / ``prior_context`` continuity fields.
- */
-export async function runHosted(
+/** Run the ONE canonical reflex: `tortoise volunteer` over one turn's window. */
+export async function runCommand(command, prompt, timeoutMs, continuity = {}) {
+  const res = await runCommandDetailed(command, prompt, timeoutMs, continuity);
+  return res.block;
+}
+
+async function fetchHostedSessionContext(apiUrl, apiKey, timeoutMs) {
+  if (!apiKey) return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context?intent=auto`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body !== "object") return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+    if (body.policy_disabled === true) {
+      return { ok: true, digestBlock: "", surfacedIds: [], policyDisabled: true };
+    }
+    const digestBlock = typeof body.digest_block === "string" ? body.digest_block : "";
+    return {
+      ok: true,
+      digestBlock,
+      surfacedIds: refsFromResponseBody(body, digestBlock),
+      policyDisabled: false,
+    };
+  } catch {
+    return { ok: false, digestBlock: "", surfacedIds: [], policyDisabled: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runHostedDetailed(
   apiUrl,
   apiKey,
   prompt,
@@ -490,7 +657,7 @@ export async function runHosted(
   continuity = {},
   thresholds = {},
 ) {
-  if (!apiKey) return "";
+  if (!apiKey) return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -502,6 +669,24 @@ export async function runHosted(
         : null,
       intent: "auto",
     };
+    if (Array.isArray(continuity.deliveredIds) && continuity.deliveredIds.length > 0) {
+      const cleanIds = continuity.deliveredIds.map((id) => validEntityRef(id)).filter(Boolean).slice(-MAX_DELIVERED_IDS);
+      if (cleanIds.length > 0) reqBody.delivered_ids = cleanIds;
+    }
+    if (
+      typeof continuity.turnIndex === "number" &&
+      Number.isInteger(continuity.turnIndex) &&
+      continuity.turnIndex >= 1 &&
+      continuity.turnIndex <= 10000
+    ) {
+      reqBody.turn_index = continuity.turnIndex;
+    }
+    if (typeof continuity.sessionStartInjected === "boolean") {
+      reqBody.session_start_injected = continuity.sessionStartInjected;
+    }
+    if (continuity.turnPolicy === "balanced" || continuity.turnPolicy === "guardrail_only") {
+      reqBody.turn_policy = continuity.turnPolicy;
+    }
     if (thresholds?.minConfidence !== undefined) reqBody.min_confidence = thresholds.minConfidence;
     if (thresholds?.maxPointers !== undefined) reqBody.max_pointers = thresholds.maxPointers;
     const response = await fetch(`${stripTrailingSlashes(apiUrl)}/v1/context`, {
@@ -513,16 +698,43 @@ export async function runHosted(
       body: JSON.stringify(reqBody),
       signal: controller.signal,
     });
-    if (!response.ok) return "";
+    if (!response.ok) return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
     const body = await response.json().catch(() => null);
-    if (body?.policy_disabled === true) return "";
+    if (body?.policy_disabled === true) {
+      return { ok: true, block: "", surfacedIds: [], degradedReason: null, policyDisabled: true };
+    }
+    const degradedReason = typeof body?.degraded_reason === "string" && body.degraded_reason.trim()
+      ? body.degraded_reason.trim()
+      : null;
+    if (degradedReason) {
+      process.stderr.write(`tortoise: volunteer degraded: ${degradedReason}\n`);
+    }
     const block = body?.context ?? body?.block ?? "";
-    return typeof block === "string" ? block : "";
+    const strBlock = typeof block === "string" ? block : "";
+    return {
+      ok: true,
+      block: strBlock,
+      surfacedIds: refsFromResponseBody(body, strBlock),
+      degradedReason,
+      policyDisabled: false,
+    };
   } catch {
-    return "";
+    return { ok: false, block: "", surfacedIds: [], degradedReason: null, policyDisabled: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function runHosted(
+  apiUrl,
+  apiKey,
+  prompt,
+  timeoutMs,
+  continuity = {},
+  thresholds = {},
+) {
+  const res = await runHostedDetailed(apiUrl, apiKey, prompt, timeoutMs, continuity, thresholds);
+  return res.block;
 }
 
 /** Cross-turn dedupe (#2120 scope "Cross-turn dedupe"): never re-inject the same block twice. */
@@ -546,11 +758,42 @@ export function createDedupe() {
  * the last block per session key and pass it back as that input.
  */
 export function createContinuity() {
-  const last = new Map();
+  const sessions = new Map();
+  const getOrInit = (sessionKey) => {
+    let entry = sessions.get(sessionKey);
+    if (!entry) {
+      entry = { priorBlock: "", turnIndex: 0, sessionStartInjected: false, deliveredIds: new Set() };
+      sessions.set(sessionKey, entry);
+    }
+    return entry;
+  };
+  const addIds = (entry, ids) => {
+    for (const raw of ids || []) {
+      const ref = validEntityRef(raw);
+      if (ref) entry.deliveredIds.add(ref);
+    }
+    if (entry.deliveredIds.size > MAX_DELIVERED_IDS) {
+      const keep = Array.from(entry.deliveredIds).slice(-MAX_DELIVERED_IDS);
+      entry.deliveredIds = new Set(keep);
+    }
+  };
   return {
-    prior: (sessionKey) => last.get(sessionKey) ?? "",
-    remember: (sessionKey, block) => {
-      last.set(sessionKey, block);
+    prior: (sessionKey) => sessions.get(sessionKey)?.priorBlock ?? "",
+    state: (sessionKey) => {
+      const e = getOrInit(sessionKey);
+      return {
+        priorBlock: e.priorBlock,
+        nextTurnIndex: Math.min(10000, e.turnIndex + 1),
+        sessionStartInjected: e.sessionStartInjected,
+        deliveredIds: Array.from(e.deliveredIds),
+      };
+    },
+    remember: (sessionKey, block, extraIds = [], opts = {}) => {
+      const e = getOrInit(sessionKey);
+      if (block) e.priorBlock = block;
+      addIds(e, extraIds);
+      if (opts.sessionStartInjected) e.sessionStartInjected = true;
+      if (opts.advanceTurn) e.turnIndex = Math.min(10000, e.turnIndex + 1);
     },
   };
 }
@@ -602,29 +845,124 @@ export default function register(api) {
   const config = readConfig(api?.config);
   const dedupe = createDedupe();
   const continuity = createContinuity();
+  const ephemeralRamKey = `openclaw-ephemeral-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
 
   api.on("before_prompt_build", async (event, ctx) => {
     try {
       if (ctx?.trigger && ctx.trigger !== "user") return undefined;
       const settings = resolveInjectSettings({ harness: "openclaw" });
-      if (!settings.allowsPerTurn) return undefined;
+      const rawSessionKey = textOf(ctx?.sessionKey).trim();
+      const ramKey = rawSessionKey || ephemeralRamKey;
+      const curState = continuity.state(ramKey);
+      const canEmulateSessionStart = settings.allowsSessionStart && !curState.sessionStartInjected;
+      if (!settings.allowsPerTurn && !canEmulateSessionStart) return undefined;
+
       const prompt = boundedPrompt(textOf(event?.prompt));
       if (!prompt.trim()) return undefined;
-      const sessionKey = textOf(ctx?.sessionKey) || "openclaw";
-      const session = {
-        sessionId: sessionKey,
-        priorContext: continuity.prior(sessionKey),
-      };
-      const block = config.command
-        ? await runCommand(config.command, prompt, config.timeoutMs, session)
-        : await runHosted(config.apiUrl, config.apiKey, prompt, config.timeoutMs, session, {
+
+      const nextTurn = curState.nextTurnIndex;
+      const turnPolicy = nextTurn >= 2 || settings.sensitivity === "quiet"
+        ? "guardrail_only"
+        : "balanced";
+
+      let finalBlock = "";
+      let allNewIds = [];
+      let didSessionStart = curState.sessionStartInjected;
+      let completedCleanly = false;
+
+      if (config.command) {
+        // CLI transport: `tortoise volunteer --auto` owns Turn-1 SessionStart emulation.
+        // When `rawSessionKey` is absent, pass `sessionId: ""` -> `session_id: null`
+        // so we never write a shared `"openclaw"` ledger file across sessions.
+        const cliRes = await runCommandDetailed(config.command, prompt, config.timeoutMs, {
+          sessionId: rawSessionKey || "",
+          priorContext: curState.priorBlock,
+          deliveredIds: curState.deliveredIds,
+          turnIndex: nextTurn,
+          sessionStartInjected: curState.sessionStartInjected,
+          turnPolicy,
+        });
+        if (cliRes.policyDisabled) return undefined;
+        completedCleanly = cliRes.ok;
+        finalBlock = cliRes.block;
+        allNewIds = cliRes.surfacedIds;
+        if (cliRes.ok && canEmulateSessionStart) didSessionStart = true;
+      } else {
+        // HTTP transport: fetch GET /v1/context?intent=auto on Turn 1, seed deliveredIds
+        // BEFORE POST /v1/context, and combine delimiter-safely (`<= 7600` chars).
+        let digestBlock = "";
+        let deliveredIds = [...curState.deliveredIds];
+        if (canEmulateSessionStart) {
+          const ss = await fetchHostedSessionContext(config.apiUrl, config.apiKey, config.timeoutMs);
+          if (ss.policyDisabled) return undefined;
+          digestBlock = ss.digestBlock;
+          if (ss.surfacedIds.length > 0) {
+            allNewIds.push(...ss.surfacedIds);
+            deliveredIds = Array.from(new Set([...deliveredIds, ...ss.surfacedIds])).slice(-MAX_DELIVERED_IDS);
+          }
+          if (ss.ok) didSessionStart = true;
+          if (!settings.allowsPerTurn) {
+            if (ss.ok) {
+              continuity.remember(ramKey, digestBlock, allNewIds, {
+                sessionStartInjected: true,
+                advanceTurn: true,
+              });
+            }
+            const ssText = textOf(digestBlock).trim();
+            if (!ssText) return undefined;
+            if (!dedupe(ramKey, ssText)) return undefined;
+            return { prependContext: ssText };
+          }
+        }
+        const hostedRes = await runHostedDetailed(
+          config.apiUrl,
+          config.apiKey,
+          prompt,
+          config.timeoutMs,
+          {
+            sessionId: rawSessionKey || "",
+            priorContext: curState.priorBlock,
+            deliveredIds,
+            turnIndex: nextTurn,
+            sessionStartInjected: didSessionStart,
+            turnPolicy,
+          },
+          {
             minConfidence: settings.minConfidence,
             maxPointers: settings.maxPointers,
+          },
+        );
+        if (hostedRes.policyDisabled) return undefined;
+        completedCleanly = hostedRes.ok;
+        allNewIds.push(...hostedRes.surfacedIds);
+        finalBlock = digestBlock
+          ? combineTurn1Blocks(digestBlock, hostedRes.block)
+          : hostedRes.block;
+      }
+
+      const text = textOf(finalBlock).trim();
+      if (!text) {
+        if (completedCleanly) {
+          continuity.remember(ramKey, "", allNewIds, {
+            sessionStartInjected: didSessionStart,
+            advanceTurn: true,
           });
-      const text = textOf(block).trim();
-      if (!text) return undefined;
-      if (!dedupe(sessionKey, text)) return undefined;
-      continuity.remember(sessionKey, text);
+        }
+        return undefined;
+      }
+      if (!dedupe(ramKey, text)) {
+        if (completedCleanly) {
+          continuity.remember(ramKey, "", allNewIds, {
+            sessionStartInjected: didSessionStart,
+            advanceTurn: true,
+          });
+        }
+        return undefined;
+      }
+      continuity.remember(ramKey, finalBlock, allNewIds, {
+        sessionStartInjected: didSessionStart,
+        advanceTurn: true,
+      });
       return { prependContext: text };
     } catch {
       return undefined;

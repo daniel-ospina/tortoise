@@ -478,6 +478,10 @@ class VolunteerContextRequest(BaseModel):
     max_pointers: int = Field(3, ge=1, le=5)
     why: bool = True
     intent: Literal["auto", "manual"] = "auto"
+    delivered_ids: list[str] | None = Field(None, max_length=500)
+    turn_index: int | None = Field(None, ge=1, le=10000)
+    session_start_injected: bool = False
+    turn_policy: Literal["balanced", "guardrail_only"] = "balanced"
 
 
 def _selfhost_auto_inject_enabled() -> bool:
@@ -536,6 +540,10 @@ async def volunteer_context(body: VolunteerContextRequest):
             prior_context=body.prior_context,
             min_confidence=body.min_confidence,
             max_pointers=body.max_pointers, why=body.why,
+            delivered_ids=body.delivered_ids,
+            turn_index=body.turn_index,
+            session_start_injected=body.session_start_injected,
+            turn_policy=body.turn_policy,
         )
     except VolunteerValidationError as e:
         raise HTTPException(
@@ -556,6 +564,8 @@ async def volunteer_context(body: VolunteerContextRequest):
                 sdk._volunteer_context,
                 window, body.session_id, body.prior_context,
                 body.min_confidence, body.max_pointers, body.why,
+                body.delivered_ids, body.turn_index,
+                body.session_start_injected, body.turn_policy,
             ),
             timeout=SLO_MS * 8 / 1000.0,
         )

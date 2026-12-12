@@ -6570,20 +6570,44 @@ def _cmd_context(args) -> int:
     if data.get("policy_disabled"):
         return 0
 
+    from tortoise.inject_continuity import (
+        extract_canonical_refs as _extract_canonical_refs,
+    )
+    from tortoise.inject_continuity import (
+        record_session_start as _record_session_start,
+    )
+    from tortoise.inject_continuity import (
+        sanitize_delivered_ids as _sanitize_delivered_ids,
+    )
+    from tortoise.inject_continuity import (
+        validate_session_id as _validate_session_id,
+    )
     from tortoise.recall_neighborhood import (
         render_session_digest as _render_session_digest,
     )
     from tortoise.recall_neighborhood import (
         session_context_has_items as _session_context_has_items,
     )
+    _ctx_sid = _validate_session_id(getattr(args, "session_id", None))
+    _ctx_harness = getattr(args, "harness", None)
     if data.get("no_prior_sessions") or not _session_context_has_items(data):
+        if _ctx_sid:
+            _record_session_start(_ctx_harness, _ctx_sid, [])
         print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
         return 0
 
     digest = _render_session_digest(data, source_label=source_label)
     if not digest:
+        if _ctx_sid:
+            _record_session_start(_ctx_harness, _ctx_sid, [])
         print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
         return 0
+    if _ctx_sid:
+        _surfaced_ids = (
+            _sanitize_delivered_ids(data.get("surfaced_ids"))
+            or _extract_canonical_refs(digest)
+        )
+        _record_session_start(_ctx_harness, _ctx_sid, _surfaced_ids)
     print(digest, end="")
     return 0
 
@@ -6620,20 +6644,56 @@ def _cmd_volunteer(args) -> int:
             print(msg, file=_sys.stderr)
         return 1
 
-    # #15816: automatic-injection mode evaluates local settings (env kill switch
-    # + ~/.tortoise/settings.json + restrict-only <repo>/.tortoise-settings.json).
+    # #15816 / #15948: automatic-injection mode evaluates local settings (env kill
+    # switch + ~/.tortoise/settings.json + restrict-only <repo>/.tortoise-settings.json).
     # NEVER read `intent` from stdin JSON (prevents prompt/stdin ceiling bypass).
+    # Defer pre-stdin early exit when `allows_session_start` is True on non-SessionStart
+    # harnesses (so `mode="session-start"` / Arm 1 can emulate Turn-1 digest).
+    from tortoise.inject_continuity import (
+        _merge_ids as _merge_continuity_ids,
+    )
+    from tortoise.inject_continuity import (
+        combine_turn1_blocks as _combine_turn1_blocks,
+    )
+    from tortoise.inject_continuity import (
+        extract_canonical_refs as _extract_canonical_refs,
+    )
+    from tortoise.inject_continuity import (
+        load_ledger as _load_continuity_ledger,
+    )
+    from tortoise.inject_continuity import (
+        record_turn as _record_continuity_turn,
+    )
+    from tortoise.inject_continuity import (
+        refs_from_pointers as _refs_from_pointers,
+    )
+    from tortoise.inject_continuity import (
+        sanitize_delivered_ids as _sanitize_delivered_ids,
+    )
+    from tortoise.inject_continuity import (
+        validate_session_id as _validate_session_id,
+    )
+    from tortoise.inject_settings import (
+        canonical_harness as _canonical_harness,
+    )
+    from tortoise.inject_settings import (
+        resolve_inject_settings as _resolve_inject_settings,
+    )
+
     auto_mode = bool(getattr(args, "auto", False))
     harness_arg = getattr(args, "harness", None)
+    norm_harness = _canonical_harness(harness_arg)
     dir_arg = getattr(args, "dir", None)
     resolved_settings = None
     if auto_mode:
-        from tortoise.inject_settings import resolve_inject_settings
-        resolved_settings = resolve_inject_settings(
+        resolved_settings = _resolve_inject_settings(
             harness=harness_arg,
             cwd=dir_arg or _os.getcwd(),
         )
-        if not resolved_settings.allows_per_turn:
+        if not resolved_settings.allows_per_turn and (
+            not resolved_settings.allows_session_start
+            or norm_harness in {"claude", "cursor"}
+        ):
             if args.json:
                 print(_json.dumps({
                     "pointers": [], "why": [], "surfaced": [],
@@ -6657,40 +6717,31 @@ def _cmd_volunteer(args) -> int:
                                "block": "", "degraded_reason": None}))
         return 0
 
-    # Disambiguation: a prompt window is EITHER a JSON contract shape (a list
-    # of {role, content} turns, a JSON string prompt, or {window: [...]})
-    # OR — for hook ergonomics — a RAW prompt text blob. Input that parses as
-    # JSON but is not a contract shape (scalars, non-turn lists, foreign
-    # dicts like {"prompt": ...}) is treated as raw prompt text, never an
-    # error: a UserPromptSubmit hook pipes raw text and a prompt can look
-    # like JSON. No silent truncation: the full raw input becomes the turn.
     payload = None
     try:
         payload = _json.loads(raw)
     except ValueError:
         payload = None
     window = None
-    session_id = args.session_id
-    # #2120: the reflex's re-mention suppression reads `prior_context` (the
-    # block a seam injected on an earlier turn) — never `session_id`, which is
-    # carried but not consulted by the decision. Without this input a per-turn
-    # seam re-fires a pointer it already surfaced, which is the false-fire the
-    # W3 harness scores as passing (it feeds prior_context through the SDK).
+    cli_session_id = _validate_session_id(getattr(args, "session_id", None))
+    payload_session_id = None
     prior_context = getattr(args, "prior_context", None)
-    # #2383: honor the advertised payload knobs when the window came in as a
-    # {window, session_id, min_confidence, max_pointers, why} contract dict
-    # (previously only window/session_id were read and the rest silently
-    # dropped to CLI defaults).
     payload_min_c = None
     payload_max_p = None
     payload_why = None
+    payload_delivered_ids = None
+    payload_turn_index = None
+    payload_ss_injected = None
+    payload_turn_policy = None
     if (isinstance(payload, dict)
             and isinstance(payload.get("window"), list)
             and all(isinstance(t, dict) for t in payload["window"])):
         window = payload["window"]
-        session_id = payload.get("session_id") or args.session_id
+        payload_session_id = _validate_session_id(payload.get("session_id"))
         if isinstance(payload.get("prior_context"), str):
-            prior_context = payload["prior_context"]
+            payload_prior = payload["prior_context"]
+        else:
+            payload_prior = None
         if (not isinstance(payload.get("min_confidence"), bool)
                 and isinstance(payload.get("min_confidence"), (int, float))
                 and _math.isfinite(float(payload["min_confidence"]))):
@@ -6700,11 +6751,21 @@ def _cmd_volunteer(args) -> int:
             payload_max_p = min(5, max(1, int(payload["max_pointers"])))
         if isinstance(payload.get("why"), bool):
             payload_why = bool(payload["why"])
-    elif isinstance(payload, str):
-        window = [{"role": "user", "content": payload}]
-    elif (isinstance(payload, list) and payload
-          and all(isinstance(t, dict) for t in payload)):
-        window = payload
+        if "delivered_ids" in payload:
+            payload_delivered_ids = payload.get("delivered_ids")
+        if "turn_index" in payload:
+            payload_turn_index = payload.get("turn_index")
+        if "session_start_injected" in payload:
+            payload_ss_injected = payload.get("session_start_injected")
+        if "turn_policy" in payload:
+            payload_turn_policy = payload.get("turn_policy")
+    else:
+        payload_prior = None
+        if isinstance(payload, str):
+            window = [{"role": "user", "content": payload}]
+        elif (isinstance(payload, list) and payload
+              and all(isinstance(t, dict) for t in payload)):
+            window = payload
     if window is None:
         window = [{"role": "user", "content": raw.strip()}]
     window = [t for t in window
@@ -6715,15 +6776,124 @@ def _cmd_volunteer(args) -> int:
                                "block": "", "degraded_reason": None}))
         return 0
 
-    # Transmitting-identity resolver (#2369 D1, supersedes #1708 D1b): the
-    # per-turn reflex POSTs the full prompt window + Bearer key, so its
-    # identity is co-sourced — file keys resolve their URL from the SAME
-    # file or the built-in default only (never env), and only the
-    # user-global ~/.tortoise/credentials.json counts (a repo/cwd .tortoise
-    # — attacker-controllable — must never redirect the reflex to a host it
-    # chose). Env alone (a bare TORTOISE_API_KEY) still never flips it to
-    # hosted mode (the documented local-memory hook posture — mirrors
-    # _cmd_context).
+    # #15948 anti-spoofing precedence & monotone clamping:
+    # `args.session_id` ALWAYS takes precedence over stdin JSON `session_id`.
+    session_id = cli_session_id or payload_session_id
+    eff_delivered_ids: list[str] | None = None
+    eff_turn_index: int | None = None
+    eff_ss_injected: bool = False
+    eff_turn_policy: str = "balanced"
+
+    if auto_mode and cli_session_id is not None:
+        # Hook path with explicit --session-id: load continuity strictly from the
+        # local ledger and IGNORE stdin-JSON prior_context + all 4 typed fields.
+        ledger = _load_continuity_ledger(norm_harness, cli_session_id)
+        if ledger is not None:
+            eff_delivered_ids = list(ledger.delivered_ids)
+            eff_turn_index = ledger.next_turn_index
+            eff_ss_injected = ledger.session_start_injected
+        else:
+            eff_delivered_ids = []
+            eff_turn_index = 1
+            eff_ss_injected = False
+        if (resolved_settings is not None and resolved_settings.sensitivity == "quiet") or (
+            norm_harness == "openclaw" and eff_turn_index >= 2
+        ):
+            eff_turn_policy = "guardrail_only"
+        else:
+            eff_turn_policy = "balanced"
+    else:
+        # Stdin-JSON CLI callers without --session-id (e.g. OpenClaw/Pi CLI) or manual mode.
+        if payload_prior is not None and prior_context is None:
+            prior_context = payload_prior
+        # Strictly validate any caller-supplied typed continuity fields first.
+        from tortoise.volunteer import (
+            VolunteerValidationError as _VolunteerValidationError,
+        )
+        from tortoise.volunteer import (
+            validate_request as _validate_volunteer_request,
+        )
+        try:
+            _validate_volunteer_request(
+                window,
+                session_id=session_id,
+                prior_context=prior_context,
+                delivered_ids=payload_delivered_ids,
+                turn_index=payload_turn_index,
+                session_start_injected=(
+                    payload_ss_injected if payload_ss_injected is not None else False
+                ),
+                turn_policy=(
+                    payload_turn_policy if payload_turn_policy is not None else "balanced"
+                ),
+            )
+        except _VolunteerValidationError as e:
+            return _fail(f"Invalid continuity input ({e.code}): {e.message}")
+
+        ledger = (
+            _load_continuity_ledger(norm_harness, session_id)
+            if (auto_mode and session_id is not None)
+            else None
+        )
+        # Monotone clamping: union delivered_ids, OR session_start_injected, max turn_index.
+        base_ids = list(ledger.delivered_ids) if ledger is not None else []
+        eff_delivered_ids = _merge_continuity_ids(
+            base_ids, _sanitize_delivered_ids(payload_delivered_ids or []),
+        )
+        if ledger is not None:
+            eff_turn_index = (
+                max(ledger.next_turn_index, payload_turn_index)
+                if payload_turn_index is not None
+                else ledger.next_turn_index
+            )
+            eff_ss_injected = bool(ledger.session_start_injected or bool(payload_ss_injected))
+        else:
+            eff_turn_index = payload_turn_index
+            eff_ss_injected = bool(payload_ss_injected) if payload_ss_injected is not None else False
+        eff_turn_policy = (
+            payload_turn_policy if payload_turn_policy is not None else "balanced"
+        )
+        if auto_mode:
+            must_guardrail = (
+                (resolved_settings is not None and resolved_settings.sensitivity == "quiet")
+                or (
+                    norm_harness == "openclaw"
+                    and eff_turn_index is not None
+                    and eff_turn_index >= 2
+                )
+            )
+            if must_guardrail:
+                eff_turn_policy = "guardrail_only"
+
+    # Gate Turn-1 SessionStart emulation on non-SessionStart harnesses so stateless
+    # turns (including fail-open `ledger is None`) never spam the 450-token digest
+    # and Claude/Cursor never double-inject; ignore stdin turn hints when --session-id is set.
+    has_persistable_or_explicit_t1 = (
+        ledger is not None
+        or (
+            cli_session_id is None
+            and payload_turn_index == 1
+            and payload_ss_injected is False
+        )
+    )
+    emulate_ss = bool(
+        auto_mode
+        and resolved_settings is not None
+        and resolved_settings.allows_session_start
+        and norm_harness not in {"claude", "cursor"}
+        and not eff_ss_injected
+        and has_persistable_or_explicit_t1
+    )
+    if auto_mode and resolved_settings is not None and not resolved_settings.allows_per_turn and not emulate_ss:
+        if args.json:
+            print(_json.dumps({
+                "pointers": [], "why": [], "surfaced": [],
+                "block": "", "degraded_reason": None,
+                "visibility": resolved_settings.effective_visibility,
+            }))
+        return 0
+
+    # Transmitting-identity resolver (#2369 D1, supersedes #1708 D1b)
     api_key = None
     api_url = None
     try:
@@ -6734,16 +6904,108 @@ def _cmd_volunteer(args) -> int:
         api_key = None
 
     if api_key:
-        # #2369 D1.3: name the endpoint mode on stderr (the shipped hook
-        # relays this marker to the harness log; stdout stays the injection
-        # channel).
         _emit_hosted_mode_note("volunteer", _cfg_path, api_url)
+
+    local_sdk = None
+
+    def _get_local_sdk():
+        nonlocal local_sdk
+        if local_sdk is None:
+            from tortoise.sdk import TortoiseSDK
+            local_sdk = (
+                TortoiseSDK(_skip_embed_warmup=auto_mode)
+                if _os.environ.get("TORTOISE_DB_URI")
+                else TortoiseSDK(
+                    db_path=_os.environ.get("TORTOISE_DB_PATH"),
+                    _skip_embed_warmup=auto_mode,
+                )
+            )
+        return local_sdk
+
+    # Optional Turn-1 SessionStart emulation on non-SessionStart harnesses (Codex,
+    # Cline, Devin, Pi, OpenClaw, Hermes) — unblocks Arm 1 (`mode="session-start"`)
+    # and deduplicates intra-Turn-1 under `mode="both"`.
+    digest_block = ""
+    digest_surfaced_ids: list[str] = []
+    if emulate_ss:
+        from tortoise.recall_neighborhood import (
+            render_session_digest as _render_session_digest,
+        )
+        from tortoise.recall_neighborhood import (
+            session_context_has_items as _session_context_has_items,
+        )
+        ss_data: dict | None = None
+        ss_source_label = "hosted" if api_key else "local"
+        if api_key:
+            from urllib.error import HTTPError, URLError
+            from urllib.request import Request, urlopen
+            try:
+                ss_req = Request(
+                    f"{api_url.rstrip('/')}/v1/context?intent=auto",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+                with urlopen(ss_req, timeout=15) as ss_resp:
+                    ss_data = _json.loads(ss_resp.read())
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+                ss_data = None
+        else:
+            try:
+                ss_data = _get_local_sdk()._session_context()
+            except Exception:
+                ss_data = None
+
+        if isinstance(ss_data, dict):
+            if ss_data.get("policy_disabled"):
+                out_disabled = {
+                    "pointers": [], "why": [], "surfaced": [],
+                    "block": "", "degraded_reason": None,
+                    "policy_disabled": True,
+                    "policy_scope": ss_data.get("policy_scope"),
+                    "visibility": resolved_settings.effective_visibility,
+                }
+                if args.json:
+                    print(_json.dumps(out_disabled))
+                return 0
+            if not ss_data.get("no_prior_sessions") and _session_context_has_items(ss_data):
+                digest_block = (
+                    ss_data.get("digest_block")
+                    if isinstance(ss_data.get("digest_block"), str) and ss_data.get("digest_block").strip()
+                    else _render_session_digest(ss_data, source_label=ss_source_label)
+                ) or ""
+                digest_surfaced_ids = (
+                    _sanitize_delivered_ids(ss_data.get("surfaced_ids"))
+                    or _extract_canonical_refs(digest_block)
+                )
+            # Seed delivered_ids & session_start_injected BEFORE per-turn reflex so
+            # Turn 1 under `mode="both"` never duplicates SessionStart items.
+            eff_delivered_ids = _merge_continuity_ids(
+                eff_delivered_ids or [], digest_surfaced_ids,
+            )
+            eff_ss_injected = True
+
+        if not resolved_settings.allows_per_turn:
+            if not eff_ss_injected:
+                return _fail("Failed to fetch session context")
+            if session_id is not None:
+                _record_continuity_turn(
+                    norm_harness, session_id, digest_surfaced_ids,
+                    session_start_injected=True, turn_index=eff_turn_index or 1,
+                )
+            arm1_out = {
+                "pointers": [], "why": [], "surfaced": [],
+                "block": digest_block, "degraded_reason": None,
+                "visibility": resolved_settings.effective_visibility,
+                "surfaced_ids": digest_surfaced_ids,
+            }
+            if args.json:
+                print(_json.dumps(arm1_out))
+            elif digest_block.strip():
+                print(digest_block, end="" if digest_block.endswith("\n") else "\n")
+            return 0
 
     cli_min_c = getattr(args, "min_confidence", None)
     cli_max_p = getattr(args, "max_pointers", None)
     if auto_mode and resolved_settings is not None:
-        # #15816: clamp stdin/CLI thresholds AFTER parsing so untrusted stdin
-        # JSON can never loosen user or repo settings.
         eff_min_c = resolved_settings.min_confidence
         if payload_min_c is not None:
             eff_min_c = max(eff_min_c, payload_min_c)
@@ -6776,10 +7038,14 @@ def _cmd_volunteer(args) -> int:
                 if payload_why is not None
                 else not getattr(args, "no_why", False)),
         "intent": "auto" if auto_mode else "manual",
+        "delivered_ids": eff_delivered_ids or None,
+        "turn_index": eff_turn_index,
+        "session_start_injected": eff_ss_injected,
+        "turn_policy": eff_turn_policy,
     }
     if api_key:
-        from urllib.request import Request, urlopen  # noqa: I001
-        from urllib.error import URLError, HTTPError
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
         try:
             req = Request(
                 f"{api_url.rstrip('/')}/v1/context",
@@ -6797,15 +7063,7 @@ def _cmd_volunteer(args) -> int:
                          f"{getattr(e, 'reason', e)}")
     else:
         try:
-            from tortoise.sdk import TortoiseSDK
-            sdk = (
-                TortoiseSDK(_skip_embed_warmup=auto_mode)
-                if _os.environ.get("TORTOISE_DB_URI")
-                else TortoiseSDK(
-                    db_path=_os.environ.get("TORTOISE_DB_PATH"),
-                    _skip_embed_warmup=auto_mode,
-                )
-            )
+            sdk = _get_local_sdk()
             data = sdk._volunteer_context(
                 window=window,
                 session_id=session_id,
@@ -6813,6 +7071,10 @@ def _cmd_volunteer(args) -> int:
                 min_confidence=body["min_confidence"],
                 max_pointers=body["max_pointers"],
                 why=body["why"],
+                delivered_ids=body["delivered_ids"],
+                turn_index=body["turn_index"],
+                session_start_injected=body["session_start_injected"],
+                turn_policy=body["turn_policy"],
             )
         except Exception as e:
             return _fail(f"Tortoise unavailable: {e}")
@@ -6824,6 +7086,22 @@ def _cmd_volunteer(args) -> int:
         if args.json:
             print(_json.dumps(data))
         return 0
+
+    turn_refs = _refs_from_pointers(data.get("pointers"))
+    all_new_refs = _merge_continuity_ids(digest_surfaced_ids, turn_refs)
+    if emulate_ss and digest_block:
+        combined = _combine_turn1_blocks(digest_block, data.get("block") or "")
+        data = {
+            **data,
+            "block": combined,
+            "surfaced_ids": all_new_refs,
+        }
+    if auto_mode and session_id is not None:
+        _record_continuity_turn(
+            norm_harness, session_id, all_new_refs,
+            session_start_injected=eff_ss_injected,
+            turn_index=eff_turn_index,
+        )
 
     if args.json:
         print(_json.dumps(data))
@@ -20397,6 +20675,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="Harness name for per-harness auto-inject settings (e.g. claude, cursor)")
     ctx.add_argument("--dir", default=None,
                      help="Project directory for repo-level .tortoise-settings.json evaluation (default: cwd)")
+    ctx.add_argument("--session-id", default=None,
+                     help="Session ID for cross-turn injection continuity ledger")
     # tortoise install — agent-first harness seam onboarding (epic #2080
     # #2123/#2124 mandate: install = `tortoise install <harness>`). Writes the
     # per-harness UserPromptSubmit hook registration for the per-turn

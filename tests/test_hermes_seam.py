@@ -1493,7 +1493,8 @@ def test_pre_llm_call_returns_context_and_passes_session_id(
     # The reflex is the SHARED `tortoise volunteer` CLI and carries the
     # harness session id — the reflex's cross-turn re-mention suppression.
     assert argv[0] == "volunteer"
-    assert "--session-id" in argv and "sess-42" in argv
+    assert "--session-id=sess-42" in argv
+    assert "--json" in argv
 
 
 def test_pre_llm_call_no_session_id_still_injects(tmp_path, monkeypatch):
