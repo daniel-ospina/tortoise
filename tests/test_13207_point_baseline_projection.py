@@ -230,6 +230,17 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
             "point_kind": "decision", "status": "live",
             "props": {"baseline_system_default": True},
         }),
+        # Arm 3 (#11935 L6): a DERIVED JUDGEMENT claim. Its prior is stated
+        # ONLY by the claim's own `judgementState` + `judgementStrength` —
+        # `record_judgement` writes it through
+        # `_set_point_baseline(source='system-default')`, which clears the
+        # storable pair, and `ep_alpha`/`ep_beta`/`baseline_set` are derived.
+        cp.node_from_row("Point", {
+            "id": "p-judgement", "content": "a derived judgement",
+            "point_kind": "statement", "status": "live",
+            "props": {"claimClass": "derived", "judgementState": "met",
+                       "judgementStrength": 0.8},
+        }),
     ))
 
     report = proj.rebuild_from_record(view, confirm_destructive=True)
@@ -237,7 +248,7 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
     rows = proj.g._query(
         "MATCH (n:Point) RETURN n.id, properties(n)").result_set
     rebuilt = {row[0]: dict(row[1]) for row in rows}
-    assert set(rebuilt) == {"p-author", "p-default"}, rebuilt
+    assert set(rebuilt) == {"p-author", "p-default", "p-judgement"}, rebuilt
 
     author = rebuilt["p-author"]
     assert author["ep_alpha"] == pytest.approx(author["baseline_alpha"])
@@ -249,8 +260,17 @@ def test_a_record_sourced_rebuild_hydrates_through_the_real_entry_point(armed):
     assert default["ep_alpha"] is not None and default["ep_beta"] is not None
     assert default["baseline_set"] is True
 
+    # The judgement arm re-derives the SAME pair the live writer's
+    # `prior_for('met', 0.8)` produced — Beta(8, 2), not the default Beta(9, 1).
+    judgement = rebuilt["p-judgement"]
+    assert judgement["baseline_source"] == "system-default"
+    assert judgement["ep_alpha"] == pytest.approx(8.0)
+    assert judgement["ep_beta"] == pytest.approx(2.0)
+    assert judgement["baseline_set"] is True
+
     assert report["baselines_hydrated"] == {"author_set": 1,
-                                            "system_default": 1}
+                                            "system_default": 1,
+                                            "derived_judgement": 1}
 
 
 def test_a_caller_cannot_forge_the_records_baseline_names(armed):

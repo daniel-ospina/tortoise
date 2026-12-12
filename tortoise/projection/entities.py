@@ -3108,7 +3108,15 @@ class _EntityHandlers:
         # remaining three (`comparator`/`threshold`/`dwell`) restate the target
         # the judgement was taken against, so a superseded judgement still says
         # what bar it was measured against after the target is revised.
-        "judgementState", "judgementReason", "comparator", "threshold", "dwell",
+        # #11935 L6: `judgementStrength` is the strength the judgement's prior
+        # was derived from (`prior_for`), carried so a rebuild can re-derive
+        # `ep_alpha`/`ep_beta` exactly instead of falling back to the default —
+        # which would leave a non-default-strength judgement's belief changed by
+        # the replay. Declared for the same measured reason as the row above:
+        # undeclared, every rebuild of every judged point logs a FALSE
+        # "Point prop %r is not declared" drift warning.
+        "judgementState", "judgementReason", "judgementStrength",
+        "comparator", "threshold", "dwell",
         "goalId", "indicatorId", "targetId", "readingId", "readingValue",
         "evaluatedAt",
         # #11926: the instant the reading this judgement consumed was taken — the
