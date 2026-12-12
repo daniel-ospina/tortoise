@@ -753,15 +753,15 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
     1. an explicit private declaration          → refuse (beats every override)
     2. a `public-repo-ok` marker                → allow (the author declared it, in the file)
     2b. a declaration in a form we cannot READ  → refuse, MARKER ONLY may lift it: it is an
-       (a flow collection, i.e. JSON frontmatter)   unknown, not a violation, and it must sit
-                                                    before 3 so `audience: public` cannot
-                                                    outbid an unreadable private declaration
+       (a flow collection / JSON frontmatter,       unknown, not a violation, and it must sit
+        or an explicit `? key` block)                before 3 so `audience: public` cannot
+                                                     outbid an unreadable private declaration
+    2c. a guard-key block we cannot reduce      → refuse, MARKER ONLY may lift it: the SAME
+       (a multi-line `>`/`|`, a nested mapping)      unknown as 2b, for the same reason —
+                                                     which is why it is here and not after 5
     3. `audience: public`                       → allow (same, in frontmatter)
     4. a private-only path                      → refuse (fixtures exempt, see FIXTURE_ROOTS)
     5. a commercial `type:`                     → refuse
-    2c. a guard-key block we cannot reduce      → refuse, MARKER ONLY may lift it: same
-        (a multi-line `>`/`|`, a nested mapping)     UNKNOWN as 2b, and placed there for the
-                                                     same reason
     """
     raw = (read or _filesystem_reader(root))(path)
     text = _decode(raw) if raw is not None else None
@@ -804,9 +804,10 @@ def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Findin
             rule="unparsed-frontmatter-form",
             overrides="marker",
             reason=(
-                "the frontmatter declares `audience` / `confidential` / `type` in a flow "
-                "collection (`{…}` / `[…]`, as fenced JSON frontmatter does), a form this "
-                "parser does not read. State that value inline at the top level"
+                "the frontmatter declares `audience` / `confidential` / `type` in a form "
+                "this parser does not read — a flow collection (`{…}` / `[…]`, as fenced "
+                "JSON frontmatter does), or an explicit `? key` block. State that value "
+                "inline at the top level"
             ),
         )
 
