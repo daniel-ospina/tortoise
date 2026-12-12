@@ -13640,6 +13640,22 @@ surfaces:
   # suite would not run on the change that breaks it. Hermetic — dict fixtures
   # only, no graph, no LLM, no network.
   - eval/write_path/test_write_path_operator_receipt.py
+  # #2105 (indicator 3): the receipt GATE's exit contract, on the one arm that
+  # printed its verdict and returned 0 (`runner._main("run")`). Same root as
+  # #10773, which fixed the identical shape in `tools/longmem_eval/w7_publish.py`;
+  # this second call site was recorded on the issue on 2026-11-03 and deferred
+  # only because open PR #10226 edited this file (merged 2026-11-10 — the hole
+  # was still live at `f171c6bc1ef`, measured). `tests/eval/write_path/runner.py`
+  # is a SOURCE_PATTERNS entry of THIS surface, so a receipt-arm change selects
+  # `eval`; without this arm the pin that kills the one-line mutant never runs on
+  # the change it guards. ⛔ The file lives at `tests/`, NOT
+  # `tests/eval/write_path/`: #10194 (owner decision A) subtracts that subtree
+  # (and `tests/longmem_eval/`) from every GATING leg, so a pin placed there never
+  # runs on a PR and the mutant merges green — the exact defect the module exists
+  # to remove. Sibling precedent:
+  # `tests/test_temporal_leg_non_eviction_receipt_11494.py`. Hermetic: the replay
+  # is stubbed, so no DB, no embedder, no judge, no network.
+  - test_write_path_receipt_gate_2105.py
   - mini_beir/test_mini_beir.py
   - test_backfill_embeddings_force.py
   # #13417: `tortoise/embeddings.py` is an `eval`-surface subject (the
@@ -16640,6 +16656,17 @@ durations:
   test_session_reinjection_rules.py: 2.0  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.5
   test_backups_v1_alias.py: 0.1
   eval/write_path/test_write_path_operator_lane.py: 355.0  # #6133 CEILING, not a reading: the 2026-10-26 sweep (run 40259128208) measured this file at 386.2s, which is ABOVE this rounded cap. The #6133 headroom rule is that `WATCHDOG_FLOOR_MIN` (19 min) must clear the largest fast file by 2.5x; at the 15-min floor this cap was chosen under, 900/386.2 = 2.33x FAILED it and EVERY declarable weight was <360s (900/360 = 2.5 exactly), and the floor has since moved to 19 min = 1140 s (#10055, its own 2.9x derivation) — so 386.2 IS declarable (1140/386.2 = 2.95x) and the arithmetic ceiling is now <456s (1140/2.5). The cap is RETAINED as a weighing choice, not because the constraint binds. The arithmetic and its precedent are recorded on the `test_lane_stash.py` row above, which capped a 366.4s reading at this same rounded 355.0 for the same reason, as the `test_calibration.py` row above does for its 390.0. ⛔ 386.2 is the file's real cost and is recorded HERE as the provenance of the cap — do not read 355.0 as a measurement of this file. Raising the declaration itself is a CI-budget decision recorded on #9172 rather than smuggled in with a weight. Was 25.0.
+  # #2105 — unmeasured: a file ADDED BY A PR has no CI junit measurement (the
+  # refresher samples push-to-main runs only), so it carries the flat default
+  # exactly as an absent key would (the #3419/#2788 rule). The row must EXIST
+  # rather than merely default — "a default is not a reading" — because the
+  # `eval` registration above puts one more file in `fast_pool()` and an absent
+  # key moves the durations coverage RATIO the `--integrity` floor is computed
+  # over. What the weight covers: hermetic and near-free — `run_benchmark` is
+  # stubbed, so the four cases are argparse + `build_receipt` + a JSON round-trip
+  # over `tmp_path`, with no corpus replay, no DB, no embedder, no judge, no
+  # network. Refresh from the first post-merge sweep that collects it.
+  test_write_path_receipt_gate_2105.py: 2.0  # unmeasured — new in #2105: flat default until a push-to-main sweep collects it
   eval/write_path/test_write_path_operator_receipt.py: 20.0  # #9077: 62 pure-dict tests (13.6 s warm, 19.5 s cold, `-p no:cacheprovider`, carve-out env); errs high deliberately — ci-timing junit-census+top-15 2026-10-26 (run 40259128208): no declared testcase count for this file (UNKNOWN), so the reading cannot prove it saw the whole file; the reading (0.4s) is a LOWER bound; kept 20.0
   longmem_eval/test_temporal_admission_trace.py: 0.1
   test_2884_ep_state_journaled.py: 11.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 5.9
