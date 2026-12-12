@@ -1,3 +1,14 @@
+---
+title: "The unified write-time deduplication service"
+type: engineering
+domain: platform
+doc_status: live
+created: 2026-12-11
+subjects.team: epistemic-team
+aboutSubjects: Tortoise memory graph
+aboutObjects: dedup_service.py, write path, D12/O4, Rung 0-3
+---
+
 # The unified write-time deduplication service (`#15700`)
 
 > **Status:** implemented in `tortoise/dedup_service.py`. This document is the

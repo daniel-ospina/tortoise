@@ -726,7 +726,12 @@ class TestPhase1GuardSeesTheContentIdentity:
         here means a later narrowing is a decision, not a silent drift.
         """
         live = sdk._create_point("statement", "TWIN-CONTENT")["id"]
-        terminal = sdk._create_point("statement", "TWIN-CONTENT")["id"]
+        # #15700: an authored repeat now FOLDS by default, so a test that needs
+        # two Points carrying one content must ask for the second one explicitly
+        # (`dedup=False`). The premise — twin contents, one terminal — is
+        # unchanged; only the way it is constructed is.
+        terminal = sdk._create_point(
+            "statement", "TWIN-CONTENT", dedup=False)["id"]
         assert live != terminal
         sdk._retract_point(terminal)
         before_terminal = sdk._get_point(terminal)
@@ -1378,7 +1383,7 @@ class TestAFreeKeyIsNotAKeyThisItemWrites:
         sdk._get_proj().g.query(
             "MATCH (n:Point {id:$id}) SET n.content_hash = NULL, "
             "n.key = 'RK-SHADOW-KEY'", params={"id": hashed})
-        sdk._create_point("statement", "RK-SHADOW")
+        sdk._create_point("statement", "RK-SHADOW", dedup=False)
         sdk._get_proj().g.query(
             "MATCH (n:Point) WHERE n.content = 'RK-SHADOW' "
             "AND n.content_hash IS NOT NULL SET n.key = 'RK-HASH-KEY'")
@@ -2002,7 +2007,8 @@ class TestContentCandidateReadMatchesThePerItemHelpers:
         # tier 2 shadowing tier 3: a live hashed point AND a terminal hash-less
         # twin — the writer resolves the hashed one, so NO hit.
         sdk._create_point("statement", "T2-shadows-T3")
-        hashless_twin = sdk._create_point("statement", "T2-shadows-T3")["id"]
+        hashless_twin = sdk._create_point(
+            "statement", "T2-shadows-T3", dedup=False)["id"]
         sdk._get_proj().g.query(
             "MATCH (n:Point {id:$id}) SET n.status = 'retracted', "
             "n.content_hash = NULL", params={"id": hashless_twin})

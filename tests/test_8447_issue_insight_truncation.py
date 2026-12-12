@@ -65,8 +65,16 @@ def sdk(tmp_path, monkeypatch, force_sparse_tfidf):
         s.close()
 
 
-def _seed(sdk, n):
-    for i in range(n):
+def _seed(sdk, n, start=0):
+    """Append ``n`` DISTINCT matches after the first ``start`` ones.
+
+    #15700: an authored repeat of the same content now FOLDS by default, so
+    re-seeding from ``0`` would re-write the rows already there instead of
+    growing the store — every caller that seeds twice means "add n more", which
+    is what ``start`` now says. The numbers stay the only difference between
+    rows, and a differing number is a value the fold guard refuses.
+    """
+    for i in range(start, start + n):
         sdk._create_point(kind="statement",
                          content=f"zebra migration claim number {i:02d}",
                          entity_type="point")
@@ -201,7 +209,7 @@ class TestIssueInsightTruncation:
             "window (120) is not filled, so the total is EXACT"
         )
 
-        _seed(sdk, 100)                      # 20 -> 120: the WINDOW, not the bound
+        _seed(sdk, 100, start=20)            # 20 -> 120: the WINDOW, not the bound
         assert _store_matches(sdk) == 120
 
         saturated = sdk._issue_insight(QUERY, limit=2)

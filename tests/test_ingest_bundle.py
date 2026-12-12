@@ -649,7 +649,13 @@ class TestPromotionPolicy:
         # what the create door STORES.
         for spelling, canonical in (("Live", "live"), ("draft ", "draft"),
                                     ("live\n", "live")):
-            made = sdk._create_point("claim", "re-spelled status", status=spelling)
+            # #15700: three writes of ONE content would now fold onto the first
+            # (an authored repeat dedups by default), so the property this test
+            # pins — what the create door STORES for a re-spelled status — would
+            # never reach a second write. Distinct contents keep the assertion
+            # about the stored word, which is the promise.
+            made = sdk._create_point(
+                "claim", f"re-spelled status {spelling!r}", status=spelling)
             assert made["status"] == canonical, (
                 f"the create door must STORE the canonical word for {spelling!r}, "
                 f"not the caller's spelling — got {made['status']!r}")

@@ -514,13 +514,20 @@ class TestAScoreFloorIsNotProofOfCompleteness:
         # its rank is NOT monotone in term coverage, so on a live dense leg an
         # inversion of the band is possible — it reds loudly below (the five
         # scores are printed) rather than silently weakening the pin.
+        # #15700: the two tiers must not be ONE claim under the fold rules — an
+        # authored repeat now dedups by default, and a pair differing only in a
+        # predicate ("migration claim" / "sighting report") with an EQUAL value
+        # is the deterministic arm's stated residual, so the bands would collapse
+        # to 3 rows. Distinct numbers put the rows on opposite sides of the
+        # value guard while keeping each tier's MATCH SHAPE (both query terms vs
+        # one) exactly what this fixture exists for.
         for i in range(3):
             sdk._create_point(kind="statement",
                              content=f"zebra migration claim number {i:02d}",
                              entity_type="point")
         for i in range(2):
             sdk._create_point(kind="statement",
-                             content=f"zebra sighting report number {i:02d}",
+                             content=f"zebra sighting report number {i + 10:02d}",
                              entity_type="point")
         # Derive the floor from the scores this store ACTUALLY produces, so the
         # test drops a provable strict subset instead of hard-coding a magic
