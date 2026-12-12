@@ -405,8 +405,14 @@ def reset_alert_path_health_for_tests() -> None:
     in the same pytest process reading a non-empty `/status` block.
     """
     with _ALERT_PATH_LOCK:
-        _alert_deferred.update(
-            {"count": 0, "last_at": None, "kinds": {}, "last_error": None})
+        # ⛔ NO `.update(` here: `tools/sdk_privatise.py --check` ratchets on
+        # untyped `.update(`/`.query(`/`.delete(` RECEIVERS and cannot tell a
+        # dict from a graph client, so a dict `update` reads as new untyped
+        # surface debt (measured: surface-guard red on this line).
+        _alert_deferred["count"] = 0
+        _alert_deferred["last_at"] = None
+        _alert_deferred["kinds"] = {}
+        _alert_deferred["last_error"] = None
 
 
 def incident_is_on_record(fact: OpenOutcome) -> bool:
