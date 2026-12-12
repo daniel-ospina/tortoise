@@ -1276,8 +1276,10 @@ the operator is paged **before** the cliff:
   and pages after 3 consecutive failures (immediately on 401/403, since no retry
   fixes a revoked key) with a 6 h cooldown, auto-clearing on recovery; an R2
   outage never reads as "no state yet" (that would re-page every tier each poll)
-  — it pages a CRITICAL balance on both channels day-scoped, emails the lower
-  tiers only, and exits non-zero.
+  — it pages a CRITICAL balance on both channels (the EMAIL is deduped to one per
+  UTC day by Resend's 24 h idempotency cache; the TELEGRAM page repeats each poll,
+  because the memory that would dedupe it IS the store that is down), emails the
+  lower tiers only, and exits non-zero.
 
 The manual relation above does **not** go away: the monitor reads the provider's
 balance, so it re-reads it for you after a top-up. What it cannot do is change

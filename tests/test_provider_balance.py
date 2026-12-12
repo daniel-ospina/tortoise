@@ -71,10 +71,12 @@ class _Fetcher:
 
 
 class _Recorder:
-    """A channel double that records calls and can be made to fail."""
+    """A two-channel double: records calls, and each leg can be made to fail."""
 
-    def __init__(self, *, ok=True, exc=None):
+    def __init__(self, *, ok=True, telegram_ok=None, email_ok=None, exc=None):
         self.ok = ok
+        self.telegram_ok = ok if telegram_ok is None else telegram_ok
+        self.email_ok = ok if email_ok is None else email_ok
         self.exc = exc
         self.calls: list[tuple] = []
 
@@ -82,13 +84,13 @@ class _Recorder:
         self.calls.append(("telegram", text))
         if self.exc is not None:
             raise self.exc
-        return {"ok": True} if self.ok else {"ok": False}
+        return {"ok": True} if self.telegram_ok else {"ok": False}
 
     def email(self, subject: str, text: str, idempotency_key: str) -> dict:
         self.calls.append(("email", subject, text, idempotency_key))
         if self.exc is not None:
             raise self.exc
-        return {"id": "msg_1"} if self.ok else {}
+        return {"id": "msg_1"} if self.email_ok else {}
 
 
 def _monitor(*, reading=None, error=None, storage=None, storage_error=None,
@@ -826,3 +828,136 @@ def test_main_wires_the_environment_and_refuses_a_bad_threshold(
     monitor = pb.build_monitor(dry_run=True)
     assert monitor.available_channels == ("telegram", "email")
     assert isinstance(monitor.storage, pb.StdlibR2Store)
+
+
+# ── review round 1: the drill envelope, channel reporting, abandonment ──────
+
+
+def test_dry_run_does_not_touch_state_even_when_the_balance_cannot_be_read():
+    """The DRILL's whole promise: evaluate, and mutate nothing.
+
+    The documented drill is `workflow_dispatch(dry_run: true)` after rotating a
+    credential — i.e. the exact input where the fetch FAILS. The failure path used
+    to persist `consecutive_failures` (and latch `monitor_error`) unconditionally,
+    so three drills advanced the streak to the paging threshold and the next REAL
+    poll paged "the monitor is BLIND" one failure early. Measured before the fix:
+    three dry-run drills persisted 1 → 2 → 3.
+    """
+    storage = _memory_storage()
+    for exc in (pb.BalanceFetchError("unreachable"), pb.BalanceAuthError("no key"),
+                pb.BalanceAuthError("no key")):
+        monitor = _monitor(error=exc, storage=storage, dry_run=True)
+        result = monitor.run()
+        assert result.exit_code == 1                  # a blind drill is not "ok"
+        assert result.summary["dry_run"] is True
+    assert pb.read_balance_status(storage) is None, (
+        "a dry run wrote R2 state — the drill mutated the production ratchet")
+
+    # …and a dry run that CAN read does not write either.
+    monitor = _monitor(reading=_balance(40), storage=storage, dry_run=True)
+    monitor.run()
+    assert pb.read_balance_status(storage) is None
+
+
+def test_a_clean_run_reports_configured_channels_not_absent_ones():
+    """`not_configured` must mean "no credentials", never "nothing happened".
+
+    A green run used to print both channels as `not_configured` (the map was
+    initialised to it and only overwritten on a delivery), which reads as a deaf
+    monitor beside `status: ok` — the exact false impression the fail-closed arm
+    exists to prevent.
+    """
+    recorder = _Recorder()
+    clean = _monitor(reading=_balance(500), storage=_memory_storage(),
+                     telegram=recorder.telegram, email=recorder.email).run()
+    assert clean.summary["status"] == "ok"
+    assert clean.summary["channels"] == {"telegram": "configured",
+                                          "email": "configured"}
+    assert recorder.calls == []
+
+    deaf = _monitor(reading=_balance(500), storage=_memory_storage()).run()
+    assert deaf.summary["channels"] == {"telegram": "not_configured",
+                                        "email": "not_configured"}
+    assert deaf.exit_code == 1
+
+
+def test_an_abandoned_channel_keeps_the_run_red():
+    """A permanently dead leg is a DURABLE fact: it must not go green after 6 tries.
+
+    The retry cap is bounded on purpose (the OTHER leg already delivered), but the
+    run's non-zero exit was the only thing keeping the failure visible — and it
+    disappeared with the last attempt, so the monitor reported a green run for ever
+    while its Telegram channel was dead.
+    """
+    storage = _memory_storage()
+    good = _Recorder()
+    dead = _Recorder(email_ok=False)
+    monitor = _monitor(reading=_balance(90), storage=storage,
+                       telegram=good.telegram, email=dead.email)
+    for _ in range(pb.MAX_CHANNEL_ATTEMPTS):
+        assert monitor.run().exit_code == 1
+    state = pb.read_balance_status(storage)
+    record = state["tiers"]["warn_100"]["channels"]["email"]
+    assert record["sent"] is False and record["attempts"] == pb.MAX_CHANNEL_ATTEMPTS
+
+    result = monitor.run()
+    assert result.exit_code == 1, (
+        "the run went green once the dead channel was abandoned — nothing would "
+        "ever report the broken leg again")
+    assert result.summary["channels"]["email"] == "abandoned"
+    assert result.summary["channels"]["telegram"] == "configured"
+    assert len(good.calls) == 1        # the delivered leg was never re-sent
+
+
+def test_degraded_email_is_day_deduped_and_telegram_repeats_truthfully():
+    """Pin BOTH halves of the R2-outage cadence, so neither can drift silently.
+
+    With the store down there is no memory, so the only dedupe that exists is
+    Resend's own 24 h idempotency cache — which means the email key must be STABLE
+    across polls (a moving key would page 48 times a day), while the Telegram page
+    genuinely repeats. The docs now say exactly that; this keeps them true.
+    """
+    error = pb.StorageFetchError("R2 GET failed: HTTP 503")
+    recorder = _Recorder()
+    first = _monitor(reading=_balance(0), storage_error=error,
+                     telegram=recorder.telegram, email=recorder.email).run()
+    second = _monitor(reading=_balance("0.00"), storage_error=error,
+                      telegram=recorder.telegram, email=recorder.email).run()
+    for result in (first, second):
+        assert result.exit_code == 1
+        assert result.summary["channels"] == {"telegram": "sent", "email": "sent"}
+    email_calls = [call for call in recorder.calls if call[0] == "email"]
+    assert len(email_calls) == 2
+    assert email_calls[0][3] == email_calls[1][3], (
+        "two degraded polls used different idempotency keys — Resend would send a "
+        "second email instead of deduping it")
+    assert "r2-degraded-critical_0" in email_calls[0][3]
+    telegram_calls = [call for call in recorder.calls if call[0] == "telegram"]
+    assert len(telegram_calls) == 2, (
+        "the documented behaviour is that the Telegram page REPEATS while R2 is "
+        "down (there is nowhere to remember it); if that changes, change the "
+        "module docstring and the runbook too")
+
+
+def test_a_retried_page_does_not_assert_a_stale_balance():
+    """A retry names the frozen reading as a PAST one.
+
+    The retry keeps the first reading so the idempotency key cannot drift into a
+    Resend 409 — but after a top-up, a present-tense "remaining: USD 40" is a page
+    asserting something false. Same payload, honest tense.
+    """
+    recorder = _Recorder(telegram_ok=False, email_ok=True)
+    storage = _memory_storage()
+    # First poll: telegram fails, email succeeds → the tier latches, telegram owes.
+    monitor = _monitor(reading=_balance(40), storage=storage,
+                       telegram=recorder.telegram, email=recorder.email)
+    assert monitor.run().exit_code == 1
+    recorder.telegram_ok = True
+
+    # The balance recovers above the re-arm line, but the retry runs FIRST.
+    retry = _monitor(reading=_balance(500), storage=storage,
+                     telegram=recorder.telegram, email=recorder.email).run()
+    assert retry.summary["tier"] == "urgent_50"
+    text = [call[1] for call in recorder.calls if call[0] == "telegram"][-1]
+    assert "when first detected" in text
+    assert "remaining: USD 40" not in text

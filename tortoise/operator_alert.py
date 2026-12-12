@@ -420,8 +420,13 @@ def _run_billing_email(key: tuple[str, str], cfg: tuple[str, list[str], str | No
 
         reserved = reserve_priority_send_slot()
         if not reserved:
-            # The operator's Resend kill switch is engaged. Not delivered, and NOT
-            # retried inside the window: the switch is a decision.
+            # The operator's Resend kill switch is engaged: NOT delivered. The
+            # event re-arms on the SHORT window (60 s) rather than the day, so a
+            # switch that is lifted at 10:05 resumes paging that minute instead of
+            # losing the day — and the log line below therefore repeats once a
+            # minute while the switch stays engaged, which is the price of that
+            # choice and is stated here so the code and this comment cannot
+            # disagree (review P3).
             _logger.warning(
                 "provider billing-exhausted email skipped — Resend budget kill "
                 "switch is engaged (leg=%s)", leg)

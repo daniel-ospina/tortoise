@@ -75,17 +75,18 @@ A monitor that silently skips is worse than none: it converts "we do not know" i
 Public stdout carries metadata only — status, tier names, channel states. Never a
 balance figure, never an email address (see :func:`public_summary`).
 
-STATED RESIDUAL — a COMBINED R2 + DeepSeek outage
--------------------------------------------------
-The monitor-error cooldown lives in the same R2 object as the ratchet, so when the
-state store is ALSO down there is nowhere to record it, and the blindness page
-repeats once per poll (every 30 minutes) for as long as both outages last. That is
-deliberate rather than overlooked: the alternative is a page that decides it has
-already said something it could not remember saying, which is the silent-skip class
-this module exists to remove. The EMAIL leg is still deduped for 24 h by Resend's
-idempotency cache (its key is day-scoped); the Telegram leg repeats. A page every
-half hour during a double outage is the cheap side of that trade, and the R2-
-degraded arm's day-scoped keys mean the TIER pages do not repeat.
+STATED RESIDUAL — nothing that needs the store can dedupe without it
+--------------------------------------------------------------------
+The ratchet, the monitor-error cooldown and the degraded-arm's "already paged"
+memory all live in the same R2 object. When that object is unreachable there is
+nowhere to record anything, and each poll is a fresh process, so: the blindness
+page repeats each poll, and so does a CRITICAL degraded page on TELEGRAM (48 a day
+at a 30-minute cadence). That is deliberate rather than overlooked — the
+alternative is a page that decides it has already said something it could not
+remember saying, which is the silent-skip class this module exists to remove — and
+it is bounded where it can be: the EMAIL leg of both arms is deduped for 24 h by
+Resend's own idempotency cache (its keys are day-scoped), and a NON-critical
+degraded tier does not page Telegram at all.
 """
 from __future__ import annotations
 
@@ -755,6 +756,29 @@ def tier_rearmed(tier: str, balance: ProviderBalance,
     return balance.total_balance >= cushion
 
 
+def _abandoned_channels(state: Mapping[str, object]) -> dict[str, str]:
+    """``{channel: tier}`` for latched tiers whose channel ran out of attempts.
+
+    A ``superseded`` tier owes nothing (it never paged), so it can never abandon.
+    """
+    out: dict[str, str] = {}
+    tiers = state.get("tiers") or {}
+    for tier in TIER_ORDER:
+        entry = tiers.get(tier)
+        if not isinstance(entry, Mapping) or not entry.get("latched"):
+            continue
+        if entry.get("superseded"):
+            continue
+        channels = entry.get("channels") or {}
+        for channel in CHANNELS:
+            record = channels.get(channel) if isinstance(channels, Mapping) else None
+            if not isinstance(record, Mapping) or record.get("sent"):
+                continue
+            if int(record.get("attempts") or 0) >= MAX_CHANNEL_ATTEMPTS:
+                out.setdefault(channel, tier)
+    return out
+
+
 def _pending_channels(entry: Mapping[str, object],
                       available: Sequence[str]) -> tuple[str, ...]:
     """Channels that still OWE a delivery for this tier (and may still retry)."""
@@ -1129,6 +1153,7 @@ def _report(body: object) -> bool:
 def _deliver(tier: str, amount: Decimal, balance: ProviderBalance,
              channels: Sequence[str], *, sender_telegram: TelegramSender | None,
              sender_email: EmailSender | None, provider: str, episode: int,
+             retry: bool = False,
              detail: Mapping[str, object] | None = None) -> dict[str, bool]:
     """Send to each channel INDEPENDENTLY. One channel's failure never blocks the other.
 
@@ -1146,13 +1171,15 @@ def _deliver(tier: str, amount: Decimal, balance: ProviderBalance,
                     results[channel] = False
                     continue
                 body = sender_telegram(
-                    _telegram_text(provider, tier, amount, balance, detail))
+                    _telegram_text(provider, tier, amount, balance, detail,
+                                   retry=retry))
                 results[channel] = _report(body)
             elif channel == CHANNEL_EMAIL:
                 if sender_email is None:
                     results[channel] = False
                     continue
-                subject, text = _email_message(provider, tier, amount, balance, detail)
+                subject, text = _email_message(provider, tier, amount, balance,
+                                               detail, retry=retry)
                 body = sender_email(
                     subject, text,
                     f"provider-balance:{provider}:{tier}:ep{episode}")
@@ -1176,32 +1203,48 @@ def _tier_label(tier: str) -> str:
 
 def _telegram_text(provider: str, tier: str, amount: Decimal,
                    balance: ProviderBalance,
-                   detail: Mapping[str, object] | None) -> str:
+                   detail: Mapping[str, object] | None,
+                   *, retry: bool = False) -> str:
+    """The page body.
+
+    ``retry=True`` means this is a SECOND attempt for a tier that already fired,
+    so ``amount`` is the reading FROZEN at first detection rather than the current
+    balance (a retry keeps the payload stable so the idempotency key cannot drift
+    into a Resend 409). The wording says so: a present-tense "remaining: $40" sent
+    after a top-up to $500 is a page that asserts something false, which is how an
+    operator learns to ignore the channel (review P3).
+    """
     lines = [f"[provider-balance] {_tier_label(tier)}",
              f"provider: {provider}"]
     if detail:
         for key in sorted(detail):
             lines.append(f"{key}: {detail[key]}")
+        return "\n".join(lines)
+    lines.append(f"currency: {balance.currency}")
+    if not balance.is_available:
+        lines.append("the provider reports is_available=false")
+    elif retry:
+        lines.append(f"remaining when first detected: {balance.currency} {amount}")
+        lines.append("(a delivery to the other channel failed and is being "
+                     "retried; the current balance may already be higher)")
     else:
-        lines.append(f"currency: {balance.currency}")
-        if balance.is_available:
-            # The number IS the message here — operator Telegram is private
-            # (a bot chat), unlike the public Actions log.
-            lines.append(f"remaining: {balance.currency} {amount}")
-        else:
-            lines.append("the provider reports is_available=false")
-        if tier != TIER_CRITICAL:
-            lines.append(
-                "tier persisted in R2; no repeat page while the balance stays "
-                "inside it, and it re-arms above threshold + hysteresis")
+        # The number IS the message here — operator Telegram is private
+        # (a bot chat), unlike the public Actions log.
+        lines.append(f"remaining: {balance.currency} {amount}")
+    if tier != TIER_CRITICAL and not retry:
+        lines.append(
+            "tier persisted in R2; no repeat page while the balance stays "
+            "inside it, and it re-arms above threshold + hysteresis")
     return "\n".join(lines)
 
 
 def _email_message(provider: str, tier: str, amount: Decimal,
                    balance: ProviderBalance,
-                   detail: Mapping[str, object] | None) -> tuple[str, str]:
+                   detail: Mapping[str, object] | None,
+                   *, retry: bool = False) -> tuple[str, str]:
     subject = f"[tortoise] {_tier_label(tier)} ({balance.currency})"
-    return subject, _telegram_text(provider, tier, amount, balance, detail)
+    return subject, _telegram_text(provider, tier, amount, balance, detail,
+                                   retry=retry)
 
 
 # ── the monitor ──────────────────────────────────────────────────────────────
@@ -1305,13 +1348,25 @@ class BalanceMonitor:
             monitor_error["latched"] = True
             monitor_error["notified_at"] = fired
             working["monitor_error"] = monitor_error
-        elif should_page and self.dry_run:
-            monitor_error["latched"] = True
-            working["monitor_error"] = monitor_error
+        elif should_page:
+            # DRY RUN: evaluate, decide — and MUTATE NOTHING. The drill must not
+            # advance the persisted failure streak (a drill would then make the
+            # next real poll page "the monitor is BLIND" one failure early), and it
+            # must not latch or timestamp anything. This arm previously set the
+            # latch and fell through to the unconditional persist below, which a
+            # `workflow_dispatch(dry_run: true)` — the documented drill for a
+            # rotated credential, i.e. exactly when the fetch fails — turned into
+            # three real R2 writes (review P1).
+            channels = {channel: "dry_run" for channel in self.available_channels}
         logger.error("provider balance: could not read the balance (%s); "
                      "consecutive_failures=%d page=%s", scrub_error(exc),
                      failures, should_page)
-        self._persist(working)
+        if self.dry_run:
+            # `skips all sends and R2 WRITES` is the contract on every path, not
+            # only the happy one.
+            logger.info("provider balance: dry run — state not written")
+        else:
+            self._persist(working)
         summary = {
             "provider": self.provider,
             "status": "auth_failed" if immediate else "fetch_failed",
@@ -1387,8 +1442,12 @@ class BalanceMonitor:
                            available_channels=channels, provider=self.provider)
         working = decision.state
         status = "ok"
-        channel_status: dict[str, str] = {channel: "not_configured"
-                                          for channel in CHANNELS}
+        # `not_configured` must mean "no credentials", never "nothing happened
+        # this poll": a clean run that reported every configured channel as
+        # `not_configured` read as a deaf monitor beside `status: ok` (review P2).
+        channel_status: dict[str, str] = {
+            channel: ("configured" if channel in channels else "not_configured")
+            for channel in CHANNELS}
         exit_code = 0
         if not channels and not self.dry_run:
             # Fail CLOSED: a monitor with no channel is deaf, and a green run
@@ -1410,18 +1469,34 @@ class BalanceMonitor:
             if self.dry_run:
                 channel_status = {channel: "dry_run" for channel in decision.channels}
             else:
+                retrying = bool(
+                    (decision.state.get("tiers") or {}).get(tier, {}).get("latched"))
                 results = _deliver(
                     tier, amount, balance, decision.channels,
                     sender_telegram=self.sender_telegram,
                     sender_email=self.sender_email,
                     provider=self.provider,
-                    episode=int(working.get("episode") or 0))
+                    episode=int(working.get("episode") or 0),
+                    retry=retrying)
                 working = record_delivery(working, tier, results)
                 for channel in CHANNELS:
                     if channel in results:
                         channel_status[channel] = "sent" if results[channel] else "failed"
                 if any(not ok for ok in results.values()):
                     exit_code = 1
+        for channel, abandoned_tier in _abandoned_channels(working).items():
+            # An abandoned channel is a DURABLE fact, not a transient: it must keep
+            # EVERY later run red, or the monitor reports green for ever while one
+            # of its two legs is dead — the silent-skip class in channel clothing.
+            # Scanned across all latched tiers, not only this poll's, so the fact
+            # survives the poll that gave up on it (review P2).
+            channel_status[channel] = "abandoned"
+            exit_code = 1
+            logger.error(
+                "provider balance: %s channel ABANDONED after %d attempts for tier "
+                "%s — the other channel carries that alert, and this run stays red "
+                "until the channel is repaired", channel,
+                MAX_CHANNEL_ATTEMPTS, abandoned_tier)
         if not self.dry_run and not self._persist(working):
             exit_code = 1
         summary = {
@@ -1450,11 +1525,16 @@ class BalanceMonitor:
         A missing state object means the ratchet has no memory, so the SAME tier
         would page on every poll for as long as the outage lasts. Instead:
 
-        * a CRITICAL balance pages BOTH channels with a day-scoped, value-free key
-          (one page per UTC day, however long the outage runs);
-        * a lower tier sends the EMAIL leg only, day-scoped — Telegram is the
-          paging channel and a 30-minute repeat would train the operator to
-          ignore it;
+        * a CRITICAL balance pages BOTH channels with a value-free payload.
+          ⛔ The EMAIL leg is ONE PER UTC DAY (the key Resend caches for 24 h);
+          the TELEGRAM leg REPEATS EACH POLL, because the thing that would
+          remember "already paged today" is the very store that is down, and the
+          run is a fresh process every 30 minutes. That is stated rather than
+          implied: a critical balance is a serving outage, so the loud side of the
+          trade is the correct one — but nobody should read this as day-deduped;
+        * a lower tier sends the EMAIL leg only — Telegram is the paging channel
+          and a repeat every 30 minutes at a NON-critical tier would train the
+          operator to ignore it;
         * a healthy balance logs the scrubbed storage error and exits non-zero
           (a broken state store is not a green run).
         """
@@ -1462,8 +1542,10 @@ class BalanceMonitor:
                     if tier_breached(tier, balance, self.thresholds)]
         deepest = breached[0] if breached else None
         status = "r2_degraded"
-        channel_status: dict[str, str] = {channel: "not_configured"
-                                          for channel in CHANNELS}
+        channel_status: dict[str, str] = {
+            channel: ("configured" if channel in self.available_channels
+                      else "not_configured")
+            for channel in CHANNELS}
         # The degraded payload is value-free by construction (the balance and the
         # clock would drift it into a Resend 409), so it carries a zero-balance
         # placeholder rather than the reading.
