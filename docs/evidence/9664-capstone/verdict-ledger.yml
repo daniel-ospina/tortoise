@@ -413,9 +413,12 @@ measured_at:
 #         answers `VALID EVIDENCE, 3 FAILING SUITE(S) RECORDED (exit 3 — not a pass)` — NOT
 #         an all-clean export. ⛔ THE COMMAND ABOVE IS NO LONGER THE REPRODUCTION: the
 #         fourth file, `tests/test_9664_capstone_verdict_ledger.py`, was DELETED in
-#         #14948, so the three surviving files are the check today and these counts are a
-#         RECORD of a measurement taken on a tree that no longer exists — do not
-#         re-derive them by running the command above. ⛔ do NOT cite the export for
+#         #14948 — and two of the other three were retired by #14948's earlier waves
+#         (`test_7949_capstone_measure.py`, `test_capstone_preregistration_9075.py` are
+#         ABSENT at this PR's own base), so of the four only `tests/test_ci_selection.py`
+#         runs today, alongside `uv run python tools/capstone_ledger.py`. These counts are
+#         a RECORD of a tree that no longer exists — do not re-derive them from the
+#         command above. ⛔ do NOT cite the export for
 #         either count.
 #         · the same four files COLLECT `1442` at `2f8e86c9b28c` and `1449` at this file's
 #           head — a `--collect-only` reading, not a test run. The +7 is MAIN's, not a claim
