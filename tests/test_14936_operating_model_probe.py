@@ -554,6 +554,16 @@ def test_a_mitigates_target_pair_follows_the_writers_drop_and_mint_arms():
         assert item["matched"], (operator, item)
         assert item["linked"] is False, (operator, item)
 
+    # the SAME collapse applies to the operator's OWN endpoints: two unresolved
+    # spellings that fold together mint ONE node, so the writer sees a self-edge and
+    # drops the operator — its resolvable target pair must not then be credited.
+    folded_self = {**base, "src": "ghost claim", "dst": "Ghost  Claim",
+                   "target_edge": {"src": "retention is ninety days",
+                                   "dst": "the schema freeze", "op_type": "IMPL"}}
+    item = probe.score(rows, {"points": points, "operators": [folded_self]},
+                       0.45, menu=MENU)["items"][0]
+    assert item["linked"] is False, item
+
     # ...but a pair naming nothing this emission produced is MINTED, so it is kept
     minted = {**base, "target_edge": {"src": "ghost one", "dst": "ghost two",
                                        "op_type": "IMPL"}}

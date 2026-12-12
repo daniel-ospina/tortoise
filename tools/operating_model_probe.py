@@ -295,6 +295,12 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
       resolves is wired; a pair that is PRESENT but does not resolve is MINTED (see
       the under-count arm below); and two sides that name ONE node — a resolved
       self-pair, or ONE repeated spelling, which mints one node — are dropped;
+    * ⛔ STORED ENTITY NAMES ARE INVISIBLE HERE: the writer's mint refusal also fires
+      for an entity that already exists in the GRAPH but was not re-emitted this
+      session (`graph_entity_names`, #4716), and it drops the WHOLE operator — this
+      probe sees only `embed_list["entities"]`, so such an operator is kept and its
+      resolved side credited. A single emission cannot decide it, so it is stated,
+      not modelled.
     * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
       mint-before-wire, including a `MITIGATES` `target_edge`'s src/dst), so an
       operator naming one emitted claim and one never-emitted claim IS kept by the
@@ -306,9 +312,9 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
       HOLDS on an `unresolved`/`partial` lookup ("operator endpoint HELD not minted
       (#10997 S3 HOLD): … held with its edge") and the operator then DROPS (measured
       on the writer: 0 payload operators). A store-less measurement cannot establish
-      that state, so in it this credits a claim the graph does not wire. The mint's
-      entity guard also reads the graph's entity rows (#4716), which one emission
-      does not carry;
+      that state, so in it this credits a claim the graph does not wire. The same
+      holds for the mint's `#10360` value-fidelity refusal. Its entity guard also
+      reads the graph's entity rows (#4716), which one emission does not carry;
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
       cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
       and deciding that needs the whole `emitted_edges` set — so such an operator's
@@ -339,6 +345,11 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
         # UNRESOLVED side (#15960 review)
         if ((left is None and _fold(src) in entities)
                 or (right is None and _fold(dst) in entities)):
+            continue
+        # ONE repeated spelling mints ONE node, so two unresolved spellings that fold
+        # together ARE a self-edge to the writer and drop the operator — the same
+        # collapse the target pair below applies, and decidable on the RAW text.
+        if left is None and right is None and _fold(src) == _fold(dst):
             continue
         if left is not None and left == right:
             continue
