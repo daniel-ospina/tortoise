@@ -2378,7 +2378,15 @@ if [ -n "$ALERT_DEFERRED_AGE_INT" ]; then
     file_alert ALERTER_DOWN "[DR] ALERTER_DOWN — the app's alert path deferred filing" \
       "The app DEFERRED an incident filing ${ALERT_DEFERRED_AGE_INT}s ago — inside its own ${ALERT_DEFERRED_WINDOW_INT}s degraded window, or within the ${ALERT_DEFERRED_OBSERVATION_S}s this driver needs to observe the block again — and has deferred ${ALERT_DEFERRED_COUNT} time(s) since it started (last at ${ALERT_DEFERRED_LAST_AT})${ALERT_DEFERRED_WINDOW_NOTE}."$'\n\n'"**What this means: the app cannot file its own alerts.** \`_become_filer\` defers when its GitHub SEARCH fails (#3029: a failed search is not \"no incident\") **or when the CREATE it needs is refused** (a search can succeed while every write 403s), so every app-side incident — STALE, NEVER_BACKED_UP, DATA_LOSS_CANDIDATE, P0_GUARD_FAIL — is currently SILENT. A backup failure will not page while this is open, and the watcher/driver heartbeats stay healthy throughout: the channel is dead, not the pipeline."$'\n\n'"**Triage:** read \`last_error_status\` on \`/status.alert_deferred\`: ${ALERT_DEFERRED_TRIAGE} The exception TYPE is \`${ALERT_DEFERRED_LAST_ERROR}\`. The deferral retries on every poll, so nothing is permanently lost — but nothing is REPORTED until this clears."$'\n\n'"Raw block: \`${ALERT_DEFERRED_SAFE}\`"$'\n\n'"Runbook: docs/ops/registry-backup-dr.md" ""
   elif [ "$ALERT_DEFERRED_AGE_INT" -gt "$ALERT_DEFERRED_BOUND_INT" ] 2>/dev/null; then
-    resolve_global ALERTER_DOWN "Resolved — no deferred filing within the app's ${ALERT_DEFERRED_WINDOW_INT}s window plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
+    # ⛔ The SUBSTITUTION is disclosed on THIS path too (#15957 review): an
+    # unusable `window_s` already replaces the number with the driver's own
+    # bound, and the close comment is the only artifact an operator has for a
+    # resolve — no filed body. Calling the substituted number "the app's window"
+    # therefore published a window the app never emitted, on exactly the shape
+    # case 145 exercises, and contradicted this runbook sentence.
+    ALERT_DEFERRED_WINDOW_OWNER="the app's"
+    [ -z "$ALERT_DEFERRED_WINDOW_NOTE" ] || ALERT_DEFERRED_WINDOW_OWNER="the driver's own"
+    resolve_global ALERTER_DOWN "Resolved — no deferred filing within ${ALERT_DEFERRED_WINDOW_OWNER} ${ALERT_DEFERRED_WINDOW_INT}s window${ALERT_DEFERRED_WINDOW_NOTE} plus one ${ALERT_DEFERRED_OBSERVATION_S}s observation cycle (last deferral ${ALERT_DEFERRED_AGE_INT}s ago, count=${ALERT_DEFERRED_COUNT})."
   else
     log "alert path age/bound NOT COMPARABLE (age=${ALERT_DEFERRED_AGE_INT} bound=${ALERT_DEFERRED_BOUND_INT}) — leaving ALERTER_DOWN unchanged"
   fi

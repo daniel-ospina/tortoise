@@ -1378,8 +1378,10 @@ is that the driver is entitled to act on it.
   An **unusable** `window_s` (`null`, `0`, or non-numeric) is NOT "unchanged":
   the driver substitutes its own bound `ALERT_DEFERRED_WINDOW_MIN` (a repository
   **Variable**, default **30** minutes — a period of three watcher polls), then
-  files or resolves on the measured age and names the substitution in the filed
-  body. A window of 0 must not read as "never degraded". The knob is validated
+  files or resolves on the measured age and names the substitution in **both**
+  artifacts — the filed body, and the close comment on a resolve (which is the
+  ONLY artifact that path produces, so it must not attribute the driver's number
+  to the app). A window of 0 must not read as "never degraded". The knob is validated
   before it is trusted: non-digits fall back to 30, leading zeros are stripped
   (a shell `$(( 08 * 60 ))` is an OCTAL error that ABORTS the whole run under
   this driver's `set -euo pipefail` — no sweep at all, a red run — and `030`

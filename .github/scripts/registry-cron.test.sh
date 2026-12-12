@@ -5459,6 +5459,29 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/321" \
 assert_contains "$OUT" "alert path NOT MEASURED (age_s=unknown" \
   "145b. a non-numeric age_s is logged as UNMEASURABLE (unknown), never as absent or fresh"
 
+# ── 145d. …and the RESOLVE path must disclose the substitution too ─────────────────
+# A resolve posts only a CLOSE COMMENT — there is no filed body on that path — so
+# an unusable `window_s` attributed as "the app's window" published a number the
+# app never emitted, in the one artifact an operator reads to explain why the
+# incident closed itself (#15957 review). The close must name the driver's own
+# bound AND the substitution.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_SWEEP_BODY='{"status":"backed_up"}'
+export STUB_GH_SEARCH_BODY="{\"items\":[{\"number\":321,\"title\":\"[DR] ALERTER_DOWN — the app's alert path deferred filing\"}]}"
+export STUB_GET_BODY='{"kind":"ALERTER_DOWN","issue_number":321,"healthy_streak":1}'
+# 7200s is past the fallback bound (1800+3600), so this RESOLVES.
+export STUB_STATUS_BODY="$(alert_deferred_status_body true 7200 null)"
+run_driver
+assert_contains "$(cat "$LOG")" \
+  "GH PATCH https://api.github.com/repos/daniel-ospina/tortoise/issues/321" \
+  "145d. an age past the fallback bound still resolves"
+assert_contains "$(cat "$LOG")" "not a usable window" \
+  "145d. the close comment DISCLOSES that the window was substituted"
+assert_contains "$(cat "$LOG")" "the driver's own 1800s window" \
+  "145d. … and attributes the bound to the driver, never to the app"
+
 # ── 146. #3412: a deferral the driver only SEES one run late still FILES ──────
 # The sweep files its own incidents AFTER this arm has read `/status`
 # (`POST /backups/sweep` is a later step of the same run), so a sweep-produced
