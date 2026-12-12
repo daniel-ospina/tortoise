@@ -567,26 +567,41 @@ def _majority_choice(
     # rung names neither, which resolves to `unknown` and lands on the honest
     # `calls_without_cost` floor instead of being mispriced.
     _routes: dict[str, set[str]] = {"provider": set(), "model": set()}
+    # Rounds that SPENT and named no route are a disagreement, not an abstention — the
+    # same veto `_jev_totals` applies per record (`#15954` review). Without it a rung
+    # that failed over FROM an unnamed route latches the later named one and ROUNDS may
+    # price the earlier tokens at it; only a round that spent NOTHING may abstain.
+    _spent_unnamed: dict[str, int] = {"provider": 0, "model": 0}
 
     def _note_route(sub: Mapping) -> None:
-        if sub.get("provider"):
-            _routes["provider"].add(str(sub["provider"]))
+        _spent = bool(int(sub.get("input_tokens") or 0)
+                      or int(sub.get("output_tokens") or 0))
+        _sub_provider = sub.get("provider")
+        if _sub_provider:
+            _routes["provider"].add(str(_sub_provider))
+        elif _spent:
+            _spent_unnamed["provider"] += 1
         _sub_model = sub.get("model_served") or sub.get("model")
         # ⛔ `model_served` is a LIST when the pass straddled versions
         # (`s2_decision_seam._record_served`), and `str(list)` would fabricate a model
         # id that is not one — record each version, so a roll resolves to "no single
         # model" instead of naming an invented one.
         if isinstance(_sub_model, (list, tuple)):
-            for _v in _sub_model:
-                if _v:
-                    _routes["model"].add(str(_v))
+            _named = [str(_v) for _v in _sub_model if _v]
+            for _v in _named:
+                _routes["model"].add(_v)
+            if not _named and _spent:
+                _spent_unnamed["model"] += 1
         elif _sub_model:
             _routes["model"].add(str(_sub_model))
+        elif _spent:
+            _spent_unnamed["model"] += 1
 
     def _flush_route() -> None:
         for _key in ("provider", "model"):
             _seen = _routes[_key]
-            stats[_key] = next(iter(_seen)) if len(_seen) == 1 else None
+            stats[_key] = (next(iter(_seen))
+                           if len(_seen) == 1 and not _spent_unnamed[_key] else None)
 
     votes: dict[str, int] = {}
     for _ in range(CHOICE_ROUNDS):
