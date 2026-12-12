@@ -3355,6 +3355,130 @@ def _fts_rows(sdk, entity_type: str, query: str, limit: int = 3, *,
     return out
 
 
+#: ``#15701``: how many ALREADY-STORED containers one cross-document parent search
+#: may read per layer. Twelve is the band the research puts a closed choice in, and
+#: it is the same number ``connection_dispatch.MAX_STORE_PARENTS`` caps the offered
+#: candidate list at, so the read and the question cannot disagree about the size of
+#: the haystack.
+_STORE_PARENT_FETCH = 12
+
+
+def _store_container_candidates(
+    sdk,
+    entities: Sequence[Mapping] | None,
+    declarations: Sequence,
+    *,
+    limit: int = _STORE_PARENT_FETCH,
+) -> dict:
+    """``#15701``: bounded, kind-constrained read of containers ALREADY in the graph.
+
+    **The measured gap this closes.** On ``T-cross-document`` stage 1 reuses doc A's
+    product id (``reuse_ok 1.000``) while stage 3 searches only the CURRENT batch for
+    a parent, so doc B's feature lands with ``relation_recall 0.000`` — the parent
+    existed and nothing asked for it.
+
+    **What it reads, and what it deliberately does not.** For each container kind the
+    packs DECLARE for a part kind this batch actually wrote (and only for a part with
+    no declared in-batch container — an in-batch parent is the better answer and is
+    never competed with), it lists that kind's live ``:Object`` / ``:Subject`` rows
+    through :func:`tortoise.entity_reads.list_layer` — the ONE owner of that read, so
+    this adds no Cypher site and no second liveness rule: the layer's own terminal
+    vocabulary and position axis come with it. Nothing else is fetched: no similarity
+    search, no whole-label scan, no ``MATCH (n)``.
+
+    **Never mints, never blocks.** The rows are returned as read-only candidates
+    (``{name: {id, name, kind, summary}}``) for the dispatch to OFFER — a stored
+    parent is never bound by a band arm and the write leg resolves the name against
+    an EXISTING node. Any failure (no projection, a driver error, an unreadable
+    declaration set) is REPORTED in ``stats`` and returns no candidates, because a
+    parent-search failure must not cost the capture.
+    """
+    report: dict = {"ran": False, "candidates": 0, "capped": False,
+                    "error": None, "kinds": []}
+    if not entities or not declarations:
+        return {"entities": {}, "stats": report}
+    # The kinds this batch could still need a parent for. A part entity whose kind no
+    # declaration contains is not a part at all — no read is issued for it.
+    wanted: set[str] = set()
+    for entity in entities:
+        kind = str((entity or {}).get("kind") or "").strip()
+        if not kind:
+            continue
+        for decl in declarations:
+            if not _kind_equivalent(kind, decl.part_kind):
+                continue
+            container_kind = str(decl.container_kind or "").strip()
+            if container_kind:
+                wanted.add(container_kind)
+    if not wanted:
+        return {"entities": {}, "stats": report}
+    report["kinds"] = sorted(wanted)
+    get_proj = getattr(sdk, "_get_proj", None)
+    if get_proj is None:
+        # A mock/embedded caller with no projection: this is a SKIP by design, not a
+        # failure, and it must not read as "the graph holds no parent".
+        report["error"] = "no graph projection on this client"
+        return {"entities": {}, "stats": report}
+    try:
+        proj = get_proj()
+        from tortoise.entity_reads import list_layer
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        report["error"] = f"{type(exc).__name__}: {exc}"
+        return {"entities": {}, "stats": report}
+    #: Which layer a container kind belongs to. Derived from the SAME predicate the
+    #: binder uses (`kind_layers.declares_subject`), never a literal list, so a pack
+    #: that adds a container kind does not silently land in the wrong layer.
+    from tortoise.kind_layers import declares_subject
+
+    batch_folds = {normalize_entity_name(str((e or {}).get("name") or ""))
+                   for e in entities if (e or {}).get("name")}
+    found: dict[str, dict] = {}
+    for kind in sorted(wanted):
+        label = "Subject" if declares_subject(kind) else "Object"
+        try:
+            rows, _total = list_layer(proj, label, limit=limit, kind=kind)
+        except Exception as exc:  # noqa: BLE001, RUF100 — best-effort read
+            report["error"] = f"{type(exc).__name__}: {exc}"
+            continue
+        report["ran"] = True
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            name = str(row.get("name") or "").strip()
+            rid = str(row.get("id") or "").strip()
+            # ⛔ An alias CARRIER (`resolved_from` set) is not a container of its
+            # own: it is the retired spelling of one, and offering both is how one
+            # parent is counted twice.
+            if not (name and rid) or row.get("resolved_from"):
+                continue
+            fold = normalize_entity_name(name)
+            if not fold or fold in batch_folds or fold in found:
+                continue
+            found[fold] = {
+                "id": rid,
+                "name": name,
+                "kind": str(row.get("objectKind") or row.get("subjectKind")
+                            or kind),
+                "summary": str(row.get("summary") or "")[:160],
+            }
+    report["candidates"] = len(found)
+    report["capped"] = len(found) >= limit
+    return {"entities": found, "stats": report}
+
+
+def _kind_equivalent(left: object, right: object) -> bool:
+    """Do two kind spellings name the same kind (``feature`` ≡ ``ns:feature``)?
+
+    The same fold ``connection_dispatch`` applies, restated here because this seam
+    only needs the equivalence for its own read-side kind selection — the dispatch
+    remains the owner of what may be OFFERED.
+    """
+    a, b = str(left or "").strip().casefold(), str(right or "").strip().casefold()
+    if not a or not b:
+        return False
+    return a == b or a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
 def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     """D7: ONE batched Cypher fetches aboutObject names + when/created_at
     for the candidate point ids and merges them INTO the row dicts (in
@@ -11987,6 +12111,32 @@ def _resolve_relation_endpoint(name: str, exact: set[str],
     return hits[0] if len(hits) == 1 else None
 
 
+def _resolve_store_endpoint(name: str, stored_by_fold: Mapping) -> Mapping | None:
+    """``#15701``: the EXISTING graph entity an endpoint names, or ``None``.
+
+    The read-only half of a cross-document edge: the endpoint is a node an earlier
+    document minted, so this resolves it instead of failing ``#10999``'s
+    never-mint gate. ⛔ It can never return something to CREATE — the row comes from
+    the caller's own bounded store read, and carries the graph id the write leg
+    resolves against.
+
+    Resolution is EXACT-name first, then one fold key; a name whose two fold keys
+    point at DIFFERENT stored rows is ambiguous and resolves to nothing (the same
+    never-guess rule :func:`_resolve_relation_endpoint` applies to emitted names).
+    """
+    ref = str(name or "").strip()
+    if not ref or not stored_by_fold:
+        return None
+    hits: dict[str, Mapping] = {}
+    for key in _endpoint_fold_keys(ref):
+        row = stored_by_fold.get(key)
+        if isinstance(row, Mapping):
+            hits.setdefault(str(row.get("id") or key), row)
+    if len(hits) == 1:
+        return next(iter(hits.values()))
+    return None
+
+
 def _relation_candidates(value, _depth: int = 0) -> list:
     """The ONE rule both relation ARRIVALS are judged by (**#11333**).
 
@@ -12050,13 +12200,26 @@ def _relation_candidates(value, _depth: int = 0) -> list:
 
 
 def _assemble_relations(embed_list: dict, payload_entities: list[dict],
-                        warnings: list[str]) -> tuple[list[dict], int]:
+                        warnings: list[str], *,
+                        store_entities: Mapping | None = None,
+                        resolved_store: dict | None = None,
+                        ) -> tuple[list[dict], int]:
     """Validate the emission's entity↔entity relations. Returns
     ``(kept, dropped_count)``.
 
     ``payload_entities`` is the FINAL entity list this emission produced (post
     frequency gate, post dedup) — resolving against the raw embed list would
     admit an endpoint whose own entity never commits, i.e. an edge to nothing.
+
+    ``#15701`` — **``store_entities`` is the READ-ONLY half of a cross-document
+    edge.** A relation whose endpoint is an entity minted by an EARLIER document
+    (the stage-3 parent link) resolves against the stored rows instead of failing
+    ``#10999``'s "never mint an endpoint" gate, ⛔ and nothing is added to
+    ``payload_entities``: the graph already holds that node, so re-creating it
+    would be a duplicate, not a link. Every store-resolved endpoint is recorded in
+    ``resolved_store`` (``{name: {id, name, kind}}``) so the capture's write leg can
+    resolve the name to the existing id. Both endpoints store-only is REFUSED — an
+    edge between two pre-existing nodes is not this capture's assertion.
     """
     raw = embed_list.get("relations")
     if raw is None:
@@ -12098,6 +12261,21 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
              for e in payload_entities if isinstance(e, dict)}
     exact.discard("")
     folded = _endpoint_fold_index(exact)
+    # `#15701`: the stored rows a cross-document endpoint may name, keyed by the same
+    # fold the emitted names use — so an endpoint differing only by case resolves
+    # against the graph node it means rather than being reported as "not produced
+    # by this emission".
+    stored_by_fold: dict[str, dict] = {}
+    for _key, _row in (store_entities or {}).items():
+        if not isinstance(_row, Mapping):
+            continue
+        _rid = str(_row.get("id") or "")
+        _nm = str(_row.get("name") or "").strip()
+        if not (_rid and _nm):
+            continue
+        for _fold_key in _endpoint_fold_keys(_nm):
+            stored_by_fold.setdefault(_fold_key, {**_row, "id": _rid,
+                                                 "name": _nm})
 
     declared = _declared_relation_predicates()
     # Case-folded view of the declared vocabulary, carrying the DECLARED
@@ -12198,6 +12376,14 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             dropped += 1
             continue
         r_src = _resolve_relation_endpoint(src, exact, folded)
+        _src_store = None
+        if r_src is None:
+            # `#15701`: an endpoint minted by an EARLIER document resolves READ-ONLY
+            # against the stored rows. Nothing is added to `payload_entities` — the
+            # node exists, and re-creating it is a duplicate, not a link.
+            _src_store = _resolve_store_endpoint(src, stored_by_fold)
+            if _src_store is not None:
+                r_src = str(_src_store["name"])
         if r_src is None:
             warnings.append(
                 f"relations[{i}] endpoint '{_clip(src, 40)}' does not resolve "
@@ -12206,6 +12392,11 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             dropped += 1
             continue
         r_dst = _resolve_relation_endpoint(dst, exact, folded)
+        _dst_store = None
+        if r_dst is None:
+            _dst_store = _resolve_store_endpoint(dst, stored_by_fold)
+            if _dst_store is not None:
+                r_dst = str(_dst_store["name"])
         if r_dst is None:
             warnings.append(
                 f"relations[{i}] endpoint '{_clip(dst, 40)}' does not resolve "
@@ -12213,6 +12404,27 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                 "(#10999: an endpoint is never invented)")
             dropped += 1
             continue
+        # ⛔ BOTH endpoints store-only is REFUSED (`#15701`): an edge between two
+        # pre-existing nodes is not an assertion this capture made about its own
+        # content, and the dispatch has no way to state which side it added.
+        if _src_store is not None and _dst_store is not None:
+            warnings.append(
+                f"relations[{i}] names two entities this emission did NOT "
+                "produce — dropped (a relation must attach the capture's own "
+                "content to an existing node, never two existing nodes)")
+            dropped += 1
+            continue
+        for _side, _row in (("src", _src_store), ("dst", _dst_store)):
+            if _row is None:
+                continue
+            if resolved_store is not None:
+                resolved_store[str(_row["name"])] = {
+                    "id": str(_row["id"]), "name": str(_row["name"]),
+                    "kind": str(_row.get("kind") or "")}
+            warnings.append(
+                f"relations[{i}] {_side} '{_clip(str(_row['name']), 40)}' is an "
+                f"EXISTING graph entity ({_row['id']}) named by this document — "
+                "resolved read-only, NOT re-created")
         # ⛔ The self-relation test runs on the RESOLVED names ONLY, and they are
         # the identity the edge would actually carry. A RAW fold test looks
         # equivalent and is not: two entities whose names differ only in case are
@@ -12456,7 +12668,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   edus: list[dict] | None = None,
                   merge_flagged: frozenset[str] | set[str] = frozenset(),
                   hold_store: object | None = None,
-                  held_entities: Mapping[str, str] | object | None = None) -> dict:
+                  held_entities: Mapping[str, str] | object | None = None,
+                  store_entities: Mapping | None = None) -> dict:
     """S5: deterministic embed EXECUTION (not a flash prompt).
 
     Maps the complete embed list to the Layer-1 commit payload in dependency
@@ -14519,8 +14732,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # NOT for a missing consumer. ⛔ Do NOT read #11001 as this channel's
     # writer: it owned the DIFFERENT population (the pack-declared hierarchy).
     # Whatever #11237 decides, it CONSUMES that verdict, never re-derives it.
+    #: `#15701`: the stored nodes this emission's relations named, in the write
+    #: leg's own shape (``{name: {id, name, kind}}``). Empty when no relation reached
+    #: an already-stored entity — the block is always PRESENT so a reader cannot
+    #: mistake "this emission linked nothing existing" for "the resolution did not run".
+    resolved_store_entities: dict = {}
     payload_relations, relations_dropped = _assemble_relations(
-        embed_list, payload_entities, warnings)
+        embed_list, payload_entities, warnings,
+        # #15701: the read-only half of a cross-document edge. A relation naming a
+        # node an EARLIER document minted resolves against this map instead of
+        # being dropped as "not produced by this emission" — and every resolved
+        # name/id pair is reported so the capture's write leg can link it.
+        store_entities=store_entities,
+        resolved_store=resolved_store_entities)
     # ── #10997 SETTLE the drained claims (review P0) ───────────────────────
     # ⛔ A drained item is confirmed ONLY if its Point survived the prune above,
     # and every other claim is RELEASED back to `pending` — otherwise the store
@@ -14780,6 +15004,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "warnings": warnings,
         "minted_kinds": minted,
         "relations": payload_relations,   # #10999 — RESULT-level (see above)
+        # #15701: which EXISTING entities this capture's relations named, so the
+        # write leg can resolve those endpoints read-only instead of dropping the
+        # edge (the cross-document parent link).
+        "resolved_store_entities": resolved_store_entities,
         "held": held,                  # #10997: HELD — never minted (I1), never dropped (I2)
         "held_drained": held_drained,  # DRAIN ATTEMPTS this run, each with its own "committed" flag (not a committed count)
         "hold": {"store_supplied": hold_store is not None,
@@ -17927,6 +18155,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # universe the search may answer with.
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
                                  "warnings": []}
+    #: `#15701`: the already-stored containers stage 3 may offer a new part as its
+    #: parent, read ONCE here and reused by the write leg (`execute_embed`), so the
+    #: candidate the dispatch chose and the endpoint the writer resolves are the same
+    #: row. Empty when no read ran — the cross-document arm then simply offers
+    #: nothing, which is the pre-change behaviour.
+    _store_parents: dict = {}
+    _store_parent_report: dict = {}
+    _s3_escalate_stats: dict = {}
+    _jev_available = False
     if complete_list and (complete_list.get("entities") or []):
         # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
         # review). The dict above is REBOUND from `_cd` a few lines below, so a
@@ -17937,22 +18174,64 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # the result.
         _arm_warnings: list[str] = []
         try:
-            from tortoise.connection_dispatch import dispatch_connections
+            from tortoise.connection_dispatch import (
+                containment_declarations,
+                dispatch_connections,
+            )
+
+            # ── `#15701`: the CROSS-DOCUMENT parent read ────────────────────
+            # Stage 1 already reuses an earlier document's parent id; stage 3's parent
+            # search, however, only ever looked at THIS document's entities, so
+            # `T-cross-document` measured `relation_recall 0.000` with `reuse_ok 1.000`.
+            # One bounded, kind-constrained read of the containers that already exist
+            # (`_store_container_candidates` — the layer list, not a new Cypher site)
+            # gives the dispatch something to offer. It is a READ, it never mints, and
+            # a failure here costs only the cross-document arm.
+            try:
+                _store_read = _store_container_candidates(
+                    sdk, complete_list.get("entities"),
+                    containment_declarations())
+                _store_parents = dict(_store_read.get("entities") or {})
+                _store_parent_report = dict(_store_read.get("stats") or {})
+            except Exception as _store_exc:
+                _arm_warnings.append(
+                    "connection dispatch: the cross-document parent read failed "
+                    f"({type(_store_exc).__name__}: {_store_exc}) — this capture "
+                    "offered no already-stored parent")
 
             # The ladder's CLOSED-CHOICE rung is armed only when `TORTOISE_S3_DISPATCH_JEV`
-            # is set (see `_s3_dispatch_jev_enabled`). ⛔ Leaving it unset does NOT make
+            # is set (see `_s3_dispatch_jev_enabled`) **and** the seam holds a
+            # credential. ⛔ Leaving it unset does NOT make
             # the dispatch band-only: the ESCALATE rung below is ON by default (#15629),
             # so an ambiguous decision goes to the box's chat model and is `held` only
             # when that rung cannot answer. Band-only needs BOTH flags off. The decider
             # is constructed here and called inside the dispatch, so an absent
             # credential fails closed (`classify_tail` counts `unavailable` and assigns
             # nothing).
+            #
+            # ⛔ `#15701`: the credential is checked BEFORE arming, so an unkeyed box
+            # reports `jev_available: False` instead of a rung that was "armed" and
+            # answered nothing — the same answer for two different worlds ("no key"
+            # vs "the model declined"), which is exactly what `is_available` exists to
+            # separate. It spends nothing and contacts nothing.
             _s3_decider = None
+            _jev_available = False
             if _s3_dispatch_jev_enabled():
                 try:
-                    from tortoise.s2_decision_seam import classify_decider
+                    from tortoise.s2_decision_seam import (
+                        classify_decider,
+                        is_available,
+                    )
 
-                    _s3_decider = classify_decider()
+                    _jev_available = bool(is_available())
+                    if _jev_available:
+                        _s3_decider = classify_decider()
+                    else:
+                        _arm_warnings.append(
+                            "connection dispatch: TORTOISE_S3_DISPATCH_JEV is set "
+                            "but no decision-model credential resolves — the jev "
+                            "rung is NOT armed and ambiguous decisions fall to the "
+                            "escalate rung (or stay held with it off)")
                 except Exception as _dec_exc:
                     _arm_warnings.append(
                         "connection dispatch: the jev rung could not be armed "
@@ -17980,7 +18259,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # it is a gap in the dispatch seam rather than one this flag introduces;
             # tracked as `#15635` and not claimed as repaired here.
             _s3_escalate = None
-            _s3_escalate_stats: dict = {}
             if _s3_dispatch_escalate_enabled():
                 try:
                     from tortoise.llm_choice import as_escalate
@@ -17991,8 +18269,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "connection dispatch: the escalate rung could not be armed "
                         f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
                         "ambiguous decision the closed-choice rung declines stays held")
-            _cd = dispatch_connections(complete_list, decider=_s3_decider,
-                                       escalate=_s3_escalate)
+            _cd = dispatch_connections(
+                complete_list, decider=_s3_decider, escalate=_s3_escalate,
+                store_entities=_store_parents or None)
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})
                 _cd_stats["cost_usd"] = (
@@ -18032,6 +18311,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "type-dispatched connection was proposed for this capture "
                 "(pre-#14910 stage-3 behaviour)")
             _bump_census_class(error_census, "connection_dispatch_failed")
+
+    # ── `#15635` / `#15701`: the dispatch rungs' spend reaches the SESSION row ─
+    # ⛔ OUTSIDE the try/except above, deliberately: a dispatch that raised after its
+    # rung had already spent money must still report that money. Before this, neither
+    # rung was in `stats["llm"]` at all — the dispatch receipt carried them and the
+    # session total did not, so a capture that paid for connection decisions
+    # under-reported its own spend (#3359's undercount, one stage over).
+    try:
+        rollup_dispatch_spend(
+            llm_stats, connection_dispatch.get("stats") or {}, _s3_escalate_stats)
+    except Exception as _roll_exc:  # noqa: BLE001, RUF100 — never block a capture
+        connection_dispatch.setdefault("warnings", []).append(
+            "connection dispatch: the rung spend could not be rolled into the "
+            f"session LLM totals ({type(_roll_exc).__name__}: {_roll_exc}) — the "
+            "dispatch receipt still carries it")
+    _cd_report = connection_dispatch.setdefault("stats", {})
+    _cd_report["jev_available"] = bool(_jev_available)
+    _cd_report["store_parent_read"] = _store_parent_report
 
     # ── the CROSS-ARM VETO (#14983 / #14978 review round 7, finding 4) ─────
     # ⛔ `writes_nand` gates the verdicts the dispatch writes. It does NOT gate the
@@ -18259,7 +18556,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                                held_entities={h["name"]: h.get("reason", "")
                                               for h in resolution_held},
                                merge_flagged=_merge_flagged_contents(
-                                   vet_s2_stats, vet_union_stats))
+                                   vet_s2_stats, vet_union_stats),
+                               # #15701: the read-only endpoints a
+                               # cross-document relation may name — the SAME rows
+                               # stage 3 offered as parent candidates, so the
+                               # dispatch's choice and the writer's resolution
+                               # cannot disagree.
+                               store_entities=_store_parents or None)
     except Exception as e:  # S5 must NEVER block the pipeline (design §7.4)
         errors.append(f"S5 failed: {type(e).__name__}: {e}")
         # D1 (#1746): deterministic class for the previously-uncensused S5
@@ -19710,6 +20013,83 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
                 # #5868: this merge could not represent its sum either
                 llm_stats["route_cost_overflows"] = (
                     int(llm_stats.get("route_cost_overflows", 0)) + 1)
+
+
+def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
+                          escalate_stats: Mapping | None = None) -> None:
+    """``#15635``/``#15701``: fold Stage 3's TWO model rungs into the session row.
+
+    **The measured gap.** Both rungs metered their own calls — the ``jev`` closed
+    choice into ``connection_dispatch.stats["jev"]`` and the escalation into a
+    caller-owned dict — and NEITHER reached ``stats["llm"]``, so a capture that paid
+    for connection decisions reported the spend only inside the dispatch receipt's
+    own block: one session total that silently excluded a stage's money (the ``#3359``
+    undercount one layer over).
+
+    **Pricing, and what it never invents.** A provider-reported charge is
+    authoritative and is used as-is. A route that reports no charge is priced from the
+    committed rate table over the tokens it DID report (``#5058`` — the zero floor),
+    and the bucket records ``calls_priced_from_table`` so a reader can tell the two
+    price books apart. With neither a charge nor tokens, the calls are disclosed as
+    ``calls_without_cost`` — an unreported charge must never render as a free call.
+
+    ``by_stage`` is the key the session row's breakdown already uses
+    (``dispatch_jev`` / ``dispatch_escalate``), so the dispatch's money is visible per
+    rung beside every other stage rather than as one opaque number.
+    """
+    for stage, raw in (("dispatch_escalate", dict(escalate_stats or {})),
+                       ("dispatch_jev", dict((cd_stats or {}).get("jev") or {}))):
+        if not isinstance(raw, Mapping):
+            continue
+        calls = int(raw.get("calls") or 0)
+        if calls <= 0:
+            continue
+        provider = str(raw.get("provider") or "unknown")
+        model = str(raw.get("model") or "unknown")
+        prompt = int(raw.get("input_tokens") or 0)
+        completion = int(raw.get("output_tokens") or 0)
+        charge = raw.get("cost_usd")
+        try:
+            charge_usd = None if charge is None else float(charge)
+        except (TypeError, ValueError):
+            charge_usd = None
+        if charge_usd is not None and not math.isfinite(charge_usd):
+            charge_usd = None
+        priced_from_table = 0
+        if charge_usd is None or (
+                charge_usd == 0.0 and not raw.get("cost_reported")
+                and (prompt or completion)):
+            table_usd, _entry = price_tokens(
+                provider, model, prompt_tokens=prompt,
+                completion_tokens=completion)
+            if table_usd is not None:
+                charge_usd = table_usd
+                priced_from_table = calls
+        unpriced = 0 if charge_usd is not None else calls
+        bucket = _empty_cost_bucket()
+        bucket["calls"] = calls
+        bucket["prompt_tokens"] = prompt
+        bucket["completion_tokens"] = completion
+        bucket["prompt_cache_hit_tokens"] = 0
+        bucket["prompt_cache_miss_tokens"] = prompt
+        bucket["cost_usd"] = round(float(charge_usd or 0.0), 6)
+        bucket["calls_without_cost"] = unpriced
+        bucket["calls_priced_from_table"] = priced_from_table
+        bucket["usage_present"] = bool(prompt or completion
+                                       or charge_usd is not None)
+        stage_stats = {
+            "attempts": calls,
+            "cost": {
+                "calls": calls,
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "cost_usd": float(charge_usd or 0.0),
+                "calls_without_cost": unpriced,
+                "calls_priced_from_table": priced_from_table,
+                "by_route": {provider: {model: bucket}},
+            },
+        }
+        _rollup_llm(llm_stats, stage_stats, stage)
 
 
 def _rollup_recovery(recovery_stats: dict, stage_stats: dict) -> None:
