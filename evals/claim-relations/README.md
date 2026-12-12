@@ -159,6 +159,15 @@ not read `15-16/17` as the shipped conflict cell of a head after `#15892` + `#15
 block below separates each head on purpose. The `3-5/55` FALSE-ALARM range is unchanged by the
 gate (all six post-`#15892`+`#15835` runs sat at its floor, `3`).
 
+⛔ **THOSE NUMBERS PREDATE THE ORDERING RULE.** The live eval was run at a head that carried the
+`NEWER:` slot but not yet the rule that a direction stated AFTER the deciding `LABEL:` line is
+held (`_parse_confirm`: `newer_matches[-1].start() > label_matches[-1].start()` → `(None, True)`).
+The measured parser ACCEPTED such a reply, so `held: 0` measures the class the prompt asks for and
+not that one; no run reported a post-label reply, and the rule can only turn an accepted
+confirmation into a hold, never the reverse — but the cell is unmeasured for it until the eval is
+re-run at a head that carries the rule. ⛔ Do not relax the rule to fit the old number (`#15835`
+plan: "NEVER relax fail-closed parsing").
+
 ⛔ **ALL THREE CELLS ARE EVERY RUN'S RANGE, AND THIS TABLE MUST AGREE WITH THE PROSE BELOW
 IT.** The paragraph under this table enumerates the runs the range is built from (`4-5`
 authoring, `3` later, `5` at `b0145ec`), so the aggregate min is **3** and the max is **5**;
@@ -930,9 +939,12 @@ not left in a chat — is that aesthetic judgements are *encoded requirements*: 
 and still critical for a founder handing autonomy to agents. Under that reading these two
 are **correct**, so an armed row's recorded false alarms on these two ARE these
 pairs, not errors — rather than carrying them as wrong. ⛔ They are NOT the only false
-alarms any mechanism records at this head: the `llm-escalate` row records more and the
-count moves between runs, and the report-class alarms at this head are `report-005` /
-`report-014` (record-vs-world, `production` shape only) and the past-belief over-write
+alarms any mechanism records: the `llm-escalate` row records more and the count moves
+between runs, and the report-class alarms on the PRE-`#15892` `production` shape were
+`report-005` / `report-014` — both **CLOSED** at the shipped head (`0/3` on each shape,
+`0/6` overall; see the by-class table below), so the recurring extra alarm on the armed
+`labelled` row is `report-015`, not
+these two. On the shipped head the single past-belief over-write alarm is
 `polarity-001` — the reversed-order update `report-021` is CLOSED where the direction is
 DECLARED (`#15835`'s gate; an undeclared or mis-declared direction is still prompt credit — see
 the by-class table's own scoping) and is no longer one of them. See the by-class UNION table

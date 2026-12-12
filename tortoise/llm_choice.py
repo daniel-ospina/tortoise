@@ -426,13 +426,17 @@ def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
     """The one offered label on the reply's ``LABEL:`` line — or ``None``.
 
     The label half of :func:`_parse_confirm`; kept as a name because a label-only
-    reader, one with no direction question, should not have to unpack a tuple.
+    reader that wants a plain label should not have to unpack a tuple. ⚠️ **IT STILL
+    APPLIES THE DIRECTION GATE**, so a `replacement` additionally requires a preceding
+    ``NEWER:`` line — a caller that asks NO direction question must not use this helper,
+    or it will silently lose every confirmation the model wrote in the old two-line
+    format.
     ⛔ FAIL-CLOSED, and the fail-closed direction matters more here than anywhere else
     in this module: Stage 2 runs only on a PROPOSED WRITE, so an unparseable
     confirmation must not fall back to "then the write stands". No ``LABEL:`` line at
-    all, a label that is not offered, two offered labels on the line — every one of
-    those is ``None``, and ``connection_dispatch`` reads ``None`` as "this rung did not
-    answer" and holds the pair, writing nothing.
+    all, a label that is not offered, two offered labels on the line, a `replacement`
+    with no usable direction — every one of those is ``None``, and ``connection_dispatch``
+    reads ``None`` as "this rung did not answer" and holds the pair, writing nothing.
 
     ⛔ The label is read ONLY from a line that STARTS with ``LABEL:`` — never from the
     ``REASON:`` prose, where a model naturally writes words like "not a contradiction"
@@ -446,8 +450,9 @@ def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
 def _parse_confirm(reply: object, offered: Sequence[str]) -> tuple[str | None, bool]:
     """``(label or None, direction_vetoed)`` from one Stage-2 confirmation (#15835).
 
-    The label is parsed exactly as :func:`_confirmed_label` documents. The second
-    element answers a DIFFERENT question — *"was a `replacement` withheld or voided
+    The label is parsed exactly as :func:`_confirmed_label` documents — including its
+    fail-closed list, which this function extends with the direction cases below. The
+    second element answers a DIFFERENT question — *"was a `replacement` withheld or voided
     because the model put the update on the wrong side?"* — so the meter can report the
     direction veto separately from an ordinary label change or an unparseable hold.
 
