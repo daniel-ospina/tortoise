@@ -15987,6 +15987,18 @@ def stamp_batch_source_identity(
     #: One source in the whole batch ⇒ an unanchorable item inherits it. Two or more ⇒
     #: no inheritance, because picking one would be the guess described above.
     _fallback_source = next(iter(_all_sources)) if len(_all_sources) == 1 else ""
+    #: ⛔ AN INPUT THAT ALREADY DECLARES MORE THAN ONE SOURCE IS NOT RE-READ AS ONE
+    #: (#16005 review, measured). Re-stamping this function's own output recomputed the
+    #: source set from `edus` alone — empty on a second pass — so the items deliberately
+    #: left UNSTATED inherited the session source, and the dispatcher then saw two
+    #: IDENTICAL stamps and let the cross-document replacement land: marker `True` →
+    #: marker `False`, stamps `[None, None]` → `['session:S1', 'session:S1']`, verdict
+    #: `supersedes`, one `supersede_pairs` entry. So the known fact suppresses the
+    #: sole-source inheritance and ORs into the marker: a batch cannot be laundered into
+    #: single-source by stamping it twice.
+    _known_multi = bool(embed_list.get("_multi_source"))
+    if _known_multi:
+        _fallback_source = ""
 
     #: EVERY turn's text, normalised ONCE — the anchor compares a quote against it, and
     #: re-normalising per item would be the same work for each of them.
@@ -16037,7 +16049,7 @@ def stamp_batch_source_identity(
             #: `connection_dispatch.dispatch_connections` reads it into
             #: `triage_pairs(multi_source=...)`, which is what makes `_same_source`
             #: refuse the replacement.
-            "_multi_source": len(_all_sources) > 1,
+            "_multi_source": len(_all_sources) > 1 or _known_multi,
             "points": [_stamped(_i) for _i in _points],
             "events": [_stamped(_i) for _i in _events]}
 
