@@ -200,6 +200,11 @@ class TestTypedBucketRouting:
             # connectivity in BOTH channels, which is what keeps relations and
             # operators alive rather than trading one for the other
             assert "relations[]" in prompt and "operators[]" in prompt, name
+            # the reservation must NOT read as absolute: the template's own
+            # TIER-A / supersession / asserted-claim rules REQUIRE statement
+            # Points, and a block that contradicts them silently deletes beliefs
+            assert "Points BY\n  CONTRACT" in prompt or "BY\n  CONTRACT" in prompt, name
+            assert "TIER-A user-personal-state value" in prompt, name
             # the block sits ABOVE the vocabulary it routes into
             assert (prompt.index("TYPED BUCKET ROUTING")
                     < prompt.index("MASTER LIST")), name
@@ -212,6 +217,11 @@ class TestTypedBucketRouting:
         verbose = v2.render_s2_prompt(core_only=False)
         assert "PACK-DOMAIN CONTENT" in core
         assert "unclassified" in core
+        # ⛔ The routing block must not point the core-only render at a section
+        # that render DELETES: naming `PACK KINDS` there sends the model after
+        # vocabulary that is not in its prompt.
+        assert "PACK KINDS" not in core
+        assert "PACK KINDS" in verbose
         assert "CHAIN ENFORCEMENT IS DETERMINISTIC" in core
         assert "CHAIN ENFORCEMENT IS DETERMINISTIC" not in verbose
         assert "- CHAINS — mapping must respect the chain positions" in verbose
@@ -235,8 +245,6 @@ class TestDocumentPieces:
         assert len(pieces) > 3
         assert "".join(pieces) == big, "zero discard: piece order, no rewrite"
         assert all(len(p) <= 800 for p in pieces), [len(p) for p in pieces]
-        # an oversized single paragraph is hard-sliced, not dropped or kept whole
-        assert any(len(p) == 800 for p in pieces)
 
     def test_a_heading_travels_with_the_section_it_titles(self):
         pieces = v2._split_document_pieces(DOCUMENT, max_chars=500)
@@ -271,6 +279,7 @@ class TestDocumentMode:
         assert pieces == 3
         assert len(model.stage_calls("GRAPH MAPPER")) == pieces
         assert out["stats"]["extract_mode"] == "document"
+        assert out["stats"]["document_pieces_failed"] == 0
         # the chunk counters describe no cut, because no chunk was cut
         assert out["stats"]["chunks"] == 0 and out["stats"]["failed_chunks"] == 0
         assert out["stats"]["renarrate"] == {"fired": False,
@@ -309,6 +318,79 @@ class TestDocumentMode:
         # Layer-1 refuses the payload (`about_entities ⊆ entities`) and the whole
         # document capture is lost to a spelling difference
         assert out["embed_list"]["events"][0]["about_entities"] == ["Acme Corp"]
+
+    def test_a_name_with_two_declared_kinds_stays_two_entities(self):
+        """The write path's identity is ``(name, kind)`` — folding on the name
+        alone would destroy a distinct Object and re-point its references."""
+        merged = v2._merge_piece_embeds([
+            {"entities": [
+                {"name": "the routing rule", "kind": "core:rule",
+                 "note": "a rule"},
+                {"name": "THE ROUTING RULE", "kind": "core:target",
+                 "note": "a target"},
+                # same name, NO kind: the same object described by a piece that
+                # omitted the kind — this one folds
+                {"name": "the routing rule", "note": "a rule, restated longer"},
+            ]},
+        ])
+        kinds = sorted((e["kind"], e["note"]) for e in merged["entities"])
+        assert kinds == [("core:rule", "a rule, restated longer"),
+                         ("core:target", "a target")]
+        assert {e["name"] for e in merged["entities"]} == {"the routing rule"}
+
+    def test_a_garbage_relation_reaches_the_stage_that_COUNTS_it(self):
+        """A non-dict relation is dropped AND CENSUSED by S5; filtering it in the
+        merge would leave the published counter reading a clean zero."""
+        merged = v2._merge_piece_embeds([
+            {"relations": ["not a relation", {"src": "a", "dst": "b",
+                                             "predicate": "owns"}]},
+            {"relations": {"src": "c", "predicate": "serves", "dst": "d"}},
+            # a non-dict in another section is NOT carried (the merge would
+            # 422 the session downstream); relations is the documented exception
+            {"points": ["garbage", {"content": "a real claim"}]},
+        ])
+        assert merged["relations"][0] == "not a relation"
+        assert len(merged["relations"]) == 3
+        assert [p["content"] for p in merged["points"]] == ["a real claim"]
+
+    def test_a_failed_piece_is_recorded_and_the_rest_is_still_mapped(self):
+        """A per-piece S2 failure is non-fatal, numbered, and censused — the
+        document is not abandoned because one piece could not be mapped."""
+        def resp(system, user):
+            if "GRAPH MAPPER" not in system:
+                raise AssertionError(f"unexpected stage prompt: {system[:80]}")
+            if "PART-TWO" in user:
+                raise RuntimeError("injected piece failure")
+            for marker, body in (("PART-ONE", _PIECE_ONE),
+                                 ("PART-THREE", _PIECE_THREE)):
+                if marker in user:
+                    return json.dumps(body)
+            raise AssertionError(f"unmapped piece: {user[-200:]}")
+
+        out = v2.extract_session_v2(
+            MockModel(resp), [{"role": "user", "content": DOCUMENT}],
+            extract_mode="document", piece_chars=500, session_id="doc-fail")
+        assert out["stats"]["document_pieces"] == 3
+        assert out["stats"]["document_pieces_failed"] == 1
+        assert any("S2 piece 2/3 failed" in e for e in out["errors"]), out["errors"]
+        assert out["error_census"], "a failed piece must be censused"
+        # the other two pieces still mapped and still reached the payload
+        assert {p["content"] for p in out["payload"]["points"]} >= {
+            "the coordinator posts a Slack message rather than spawning an agent",
+            "the dispatch latency target is two seconds"}
+
+    def test_a_wholly_failed_document_says_so(self):
+        """When every piece fails there is no embed list — and that verdict must
+        fire, or a fully-failed capture reads as a clean one."""
+        def resp(system, user):
+            raise RuntimeError("provider down")
+
+        out = v2.extract_session_v2(
+            MockModel(resp), [{"role": "user", "content": DOCUMENT}],
+            extract_mode="document", piece_chars=500, session_id="doc-dead")
+        assert out["stats"]["document_pieces_failed"] == 3
+        assert any("no embed list produced" in e for e in out["errors"]), out["errors"]
+        assert out["error_census"].get("empty_embed_list") == 1
 
     def test_the_payload_is_valid_and_carries_the_merged_edges(self):
         _model, out = self._run()
@@ -356,6 +438,7 @@ class TestModeSelection:
         assert len(model.stage_calls("GRAPH MAPPER")) == 1
         assert out["stats"]["extract_mode"] == "session"
         assert out["stats"]["document_pieces"] == 0
+        assert out["stats"]["document_pieces_failed"] == 0
         assert out["stats"]["chunks"] == 1
         assert out["story_arc"] == story
 

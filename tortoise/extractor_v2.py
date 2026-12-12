@@ -2335,11 +2335,17 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
 - `points[]` (`statement`): Reserve `points[]` ONLY for rationales, justifications,
   supporting/opposing arguments, caveats, or epistemic evidence bearing on another
   entity, event, or claim — NOT as a catch-all bucket for rules, targets, risks, or
-  decisions that already have a declared kind in OBJECTS / PACK KINDS / EVENTS.
+  decisions that already have a declared kind in the MASTER LIST.
+  EXCEPTION — the record Points this SAME template requires are Points BY
+  CONTRACT: a TIER-A user-personal-state value, the ONE statement point that
+  records a supersession, and an asserted claim/hypothesis that steers what gets
+  tested next. Never move those into `entities[]` to satisfy the reservation.
 - CONNECTIVITY (BOTH relations AND operators):
   1. Connect entities to each other via `relations[]` using declared verbs (`serves`,
      `access`, `dependsOn`, `addresses`, `hasPart`, `ownedBy`, `produces`, `realises`,
-     `causes`, `supports`, `refutes`, `related`).
+     `causes`, `supports`, `refutes`, `related`) — each verb's meaning, and any
+     `qualifier` it requires, are declared in the OUTPUT CONTRACT below (a bare
+     `access` is refused without one; `dependsOn` means PREREQUISITE only).
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
      qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
      the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
@@ -2552,6 +2558,15 @@ S2_TMPL_CORE_ONLY = S2_TMPL.replace(
     "— a later deterministic stage assigns the pack kind. Core kinds are in-context:\n"
     "emit them directly. NEVER mint a pack kind name you cannot see in the list.\n\n"
     "CONDENSED SEMANTIC CORE",
+).replace(
+    # #14936 review (P2-5): the bucket-routing block tells the model to take each
+    # item's kind "from OBJECTS / PACK KINDS / SUBJECTS" — but THIS render removes
+    # the pack vocabulary, so naming that section sends the model after something
+    # that is not in the prompt (and tempts it to mint a pack kind the same render
+    # forbids). The routing rule is kept; only the section reference is corrected
+    # to the sentinel this render actually teaches.
+    "exact kind from OBJECTS / PACK KINDS /\n  SUBJECTS.",
+    "exact kind from OBJECTS / SUBJECTS —\n  pack-domain content is `unclassified`.",
 )
 
 
@@ -5691,16 +5706,6 @@ _DOCUMENT_PIECE_BOUNDARY = re.compile(r"\n(?=#{1,6}[ \t])|\n\n")
 _DOCUMENT_HEADING_ONLY = re.compile(r"\A#{1,6}[ \t][^\n]*\n*\Z")
 
 #: The sections one piece's S2 output contributes to the merge, in order.
-#: ⛔ COMPLETE on purpose: a section this tuple omits is a section EVERY piece
-#: silently drops, and the loss is invisible downstream (`#15960` measured it on
-#: the probe's copy of this list — `relations` was missing and every piece's
-#: edges were thrown away before scoring).
-_PIECE_MERGE_SECTIONS = (
-    "entities", "events", "points", "relations", "operators",
-    "chain_notes", "link_before_create", "retractions", "mentions",
-)
-
-
 def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
     """Cut a document into length-bounded pieces at STRUCTURAL boundaries.
 
@@ -5760,18 +5765,29 @@ def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
     return pieces
 
 
-def _piece_items(value: object) -> list[dict]:
+def _piece_items(value: object, *, keep_oddities: bool = False) -> list:
     """One piece's section as a list of dicts, without inventing or losing one.
 
-    Two shapes reach here and both are carried: a LIST keeps its dict members
-    (non-dict garbage is dropped — the merge cannot carry it and every
-    downstream stage would have to guard it per item), and a MAPPING is ONE item
-    (`"relations": {src, relation, dst}` is a legal single relation — the shape
-    `tools/operating_model_probe.py` accepts with `mapping_ok=True`).
+    Two shapes reach here and both are carried: a LIST keeps its dict members,
+    and a MAPPING is ONE item (`"relations": {src, relation, dst}` is a legal
+    single relation — the shape `tools/operating_model_probe.py` accepts with
+    `mapping_ok=True`).
+
+    A non-dict LIST item is normally dropped, because the merge cannot carry it
+    and every stage downstream would have to guard it per item. ``relations`` is
+    the ONE exception (``keep_oddities=True``): its S5 consumer drops and
+    **COUNTS** every mistype (`_assemble_relations` → `relations_dropped`, plus a
+    per-item warning), and that census is the only record that such an item was
+    ever emitted. Filtering it here would make a garbage edge vanish one stage
+    earlier and leave the published counter reading a clean ``0`` — the false
+    PASS shape #1789/#10999 exist to prevent. This mirrors `merge_embed_lists`,
+    which passes relation oddities through for the same reason.
     """
     if isinstance(value, Mapping):
         return [dict(value)]
     if isinstance(value, (list, tuple)):
+        if keep_oddities:
+            return list(value)
         return [item for item in value if isinstance(item, dict)]
     return []
 
@@ -5782,7 +5798,7 @@ def _fold_piece_name(name: object) -> str:
 
 
 def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]:
-    """One entity per folded NAME, carrying the RICHEST description of it.
+    """One entity per (folded NAME, KIND), carrying the RICHEST description.
 
     Pieces see the same durable object from different parts of a document, so
     the same entity is commonly emitted more than once and each row describes
@@ -5798,6 +5814,17 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
     * `supersedes` / `kind` — the first non-empty value; piece order decides
       only between equally-valid spellings.
 
+    ⛔ **The identity is the write path's identity, which is `(name, kind)`**
+    (`_merge_key` says the same for the S2 ∪ S4 union, and `execute_embed`
+    dedupes on it). Folding on the name ALONE collapsed `("the routing rule",
+    core:rule)` and `("the routing rule", core:target)` into ONE row and threw
+    the other description away — two genuinely different Layer-1 Objects, and
+    the new bucket routing makes a same-name/multi-kind emission MORE likely. A
+    row therefore folds only onto a row of the SAME kind, or onto one whose
+    kind is BLANK (a piece that omitted the kind is describing the same object,
+    not a second one); a row with a different declared kind is kept beside it,
+    under the canonical spelling.
+
     Returns ``(entities, aliases)``, where ``aliases`` maps the folded spelling
     of every folded-away NAME to the spelling the merge kept. The caller MUST
     apply it to the references (:func:`_fold_piece_refs`): a piece that wrote
@@ -5806,15 +5833,33 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
     entity — Layer-1 refuses that payload (`about_entities ⊆ entities`), i.e.
     the whole document capture would 422 on a spelling difference.
     """
-    merged: dict[str, dict] = {}
+    merged: list[dict] = []
+    by_name: dict[str, list[dict]] = {}
     aliases: dict[str, str] = {}
     for row in rows:
         key = _fold_piece_name(row.get("name"))
         if not key:                      # an unnamed row cannot be folded or written
             continue
-        kept = merged.get(key)
+        row_kind = str(row.get("kind") or "").strip().casefold()
+        kept = next(
+            (kept_row for kept_row in by_name.get(key, ())
+             if not row_kind
+             or not str(kept_row.get("kind") or "").strip()
+             or str(kept_row.get("kind") or "").strip().casefold() == row_kind),
+            None)
         if kept is None:
-            merged[key] = dict(row)
+            copy = dict(row)
+            # one SPELLING per folded name, even when the kinds differ: Layer-1
+            # resolves a reference by name, so two spellings of one name make
+            # the reference ambiguous.
+            canonical = next(
+                (str(r.get("name") or "").strip()
+                 for r in by_name.get(key, ()) if str(r.get("name") or "").strip()),
+                None)
+            if canonical:
+                copy["name"] = canonical
+            by_name.setdefault(key, []).append(copy)
+            merged.append(copy)
             continue
         canonical = str(kept.get("name") or "").strip()
         if canonical:
@@ -5832,7 +5877,7 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
                 value = str(row.get(field) or "").strip()
                 if value:
                     kept[field] = row.get(field)
-    return list(merged.values()), aliases
+    return merged, aliases
 
 
 def _fold_piece_refs(merged: dict, aliases: dict[str, str]) -> None:
@@ -5872,27 +5917,51 @@ def _fold_piece_refs(merged: dict, aliases: dict[str, str]) -> None:
         if not isinstance(item, dict):
             continue
         for field in ("src", "dst"):
-            item[field] = _fold_name(item.get(field))
+            # Only a PRESENT string is rewritten: assigning unconditionally would
+            # fabricate `src: null` on a relation that never carried the key, and
+            # a fabricated key is a shape change this fold has no business making.
+            value = item.get(field)
+            if isinstance(value, str):
+                item[field] = _fold_name(value)
 
 
 def _merge_piece_embeds(piece_embeds: list[dict]) -> dict:
     """Union N pieces' S2 outputs into ONE embed list (document mode).
 
-    Zero discard, with exactly one deliberate fold: an entity named again in a
-    later piece is the SAME durable object, so it lands once
-    (:func:`_merge_piece_entities` keeps the richest description, and every
-    reference to another spelling of it is folded onto the kept one — see
+    Zero discard, with exactly one deliberate fold: an entity emitted again in a
+    later piece under the same (name, kind) is the SAME durable object, so it
+    lands once (:func:`_merge_piece_entities` keeps the richest description, and
+    every reference to another spelling of it is folded onto the kept one — see
     :func:`_fold_piece_refs`). Every other item of every piece rides through in
     piece order — points, events, relations, operators, chain_notes and
     link_before_create are all treated as evidence, and no stage downstream may
     receive a shorter list than the pieces produced.
+
+    ``{}`` when NO piece produced a usable mapping. That is not a cosmetic
+    shape: `extract_session_v2`'s "nothing to embed" verdict is gated on a
+    falsy list, so a nine-key dict of empty lists would let a document capture
+    whose every piece FAILED publish no terminal verdict and under-count
+    ``error_census["empty_embed_list"]`` — a partial run reading as a clean one.
+    A piece that ran and answered with empty arrays is a different fact, and
+    that one does return the dict.
     """
-    merged: dict[str, list] = {name: [] for name in _PIECE_MERGE_SECTIONS}
-    for piece in piece_embeds or []:
-        if not isinstance(piece, dict):
-            continue
-        for section in _PIECE_MERGE_SECTIONS:
-            merged[section].extend(_piece_items(piece.get(section)))
+    pieces = [piece for piece in (piece_embeds or []) if isinstance(piece, dict)]
+    if not pieces:
+        return {}
+    # ⛔ The section set is DERIVED from the emit schema (``_OUTPUT_SCHEMA``), never
+    # re-listed here: a section this merge omits is a section EVERY piece silently
+    # drops, and the loss is invisible downstream (`#15960` measured it on the
+    # probe's copy of this list — `relations` was missing and every piece's edges
+    # were thrown away before scoring). Resolved at CALL time because the schema
+    # is declared below this point in the module.
+    sections = tuple(_OUTPUT_SCHEMA)
+    merged: dict[str, list] = {name: [] for name in sections}
+    for piece in pieces:
+        for section in sections:
+            # relations keep their non-dict oddities — S5 drops AND COUNTS them
+            merged[section].extend(
+                _piece_items(piece.get(section),
+                             keep_oddities=(section == "relations")))
     merged["entities"], aliases = _merge_piece_entities(merged["entities"])
     _fold_piece_refs(merged, aliases)
     return merged
@@ -17861,7 +17930,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     slot re-key) is entirely off-path, and the flag-off renders are
     byte-identical to main. Scope of that byte-identity guarantee: the
     DEFAULT (verbose) render + the shared pipeline stages — NOT the whole
-    result dict. Documented non-regressions: (a) the chain enforcer (Task 1)
+    result dict. ⛔ **THE RENDER ITSELF IS NO LONGER MAIN-IDENTICAL since #14936**:
+    the `TYPED BUCKET ROUTING` block is part of `S2_TMPL`, so BOTH renders (verbose
+    and core-only) carry it and the prompt text is a deliberate change on every
+    arm. What the flag still buys is the STAGE SHAPE it always did: the flag-off
+    run does not classify, re-stamp or re-key anything, and the pipeline stages
+    below S2 are untouched. Documented non-regressions: (a) the chain enforcer
+    (Task 1)
     runs UNCONDITIONALLY on every arm (the A/B holds it constant) and may
     deterministically rewire about_entities on the flag-off path — its
     result key reflects that run (``items_checked`` >= 1 whenever
@@ -17869,9 +17944,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     pack selection (``_select_pack_kinds``) is deliberately NOT main-identical
     since #9733: it co-selects the kinds a selected pack's own declared
     relations pair with, to a fixpoint, so a compact render of a story that
-    selects a ref-declaring pack differs from main by those kinds. The
-    byte-identity guarantee stated above is pinned to the DEFAULT VERBOSE
-    render, which is unchanged; (c) two ADDITIVE result keys (``chain_enforcer``
+    selects a ref-declaring pack differs from main by those kinds. The render
+    guarantee stated above therefore holds for the MASTER LIST's selection
+    given a story, not for the template text; (c) two ADDITIVE result keys
+    (``chain_enforcer``
     / ``classify_later``) are always present — only ``classify_later`` is
     an empty block when the flag is off.
     When set (or the env toggle is on), the stage order becomes
@@ -17993,7 +18069,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                           # nothing to map" from "a build that has no document
                           # mode".
                           "extract_mode": extract_mode,
-                          "document_pieces": 0},
+                          "document_pieces": 0,
+                          "document_pieces_failed": 0},
                 "errors": errors, "error_census": error_census,
                 # #1695 Task 5: the evidence surfaces are always present
                 # (additive keys, empty when the flag is off)
@@ -18039,6 +18116,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                            llm_stats=llm_stats, recovery_stats=recovery_stats,
                            errors=errors, error_census=error_census)
     document_pieces = int(arm.get("pieces") or 0)
+    document_pieces_failed = int(arm.get("pieces_failed") or 0)
     chunks = arm["chunks"]
     failed_chunks = arm["failed_chunks"]
     story = arm["story"]
@@ -19828,12 +19906,15 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["stats"]["elapsed_s"] = round(time.time() - t0, 1)
     result["stats"]["chunks"] = len(chunks)
     result["stats"]["failed_chunks"] = failed_chunks
-    # #14936: which FRONT produced this run, and how many pieces it was the front
-    # for. Always present on both modes (0 on a session run) so a consumer never
-    # has to infer the mode from the presence of a key, and a document run cannot
-    # be mistaken for a session run whose S1 happened to say nothing.
+    # #14936: which FRONT produced this run, and how the pieces went. Always
+    # present on both modes (0s on a session run) so a consumer never has to
+    # infer the mode from the presence of a key, and a document run cannot be
+    # mistaken for a session run whose S1 happened to say nothing — nor read as
+    # "(N pieces mapped)" when some of them failed, which `failed_chunks` (the
+    # S1 unit) cannot express.
     result["stats"]["extract_mode"] = extract_mode
     result["stats"]["document_pieces"] = document_pieces
+    result["stats"]["document_pieces_failed"] = document_pieces_failed
     result["stats"]["edus"] = len(edus)  # #2335 WI-1b: EDU(turn) count
     result["stats"]["s4_merge"] = s4_merge_stats  # E4 (#1536): no-silent-drop proof
     # #11002: the re-narrate's record — ALWAYS present, so a consumer never has
@@ -22398,18 +22479,25 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     pieces = _split_document_pieces(full_text, max_chars=piece_chars)
     piece_embeds: list[dict] = []
     s2_failed = False
+    pieces_failed = 0
     for index, piece_text in enumerate(pieces, 1):
         stage_stats: dict = {}
         try:
             piece_embeds.append(run_s2(
                 model, piece_text, master, session_date=session_date,
-                # The piece IS the source of this call, so it rides the
-                # transcript slot — `quote`/`source_turn_id` then cite text the
-                # model was actually shown.
-                edus=[{"index": 0, "role": "user", "text": piece_text}],
+                # ⛔ ``edus=None``: the piece IS the user message, so a transcript
+                # block would render the SAME text a second time inside the system
+                # prompt — O(document length) of billed input over the whole run —
+                # and with a fabricated one-turn index it also made every point
+                # cite turn 0 while `_resolve_source_turn` (which runs on the RUN's
+                # real turns at `execute_embed`) found the quote elsewhere and
+                # logged one contradiction warning per point. Without the block the
+                # quote is still emitted from the piece in the user message, and
+                # `execute_embed` resolves the turn against the real `edus`.
                 stats=stage_stats, core_only=classify_later))
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
             s2_failed = True
+            pieces_failed += 1
             errors.append(
                 f"S2 piece {index}/{len(pieces)} failed: {type(e).__name__}: {e} "
                 "— that portion is missing from the embed list")
@@ -22417,6 +22505,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
         # D4 (#1746): a partial accept is a recorded ERROR per piece — the
         # merged list is incomplete and must never read as a clean outcome.
         if stage_stats.get("partial"):
+            pieces_failed += 1
             errors.append(
                 f"S2 output partial on piece {index}/{len(pieces)} — truncated "
                 "tail dropped (embed list incomplete)")
@@ -22440,12 +22529,14 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
         "metrics": _arm_metrics(full_text, batch, vet_s2_stats,
                                 applied_discards, s2_failed=s2_failed),
         # No chunk was cut and no S1 call was made — the counters describe the
-        # passes that RAN. The piece population rides ``pieces`` instead, so
-        # `stats["chunks"]` is never a sum of two different units.
+        # passes that RAN. The piece population rides ``pieces`` /
+        # ``pieces_failed`` instead, so `stats["chunks"]` / `failed_chunks` are
+        # never a sum of two different units.
         "chunks": [],
         "failed_chunks": 0,
         "s2_failed": s2_failed,
         "pieces": len(pieces),
+        "pieces_failed": pieces_failed,
     }
 
 
