@@ -1629,16 +1629,23 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
     assert self_split["emitted_operators"] == 0, self_split
 
     # ── a NAND's pair is recorded CANONICALIZED, as `emitted_edges` does ──────
-    # The writer swaps a NAND whose endpoints carry ordered `source_turn_id`s so the
-    # NEWER claim is src, and `emitted_edges.add` happens AFTER the swap. Keying the
-    # ledger on the model's own order therefore thought the target pair was already
-    # emitted and dropped the IMPL: 2 where the writer appends 3.
+    # The writer swaps a NAND whose endpoints carry ordered source turns so the NEWER
+    # claim is src, and `emitted_edges.add` happens AFTER the swap. Keying the ledger
+    # on the model's own order therefore thought the target pair was already emitted
+    # and dropped the IMPL: 2 where the writer appends 3.
+    #
+    # ⛔ The turns come from `_resolve_source_turn` over the TRANSCRIPT (the quote is
+    # the anchor; the emission's `source_turn_id` is advisory), so the arm supplies the
+    # transcript the writer would have seen — otherwise it would be scoring an
+    # assumption the writer does not make.
     turned = [{"content": "claim one", "pointKind": "statement",
-               "source_turn_id": 0},
+               "quote": "claim one"},
               {"content": "the schema freeze", "pointKind": "statement",
-               "source_turn_id": 1},
-              {"content": "retention is thirty days", "pointKind": "statement",
-               "source_turn_id": 2}]
+               "quote": "the schema freeze"},
+              {"content": "retention is thirty days", "pointKind": "statement"}]
+    turns_edus = [{"index": 0, "role": "user", "text": "claim one"},
+                  {"index": 1, "role": "user", "text": "the schema freeze"},
+                  {"index": 2, "role": "user", "text": "retention is thirty days"}]
     canon_nand = probe.score([op_row], {
         "points": turned,
         "operators": [
@@ -1647,9 +1654,36 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
             {"op_type": "MITIGATES", "src": "retention is thirty days",
              "dst": "claim one",
              "target": {"src": "claim one", "dst": "the schema freeze"}}]},
-        0.45, menu=MENU)
+        0.45, menu=MENU, edus=turns_edus)
     # NAND (swapped to newer→older) + the materialised IMPL + the MITIGATES
     assert canon_nand["emitted_operators"] == 3, canon_nand
+
+    # ── …with the turns the WRITER derives, not the model's advisory index ──────
+    # Same pair, but the quotes anchor A to turn 2 and B to turn 1 while the model
+    # DECLARES 0 and 5. The writer's resolver makes the anchor win, so `s_t >= d_t`
+    # and nothing is swapped: `emitted_edges` holds (A, B), and a MITIGATES aimed at
+    # (B, A) therefore gets an IMPL materialised. Reading the advisory field instead
+    # swapped the pair and reported 2 where the writer appends 3.
+    contradictory = [{"content": "claim one", "pointKind": "statement",
+                      "quote": "claim one", "source_turn_id": 0},
+                     {"content": "the schema freeze", "pointKind": "statement",
+                      "quote": "the schema freeze", "source_turn_id": 5},
+                     {"content": "retention is thirty days", "pointKind": "statement"}]
+    # the anchors put A at turn 2 and B at turn 1 — the OPPOSITE order to the
+    # `source_turn_id`s the model declared
+    anchored_edus = [{"index": 0, "role": "user", "text": "some earlier context"},
+                     {"index": 1, "role": "user", "text": "the schema freeze"},
+                     {"index": 2, "role": "user", "text": "claim one"}]
+    anchored = probe.score([op_row], {
+        "points": contradictory,
+        "operators": [
+            {"op_type": "NAND", "src": "claim one",
+             "dst": "the schema freeze"},
+            {"op_type": "MITIGATES", "src": "retention is thirty days",
+             "dst": "claim one",
+             "target": {"src": "the schema freeze", "dst": "claim one"}}]},
+        0.45, menu=MENU, edus=anchored_edus)
+    assert anchored["emitted_operators"] == 3, anchored
 
 
 

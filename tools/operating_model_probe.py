@@ -171,9 +171,12 @@ only where it is not:
   the emitted atoms with its own three ref spellings, its `src == dst` self-edge gate
   (RESOLVED ids), the `emitted_edges` pair ledger as it ACCUMULATES a materialised
   target IMPL, and the NAND-direction canonicalization the writer applies BEFORE that
-  ledger records the pair — so the payload count, the materialised-target decision
-  and the endpoint leg are one decision rather than three approximations of each
-  other;
+  ledger records the pair — whose turns come from the writer's own
+  `_resolve_source_turn` over the TRANSCRIPT (the verbatim quote is the anchor and the
+  emission's `source_turn_id` is ADVISORY, so a caller that passes no transcript gets
+  the writer's own answer for that input). The payload count, the materialised-target
+  decision and the endpoint leg are therefore one decision rather than three
+  approximations of each other;
 * EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
   should treat an arm named there as DECLARED, not as a finding; an arm that is
   neither modelled nor declared is a finding.
@@ -895,7 +898,8 @@ _EMIT_IDENTITY = collections.namedtuple(
     "_EMIT_IDENTITY", "atoms points resolve_ref ident canonical_pair")
 
 
-def _emit_identity(embed_list: dict) -> _EMIT_IDENTITY:
+def _emit_identity(embed_list: dict,
+                   edus: list[dict] | None = None) -> _EMIT_IDENTITY:
     """The writer's operator identity for a ref — ONE reader for the whole module.
 
     `extractor_v2._resolve` is bucket-ordered (`point_ids` first, then `event_ids`)
@@ -907,15 +911,22 @@ def _emit_identity(embed_list: dict) -> _EMIT_IDENTITY:
     `emitted_edges` are resolved too (#15960 round-17 review).
 
     `canonical_pair` adds the ONE transform the writer applies between resolving and
-    recording a pair: a `NAND` whose endpoints carry known `source_turn_id`s is
-    SWAPPED so the newer claim is `src`, and `emitted_edges.add` happens AFTER that
-    swap (`extractor_v2.py`, `canon = _canonicalize_nand_direction(...)` → `src, dst =
-    canon` → `emitted_edges.add((src, dst, mech))`). Keying the ledger on the pair as
-    the model emitted it therefore missed an already-emitted NAND and invented an
-    IMPL, or matched one it had not emitted (#15960 round-18 review). The predicate is
-    the writer's own and is pure over any keyed mapping, so it is CALLED with the
-    identity keys this helper already produces; `type(...) is int` is the writer's own
-    gate (a JSON `true` is an int SUBCLASS).
+    recording a pair: a `NAND` whose endpoints carry known source turns is SWAPPED so
+    the newer claim is `src`, and `emitted_edges.add` happens AFTER that swap
+    (`extractor_v2.py`, `canon = _canonicalize_nand_direction(...)` → `src, dst = canon`
+    → `emitted_edges.add((src, dst, mech))`). Keying the ledger on the pair as the model
+    emitted it therefore missed an already-emitted NAND and invented an IMPL, or
+    matched one it had not emitted (#15960 round-18 review). The predicate is the
+    writer's own and is pure over any keyed mapping, so it is CALLED with the identity
+    keys this helper already produces; `type(...) is int` is the writer's own gate (a
+    JSON `true` is an int SUBCLASS).
+
+    ⛔ Its TURNS come from `_resolve_source_turn`, the writer's own resolver, which
+    anchors on the verbatim quote and treats the emission's `source_turn_id` as
+    ADVISORY — so `edus` is the transcript the writer saw (it is the only way to
+    reproduce `turn_by_point`). With `edus=None` the resolver yields no turns, which is
+    exactly what the writer yields for an emission with no transcript (#15960 round-19
+    review).
 
     ⛔ A MITIGATES' TARGET pair is NOT canonicalized: the writer only swaps a pass-1
     `NAND`/`IMPL`/`coherence` operator, and its `_target_emitted(t_src, t_dst, …)`
@@ -945,11 +956,24 @@ def _emit_identity(embed_list: dict) -> _EMIT_IDENTITY:
         hit = resolve_ref(ref)
         return _fold(hit) if hit else _fold(ref)
 
-    # the NAND-direction canonicalizer's input, built the writer's way: every emitted
-    # point carrying an int `source_turn_id`, keyed on the same identity used below.
+    # the NAND-direction canonicalizer's input — the writer's OWN derivation, not the
+    # emission's `source_turn_id`.
+    #
+    # ⛔ `pt_entry["source_turn_id"]` is NOT the model's field: `extractor_v2` writes
+    # `turn_idx = _resolve_source_turn(p, edus, …)` there, where the verbatim QUOTE is
+    # the anchor and the model's index is explicitly ADVISORY ("a wrong model index
+    # must never win", with a logged contradiction warning) — and it is `None` for
+    # every point when `edus` is empty. Reading `p.get("source_turn_id")` off the
+    # EMISSION therefore built a different map from the writer's whenever the two
+    # disagree, and the ledger then swapped a NAND the writer did not (counting an
+    # IMPL the graph never receives) or missed one it did (#15960 round-19 review).
+    # The resolver is the writer's own and is CALLED; a caller without the transcript
+    # passes none, which yields exactly what the writer yields for that input.
+    from tortoise.extractor_v2 import _resolve_source_turn
+
     turns: dict[str, int] = {}
     for p in points:
-        turn = p.get("source_turn_id")
+        turn = _resolve_source_turn(p, edus, warnings=[])
         if type(turn) is int:
             turns[_fold(_name_of(p, "point"))] = turn
 
@@ -1521,8 +1545,15 @@ def _credited(hits: list, gold_key: str | None, menu: dict[str, str],
 
 def score(rows: list[dict], embed_list: dict, threshold: float, *,
           master: dict | None = None,
-          menu: dict[str, str] | None = None) -> dict:
+          menu: dict[str, str] | None = None,
+          edus: list[dict] | None = None) -> dict:
     """Score the gold rows against ONE arm's emit list.
+
+    ``edus`` is the SOURCE TRANSCRIPT the writer saw. It is needed only for NAND
+    direction canonicalization, whose turns the writer derives from the transcript
+    (the quote is the anchor; the emission's `source_turn_id` is advisory) — pass the
+    arm's own so the operator ledger reproduces `emitted_edges` exactly, or leave it
+    out and get the writer's own answer for an emission with no transcript.
 
     ``menu`` is the declared claim-kind vocabulary (`kind_oracle.kind_menu`); it
     defaults to the live master list so the tool needs nothing passed in.
@@ -1604,7 +1635,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # operator count and the connectivity it is read beside cannot disagree about
     # which node a spelling addresses, nor about the canonical NAND pair
     # (#15960 round-17/round-18 reviews).
-    op_identity = _emit_identity(embed_list)
+    op_identity = _emit_identity(embed_list, edus)
 
     results = []
     for r in rows:
@@ -1839,6 +1870,8 @@ def main(argv=None) -> int:
                        for c in v2.chunk_transcript(edus)]
             story = v2.compile_stories(stories)
             embed = v2.run_s2(model, story, master, edus=edus)
+            # the writer saw THIS transcript, so its quote anchors are recoverable
+            score_edus = edus
         elif arm == "raw":
             # piece it, map EVERY piece, merge the emit lists (owner ruling:
             # discard no portion for length)
@@ -1862,10 +1895,16 @@ def main(argv=None) -> int:
                 for k in merged:
                     merged[k].extend(_as_dicts(out.get(k), mapping_ok=(k == "relations")))
             embed = merged
+            # ⛔ every piece is ONE edu indexed 0, so the writer's `turn_by_point` is
+            # all-ties there and it never swaps a NAND — passing no transcript yields
+            # the same answer, and a merged re-indexing would invent an order the
+            # writer never saw.
+            score_edus = None
         else:
             raise SystemExit(f"unknown arm {arm}")
 
-        res = score(rows, embed, args.threshold, menu=menu, master=master)
+        res = score(rows, embed, args.threshold, menu=menu, master=master,
+                    edus=score_edus)
         res["arm"] = arm
         results[arm] = res
         (args.out_dir / f"{arm}.json").write_text(json.dumps(res, indent=2) + "\n")
