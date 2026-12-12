@@ -437,6 +437,17 @@ def test_idempotent_reading_projection_and_zero_numeric_points(sdk):
     assert stored["currency"] == "USD"
     assert "value" not in stored
 
+    # Provenance is the OTHER half of the projection and it had NO assertion:
+    # deleting the ``_wire_provenance`` call left every row in this file green,
+    # so a reading could land with an ``:Event`` and no ``:Source`` and no
+    # ``references`` edge while the door reported success.
+    provenance = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source)-[r]->(e:Event) WHERE e.id = $eid "
+        "RETURN s.sourceKind, type(r)",
+        params={"eid": first["event_id"]},
+    ).result_set
+    assert [list(row) for row in provenance] == [["stripe_account", "references"]]
+
 
 def test_indicator_identity_is_the_slug_not_the_display_name(sdk):
     """Two readings of one slug land on ONE indicator, even when renamed.
