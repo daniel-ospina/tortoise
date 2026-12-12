@@ -1357,6 +1357,12 @@ class TestCaptureProvenanceThreading15892:
         out = dispatch_connections(stamped, escalate=stub_label("replacement"))
         assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
         assert out["nand"][0].get("provenance_downgraded") is True, out["nand"][0]
+        assert "NEITHER side states a source" in out["nand"][0]["evidence"], (
+            "the receipt must say the provenance is UNDETERMINED, not that the two sides "
+            f"are different sources; got {out['nand'][0]['evidence']}")
+        assert "DIFFERENT sources" not in out["nand"][0]["evidence"], (
+            "neither side states a source, so \"DIFFERENT sources\" is a fact this pair "
+            f"does not carry; got {out['nand'][0]['evidence']}")
         assert out["supersede_pairs"] == [], (
             "an ambiguous quote pinned nothing, and the pair was then read as ONE source, "
             f"so a cross-document replacement landed; got {out['supersede_pairs']}")
@@ -1391,6 +1397,28 @@ class TestCaptureProvenanceThreading15892:
         same = dispatch_connections(same_doc, escalate=stub_label("replacement"))
         assert same["nand"][0]["verdict"] == NLI_SUPERSEDE, same["nand"][0]
         assert len(same["supersede_pairs"]) == 1, same["supersede_pairs"]
+
+        # ── and the FACT READER must honoured all THREE provenance spellings: a
+        # hand-built (never-stamped) batch that states `doc_id` on one row and `source_id`
+        # on another is multi-source, so its two UNSTATED rows must not replace each
+        # other. Reading only `source_ref` here was the fail-open this rule closes, one
+        # key spelling away (#16005 review).
+        spelled = {
+            "points": [
+                {"content": "stated a", "doc_id": "docA", "about_entities": ["the lease"]},
+                {"content": "stated b", "source_id": "docB", "about_entities": ["the lease"]},
+                {"content": "unstated a", "quote": "irrelevant one",
+                 "about_entities": ["the lease"]},
+                {"content": "unstated b", "quote": "irrelevant two",
+                 "about_entities": ["the lease"]},
+            ],
+            "events": [], "entities": [{"name": "the lease", "kind": ""}],
+            "operators": [], "relations": [],
+        }
+        mixed = dispatch_connections(spelled, escalate=stub_label("replacement"))
+        assert mixed["supersede_pairs"] == [], (
+            "a batch that spells its two sources as `doc_id`/`source_id` was read as "
+            f"single-source, so its unstated pair replaced; got {mixed['supersede_pairs']}")
 
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
@@ -1452,9 +1480,11 @@ class TestCaptureProvenanceThreading15892:
         assert out["events"][0]["source_ref"] == "session.md", (
             "`events` must be stamped by the SAME rule as `points`")
 
-        # ── an explicit identity on the ITEM wins, and a turn's identity is found by
-        # `e["index"]` (the point quotes turn 2, which is `edus[1]` — a positional lookup
-        # would resolve it to turn 0's document, or to nothing at all).
+        # ── an explicit identity on the ITEM wins, and an item with NO stated identity is
+        # anchored by its own VERBATIM quote — `quote` is a substring of exactly one
+        # turn's text, and that turn's document is the answer. (The lookup is by CONTENT,
+        # never by `e["index"]`: the index-based `_edu_by_index` path this arm used to
+        # exercise is gone, so the comment must name the rule that is actually tested.)
         kept = {"points": [{"content": "second", "quote": "second", "source_ref": "explicit"}],
                 "events": []}
         assert v2.stamp_batch_source_identity(kept, edus)[
@@ -1462,7 +1492,7 @@ class TestCaptureProvenanceThreading15892:
         by_index = {"points": [{"content": "second", "quote": "second"}], "events": []}
         assert v2.stamp_batch_source_identity(
             by_index, edus)["points"][0]["source_ref"] == "doc-2", (
-            "the turn must be looked up by `e['index']`, not by list position")
+            "the item must anchor to the turn that CONTAINS its quote verbatim")
 
         # ── MULTI-SOURCE batch: a `[document, plain_turn]` mix names two sources, so an
         # item that anchors to no turn is left UNSTATED. Stamping either one would assert a

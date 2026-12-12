@@ -388,24 +388,23 @@ def batch_for(case: dict) -> dict:
         raw_batch, edus, session_id=f"eval-{case['id']}")
 
 
-def scopes_for(case: dict) -> list[dict]:
-    """The case's scopes, built by the PRODUCTION candidate generators.
+def scopes_of_batch(batch: dict, case: dict) -> list[dict]:
+    """The case's scopes over an ALREADY-STAMPED batch — the PRODUCTION generators.
 
-    ``dispatch_connections`` builds the scopes with
+    ``dispatch_connections`` builds its scopes with
     :func:`~tortoise.connection_dispatch.nand_candidates` over the capture batch —
     the recall-first set (``shared_constraint`` → ``shared_question`` → the rest),
     NOT :func:`question_scope` alone, which is only its exact-entity-set generator.
-    Calling that generator directly (this function's previous shape) let the eval ask
+    Calling that generator directly (an earlier shape of this file) let the eval ask
     and answer a pair production never forms, and left the ``shared_constraint``
     generator, the content-duplicate skip and the declared-cardinality hint
-    unexercised — a false-PASS class for any future case, and a review finding on
-    this PR.
+    unexercised — a false-PASS class for any future case.
+
+    ⛔ ONE entry point, taking the SAME batch the caller then passes to
+    ``triage_pairs``. A convenience wrapper that re-stamps the case would silently drop
+    the batch's ``_multi_source`` marker and grade the case on the row-derived fallback —
+    the eval/production divergence this PR is fixing (#16005 review).
     """
-    return scopes_of_batch(batch_for(case), case)
-
-
-def scopes_of_batch(batch: dict, case: dict) -> list[dict]:
-    """Scopes for an ALREADY-STAMPED batch — the same generators, no re-stamping."""
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
     return connection_dispatch.nand_candidates(
         batch, batch["entities"], constraints=constraints)

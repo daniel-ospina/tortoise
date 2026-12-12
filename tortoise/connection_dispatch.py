@@ -2359,20 +2359,28 @@ def question_scope(embed_list: Mapping,
 
 
 def _names_more_than_one_source(rows: Iterable[object]) -> bool:
-    """Whether these rows state MORE THAN ONE distinct ``source_ref``.
+    """Whether these rows state MORE THAN ONE distinct source identity.
 
     ⛔ THE BATCH FACT ``_same_source``'s both-unstated arm needs (#16005 review). Absence
-    of a ``source_ref`` on one row means *unstated*; absence on BOTH rows does not mean
-    *same source* when the batch demonstrably carries two — it means neither side could
-    be anchored, which is exactly the case a replacement must not be permitted to decide
+    of an identity on one row means *unstated*; absence on BOTH rows does not mean *same
+    source* when the batch demonstrably carries two — it means neither side could be
+    anchored, which is exactly the case a replacement must not be permitted to decide
     (``#14924``: two sources disagreeing is a conflict, never a replacement).
+
+    ⛔ READ THROUGH :func:`_clean_source_ref`, never ``row.get("source_ref")``: that helper
+    is the consumer's ONE reader over ``doc_id`` / ``source_id`` / ``source_ref``, and a
+    batch that spells its sources with ``doc_id`` was read as SINGLE-source by the narrow
+    form — the both-unstated pair was then allowed to replace, the fail-open this whole
+    rule exists to close, one key spelling away (#16005 review, measured).
     """
     seen: set[str] = set()
     for row in rows:
-        src = row.get("source_ref") if isinstance(row, Mapping) else None
+        if not isinstance(row, Mapping):
+            continue
+        src = _clean_source_ref(row)
         if not src:
             continue
-        seen.add(str(src))
+        seen.add(src)
         if len(seen) > 1:
             return True
     return False
@@ -3235,17 +3243,28 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            if not a.get("source_ref") and not b.get("source_ref"):
+            if not a.get("source_ref") and not b.get("source_ref") \
+                    and scope.get("same_author") is not False:
                 # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
                 # sides are unstated and the batch named more than one source, so the
                 # provenance is UNDETERMINED — not "different sources" (#16005 review).
                 # The write is still refused: a replacement needs a standing source and
                 # this pair cannot show one, which is the ruling's fail-safe direction.
+                #: `same_author is False` is excluded because there the DIFFERENCE is
+                #: stated on the scope, and `_provenance_line` says so — a receipt that
+                #: called that "undetermined" would contradict its own hint.
                 evidence = (
                     f"triage answered {answer} at the {rung} rung, but NEITHER side "
                     "states a source in a batch that names more than one — provenance "
                     "is undetermined, so the replacement is refused and recorded as a "
                     "contradiction rather than guessed")
+            elif not a.get("source_ref") or not b.get("source_ref"):
+                #: ONE side unstated: sameness cannot be SHOWN, which is not the same
+                #: claim as "different sources" (#16005 review).
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but ONE side states "
+                    "no source, so sameness cannot be shown and the replacement is "
+                    "refused — recorded as a contradiction instead")
             else:
                 evidence = (
                     f"triage answered {answer} at the {rung} rung, but the two sides are "

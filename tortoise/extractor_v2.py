@@ -5764,6 +5764,17 @@ def merge_embed_lists(s2: dict, s4: dict) -> dict:
     if held or "mention_held" in s2 or "mention_held" in s4:
         out["mention_held"] = [{"surface": k, "rule_id": v}
                                for k, v in held.items()]
+    # ── ⛔ THE PROVENANCE FACT SURVIVES THE UNION (#16005 review) ──
+    # `_multi_source` is the evidence that a stamped batch's unstated items mean
+    # "could not be anchored", never "same source", and `_same_source` refuses a
+    # replacement on it. It is not a section, so the loop above drops it: a
+    # merge-then-dispatch caller would silently reopen the hole with a marker of
+    # `None`. ORed, because either side naming two sources makes the merged batch
+    # multi-source. No in-tree path merges AFTER stamping today — this keeps a future
+    # one from losing the fact without a failing test.
+    if "_multi_source" in s2 or "_multi_source" in s4:
+        out["_multi_source"] = bool(s2.get("_multi_source")) or bool(
+            s4.get("_multi_source"))
     return out
 
 
