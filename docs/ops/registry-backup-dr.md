@@ -1343,10 +1343,20 @@ is that the driver is entitled to act on it.
   The driver runs this check on EVERY run, **before** the `enabled` gate (the
   #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
   channel. It files `ALERTER_DOWN` when `age_s <= window_s` and resolves on
-  `age_s > window_s`; an absent block, a `null` age, or an unusable window
-  leaves the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
+  `age_s > window_s`; an absent block, or a `null`/non-numeric `age_s`, leaves
+  the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
   "no deferrals" is indistinguishable from "no filing attempted", and a fresh
   deploy (which resets the counters) must not clear a live incident.
+
+  An **unusable** `window_s` (`null`, `0`, or non-numeric) is NOT "unchanged":
+  the driver substitutes its own bound `ALERT_DEFERRED_WINDOW_MIN` (a repository
+  **Variable**, default **30** minutes — a period of three watcher polls), then
+  files or resolves on the measured age and names the substitution in the filed
+  body. A window of 0 must not read as "never degraded". The knob is validated
+  before it is trusted: non-digits fall back to 30, leading zeros are stripped
+  (a shell `$(( 08 * 60 ))` is an OCTAL error that would otherwise compare as
+  8 *seconds* and RESOLVE a live incident), and a value wider than six digits is
+  treated as unusable rather than fed to a comparison.
 
   **Residual (accepted, stated):** the same per-process scope as `.telemetry`,
   and it is deliberate here too — the object store is one of the dependencies
