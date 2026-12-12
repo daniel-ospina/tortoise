@@ -514,8 +514,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`cache_projection.FOLD_ON_CREATE_DEFAULTS` is what "
                "`parity_difference` reads to EXPLAIN that asymmetry rather than "
                "redden on it. What is NOT declared: the rest of `_upsert_event`'s "
-               "`props` map (six names another `:Event` writer leaves bare, so a "
-               "NULL column cannot decide which writer made the row — #15940), "
+               "`props` map (five names another `:Event` writer leaves bare, so a "
+               "NULL column cannot decide which writer made the row, plus the "
+               "sequenced `classificationLevel` — #15940), "
                "and the `:Source` create family (#9710). A consumer wiring this "
                "capability for either label must run the parity rule first and "
                "read a red result as 'not yet served'.",
@@ -546,9 +547,10 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`Point` — and, on an "
                "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
                "answering an absence it cannot establish: `Event` carries the "
-               "writer-class gap (#15940: six of `_upsert_event`'s seven create "
+               "writer-class gap (#15940: five of `_upsert_event`'s seven create "
                "defaults are not decidable from a row another `:Event` writer "
-               "also produces), and `Source` carries "
+               "also produces, and `classificationLevel` is sequenced behind "
+               "them), and `Source` carries "
                "the parity gap (#9710: the prefix-conditional `sourceKind`, "
                "`documentKind`, `title=$url`, `contentHash`) and "
                "ALSO sits in "
@@ -904,7 +906,8 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: meant. It is the UNION door's own condition (#13093): `tortoise_get_entity`
 #: resolves across five labels while only `ENTITY_UNION_LABELS` are served, so a
 #: `no row` among those cannot establish that the id is absent — it may name an
-#: `Event` (#15940: six of its create defaults are not decidable from a row) or
+#: `Event` (#15940: five of its create defaults are not decidable from a row,
+#: plus the sequenced `classificationLevel`) or
 #: a `Source`, which this door does not serve: it carries the open create-clause
 #: gap in #9710 and is additionally unaddressable by a bare id
 #: (its record key is `url` — the residual #13351 exists to retire).
@@ -1332,7 +1335,8 @@ def entity_coverage_complete() -> bool:
     change could flip it, while the docstring claimed it *"becomes True exactly
     when the union genuinely covers the addressable labels"*. It never did, and
     **#9721 landing did not make it, and neither did #15940**: ``Event`` is
-    still unserved (six of its create defaults are not decidable from a row) and
+    still unserved (five of its create defaults are not decidable from a row, and
+    ``classificationLevel`` is sequenced behind them) and
     ``Source`` still keys on ``url`` AND still carries #9710's undeclared create
     clauses.
 
@@ -1398,9 +1402,10 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     parity: a caller that names ``Event`` gets the Event ROW, and what the row
     reproduces is only what ``cache_projection.FOLD_ON_CREATE_DEFAULTS``
     DECLARES for it (#9721: ``eventKind``, the one name a NULL column decides) —
-    never a general guarantee. The other six of ``_upsert_event``'s seven create
-    defaults stay divergent, because another ``:Event`` writer leaves them bare
-    and the row cannot tell the two apart (#15940); see this module's ``Event``
+    never a general guarantee. FIVE of ``_upsert_event``'s seven create defaults
+    stay divergent, because another ``:Event`` writer leaves them bare and the row
+    cannot tell the two apart; the sixth, ``classificationLevel``, is withheld
+    only so the residual closes as one unit (#15940); see this module's ``Event``
     bullet.
     Only :func:`serve_entity` decides what may be SERVED, and it
     reads through this function with no ``labels`` argument. State this rather

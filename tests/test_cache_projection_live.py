@@ -313,13 +313,25 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
     }
     rec._wipe_all_nodes(confirm_destructive=True, operation="test-session-side")
     #
-    # ⛔ The WARM side is `_session_event_write`'s own `props` dict (the literal
-    # its MERGE takes as raw parameters), NOT a node this test writes: adding a
-    # raw `.query(` here would raise the repo's untyped-receiver RATCHET
-    # (`tools/sdk_privatise.py --check`), which counts test call sites too. The
-    # dict's key set is what the live node carries — the writer writes `$props`
-    # straight onto the MERGE — and `tests/test_cache_projection.py` pins that
-    # the writer still supplies `eventKind`.
+    # ⛔ The WARM side is a SEVEN-NAME SUBSET of `_session_event_write`'s own
+    # `props` dict, and the docstring says "subset" on purpose (#15937 review
+    # cycle 10, P3-2 — an earlier revision called it "the same prop names", which
+    # it is not): the writer's real dict carries 17, and the other ten are either
+    # props-TAIL names this row does not set (`agent`, `file_hash`, `topics`,
+    # `message_count`, `content_metadata`), columns this arm leaves NULL
+    # (`session_id`, `keywords`, `captured_at`, `event_status`), or `session_id`
+    # specifically, whose graph property is the snake spelling the writer mints
+    # while the record canonicalises it to `sessionId` — the declared
+    # snake/camel non-injectivity `#7955`/`#7968` own, which no parity arm can
+    # close.
+    #
+    # ⇒ WHAT THIS ARM PROVES, stated as narrowly as it holds: for the names the
+    # row CARRIES, the record-sourced map equals the writer's values, and NO name
+    # is ADDED for the columns it is silent about. It does NOT prove "the live
+    # session node and the cold node carry the same 17 keys" — that would need the
+    # tail names in the row and a ruling on the snake/camel pair.
+    # `tests/test_cache_projection.py` pins that the writer still supplies
+    # `eventKind`.
     session_row = dict(blank, id="e-session", event_id="e-session",
                        name="a session", event_kind="AgentSession",
                        started_at="2026-01-01T00:00:00Z",
@@ -345,16 +357,21 @@ def test_a_record_sourced_EVENT_carries_the_one_name_the_record_can_decide():
     assert {k: v for k, v in cold_session.items() if k in fold_owned} == \
            {k: v for k, v in session_live.items() if k in fold_owned}, (
         "a record-sourced :Event disagreed with the LIVE session writer's own "
-        "props — the warm/cold divergence `record_serve` forbids (#15940)")
+        "values for a name the row CARRIES — the warm/cold divergence "
+        "`record_serve` forbids (#15940)")
     # ⛔ The property SETS must match too, not just the fold-owned values: an
     # invented key is exactly the harm, and a value comparison restricted to the
     # fold's names cannot see one (`subject: ""` would compare absent-vs-present
     # only if it were in the intersection). Nothing is added for the names this
     # writer leaves bare — `subject`/`object`/`participants` are absent on BOTH.
+    # ⛔ NARROWLY: no name is ADDED. `set(cold) == set(modeled warm)` is true here
+    # because both sides are the same seven names — so read it as "the fill did
+    # not invent a sibling for any silent column", never as "the two stores carry
+    # the same 17 keys".
     assert set(cold_session) == set(session_live), (
-        "the record-sourced :Event and the live session writer do not carry the "
-        f"same property set — cold-only {sorted(set(cold_session) - set(session_live))}, "
-        f"warm-only {sorted(set(session_live) - set(cold_session))}")
+        "the record-sourced :Event gained or lost a name against the writer's "
+        f"seven modelled ones — cold-only {sorted(set(cold_session) - set(session_live))}, "
+        f"model-only {sorted(set(session_live) - set(cold_session))}")
     assert not ({"subject", "object", "participants"} & set(cold_session)), (
         f"a record-sourced :Event invented a name the session writer leaves "
         f"bare: {sorted({'subject', 'object', 'participants'} & set(cold_session))}"

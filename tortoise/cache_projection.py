@@ -808,7 +808,8 @@ FOLD_ON_CREATE_DEFAULTS: dict[str, dict[str, Any]] = {
     # #9721 — the ONE `:Event` create value the record can DECIDE: §4.5-REQUIRED,
     # supplied by every `:Event` writer, and `''` only ever written by
     # `_upsert_event`. The other six `props` defaults are the declared residual
-    # above (`#15940`) — filling them would fabricate on another writer's node.
+    # above (`#15940`) — filling five of them would fabricate on another writer's
+    # node, and `classificationLevel` is sequenced behind those five.
     "Event": {"eventKind": ""},
 }
 
