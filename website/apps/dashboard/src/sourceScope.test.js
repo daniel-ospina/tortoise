@@ -6,6 +6,9 @@ import {
   serializeIssuesScope, serializeDocsScope,
   buildIssuesJobBody, buildDocsJobBody,
   shouldHydrate, shouldPersist, shouldResetBranch,
+  REPO_SCOPE_ALL, REPO_SCOPE_SELECTED,
+  repoScopeMode, isScopePersistable, toggleScopeRepo, canRunScopedIndex,
+  repoScopeSummary, displayedReposCount,
 } from './sourceScope.js'
 
 test('reconcileIssuesScope: absent/null → all repos ([])', () => {
@@ -116,6 +119,66 @@ test('shouldHydrate: true exactly once per team; false once hydrated', () => {
 test('shouldPersist: gated on hydration having completed', () => {
   assert.equal(shouldPersist(false), false)
   assert.equal(shouldPersist(true), true)
+})
+
+test('#16014: repoScopeMode, deselection summary, and persist/run gates prevent re-selecting all repos', () => {
+  // Default empty scope = All repos
+  assert.equal(repoScopeMode({ repos: [] }), REPO_SCOPE_ALL)
+  assert.equal(isScopePersistable({ repos: [] }), true)
+  assert.equal(canRunScopedIndex({ repos: [] }), true)
+  assert.equal(
+    repoScopeSummary({ mode: REPO_SCOPE_ALL, selectedCount: 0, totalCount: 18, reposLoaded: true }),
+    'Indexing all 18 repos.',
+  )
+
+  // Switching to "Select specific repos" starts at 0 selected — does NOT auto-select all repos
+  // and is NOT persistable (never overwrites server scope with []) or runnable until >=1 repo chosen
+  const emptySelected = { repos: [], mode: REPO_SCOPE_SELECTED }
+  assert.equal(repoScopeMode(emptySelected), REPO_SCOPE_SELECTED)
+  assert.equal(isScopePersistable(emptySelected), false)
+  assert.equal(canRunScopedIndex(emptySelected), false)
+  assert.match(
+    repoScopeSummary({ mode: REPO_SCOPE_SELECTED, selectedCount: 0, totalCount: 18, reposLoaded: true }),
+    /No repos selected/,
+  )
+
+  // Selecting and deselecting individual repos updates count cleanly down to 0
+  let repos = toggleScopeRepo([], 'marketing', true)
+  repos = toggleScopeRepo(repos, 'podcast', true)
+  assert.deepEqual(repos, ['marketing', 'podcast'])
+  assert.equal(isScopePersistable({ repos, mode: REPO_SCOPE_SELECTED }), true)
+  assert.equal(
+    repoScopeSummary({ mode: REPO_SCOPE_SELECTED, selectedCount: repos.length, totalCount: 18, reposLoaded: true }),
+    'Indexing 2 selected repos.',
+  )
+  repos = toggleScopeRepo(repos, 'podcast', false)
+  assert.deepEqual(repos, ['marketing'])
+  assert.equal(
+    repoScopeSummary({ mode: REPO_SCOPE_SELECTED, selectedCount: repos.length, totalCount: 18, reposLoaded: true }),
+    'Indexing 1 selected repo.',
+  )
+  repos = toggleScopeRepo(repos, 'marketing', false)
+  assert.deepEqual(repos, [])
+  const cleared = { repos, mode: REPO_SCOPE_SELECTED }
+  assert.equal(repoScopeMode(cleared), REPO_SCOPE_SELECTED)
+  assert.equal(isScopePersistable(cleared), false)
+  assert.equal(canRunScopedIndex(cleared), false)
+})
+
+test('#16014: displayedReposCount aligns header count with loaded repo list', () => {
+  assert.equal(
+    displayedReposCount({ reposLoaded: true, reposLoadFailed: false, reposListLength: 18, statusReposCount: 25 }),
+    18,
+  )
+  // Falls back to statusReposCount before repos finish loading or on load failure
+  assert.equal(
+    displayedReposCount({ reposLoaded: false, reposLoadFailed: false, reposListLength: 0, statusReposCount: 18 }),
+    18,
+  )
+  assert.equal(
+    displayedReposCount({ reposLoaded: true, reposLoadFailed: true, reposListLength: 0, statusReposCount: 18 }),
+    18,
+  )
 })
 
 test('shouldResetBranch: only when the picker knows the branch no longer exists', () => {
