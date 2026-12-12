@@ -1153,6 +1153,34 @@ assert_match "$OUT" "closing issue #99 returned HTTP 500" "29b. the failed close
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" "29b. the driver dedup object is KEPT"
 assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" "29b. the server-side dedup object is KEPT"
 
+# ── 29c. an UNREADABLE sentinel body is never deleted (#3402 review) ────────
+# The delete guard's whole value is the body `r2_get` returns, and `r2_get`
+# collapses "absent" and "unreadable" into "". A GET that fails on a platform
+# spelling holding a REAL subject's sentinel must not license the delete — that
+# would take another incident's only dedup point while the run reports a clean
+# resolve. Only a key the HEAD-check cannot find may skip the body test.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_APP_DOWN=99
+# The canonical sentinel is READABLE (and is the platform's, so it resolves);
+# every other spelling's GET fails. `_.json` matches the stub's canonical
+# filter, so STUB_GET_BODY is what it answers there.
+# ...and it carries the LAST healthy reading, so this run is the second of the
+# declared window and actually resolves (otherwise the run only counts, §3146).
+export STUB_GET_BODY='{"kind":"APP_DOWN","issue_number":99,"healthy_streak":1}'
+export STUB_GET_ONLY_CANONICAL=1     # GET fails for every non-`_.json` key…
+export STUB_HEAD_EXISTS=1            # …while the object PROVES it exists
+run_driver
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" \
+  "29c. the readable, owned sentinel is still deleted (delete-to-resolve)"
+assert_not_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" \
+  "29c. a sentinel that EXISTS but did not READ is kept — it is not proven ours"
+assert_contains "$OUT" "its body could not be read" \
+  "29c. the keep is recorded, never silent"
+
 # ── 30. missing .watcher block neither files nor self-heals WATCHER_DOWN ────
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -2108,6 +2136,43 @@ for _reserved in global _; do
     "67. a real subject '${_reserved}' has exactly two spellings, like AlertStore._keys"
 done
 rm -f "$KEY_EXT"
+
+# ── 67b. the BODY predicate is the SAME in both languages (#3402 review) ────
+# `object_owned_by` mirrors `AlertStore._owns_state`: which incident a sentinel
+# belongs to is decided by its body, and the two writers must agree or one of
+# them adopts/deletes the other's object. The case that bit: an EMPTY `team_id`
+# must fall through to `org_id` — Python's `or` is falsy-based, jq's `//` only
+# falls through on null/false, so the naive form reads `""` as an answer and the
+# same body belongs to the team in the store and to the PLATFORM here.
+reset_case
+BODY_EXT="$(mktemp)"
+sed -n '/^body_subject()/,/^}/p; /^object_owned_by()/,/^}/p' "$DRIVER" > "$BODY_EXT"
+run_owned() { # id body -> owned | foreign
+  (
+    # shellcheck disable=SC1090
+    . "$BODY_EXT"
+    if object_owned_by "$1" "$2"; then echo owned; else echo foreign; fi
+  )
+}
+assert_eq "$(run_owned '' '{"kind":"X"}')" "owned" \
+  "67b. the platform owns a body-less sentinel"
+assert_eq "$(run_owned '' '{"team_id":"","org_id":""}')" "owned" \
+  "67b. an EMPTY team_id still names no subject"
+assert_eq "$(run_owned '' '{"team_id":"","org_id":"eldato"}')" "foreign" \
+  "67b. an empty team_id FALLS THROUGH to org_id (the store does; jq's // does not)"
+assert_eq "$(run_owned '' '{"team_id":"_"}')" "foreign" \
+  "67b. the platform does not own a reserved subject's sentinel"
+assert_eq "$(run_owned global '{"team_id":"global"}')" "owned" \
+  "67b. a reserved subject owns the sentinel that names it"
+assert_eq "$(run_owned global '{"team_id":"","org_id":"global"}')" "owned" \
+  "67b. …including when the value rode org_id beside an empty team_id"
+assert_eq "$(run_owned global '{"kind":"X"}')" "foreign" \
+  "67b. a reserved subject does not own the platform's body-less sentinel"
+assert_eq "$(run_owned _ '{"team_id":"_"}')" "owned" \
+  "67b. the same for _"
+assert_eq "$(run_owned teamA '{"kind":"X"}')" "owned" \
+  "67b. an ordinary subject owns its own spelling outright"
+rm -f "$BODY_EXT"
 
 # ── 68. a dedup no-op RECORDS the recurrence (#3907) ───────────────────────
 # The pre-#3907 dedup branches logged "already tracked … — no-op" and returned,

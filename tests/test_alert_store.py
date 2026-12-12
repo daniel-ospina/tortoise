@@ -737,6 +737,34 @@ def test_a_reserved_subject_name_is_its_own_incident_not_the_platform_one():
             assert ch3.issues == {42: f"[DR] R2_DOWN — {reserved}"}
 
 
+def test_the_body_predicate_is_one_table():
+    """#3402 review: `_owns_state` is the ONE body predicate — pin its table.
+
+    Every read, delete and create path asks it, and the bash driver's
+    `object_owned_by` mirrors it (case 67b pins the agreement). The table is the
+    contract: an EMPTY `team_id` falls through to `org_id` (a `""` beside a set
+    `org_id` names that subject), a body-less sentinel is the platform's, and a
+    reserved name owns only the sentinel that names it — otherwise one incident
+    adopts or deletes another's object, which is the whole defect.
+    """
+    owned = AlertStore._owns_state
+    # the platform owns a sentinel that names no subject…
+    assert owned("", {"kind": "X"}) is True
+    assert owned("", {"team_id": "", "org_id": ""}) is True
+    # …and not one that names a subject.
+    assert owned("", {"team_id": "_"}) is False
+    assert owned("", {"team_id": "", "org_id": "eldato"}) is False
+    # a reserved name owns only the sentinel that names IT
+    assert owned("global", {"team_id": "global"}) is True
+    assert owned("global", {"team_id": "", "org_id": "global"}) is True
+    assert owned("global", {"kind": "X"}) is False
+    assert owned("_", {"team_id": "_"}) is True
+    assert owned("_", {"team_id": "global"}) is False
+    # any other subject owns its own spelling outright
+    assert owned("teamA", {"kind": "X"}) is True
+    assert owned("teamA:g1", {"kind": "X"}) is True
+
+
 def test_the_create_once_path_never_adopts_another_incidents_sentinel():
     """#3402 review P1: the body test must gate the CREATE path, not only reads.
 

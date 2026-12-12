@@ -916,13 +916,21 @@ delete — so clearing the real subject never closes or deletes the platform
 incident. A manual close of such an incident targets the `#subject` key. The
 driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
 for a reserved name (case 67 pins the cross-language agreement), it stamps
-`team_id:""` on every object it writes, and its ADOPT, CREATE-ONCE, DELETE and
-recovery-count paths all skip an object whose body names another incident — an
-alias is never adopted, overwritten, deleted or counted for an incident it does
-not belong to. When every spelling of an incident is occupied by someone else's
-object, both writers refuse LOUDLY (the store raises, the driver files nothing
-and reds the run) rather than adopt one: a missing incident that pages is worth
-more than a silent false "tracked". Nothing in the driver files a subject-scoped
+`team_id` with the subject each object is written FOR (empty for the platform,
+which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body belongs to another incident —
+an alias is never adopted, overwritten, deleted or counted for an incident it
+does not belong to. A DELETE additionally requires a body it could actually READ
+or a key the HEAD-check cannot find: `r2_get` collapses "absent" and
+"unreadable" into "", and taking another incident's sentinel on a failed read is
+unrecoverable cross-talk while keeping a stale object only delays a re-file. The
+body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
+because they disagreed on one input — an empty `team_id` beside a set `org_id`,
+where Python's falsy `or` falls through and jq's `//` does not. When every
+spelling of an incident is occupied by someone else's object, both writers refuse
+LOUDLY (the store raises, the driver files nothing and reds the run) rather than
+adopt one: a missing incident that pages is worth more than a silent false
+"tracked". Nothing in the driver files a subject-scoped
 incident today (every `file_alert` call site passes `""`), so those keys exist
 for the contract, not for a live write path.
 Resolution is delete-to-resolve — the

@@ -371,8 +371,13 @@ alert_keys_all() { # kind id -> the canonical key + every legacy spelling
 }
 body_subject() { # body -> the SUBJECT the sentinel names, or empty (#3402)
   # Both spellings of the same value: `team_id` is what this repo's writers
-  # stamp, `org_id` the name main's deployed writers used.
-  printf '%s' "${1:-}" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true
+  # stamp, `org_id` the name main's deployed writers used. An EMPTY `team_id`
+  # must fall through to `org_id`, exactly as it does in
+  # `AlertStore._owns_state` (Python's `or` is falsy-based; jq's `//` only falls
+  # through on null/false, so the naive form reads `""` as an answer) — else the
+  # two writers disagree about a body carrying `team_id:""` beside a set
+  # `org_id`, and one adopts or deletes the other's sentinel.
+  printf '%s' "${1:-}" | jq -r 'if (.team_id // "") != "" then .team_id else (.org_id // "") end' 2>/dev/null || true
 }
 object_owned_by() { # id body -> 0 when `body` is THIS incident's sentinel (#3402)
   # The ONE body predicate, mirroring `AlertStore._owns_state` in the store. An
@@ -721,7 +726,7 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
         | select($t | startswith($p))
         | ($t[($p | length):]) as $rest
         | select(
-            if ($id == "" or $id == "global") then
+            if ($id == "") then
               ($rest == "" or ($rest | startswith(" — ")))
             else
               ($rest | startswith(" — "))
@@ -866,7 +871,17 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     local _k _body
     while IFS= read -r _k; do
       _body="$(r2_get "$_k")"
-      if ! object_owned_by "${id:-}" "$_body"; then
+      if [ -z "$_body" ]; then
+        # `r2_get` collapses ABSENT and UNREADABLE into "", and the body is the
+        # whole guard (#3402 review). Only an object the HEAD-check cannot find
+        # is safe to delete unread: one that EXISTS but did not read is not
+        # proven to be this incident's, and deleting another incident's sentinel
+        # is unrecoverable cross-talk. Keep it and say so.
+        if r2_head "$_k"; then
+          log "resolve: keeping ${_k} — it exists but its body could not be read, so it is not proven to be this incident's"
+          continue
+        fi
+      elif ! object_owned_by "${id:-}" "$_body"; then
         log "resolve: keeping ${_k} — its sentinel names the subject '$(body_subject "$_body")' — not this incident"
         continue
       fi
@@ -1093,13 +1108,14 @@ file_alert() { # kind title body dedup_id
       return 0
     fi
   done < <(alert_keys_all "$kind" "$id")
-  # #3402: `team_id` is stamped EMPTY on every platform object this writes, so the
-  # BODY is authoritative: "names no subject" then means "pre-#2844 legacy
-  # object" rather than "any object the driver wrote", which is what lets the store
-  # tell a real subject named `global` from the platform incident it shares a key
-  # with. Never stamp a subject here — the driver's incidents are platform-scoped
-  # by construction.
-  printf '{"kind":"%s","issue_number":null,"filed_at":"%s","team_id":""}' "$kind" "$(date -u +%FT%TZ)" > "$tmp"
+  # #3402: `team_id` is stamped with the id the object is written FOR — empty for
+  # the platform, which is every call site today — so "names no subject" means
+  # "the platform's object" rather than "any object the driver wrote", and a
+  # REAL subject named `global`/`_` is distinguishable from the platform incident
+  # it shares a key with. It is stamped even on an empty-subject write because the
+  # field must always be AUTHORITATIVE: a reserved-name subject's escaped key that
+  # carried `team_id:""` would be owned by nobody and churn between spellings.
+  printf '{"kind":"%s","issue_number":null,"filed_at":"%s","team_id":"%s"}' "$kind" "$(date -u +%FT%TZ)" "${id:-}" > "$tmp"
   # #3032: three outcomes, not two — 0 created, 1 already exists (the 412
   # race), 2 dedup UNRESOLVED (unsupported conditional write + no provable
   # object). Only 0/1 may proceed; 2 must never reach the search-only path.
@@ -1173,9 +1189,10 @@ file_alert() { # kind title body dedup_id
       # DIAGNOSTIC ONLY: resolution authority is decided by KIND_OWNERS ALONE,
       # here (`resolve_global`) and in the store (`resolve_incident`), never by
       # this field — there is deliberately no provenance exception.
-      # #3402: `team_id` stays EMPTY — see the create-once write above.
+      # #3402: `team_id` names the id this object is written for — see the
+      # create-once write above.
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":""}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -1216,7 +1233,7 @@ file_alert() { # kind title body dedup_id
     fi
     if [ -n "$num" ]; then
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":""}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
