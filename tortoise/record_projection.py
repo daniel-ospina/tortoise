@@ -1633,6 +1633,7 @@ class SkosMutation:
     """SKOS ConceptScheme / Concept / Concept-relation Postgres record mutation."""
 
     action: str
+    table: str
 
 
 @dataclass(frozen=True)
@@ -2068,23 +2069,23 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     # ── SKOS taxonomy (#15781, #15705 Phase 1) ───────────────────────────────
     "ConceptSchemeUpserted": Mutation(
-        SkosMutation("upsert_scheme"),
+        SkosMutation("upsert_scheme", table="concept_scheme"),
         note="#15781 — SKOS ConceptScheme upsert into public.concept_scheme",
     ),
     "ConceptCreated": Mutation(
-        SkosMutation("upsert_concept"),
+        SkosMutation("upsert_concept", table="concept"),
         note="#15781 — SKOS Concept upsert into public.node_identity + public.concept",
     ),
     "ConceptUpdated": Mutation(
-        SkosMutation("update_concept"),
+        SkosMutation("update_concept", table="concept"),
         note="#15781 — partial attribute/status update on public.concept",
     ),
     "ConceptSuperseded": Mutation(
-        SkosMutation("supersede_concept"),
+        SkosMutation("supersede_concept", table="concept"),
         note="#15781 — mark Concept superseded with superseded_by/superseded_at",
     ),
     "ConceptLinked": Mutation(
-        SkosMutation("link_concept"),
+        SkosMutation("link_concept", table="relation"),
         note="#15781 — SKOS BROADER/RELATED/EXACT_MATCH edge in public.relation",
     ),
 }
