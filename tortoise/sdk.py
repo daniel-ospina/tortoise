@@ -60084,16 +60084,48 @@ class TortoiseSDK:
         # caller CAN store a generic alias (`"the vendor"`) here — the
         # proper-name admission rule is an AUTOMATIC-CAPTURE rule and lives in the
         # extractor (`#15708`'s Stage 1), not at this door.
+        # ⛔ THE BOUNDS ARE TYPE-DISPATCHED, because the two alias kinds are not
+        # the same value (#15708 review, P2). An ENTITY alias is a proper-name
+        # variant and is bounded as one (``MAX_ENTITY_ALIAS_CHARS`` 120,
+        # ``MAX_ENTITY_ALIAS_WORDS`` 8); a ``:Point`` alias is the verbatim
+        # wording a user merged AWAY, bounded generously
+        # (``MAX_POINT_ALIAS_CHARS`` 500, no word bound) so the claim sentence
+        # survives. This door used the entity bounds on BOTH, and the two
+        # values overlap: a merged-away claim sentence written here through
+        # ``update_knowledge(<point_id>, aliases=[…])`` failed the 8-word test,
+        # was DROPPED silently, and ``_aliasText`` was derived from the empty
+        # result — wiping wording ``_preserve_point_merge_alias`` had preserved,
+        # with no warning and no record. Every other ``:Point`` alias writer
+        # (``alias_policy.union_point_merge_aliases``) already used the Point
+        # bounds; this is the same rule on the surviving write door.
+        # ⛔ ``filter_generic=False`` is unchanged for entities, and the Point
+        # bound takes no ``filter_generic`` at all (there is nothing to filter:
+        # a merged-away claim is not a name).
         # ⛔ Presence-gated: an unrelated `update_entity` pays nothing and leaves a
-        # stored alias array alone.
+        # stored alias array alone — the label probe below is spent only when a
+        # caller actually names ``aliases``.
         if "aliases" in props:
             from .alias_policy import derive_alias_text as _derive_alias_text
             from .alias_policy import (
                 normalize_entity_aliases as _normalize_aliases,
             )
+            from .alias_policy import (
+                normalize_point_merge_aliases as _normalize_point_aliases,
+            )
 
-            props["aliases"] = _normalize_aliases(
-                props["aliases"], filter_generic=False)
+            # The label is asked through the SAME key discipline the write below
+            # uses (``_label_reachable_by``), not a hand-rolled ``{id:$id}``
+            # MATCH: ``:Point`` is keyed by ``id`` only today, and a second
+            # reader of that rule is how a guard and its write drift apart.
+            # A hybrid (``:Point:Object``) takes the POINT bound, the same
+            # ``#3311`` Point-label precedence the ``status`` arm below applies:
+            # the more generous bound preserves wording, and over-refusing it is
+            # the loss this dispatch exists to stop.
+            if self._label_reachable_by(self._get_proj().g, "Point", id_val):
+                props["aliases"] = _normalize_point_aliases(props["aliases"])
+            else:
+                props["aliases"] = _normalize_aliases(
+                    props["aliases"], filter_generic=False)
             props["_aliasText"] = _derive_alias_text(props["aliases"])
         # ── #5475 (residual): the UPDATE door onto every label ──
         # ``update_entity`` is the documented tenant route onto Object /

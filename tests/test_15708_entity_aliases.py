@@ -766,6 +766,40 @@ def test_an_automatic_point_write_adds_zero_aliases(sdk_factory):
     assert derive_alias_text([]) is None
 
 
+def test_an_update_door_bounds_a_point_alias_as_CLAIM_TEXT(sdk_factory):
+    """The alias bounds are dispatched on the TARGET'S TYPE (#15708 review, P2).
+
+    `_update_entity` applied the ENTITY bounds (120 chars / 8 words / cap 16) to
+    every label, so a `:Point`'s merged-away wording written through
+    `update_knowledge(<point_id>, aliases=[…])` failed the 8-word test, was
+    dropped SILENTLY, and `_aliasText` was derived from the empty result — the
+    claim wording `_preserve_point_merge_alias` had preserved was wiped with no
+    warning and no record. Every other `:Point` alias writer already used
+    `normalize_point_merge_aliases` (500 chars, no word bound), because a Point
+    alias is verbatim claim text, not a proper-name variant.
+    """
+    sdk = sdk_factory()
+    pid = _node_id(sdk._create_point("statement", "Database uses PostgreSQL 16"))
+    claim = ("A full claim sentence with more than eight words that explains "
+             "the prior wording in detail.")
+    assert len(claim) <= 500 and len(claim.split()) > 8
+
+    sdk.update_knowledge(pid, aliases=[claim])
+
+    assert _point_aliases(sdk, pid) == [claim], (
+        "a merged-away claim sentence must survive the update door intact")
+    assert _point_alias_text(sdk, pid) == claim, (
+        "the derived mirror must index the surviving wording, not an empty array")
+
+    # …and the dispatch is not over-broad: an ENTITY alias keeps the name bound,
+    # so the same sentence is still refused where it is a description, not a name.
+    oid = _node_id(sdk.create_entity(
+        "object", "Acme Corp", objectKind="core:organization"))
+    sdk.update_knowledge(oid, aliases=[claim])
+    assert claim not in _aliases_of(sdk, oid), (
+        "the 8-word proper-name bound still governs an Object")
+
+
 # ── 4. the two probes that gate a destructive or a diverging write ───────
 
 
