@@ -13955,6 +13955,11 @@ DEFAULT_ONBOARDING_STATE = {
     # allowlist filter never drops them).
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
+    # explicitly continued past Step 4 (Additional data sources) so resumeStep()
+    # lands on Step 4 instead of jumping over it to Done until either a data
+    # source is configured or Step 4 is explicitly reviewed/continued.
+    "data_sources_reviewed": False,
 }
 
 
@@ -45180,6 +45185,9 @@ _ONBOARDING_DEFAULT_STATE = {
     # PATCH model — the state-key registration test pins all four surfaces.
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
+    # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
+    "data_sources_reviewed": False,
 }
 
 _ALLOWED_STATE_KEYS = set(_ONBOARDING_DEFAULT_STATE.keys())
@@ -47057,6 +47065,8 @@ class OnboardingStatePatchRequest(BaseModel):
     # (appended at class end for #1894 merge hygiene — keep append-only)
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
+    # #16013 (owner decision 2026-12-12): persisted Step 4 Continue marker.
+    data_sources_reviewed: bool | None = None
     # #2001 (W5): FLOW keys DECLARED on the PATCH surface so a stray client
     # send is REJECTED loudly (403/422) instead of silently dropped — and
     # catalog-presented, the ONE step key a client may still PATCH (step-edge
@@ -50596,8 +50606,22 @@ async def _revoke_github_token(token: str) -> tuple[bool, str]:
     return False, f"http_{r.status_code}"
 
 
-def _github_repos_count(token: str) -> int | None:
+def _github_repos_count(token: str, org: str | None = None) -> int | None:
     """Best-effort repo count for a connected token (None on any failure).
+
+    Counts the SAME set ``GET /v1/onboarding/github/repos`` lists (#16014), so
+    the status count and the selector can never describe different sets:
+
+    * ``org`` names a GitHub org → ``/orgs/{org}/repos`` (that org's repos).
+    * personal connection (no org, or a **404** on the org lookup because the
+      stored ``github_org`` IS the login) → ``/user/repos?affiliation=owner``,
+      which includes private repos. ``/users/{login}/repos`` would only list
+      public ones, and the ``affiliation`` DEFAULT (``owner,collaborator,
+      organization_member``) counts every org the user belongs to — the
+      mismatch #16014 was filed for.
+    * any OTHER org failure (403/429/5xx) is UNKNOWN → ``None``, never the
+      token user's own count: reporting a personal number for an org the API
+      would not answer is the same count≠list defect behind a false claim.
 
     Extracted for tests — the github_status endpoint keeps its behavior.
     (Blocking call inside the async endpoint — pre-existing behavior.)
@@ -50606,14 +50630,28 @@ def _github_repos_count(token: str) -> int | None:
     try:
         import httpx
         with httpx.Client(timeout=10) as client:
-            r = client.get(f"{_GITHUB_API}/user/repos?per_page=1",
-                           headers={"Authorization": f"Bearer {token}",
-                                    "Accept": "application/vnd.github+json"})
-            if r.status_code == 200:
+            def _count(url: str) -> tuple[int, int | None]:
+                r = client.get(url,
+                               headers={"Authorization": f"Bearer {token}",
+                                        "Accept": "application/vnd.github+json"})
+                if r.status_code != 200:
+                    return r.status_code, None
                 import re
                 link = r.headers.get("Link", "")
-                m = re.search(r'page=(\d+)>; rel="last"', link)
-                repos_count = int(m.group(1)) if m else len(r.json())
+                m = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link)
+                return 200, (int(m.group(1)) if m else len(r.json()))
+
+            org_status = 200
+            if org:
+                org_status, repos_count = _count(
+                    f"{_GITHUB_API}/orgs/{org}/repos?per_page=1")
+                if repos_count is None and org_status != 404:
+                    # Not a personal-account 404 — the org exists but could not
+                    # be read. `None` (unknown), not the user's own repo count.
+                    return None
+            if repos_count is None:
+                _, repos_count = _count(
+                    f"{_GITHUB_API}/user/repos?affiliation=owner&per_page=1")
     except Exception:
         repos_count = None
     return repos_count
@@ -51459,7 +51497,7 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     # #3498 (the audit's §A1 item 9): _github_repos_count is a BLOCKING
     # httpx.Client call to api.github.com — off the loop.
     repos_count = await _cp_offload(
-        lambda: _github_repos_count(token), op="github_repos_count",
+        lambda: _github_repos_count(token, gh_org), op="github_repos_count",
         best_effort=True)
     if repos_count is OFFLOAD_REFUSED:
         # #4456: a REFUSED best-effort offload never ran; keep the pre-seam
@@ -54193,15 +54231,23 @@ async def backups_sweep(request: Request):
                     )
                 # A platform subject has two spellings in the store: `_` (what
                 # `_key()` writes for an empty subject) and a literal `global`
-                # (the restore-drill path files that one). They are DIFFERENT
-                # objects, so match whichever is open and resolve BOTH when both
-                # are (resolving only the matched one left the other open forever
-                # — cycle-3/4 review).
-                spellings = [subject] if subject else ["", "global"]
-                targets = [
-                    t for t in spellings
-                    if (t or "_") in open_cache[kind]
-                ]
+                # (the driver's legacy alias). Resolve the PLATFORM incident
+                # (`org_id=""`) when EITHER is open: its alias set is both keys,
+                # so one call clears both — a subject-scoped read of the
+                # spelling `global` is body-discriminated (#3402) and would skip
+                # a body-less platform sentinel as not its own, stranding it.
+                #
+                # The match itself is asked of the STORE (#3402 review): the
+                # listing reports raw key segments, and which spellings an
+                # incident can occupy is `_keys()`'s table — a real subject
+                # named `global` files `global#subject.json`, so comparing this
+                # candidate's own subject against the segments would never see
+                # its open incident and the sweep would silently stop clearing
+                # it.
+                if alerts.is_open_in_listing(kind, subject, open_cache[kind]):
+                    targets = [subject]
+                else:
+                    targets = []
                 if not targets:
                     continue
                 for target in targets:

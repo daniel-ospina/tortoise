@@ -343,24 +343,113 @@ alert_key() { # kind id -> the canonical dedup key for this incident
   # #2844 (round-7 P2): canonicalization is for the EMPTY — subject-less — id
   # ONLY. `global` is this driver's pre-#2844 spelling of that same
   # subject-less incident, so it survives below as a legacy READ/DELETE alias
-  # (see alert_keys_all), but it is NOT canonicalized here: a real subject
-  # literally named `global` would then write `_.json` while the AlertStore's
-  # `_keys()` keeps `global.json` for it — two create-once points for ONE
-  # condition, the exact defect this PR exists to fix. Every PLATFORM call site
-  # therefore passes `""`, never the literal "global".
-  if [ -z "$id" ]; then id="_"; fi
-  printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
+  # (see alert_keys_all), but it is NOT canonicalized here. Every PLATFORM call
+  # site therefore passes `""`, never the literal "global".
+  if [ -z "$id" ]; then
+    printf 'ops/alerts/%s/_.json\n' "$kind"
+    return 0
+  fi
+  # #3402: a REAL subject whose NAME is a platform spelling writes the ESCAPED
+  # key, exactly as `AlertStore._key()` does. The platform spelling belongs to
+  # the subject-less incident, and one key for two incidents is the #2844 defect
+  # this pair exists to prevent; `#` is outside the id grammar, so no subject can
+  # spell this key. No call site passes a subject today (this driver files
+  # platform incidents only) — this is the CROSS-LANGUAGE contract with
+  # `AlertStore._keys()`, pinned by case 67, so the two writers cannot drift.
+  case "$id" in
+    global|_) printf 'ops/alerts/%s/%s#subject.json\n' "$kind" "$id" ;;
+    *) printf 'ops/alerts/%s/%s.json\n' "$kind" "$id" ;;
+  esac
 }
 alert_keys_all() { # kind id -> the canonical key + every legacy spelling
   local kind="$1" id="${2:-}"
   alert_key "$kind" "$id"
   # #2844: `global.json` is the pre-#2844 spelling of a SUBJECT-LESS incident,
-  # so it is a legacy alias of the EMPTY id only. A real subject literally named
-  # `global` (or `_`) owns its own single key outright — it is never an alias
-  # set, and must not drag `global.json` in as a sibling spelling.
+  # so it is a legacy alias of the EMPTY id only — never a sibling spelling of a
+  # real subject's own key.
   if [ -z "$id" ]; then
     printf 'ops/alerts/%s/global.json\n' "$kind"
+  elif [ "$id" = "global" ] || [ "$id" = "_" ]; then
+    # #3402: the same mirror for a REAL subject of that name — a pre-#3402
+    # sentinel for it lives AT the platform spelling, so that spelling is a
+    # legacy READ/DELETE alias of it. Orphaning it files a duplicate.
+    printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
   fi
+}
+body_subject() { # body -> the SUBJECT it names (empty for none); rc 1 when unattributable
+  # Both spellings of the same value: `team_id` is what this repo's writers
+  # stamp, `org_id` the name main's deployed writers used. A `team_id` that does
+  # not NAME a subject must fall through to `org_id`, exactly as it does in
+  # `AlertStore._owns_state` — else the two writers disagree about one body, and
+  # one adopts or deletes the other's sentinel.
+  #
+  # `named` states the rule in ONE place: a field names a subject only when it
+  # carries a NON-EMPTY STRING. That is what the store does, and it is NOT what
+  # jq's `//` does on its own (`//` falls through only on null/false, so the
+  # naive form reads `""`, `0`, `[]` or `{}` as an answer, while Python's `or`
+  # falls through on all of those and short-circuits on a truthy `true`).
+  #
+  # It FAILS on a body that cannot be attributed to anyone — not a JSON object
+  # (garbage, a truncated write, a bare `null`/array) or an EMPTY object — rather
+  # than printing "": `_read_json` yields `{}` for those bytes and `_owns_state`
+  # answers "claims nothing", so swallowing it here would make the driver own an
+  # object the store refuses — exactly the split-brain this predicate prevents.
+  local raw="${1:-}"
+  if [ -z "$raw" ]; then return 1; fi
+  printf '%s' "$raw" | jq -e -r '
+    def named: if type == "string" then . else "" end;
+    if type != "object" or length == 0 then error("not an attributable sentinel body")
+    else (.team_id | named) as $t
+      | if $t != "" then $t else (.org_id | named) end
+    end' 2>/dev/null
+}
+object_owner_state() { # id body -> 0 OWNED, 1 FOREIGN (names another), 2 UNATTRIBUTABLE
+  # The ONE body predicate, mirroring `AlertStore._owns_state`. An object's KEY
+  # cannot say which incident it belongs to when a real subject is named a
+  # platform spelling (`global`/`_`), so every adopt / delete / streak path asks
+  # this instead. THREE outcomes, because they have three different answers:
+  #
+  #   * OWNED          - this incident's: adopt it, count it, delete it.
+  #   * FOREIGN        - the body names ANOTHER incident: never adopt, overwrite,
+  #                      count or delete it.
+  #   * UNATTRIBUTABLE - not a JSON object, an empty object, or an empty string:
+  #                      it claims nothing, so it is neither a foreign claimant
+  #                      nor proof of ownership. Each caller states its policy,
+  #                      and they differ on purpose:
+  #                        ADOPT   takes OWNED and UNATTRIBUTABLE (the store takes
+  #                                the unattributable case too - `_read_json`
+  #                                folds it to `{}` and the create path treats
+  #                                that as nothing), and never FOREIGN.
+  #                        DELETE  removes everything except FOREIGN and a body
+  #                                it could not READ: an object that names nobody
+  #                                is not another incident's dedup point, so
+  #                                clearing it lets the next occurrence file.
+  #                        STREAK  reads and writes only OWNED - a count on an
+  #                                object we cannot attribute is not ours to move.
+  #
+  # The caller owns the fourth case, ABSENT, which is not a body at all:
+  # `r2_get_state` reports it (rc 1), so absence is never an occupancy claim.
+  local id="${1:-}" raw="${2:-}" bsubj
+  if [ -z "$raw" ]; then return 2; fi
+  if ! bsubj="$(body_subject "$raw")"; then return 2; fi
+  if [ -z "$id" ]; then
+    # The PLATFORM incident owns only a sentinel that names no subject.
+    if [ -z "$bsubj" ]; then return 0; fi
+    return 1
+  fi
+  case "$id" in
+    # A reserved NAME shares its spelling with the platform, so it owns only a
+    # sentinel that names IT.
+    global|_)
+      if [ "$bsubj" = "$id" ]; then return 0; fi
+      return 1 ;;
+    # Any other subject owns its own spelling outright - no other incident can
+    # spell it, so a sentinel there predating the field is still its own.
+    *) return 0 ;;
+  esac
+}
+object_owned_by() { # id body -> 0 only when PROVEN this incident's
+  object_owner_state "${1:-}" "${2:-}"
 }
 # ── #3146: recovery thresholds (hysteresis) ─────────────────────────────────
 # A single healthy poll must not clear an incident. Recovery is an explicit
@@ -488,6 +577,10 @@ alert_streak_get() { # kind id -> the highest healthy_streak across spellings
   local kind="$1" id="${2:-}" k body n best=0
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: a spelling can hold ANOTHER incident's sentinel (a real subject
+    # named `global`/`_` lives at the platform's). Reading its recovery count
+    # would let the platform's healthy readings clear that team's window.
+    object_owned_by "$id" "$body" || continue
     # `.fresh_streak` is the driver's pre-generalization spelling (#4994), read
     # as a fallback for one deploy cycle: an object written by the still-deployed
     # driver must not read as "no count" and clear a window early.
@@ -505,6 +598,9 @@ alert_streak_set() { # kind id n -> 0 when a count WAS persisted, 1 when none co
   if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then return 1; fi
   while IFS= read -r k; do
     body="$(r2_get "$k")"
+    # #3402: never write a recovery count into ANOTHER incident's sentinel — the
+    # mirror of the read guard above (a fabricated count clears the wrong window).
+    object_owned_by "$id" "$body" || continue
     # Never fabricate a count on an object that cannot carry one: a placeholder
     # (filing deferred) or an unreadable body writes NOTHING. An unreadable body
     # must never be read as "the count is 0 either way", because it could
@@ -556,6 +652,31 @@ r2_put_once() { # key body_file -> 0 created, 1 already exists, 2 UNRESOLVED (lo
 }
 r2_get() { # key -> body (empty on failure)
   aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null || true
+}
+r2_get_state() { # key -> body on stdout; rc 0 read OK, 1 ABSENT, 2 READ FAILED
+  # `r2_get` collapses ABSENT, UNREADABLE and a genuinely empty body into "", and
+  # a caller deciding whether an object is SAFE TO ADOPT OR DELETE needs the three
+  # told apart (#3402): an absent key is nothing to do, a failed read means
+  # ownership is UNKNOWN (never take it), and an empty body claims nothing.
+  # NoSuchKey is the only absence signal the CLI gives; everything else is a
+  # failure, so an unmodelled error falls to 2 — the direction that keeps the
+  # object.
+  local out err
+  # stderr goes to its own file so the BODY stays pure on the success path (a CLI
+  # warning merged into it would fail the JSON parse and read as unattributable).
+  err="${TMPDIR:-/tmp}/r2-get-state.$$.err"
+  if out="$(aws s3api get-object --endpoint-url "$R2_ENDPOINT" \
+      --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>"$err")"; then
+    rm -f "$err"
+    printf '%s' "$out"
+    return 0
+  fi
+  out="$(cat "$err" 2>/dev/null || true)"
+  rm -f "$err"
+  case "$out" in
+    *NoSuchKey*|*"404"*) return 1 ;;
+  esac
+  return 2
 }
 r2_delete() { # key — delete-to-resolve (the alert_store lifecycle contract)
   aws s3api delete-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" >/dev/null 2>&1 || true
@@ -678,8 +799,16 @@ gh_find_open() { # kind id(subject) -> open issue number, "" when none, $GH_SEAR
         | select($t | startswith($p))
         | ($t[($p | length):]) as $rest
         | select(
-            if ($id == "" or $id == "global") then
-              ($rest == "" or ($rest | startswith(" — ")))
+            if ($id == "") then
+              # #3402: a tail whose first segment is a PLATFORM SPELLING is the
+              # title of a REAL subject (DR KIND — global), not of this
+              # subject-less incident, and adopting it would close that issue.
+              # Platform prose tails never start with a bare reserved name
+              # (enabled=false…, 3 team …). Mirrors
+              # github_issue.incident_title_matches.
+              ($rest == "") or
+              (($rest | startswith(" — ")) and
+               (((($rest | ltrimstr(" — ")) | split(" — ")[0]) | . != "_" and . != "global")))
             else
               ($rest | startswith(" — "))
               and (($rest | ltrimstr(" — ") | split(" — ")[0]) == $id)
@@ -785,7 +914,7 @@ gh_record_occurrence() { # number kind id
 }
 gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
   [ -n "$GH_TOKEN" ] || return 0
-  local kind="${3:-}" id="${4:-}" code=""
+  local kind="${3:-}" id="${4:-}" code="" _ost=0
   # #3907 review (P2) / #3029-#3031 class, cycle-2 review P1 — the shell twin of
   # the Python fix in alert_store.resolve_incident. The pre-fix close was
   # `curl … >/dev/null 2>&1 || true`, so a 403/5xx (or a transport failure) left
@@ -817,8 +946,41 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # #2844: delete EVERY spelling of this incident's sentinel. Deleting one and
     # leaving the other strands it holding a closed issue's number, and the next
     # detection re-files the incident that was just resolved.
-    local _k
-    while IFS= read -r _k; do r2_delete "$_k"; done < <(alert_keys_all "$kind" "$id")
+    # #3402: never delete an object whose BODY belongs to another incident —
+    # that is that incident's sentinel, and deleting it strands its OPEN issue
+    # (the next recurrence then files a duplicate, #2844 inverted).
+    local _k _body
+    while IFS= read -r _k; do
+      _body="$(r2_get_state "$_k")" && _st=0 || _st=$?
+      if [ "$_st" = "1" ]; then
+        # ABSENT: the alias set names a spelling this incident routinely does not
+        # hold (one of `_.json`/`global.json`), and absence is not a suspected
+        # foreign sentinel — silence here, or the guard cries wolf on EVERY
+        # resolve and the real cross-talk warning becomes indistinguishable.
+        continue
+      fi
+      if [ "$_st" = "2" ]; then
+        # The READ failed, so ownership is unknown — and taking another
+        # incident's sentinel on a failed read is unrecoverable cross-talk (its
+        # OPEN issue stranded, a duplicate on its next recurrence). Keep it and
+        # say so.
+        log "resolve: keeping ${_k} — its body could not be read, so it is not proven to be this incident's"
+        continue
+      fi
+      # Delete-to-resolve unless the body names ANOTHER incident: that is the one
+      # case where removing the object strands somebody else's open issue (a
+      # duplicate on its next recurrence). An UNATTRIBUTABLE body names nobody,
+      # so it is not another incident's dedup point (a sentinel that dedups
+      # anything carries kind+issue_number) — removing it lets the next
+      # occurrence file cleanly instead of adopting a corrupt object. A body
+      # we could not READ is handled above and kept.
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "resolve: keeping ${_k} — its sentinel names ANOTHER incident (#3402)"
+        continue
+      fi
+      r2_delete "$_k"
+    done < <(alert_keys_all "$kind" "$id")
   fi
   return 0
 }
@@ -984,7 +1146,7 @@ gh_create_issue() { # <title> <body> -> issue number on stdout, "" when UNFILED
   printf '%s' "$n"
 }
 file_alert() { # kind title body dedup_id
-  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0
+  local kind="$1" title="$2" body="$3" id="$4" num="" tmp="" issue_num="" key="" filed=0 rc=0 _ost=0
   LOUD=1
   # #12135: the dedup object is created with `aws s3api put-object`. Without the
   # CLI this used to reach r2_put_once, fail there, and report "conditional write
@@ -1014,10 +1176,29 @@ file_alert() { # kind title body dedup_id
   # may already hold this incident under a DIFFERENT spelling. Consult every
   # spelling BEFORE creating ours, or one condition gets two create-once points
   # and each writer files its own issue.
-  local _k alias_num=""
+  local _k alias_num="" _body="" _bsubj=""
   while IFS= read -r _k; do
     if [ "$_k" = "$key" ]; then continue; fi
-    alias_num="$(printf '%s' "$(r2_get "$_k")" | jq -r '.issue_number // empty' 2>/dev/null || true)"
+    _body="$(r2_get "$_k")"
+    # An empty read cannot yield an issue number to adopt and nothing may be
+    # assumed about it — skip rather than claim it (#3402).
+    if [ -z "$_body" ]; then continue; fi
+    # #3402: the body decides WHOSE object it is, with the same three outcomes
+    # every other caller uses. FOREIGN is never adopted (a real subject called
+    # `global`/`_` lives at the platform spelling, and adopting it would silence
+    # that team's filing); UNATTRIBUTABLE claims nothing, so it is not adopted
+    # AND not reported as a claimant — naming a phantom second incident for a
+    # corrupt object sends triage after the wrong thing.
+    object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+    if [ "$_ost" = "1" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its sentinel names ANOTHER incident (#3402)"
+      continue
+    fi
+    if [ "$_ost" = "2" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its body could not be attributed to any incident (#3402)"
+      continue
+    fi
+    alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"
     if [ -n "$alias_num" ] && [ -z "${alias_num//[0-9]/}" ] && gh_issue_open "$alias_num"; then
       log "dedup: ${kind} already tracked by open issue #${alias_num} (alias ${_k}) — no-op"
       # #3146: this is the driver's choke point for "the condition is still
@@ -1030,14 +1211,85 @@ file_alert() { # kind title body dedup_id
       return 0
     fi
   done < <(alert_keys_all "$kind" "$id")
-  printf '{"kind":"%s","issue_number":null,"filed_at":"%s"}' "$kind" "$(date -u +%FT%TZ)" > "$tmp"
+  # #3402: `team_id` is stamped with the id the object is written FOR — empty for
+  # the platform, which is every call site today — so "names no subject" means
+  # "the platform's object" rather than "any object the driver wrote", and a
+  # REAL subject named `global`/`_` is distinguishable from the platform incident
+  # it shares a key with. It is stamped even on an empty-subject write because the
+  # field must always be AUTHORITATIVE: a reserved-name subject's escaped key that
+  # carried `team_id:""` would be owned by nobody and churn between spellings.
+  printf '{"kind":"%s","issue_number":null,"filed_at":"%s","team_id":"%s"}' "$kind" "$(date -u +%FT%TZ)" "${id:-}" > "$tmp"
   # #3032: three outcomes, not two — 0 created, 1 already exists (the 412
   # race), 2 dedup UNRESOLVED (unsupported conditional write + no provable
   # object). Only 0/1 may proceed; 2 must never reach the search-only path.
-  if r2_put_once "$key" "$tmp"; then
-    rc=0
-  else
-    rc=$?
+  #
+  # #3402: take the create-once point on the first spelling this incident OWNS —
+  # created here, or an existing object whose BODY is this incident's
+  # (`object_owner_state`). The canonical spelling can hold a DIFFERENT incident's
+  # sentinel (a real subject named `_`/`global` wrote the platform's own key
+  # before the escape existed); adopting that would never file this incident, and
+  # backfilling would overwrite the other one. The platform has two spellings, so
+  # the next one is normally free.
+  rc=2
+  _done=""
+  _foreign=""
+  _unreadable=""
+  for _cand in $(alert_keys_all "$kind" "$id"); do
+    if r2_put_once "$_cand" "$tmp"; then
+      rc=0
+      key="$_cand"
+      _done=1
+      break
+    else
+      rc=$?
+    fi
+    if [ "$rc" = "2" ]; then _done=1; break; fi
+    _body="$(r2_get_state "$_cand")" && _st=0 || _st=$?
+    if [ "$_st" = "2" ]; then
+      # `r2_put_once` said the object EXISTS and the READ failed, so its body
+      # (and therefore whose sentinel it is) is unknown. Adopting or overwriting
+      # it would take another incident's only dedup point — try the next
+      # spelling instead, exactly as `gh_close` does before a delete.
+      log "dedup: ${kind} spelling ${_cand} exists but its body could not be read (#3402) — leaving it and trying this incident's next spelling"
+      _unreadable=1
+      rc=2
+      continue
+    fi
+    if [ "$_st" = "0" ]; then
+      object_owner_state "${id:-}" "$_body" && _ost=0 || _ost=$?
+      if [ "$_ost" = "1" ]; then
+        log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
+        _foreign=1
+        rc=2
+        continue
+      fi
+      # OWNED (0) or UNATTRIBUTABLE (2): take the create-once point here.
+      # The store takes the unattributable case too (`_read_json` folds it to
+      # `{}` and the create path treats that as nothing), so a body the driver
+      # cannot parse must never be reported as another incident's — that
+      # refusal would defer this incident's filing forever, hourly, on garbage.
+    fi
+    # Nothing there (the 412 winner vanished: `_st` = 1), an empty body, or this
+    # incident's own sentinel — take the create-once point here.
+    key="$_cand"
+    _done=1
+    break
+  done
+  if [ -z "$_done" ] && [ "$rc" = "2" ] && { [ -n "$_foreign" ] || [ -n "$_unreadable" ]; }; then
+    # Every spelling is unusable. There is no honest create-once point left, and
+    # adopting (or overwriting) one is exactly the corruption this guard
+    # prevents — refuse LOUDLY instead, naming the reason that was OBSERVED: a
+    # failed read is NOT evidence of a foreign writer, and diagnosing an R2 read
+    # fault as "another incident holds the key" sends the operator to the wrong
+    # surface.
+    if [ -n "$_unreadable" ]; then
+      fail "dedup: could not establish a dedup point for ${kind}/${id:-_} — a spelling exists but its body could not be read (#3402); refusing to adopt or overwrite what was not proven ours; filing DEFERRED"
+    else
+      fail "dedup: every spelling of ${kind}/${id:-_} is occupied by ANOTHER incident's sentinel (#3402) — refusing to adopt or overwrite it; filing DEFERRED"
+    fi
+    LOUD=1
+    rm -f "$tmp"
+    return 0
   fi
   if [ "$rc" = "2" ]; then
     fail "dedup unresolved for ${kind}/${id:-_} — refusing to continue on search-only dedup"
@@ -1072,8 +1324,10 @@ file_alert() { # kind title body dedup_id
       # DIAGNOSTIC ONLY: resolution authority is decided by KIND_OWNERS ALONE,
       # here (`resolve_global`) and in the store (`resolve_incident`), never by
       # this field — there is deliberately no provenance exception.
+      # #3402: `team_id` names the id this object is written for — see the
+      # create-once write above.
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -1114,7 +1368,7 @@ file_alert() { # kind title body dedup_id
     fi
     if [ -n "$num" ]; then
       _w=""; [ "$filed" = "1" ] && _w=',"writer":"driver"'
-      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" > "$tmp"
+      printf '{"kind":"%s","issue_number":%s,"filed_at":"%s"%s,"team_id":"%s"}' "$kind" "$num" "$(date -u +%FT%TZ)" "$_w" "${id:-}" > "$tmp"
       aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
         --key "$key" --body "$tmp" >/dev/null 2>&1 || true
       telegram "🚨 DR alert: ${kind} — issue #${num}"
@@ -2258,8 +2512,9 @@ fi
 # in exactly the same quiet window and would strand ALERTER_DOWN OPEN forever —
 # an inert enforcer in place of a bounded measurement (#15957 review).
 # ⛔ THREE shapes, deliberately distinguished (#15957 review): `absent` (no
-# block), `null` (the app's own "no deferral since boot") and `unknown` (a
-# PRESENT age this driver cannot measure — schema drift). The sibling analytics
+# block), `null` (the app's own "no deferral since boot") and `unknown` (an age
+# this driver cannot measure — a PRESENT value it cannot parse, OR a MISSING
+# `age_s` key; schema drift of either kind). The sibling analytics
 # arm above states the rule explicitly — *a shape we cannot compare is NOT the
 # same state as an ABSENT age* — and collapsing them here made a drifted
 # `age_s` ("120", or an exponent form) leave this instrument permanently inert
@@ -2424,8 +2679,9 @@ else
        [ "${#ALERT_DEFERRED_COUNT_INT}" -le 18 ] || ALERT_DEFERRED_COUNT_INT="" ;;
   esac
   # ⛔ And this arm is for `age_s: null` ONLY — the app's own "no deferral since
-  # boot". `unknown` (a PRESENT age this driver cannot measure: schema drift, a
-  # rewritten block, a proxy error body shaped as JSON) must NOT enter it. Doing
+  # boot". `unknown` (an age this driver cannot measure: a PRESENT value it cannot
+  # parse — schema drift, a rewritten block, a proxy error body shaped as JSON —
+  # OR a MISSING key) must NOT enter it. Doing
   # so CLOSES a live incident and deletes its dedup sentinel on a shape that just
   # proved the channel is not reporting normally, and the alert then flips ✅/🚨
   # every run. It is the rule the analytics arm above states: a

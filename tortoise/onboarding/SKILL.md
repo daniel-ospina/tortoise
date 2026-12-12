@@ -578,22 +578,18 @@ place.
 > `https://api.premiselabs.co/mcp` (no trailing slash), lazy tool loading works
 > via `call_mcp_tool(ServerName="tortoise", ...)` with cached schemas under
 > `~/.gemini/antigravity/mcp/tortoise/`, and `transcript.jsonl` records use
-> `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`.
+> `type: "USER_INPUT"` / `"PLANNER_RESPONSE"`, which `parse_antigravity` maps
+> to `user` / `assistant` (#16012).
 >
-> ⛔ **This release's importer still reads the OLD shape.** `parse_antigravity`
-> accepts `role` / `message.role` records only, so a session captured today
-> imports ZERO turns while `tortoise session verify --harness antigravity`
-> passes on its own synthetic probe — a false PASS (#16011 / #16022). Judge
-> capture by Tortoise's OWN artifacts instead: a failed import leaves
-> `~/.tortoise/capture-errors/antigravity.json`, and a successful one writes a
-> receipt under `~/.tortoise/import-receipts/`. `transcript.jsonl` is
-> Antigravity's own log — it exists whether or not the hook ran, so seeing it is
-> NOT evidence that capture worked. Until the parser maps `USER_INPUT` → user and
-> `PLANNER_RESPONSE` → assistant, expect that breadcrumb and report it rather
-> than claiming capture works.
+> Judge capture by Tortoise's OWN artifacts rather than by the client's log: a
+> failed import leaves `~/.tortoise/capture-errors/antigravity.json`, and a
+> successful one writes a receipt under `~/.tortoise/import-receipts/`.
+> `transcript.jsonl` is Antigravity's own log — it exists whether or not the
+> hook ran, so seeing it is NOT evidence that capture worked.
 >
-> If you observe any discrepancy on the `Stop` hook stdin payload or on another
-> Antigravity surface, report what you saw rather than working around it.
+> If you observe any discrepancy on the `Stop` hook stdin payload (the one leg
+> still unobserved on a live run) or on another Antigravity surface, report what
+> you saw rather than working around it.
 
 ### Pi (self-install)
 

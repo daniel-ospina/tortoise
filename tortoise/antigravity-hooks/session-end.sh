@@ -493,7 +493,7 @@ print(s(d.get("conversationId")))
   # present; an absent one is unknown #1 above, and a receipt is not a session.
   if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook ran but the payload carried no readable transcriptPath (got ${TRANSCRIPT_PATH:-<absent>}), so nothing was filed — the transcript location/schema is unverified (#15607 unknown 1)"
+      "the installed Antigravity Stop hook ran but the payload carried no readable transcriptPath (got ${TRANSCRIPT_PATH:-<absent>}), so nothing was filed — the payload's transcriptPath field is the leg still unobserved on a live run (#15607 unknown 1)"
     exit 0
   fi
 

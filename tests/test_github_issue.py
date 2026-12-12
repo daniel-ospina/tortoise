@@ -276,6 +276,40 @@ def test_incident_title_matches_subject_is_an_exact_segment():
     assert not gi.incident_title_matches("[DR] STALE", "STALE", "team_a")
 
 
+def test_a_platform_incident_never_adopts_a_reserved_subject_title():
+    """#3402 review P2: the ISSUE leg, not just the sentinel leg.
+
+    A real subject may be named `global`/`_`, so its own title is
+    `[DR] {KIND} — global`. The subject-less read accepted any ` — ` tail, so it
+    adopted that subject's issue (and its resolve later CLOSED it) while the two
+    sentinels stayed apart — the same cross-adoption the escape removes from the
+    keys, one layer out. Platform prose tails never start with a bare reserved
+    name, so the segment check costs nothing there.
+    """
+    import tortoise.github_issue as gi
+    from tortoise.alert_store import PLATFORM_ALIASES
+
+    # The two surfaces must agree on WHICH spellings are the platform's —
+    # `github_issue` carries its own copy so the API client does not depend on
+    # the store, and this is the pin that keeps them equal.
+    assert tuple(gi.PLATFORM_SUBJECT_SPELLINGS) == tuple(PLATFORM_ALIASES)
+
+    for reserved in PLATFORM_ALIASES:
+        # A reserved subject's own title is not the platform incident's…
+        assert not gi.incident_title_matches(f"[DR] R2_DOWN — {reserved}", "R2_DOWN")
+        assert not gi.incident_title_matches(
+            f"[DR] R2_DOWN — {reserved} — last backup 3h", "R2_DOWN")
+        # …while a subject-scoped read still matches it exactly.
+        assert gi.incident_title_matches(f"[DR] R2_DOWN — {reserved}", "R2_DOWN", reserved)
+
+    # Genuine platform prose still matches, including a tail whose later
+    # segments are ordinary words.
+    assert gi.incident_title_matches(
+        "[DR] POOL_STALE — 3 team default archive(s) older than 90m", "POOL_STALE")
+    assert gi.incident_title_matches(
+        "[DR] SWEEP_NO_COVERAGE — enabled but 0 teams backed up", "SWEEP_NO_COVERAGE")
+
+
 def test_search_open_incident_verifies_platform_scoped_titles():
     """#3029 live regression: the production query resolved to #2844, a bug
     report ABOUT the kind — which `resolve_global` would then have closed."""
