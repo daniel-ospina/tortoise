@@ -120,10 +120,14 @@ denominator (**22 of 54 = 40.7 %**), so on the matched population this run is **
 are not comparable across the two runs because the `new`/hash mix differs (26 of 53 here, 9 of 63 there).
 
 **The consolidation seam sees these duplicates and declines to fold them.** Across pass 2's **44** `ADD`
-candidates, **22** carried a nearest prior at **≥ 0.8** overlap and were added anyway
-(`stats.step_witness.consolidation` → `candidates[].near_miss`), the fold-refusal rung being `attachments`
-**14**, `no_entity` **6** and `identity` **2** (`tortoise/extractor_v2.py:10509-10515`: a fold would drop
-entities · the prior does not mention the entity · an identity difference blocks an UPDATE). ⚠️ This is a
+candidates, **22** carried a nearest prior at **≥ 0.8** overlap and were **all added**
+(`stats.step_witness.consolidation` → `candidates[].near_miss`). ⛔ Only **14** of them name a FOLD-rung
+refusal — `attachments`, `_attachments_preserved`'s "a fold would drop entities" guard (`#5006`); the other
+**8** carry UPDATE-rung codes (`no_entity` **6**, `identity` **2**), and the module's own docstring forbids
+reading those as the operative fold refusal (`tortoise/extractor_v2.py:10475-10499`: *"on those pairs the
+NOOP rung refused too — unreported"*). So the load-bearing fact is the one the artifact states directly —
+**all 22 were `ADD`, none was folded** — while the code names why an UPDATE did not happen for 8 of them,
+not why a fold did not. ⚠️ This is a
 **separate population** from the restatement leg above — near-misses are measured against consolidation
 priors, not against the pass-1 write receipt — so it is named as the mechanism and is **not** added to T1's
 number.
@@ -183,8 +187,11 @@ is in the corpus twice and in the graph twice.
 - ⚠️ **The corpus DOES state that rule, so under the issue's own wording this orphan is explainable.**
   `corpus/noise-corpus.json` → `doc-02` turn 2: *"The cold chain must stay below 4 degrees Celsius at all
   times from our loading bay to the customer's door. There is no exception for short routes."* Name tokens
-  `{cold, chain, temperature, rule}` score 3 of 4 against that sentence; the only token it lacks is the word
-  "rule", which is the entity's own re-wording — hence 0.75 rather than 1.0. **T3's FAIL therefore rests
+  `{cold, chain, temperature, rule}` score **3 of 4 against doc-02 as a whole** — `cold` and `chain` from
+  that sentence, `temperature` from the auditor turn (*"requires a temperature log for every single
+  delivery"*) — which is the scorer's own population (`score_t1_t5.py::t3` scores against the whole document
+  text). Against the single quoted sentence it is **2 of 4**, because that sentence uses neither
+  "temperature" nor "rule"; the missing token is the entity's own re-wording. **T3's FAIL therefore rests
   solely on the 0.8 restatement band, not on the orphan being unexplainable**; the scorer itself says so
   (`score_t1_t5.py`: *"this conjunct catches an invented NAME; it does not catch an entity that is real but
   not standalone"*). Recorded with both readings rather than one.
@@ -225,7 +232,7 @@ The row that caused the flag at `e04e89e8` is clean here, and the mechanism is a
 `renegotiating with NordicFreight` and scores **verbatim**.
 
 ⛔ **Orientation does not explain that difference, and was already in force there.** That run's own receipt
-carries `orientation.outcome: "reversed_orientation"` rows (its pass 1 alone reoriented 5 `ownedBy` edges),
+carries `orientation.outcome: "reversed_orientation"` rows (its pass 1 reorients **4** `ownedBy` edges),
 and the bundle root's head note already has `#14790`'s fix in `31a320e392`. Nothing about `#14790` was
 "landing" between the two runs, and **no movement here is attributed to it or to any other change** — §10.1
 applies to this section too.
@@ -274,8 +281,9 @@ cause attributed to any commit (§10.1).
 - **D7 — "one thing, two sources" cannot be asked.** The `sources` door answers per-Source point counts, not
   point→Source links. T2's second target is therefore ungraded, not passed.
 - **D8 — three Point totals for one pass-2 window**: `taxonomy_point_delta` **112**,
-  `points_by_kind`/`structure` delta **83**, `stats.points_reported` **46**, and a fourth receipt-internal
-  count of **53** rows carrying a dedup verdict. The first two **agree** once operator Points are counted —
+  `points_by_kind`/`structure` delta **83**, `receipt_reported_points` **46** (the sum of `stats.points` over
+  pass 2's six captures; `t1-t5-score.json` → `tests.T1.point_totals_do_not_reconcile.pass_2`), and a fourth
+  receipt-internal count of **53** rows carrying a dedup verdict. The first two **agree** once operator Points are counted —
   `222 = 174 + 48` and `112 = 83 + 29` — so the graph agrees with itself and the receipt does not agree with
   either. Unreconciled, recorded.
 - **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** The population is the 24
