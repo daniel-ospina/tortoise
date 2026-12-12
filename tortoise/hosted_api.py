@@ -48910,6 +48910,29 @@ def _telemetry_drop_block() -> dict:
     }
 
 
+def _alert_deferred_block() -> dict:
+    """#3412: the app's ALERT-PATH health, published for the DR driver.
+
+    Rides the SAME internal endpoint the driver and an operator already read, so
+    a deaf alert path is observable without a scrape and without tailing logs.
+
+    This is the signal the #3033 disposition said was missing ("implement only
+    with a real app-side health signal"): `AlertStore._become_filer` DEFERS a
+    filing when its GitHub search fails (#3029 fail-closed) and nothing
+    human-visible fired, so a persistent search failure left the entire app-side
+    alert path silent while the watcher heartbeat stayed perfectly healthy.
+
+    ``age_s`` is the driver's measurement and ``window_s`` the app's own "how
+    recent is still degraded" window — published together so the two sides
+    cannot drift (`_analytics_heartbeat_block` publishes `silent_threshold_s`
+    for the same reason). Fields are counts, timestamps, kind NAMES and an
+    exception TYPE name: nothing here is caller-supplied text.
+    """
+    from tortoise.alert_store import alert_path_health
+
+    return alert_path_health()
+
+
 _ANALYTICS_FALLBACK_PATH = None
 
 # #3820: the CLOSED outcome vocabulary of an analytics write. Every exit of
@@ -54321,7 +54344,11 @@ async def backups_status(request: Request):
                 # in-process state, and an unusable object store must not hide
                 # the "always counts" guarantee of `_report_unregistered`.
                 "analytics": _analytics_heartbeat_block(),
-                "telemetry": _telemetry_drop_block()}
+                "telemetry": _telemetry_drop_block(),
+                # #3412: and the same rule for the ALERT PATH's own health. A
+                # storage error is exactly the moment an operator needs to know
+                # whether the alert channel can still file anything.
+                "alert_deferred": _alert_deferred_block()}
     lock_block = _lock_status_block(cfg)
     watcher = _WATCHER
     now = datetime.now(UTC)
@@ -54467,6 +54494,11 @@ async def backups_status(request: Request):
         # read, so a drop is observable without a scrape (the hosted app serves
         # no `/metrics`) and without waiting for a test run.
         "telemetry": _telemetry_drop_block(),
+        # #3412: the app-side alert path's own health — the writer's input for
+        # ALERTER_DOWN (#3033). Read by the DR driver on EVERY run, before the
+        # sweep switch gate, so a deliberate backups pause cannot hide a deaf
+        # alert channel.
+        "alert_deferred": _alert_deferred_block(),
     }
 
 @app.post("/v1/internal/driver/heartbeat")

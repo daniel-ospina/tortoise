@@ -61,6 +61,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable  # noqa: UP035
@@ -288,6 +289,124 @@ class OpenOutcome(Enum):
     FILED = "filed"
     DEDUP = "dedup"
     SUPPRESSED = "suppressed"
+
+
+# ── The alert path's OWN health (#3412) ─────────────────────────────────────
+# The alert channel cannot report its own silence. `_become_filer`'s fail-closed
+# branch (#3029) DEFERS a filing when the GitHub SEARCH fails — correct, a failed
+# search is not "no incident" — and logs at ERROR, which nothing but a human
+# tailing app logs ever reads. So a persistent search failure (the search API's
+# own ~30 req/min quota exhausting under a per-graph incident burst) leaves the
+# whole app-side alert path DEAF while every heartbeat stays healthy, and
+# `ALERTER_DOWN` had no writer for exactly that reason (#3033).
+#
+# This is that writer's input: the deferral is recorded here, in the process
+# that serves `/v1/internal/backups/status`, and published as `.alert_deferred`.
+#
+# ⛔ PROCESS-LOCAL, deliberately — three properties, each a decision:
+#   * The counters live in the same memory as the `/status` reader. The hosted
+#     app is ONE machine (`fly.toml`: `min_machines_running = 1` over a
+#     single-attach volume), so there is no second process whose deferrals this
+#     block could miss.
+#   * NOT durable (no R2 write). The object store is one of the dependencies
+#     whose failure this signal must not depend on, and a per-poll write would
+#     put a write path in the channel being measured — a deferral recurs on every
+#     poll while the search is down.
+#   * A deploy resets it, so `last_at` is `None` on a fresh process. That is
+#     published as `age_s: null`, and the driver's rule is that an UNMEASURED age
+#     changes NOTHING — it never reads "no deferrals since boot" as "recovered"
+#     (the #3944 analytics-heartbeat precedent).
+_ALERT_PATH_LOCK = threading.Lock()
+
+#: The window inside which a deferred filing means the alert path is CURRENTLY
+#: degraded. Published on `/status` beside the counters so the driver compares
+#: against the app's own number rather than a second copy that can drift — the
+#: same reason `_analytics_heartbeat_block` publishes `silent_threshold_s`.
+#: 30 min is three watcher polls (`WatcherThread` waits 600 s), i.e. a deferral
+#: cannot age out of the window while the condition that produced it persists.
+ALERT_DEFERRED_WINDOW_S = 1800.0
+
+#: Bound on the reported `kinds` map. `kind` reaches this module as a plain
+#: string argument, so an unbounded map would be caller-supplied memory growth;
+#: overflow folds into one shared entry, exactly like the telemetry marker cap.
+_ALERT_DEFERRED_MAX_KINDS = 12
+_ALERT_DEFERRED_OTHER = "+other"
+
+_alert_deferred: dict[str, Any] = {
+    "count": 0, "last_at": None, "kinds": {}, "last_error": None,
+}
+
+
+def record_deferred_filing(
+    kind: str, *, error: BaseException | None = None, now: datetime | None = None,
+) -> None:
+    """Record that the alert path DEFERRED filing an incident (#3412).
+
+    Called from the ONE site that defers — `AlertStore._become_filer`'s failing
+    search branch — and never raises: this is a health sample taken while the
+    alert channel is already broken, so it must not become a new failure mode of
+    the caller. It is called BEFORE the branch's sentinel write so a storage
+    failure there cannot also swallow the signal.
+    """
+    stamp = now or datetime.now(timezone.utc)  # noqa: UP017
+    with _ALERT_PATH_LOCK:
+        _alert_deferred["count"] += 1
+        _alert_deferred["last_at"] = stamp
+        kinds: dict[str, int] = _alert_deferred["kinds"]
+        if kind in kinds:
+            kinds[kind] += 1
+        elif len(kinds) < _ALERT_DEFERRED_MAX_KINDS:
+            kinds[kind] = 1
+        else:
+            kinds[_ALERT_DEFERRED_OTHER] = kinds.get(_ALERT_DEFERRED_OTHER, 0) + 1
+        # ONLY the exception's TYPE name. Its text is published into a public
+        # GitHub issue body, and a GitHub error's text carries the request URL
+        # and can carry credential fragments — the type name is what triage
+        # needs (a quota error and an auth error are different fixes).
+        if error is not None:
+            _alert_deferred["last_error"] = type(error).__name__
+
+
+def alert_path_health(now: datetime | None = None) -> dict[str, Any]:
+    """The `.alert_deferred` block of `GET /v1/internal/backups/status` (#3412).
+
+    ``count``/``last_at``/``kinds`` are since process start (see the module
+    comment above for why that is the honest scope); ``age_s`` is the measurement
+    the DR driver decides on, and ``window_s`` is this module's own answer to
+    "how recent is still degraded", published so the two sides cannot drift.
+
+    ``age_s`` is ``None`` until a deferral is recorded — there is no fabricated
+    boot seed, and a clamp keeps a concurrent record from publishing a negative
+    age (which the driver would read as nonsense).
+    """
+    with _ALERT_PATH_LOCK:
+        count = _alert_deferred["count"]
+        last = _alert_deferred["last_at"]
+        kinds = dict(_alert_deferred["kinds"])
+        last_error = _alert_deferred["last_error"]
+    age_s = None
+    if last is not None:
+        age_s = max(0.0, ((now or datetime.now(timezone.utc)) - last).total_seconds())  # noqa: UP017
+    return {
+        "count": count,
+        "last_at": last.isoformat() if last is not None else None,
+        "age_s": age_s,
+        "kinds": kinds,
+        "last_error": last_error,
+        "window_s": ALERT_DEFERRED_WINDOW_S,
+    }
+
+
+def reset_alert_path_health_for_tests() -> None:
+    """Drop the process-wide counters — the alert-path twin of
+    `alert_channel.reset_memory_storage_for_tests`.
+
+    A test that forces a search failure would otherwise leave every later test
+    in the same pytest process reading a non-empty `/status` block.
+    """
+    with _ALERT_PATH_LOCK:
+        _alert_deferred.update(
+            {"count": 0, "last_at": None, "kinds": {}, "last_error": None})
 
 
 def incident_is_on_record(fact: OpenOutcome) -> bool:
@@ -1044,6 +1163,12 @@ class AlertStore:
                 "deaf until the search recovers)",
                 kind, org_id or "global", type(e).__name__, e,
             )
+            # #3412: the same event on the surface an operator (and the DR
+            # driver) can actually READ. The ERROR line above is invisible to
+            # anything not tailing app logs, which is why ALERTER_DOWN had no
+            # writer (#3033). Recorded BEFORE the sentinel write, so a storage
+            # failure on the line below cannot swallow the health signal too.
+            record_deferred_filing(kind, error=e, now=self._clock())
             _write_json(self._storage, key, state)
             return False
         if issue_number is None:

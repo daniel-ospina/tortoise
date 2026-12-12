@@ -4149,3 +4149,57 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
     message = str(excinfo.value)
     assert "INCONCLUSIVE [#5049]" in message
     assert "GET /backups answered" in message
+
+
+@pytest.fixture
+def _clean_alert_path():
+    """Isolate #3412's process-wide alert-path counters (they outlive a test)."""
+    from tortoise.alert_store import reset_alert_path_health_for_tests
+
+    reset_alert_path_health_for_tests()
+    yield
+    reset_alert_path_health_for_tests()
+
+
+def test_status_publishes_the_alert_path_block(client, mem_storage, monkeypatch,
+                                              _clean_alert_path):
+    """#3412: `/status` carries the app-side ALERT PATH's health, on BOTH returns.
+
+    This block is what the DR driver's `ALERTER_DOWN` arm decides on, and before
+    #3412 a deferred filing existed only as an ERROR log line — so the whole
+    app-side alert path could be deaf for days while every heartbeat stayed
+    healthy (the #3033 gap). `tests/test_alert_store.py` proves the STORE records
+    a deferral; this proves the ENDPOINT publishes it, on the normal return AND
+    on the storage-error early return (in-process state must not be hidden by an
+    unusable object store — the #3944/#4095 rule, applied to this block too).
+    """
+    body = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS).json()
+    assert "watcher" in body, "this test must exercise the NORMAL return"
+    assert body["alert_deferred"]["count"] == 0
+    assert body["alert_deferred"]["age_s"] is None, (
+        "no deferral yet is UNMEASURED, not fresh — the driver must leave an "
+        "open incident alone on this shape")
+    assert body["alert_deferred"]["window_s"] > 0
+
+    from tortoise.alert_store import record_deferred_filing
+
+    for _ in range(2):
+        record_deferred_filing("P0_GUARD_FAIL",
+                               error=RuntimeError("search: rate limit exceeded"))
+    block = client.get("/v1/internal/backups/status",
+                       headers=INTERNAL_HEADERS).json()["alert_deferred"]
+    assert block["count"] == 2
+    assert block["kinds"] == {"P0_GUARD_FAIL": 2}
+    assert block["last_error"] == "RuntimeError", (
+        "the exception TYPE is what triage needs; its text is never published")
+    assert block["age_s"] is not None and block["age_s"] >= 0
+
+    def _no_storage():
+        raise RuntimeError("no R2 credentials")
+
+    monkeypatch.setattr(ha_mod, "_backup_storage", _no_storage)
+    degraded = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+    assert degraded["storage_error"], "this must exercise the degraded return"
+    assert "watcher" not in degraded
+    assert degraded["alert_deferred"]["count"] == 2
