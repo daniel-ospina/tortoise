@@ -3297,6 +3297,9 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     # records AGREE; a mixed set names neither.
     _providers: set[str] = set()
     _models: set[str] = set()
+    _tokened = 0
+    _unnamed_provider = 0
+    _unnamed_model = 0
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -3320,8 +3323,10 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         totals["attempted"] += attempted
         totals["calls"] += calls
         totals["rounds"] += max(0, int(choice.get("rounds") or 0))
-        totals["input_tokens"] += max(0, int(choice.get("input_tokens") or 0))
-        totals["output_tokens"] += max(0, int(choice.get("output_tokens") or 0))
+        _rec_in = max(0, int(choice.get("input_tokens") or 0))
+        _rec_out = max(0, int(choice.get("output_tokens") or 0))
+        totals["input_tokens"] += _rec_in
+        totals["output_tokens"] += _rec_out
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
@@ -3338,11 +3343,29 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         if _choice_provider:
             _providers.add(str(_choice_provider))
         _choice_model = choice.get("model_served") or choice.get("model")
-        if _choice_model:
+        # `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), so `str(list)` would fabricate a model
+        # id — record each version, and a roll then resolves to "no single model".
+        if isinstance(_choice_model, (list, tuple)):
+            for _v in _choice_model:
+                if _v:
+                    _models.add(str(_v))
+        elif _choice_model:
             _models.add(str(_choice_model))
-    if len(_providers) == 1:
+        # ⛔ A TOKEN-BEARING RECORD THAT NAMES NO ROUTE IS A DISAGREEMENT, not an
+        # absence (`#15954` review): skipping it would let its tokens be invoiced at
+        # whichever route its siblings happened to name (`cost_complete: True` over
+        # 100k tokens served elsewhere — measured). Only records that spent NOTHING
+        # (a failed attempt) can abstain.
+        if _rec_in or _rec_out:
+            _tokened += 1
+            if not _choice_provider:
+                _unnamed_provider += 1
+            if not _choice_model:
+                _unnamed_model += 1
+    if len(_providers) == 1 and not _unnamed_provider:
         totals["provider"] = next(iter(_providers))
-    if len(_models) == 1:
+    if len(_models) == 1 and not _unnamed_model:
         totals["model"] = next(iter(_models))
     return totals
 
@@ -3669,7 +3692,10 @@ def dispatch_connections(
     # figure is reported beside them, labelled, rather than silently added.
     jev = _jev_totals([conn.as_record() for conn in decisions])
     _nand_jev = _jev_totals(nand_verdicts)
+    # Captured BEFORE the accumulation below, when these still describe this side only.
     _own_calls = int(jev.get("calls") or 0)
+    _own_tokened = bool(jev.get("input_tokens") or jev.get("output_tokens"))
+    _nand_tokened = bool(_nand_jev.get("input_tokens") or _nand_jev.get("output_tokens"))
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
                  "input_tokens", "output_tokens"):
         jev[_key] += _nand_jev[_key]
@@ -3679,13 +3705,18 @@ def dispatch_connections(
     # by different routes, and the roll-up prices every token of the merged rung at
     # the single route it is handed — so a disagreement names NEITHER (→ `unknown`,
     # the honest unpriced floor). The NAND side's route is adopted only when this side
-    # contributed no calls of its own: otherwise a `None` here already means MIXED.
+    # contributed no calls of its own (otherwise a `None` here already means MIXED),
+    # and a side that spent TOKENS without naming a route withdraws its own route from
+    # the merge — its tokens would otherwise be invoiced at the other side's rates.
     for _meta in ("provider", "model"):
         _mine, _nand = jev.get(_meta), _nand_jev.get(_meta)
         if _mine and _nand and _mine != _nand:
             jev[_meta] = None
         elif not _mine and _nand and not _own_calls:
             jev[_meta] = _nand
+        elif (_mine and not _nand and _nand_tokened) or (
+                _nand and not _mine and _own_tokened):
+            jev[_meta] = None
     jev["cost_usd_incl_nand"] = round(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev

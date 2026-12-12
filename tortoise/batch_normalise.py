@@ -572,7 +572,15 @@ def _majority_choice(
         if sub.get("provider"):
             _routes["provider"].add(str(sub["provider"]))
         _sub_model = sub.get("model_served") or sub.get("model")
-        if _sub_model:
+        # ⛔ `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam._record_served`), and `str(list)` would fabricate a model
+        # id that is not one — record each version, so a roll resolves to "no single
+        # model" instead of naming an invented one.
+        if isinstance(_sub_model, (list, tuple)):
+            for _v in _sub_model:
+                if _v:
+                    _routes["model"].add(str(_v))
+        elif _sub_model:
             _routes["model"].add(str(_sub_model))
 
     def _flush_route() -> None:

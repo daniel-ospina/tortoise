@@ -1123,6 +1123,46 @@ class TestPostMergeFixes15953:
         assert llm_same["calls_priced_from_table"] == 2
         assert llm_same["by_stage"]["dispatch_jev"]["deepseek"]["deepseek-chat"]["calls"] == 2
 
+        # 3d. ⛔ A TOKEN-BEARING record that names NO route vetoes the rung's route —
+        # skipping it would invoice its tokens at whichever route its siblings named
+        # (`#15954` review). A token-LESS failed attempt may abstain.
+        tot_gap = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "provider": "deepseek", "model": "deepseek-chat"}},
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100_000,
+                        "output_tokens": 1_000}},
+        ])
+        assert tot_gap["provider"] is None and tot_gap["model"] is None
+        llm_gap = _empty_llm_stats()
+        rollup_dispatch_spend(llm_gap, {"jev": tot_gap})
+        assert llm_gap["calls_priced_from_table"] == 0
+        assert llm_gap["cost_complete"] is False
+
+        # 3e. `model_served` is a LIST when the pass straddled versions
+        # (`s2_decision_seam`), and a list is NOT a model id — a roll names no model.
+        tot_roll = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0, "input_tokens": 100,
+                        "output_tokens": 10,
+                        "model_served": ["jev-1.13.0", "jev-1.14.0"]}},
+        ])
+        assert tot_roll["model"] is None
+
+        # 3f. The LIVE jev producer (`s2_decision_seam.classify_tail`) reports
+        # `model`/`model_served`/`unavailable` and NO `provider`, so live spend resolves
+        # to the `unknown` route and stays on the unpriced floor. Pinned so the receipt
+        # cannot silently claim a route the producer never supplied.
+        tot_live = _jev_totals([
+            {"choice": {"calls": 1, "cost_usd": 0.0,
+                        "input_tokens": 100, "output_tokens": 10,
+                        "model": "jev-latest"}},
+        ])
+        assert tot_live["provider"] is None and tot_live["model"] == "jev-latest"
+        llm_live = _empty_llm_stats()
+        rollup_dispatch_spend(llm_live, {"jev": tot_live})
+        assert llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]["calls"] == 1
+        assert llm_live["calls_priced_from_table"] == 0
+
         # 4. NAND-only dispatch merges `cost_reported`, `provider`, and `model` into `stats["jev"]`.
         def _nand_decider(items):
             ans = {item_id: offered[0] for item_id, _t, offered in items}
