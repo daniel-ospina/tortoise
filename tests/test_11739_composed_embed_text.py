@@ -240,12 +240,18 @@ def test_ON_does_not_touch_a_point_with_no_quote_and_no_neighbours(
     """The degrade arm, with content whose whitespace would NOT survive a collapse."""
     content = "an  unbound\nclaim"
     monkeypatch.delenv(COMPOSE_ENV, raising=False)
-    off = sdk._create_point("statement", content)
+    # ⛔ ``dedup=False`` on BOTH arms: the fixture compares ONE point written with
+    # the arm OFF against the SAME content written with it ON, so the second
+    # write must be its own point (its own encode). Since #15700
+    # ``create_point`` folds identical content by default, so the ON write folded
+    # onto the OFF one, nothing was encoded, and the assertion read `[]`. Every
+    # assertion is unchanged.
+    off = sdk._create_point("statement", content, dedup=False)
     off_point = sdk._get_point(off["id"])
     off_calls = list(recorder.seen)
 
     monkeypatch.setenv(COMPOSE_ENV, "1")
-    on = sdk._create_point("statement", content)
+    on = sdk._create_point("statement", content, dedup=False)
     on_point = sdk._get_point(on["id"])
 
     assert recorder.seen[len(off_calls):] == [content]

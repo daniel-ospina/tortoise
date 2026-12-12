@@ -59,7 +59,15 @@ def _mechanism_warnings(op: dict) -> list[dict]:
 
 
 def _point(sdk, content: str) -> dict:
-    return sdk._create_point("statement", content, status="live")
+    """A FRESH claim point. ⛔ ``dedup=False`` is the HELPER's contract: several
+    tests mint a SECOND "fresh pair" inside one test, because a pair carries at
+    most one mechanism (#12067's closed set) and the second write must reach the
+    direction/mechanism door rather than an already-wired pair. Since #15700
+    ``create_point`` folds identical content by default, so `_point(sdk, "a")`
+    twice returned ONE point and the pair collapsed onto itself. Every assertion
+    is unchanged.
+    """
+    return sdk._create_point("statement", content, status="live", dedup=False)
 
 
 def _stored(sdk, op_id: str) -> tuple[str, str]:

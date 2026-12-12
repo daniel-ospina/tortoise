@@ -510,8 +510,15 @@ def seeded(tmp_path, monkeypatch):
     s["org"] = org
 
     # ── the seed ────────────────────────────────────────────────────────────
+    # ⛔ ``dedup=False`` ON THE TWIN POINTS BELOW: this seed deliberately holds
+    # rows that differ ONLY in what the fixture wires around them (an operator
+    # into a verbatim twin, a superseded twin beside a live one), so a write-door
+    # fold would merge the pair the fixture exists to contrast. Since #15700
+    # ``create_point`` folds identical content by default; every assertion in this
+    # module and in `tests/test_mcp_surface_eval.py` is unchanged.
     s["claim"] = sdk._create_point(
-        "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
+        "statement", "The capstone V2 lane proves payloads, not statuses.",
+        dedup=False)["id"]
     # A CALIBRATED claim: the `check_confidence(claim_id=…)` happy path refuses
     # an uncalibrated evidence point by name, so the happy path needs one that
     # carries a credibility prior.
@@ -529,7 +536,8 @@ def seeded(tmp_path, monkeypatch):
     # when the embeddings extra is absent — #399), so no box can change the
     # verdict.
     s["claim2"] = sdk._create_point(
-        "statement", "The capstone V2 lane proves payloads, not statuses.")["id"]
+        "statement", "The capstone V2 lane proves payloads, not statuses.",
+        dedup=False)["id"]
     # ── the `check_confidence(topic=…)` seed ───────────────────────────────
     # That arm dispatches to `belief_timeline`, which RESOLVES the topic as an
     # ENTITY and returns the CONCLUDED DECISION EVENTS `aboutObject`-linked to it

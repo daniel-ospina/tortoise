@@ -11674,6 +11674,13 @@ _ENTITY_ITEM_LABELS = {"subject": "Subject", "object": "Object",
 #: message may name a type the ingest bundle cannot carry; a gate may not.
 _CREATE_ENTITY_TYPE_ARMS = (*_ENTITY_ITEM_LABELS, "point", "diary")
 
+#: Point kinds that are a JOURNAL, not a claim: every write mints. A diary row
+#: records that an entry was WRITTEN (and when), so folding two identical entries
+#: would delete one of them — the write is the fact, not the sentence. Read by
+#: ``_create_point``, which is why the rule reaches every door that writes one
+#: (`tortoise_diary_write`, `create_entity(type='diary')`, `create_point`).
+_JOURNAL_KINDS = frozenset({"diary"})
+
 
 def _indefinite(phrase: str) -> str:
     """``a``/``an`` + ``phrase`` — the messages read as sentences, and "got a
@@ -19235,6 +19242,21 @@ class TortoiseSDK:
         explicit_id = props.pop("id", None)
         # Idempotency guard: dedup by content hash when requested
         dedup = props.pop("dedup", True)
+        # ⛔ A JOURNAL KIND NEVER FOLDS, whatever the default is and whatever the
+        # caller asks for. `diary` is the kind `tortoise_diary_write` writes, and
+        # a diary is a JOURNAL: two identical entries are two entries, because
+        # what the row records is that the entry was WRITTEN (with its own
+        # createdAt), not a claim the graph already holds. Before #15700 this
+        # held only by accident — the door passed no `dedup`, and the writer's
+        # default was False — so raising the default to True would have folded a
+        # second entry onto the first and DELETED one journal line. Stated at
+        # the WRITER rather than at the doors so every spelling is covered (the
+        # MCP `tortoise_diary_write`, `create_entity(type='diary')`, and a
+        # direct `create_point('diary', …)`), and pinned end to end by
+        # `tests/test_11609_create_arms.py::
+        # test_the_diary_arm_mints_a_new_entry_each_time_as_the_door_did`.
+        if kind in _JOURNAL_KINDS:
+            dedup = False
         #: #15700: service advisories a MINT must still carry (`possible_update`
         #: on an authored value revision, `possible_duplicate` when the
         #: adjudicator was unavailable). Declared here so the create path's
@@ -19339,6 +19361,23 @@ class TortoiseSDK:
             existing_id, _key_hits = self._resolve_dedup_hit(
                 content, pointKind=kind,
                 key=_supplied_key if _has_key else None)
+            # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, NOT A HINT.
+            # Every fold below RETURNS a different node than the caller named:
+            # the reply's id is the survivor's, the caller's id is never minted,
+            # and the write lands somewhere the caller did not point at. That is
+            # the #6110 "a dedup hit never silently reassigns a key" rule one
+            # level up (an id is the stronger address of the two), and it is
+            # measured: `create_point('statement', X, id='s1_t9')` followed by
+            # `create_point('statement', X, id='pt_real')` minted NOTHING for the
+            # second id (`test_prior_bound_4509.py::
+            # test_caller_minted_point_in_the_turn_namespace_survives`), and a
+            # deterministic-id corpus collapsed 3 of its 140 derived points
+            # (`test_battery_setup.py::TestEquivalence::test_batch_equals_naive`,
+            # whose batch writer addresses every point by id). Folding onto the
+            # node that ALREADY carries the caller's own id is untouched — that
+            # is what keeps a re-run idempotent.
+            if explicit_id is not None and existing_id != explicit_id:
+                existing_id = None
             if _key_hits and len(_key_hits) > 1:
                 # A graph written before #6110 can already hold several points
                 # under one key. Fold onto the first (deterministic query
@@ -19368,7 +19407,13 @@ class TortoiseSDK:
             #: True only when the SERVICE resolved this fold (a paraphrase), so
             #: the AX `dedup_folded` note is not added to every exact repeat.
             _service_fold = False
-            if not existing_id:
+            # ⛔ The paraphrase arm is an ADDRESS-IGNORING fold by construction
+            # (it resolves the prior by meaning, from anywhere in the window), so
+            # it is skipped when the caller NAMED the node: `exclude_id` already
+            # told it the caller's own id, and a hit on any OTHER id would land
+            # the write away from that address. An id-bearing re-write is the
+            # idempotency case, and the exact leg above already serves it.
+            if not existing_id and explicit_id is None:
                 _paraphrase = self._resolve_authored_paraphrase(
                     content, kind, exclude_id=explicit_id)
                 if _paraphrase is not None:
@@ -63050,7 +63095,10 @@ class TortoiseSDK:
             ``content``), and the write RELAYS to ``create_point`` so every gate
             on that path is reached unchanged. ``dedup`` defaults to ``True``
             here because the retired ``tortoise_create_point`` door declared it
-            so; ``create_point``'s own default is ``False`` (#11609).
+            so, and ``create_point``'s own default is ``True`` as well since
+            #15700 — the two agree; this door still states it explicitly, so a
+            later default change cannot move the point arm. The DIARY arm is the
+            exception and states ``False``: a diary is a journal (#11609).
           - diary    → a ``:Point {pointKind: 'diary'}``. ``name`` is the entry
             and ``props`` carries ``authoredBy`` (REQUIRED — the retired
             ``tortoise_diary_write`` named the agent as its first argument),
@@ -64731,16 +64779,13 @@ class TortoiseSDK:
             point_kind = "diary"
         else:
             point_kind = "statement" if declared_kind is None else declared_kind
-            # ⛔ The retired door's DEDUP DEFAULT, not `create_point`'s. They
-            # differ and the difference is a silent behaviour change: the MCP
+            # ⛔ The retired door's DEDUP DEFAULT, not `create_point`'s. The MCP
             # `tortoise_create_point` declares `dedup: bool = True`, so a
             # migrating caller that omits it FOLDS (the door's own docstring is
-            # largely about that fold), while `create_point`'s SDK default is
-            # False. Carrying `create_point`'s default here would turn every
-            # migrated re-write into a duplicate Point.
-            # ⛔ `tortoise_diary_write` passed NO dedup, so the diary arm does
-            # not acquire one: it keeps `create_point`'s default, which is what
-            # the door did.
+            # largely about that fold). Since #15700 `create_point`'s own default
+            # is ALSO True, so the two now agree — but this stays EXPLICIT, and
+            # the diary arm above states its own False, because "whatever the
+            # writer defaults to" is not a contract this door can make.
             props.setdefault("dedup", True)
         # ── #15144 / S3: which did this write do? ─────────────────────────
         # Asked BEFORE the write, through the SAME resolver the writer uses
