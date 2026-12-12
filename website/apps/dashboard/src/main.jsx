@@ -1489,7 +1489,7 @@ function WizardPromptCard({ text, label, region, onCopied }) {
 // connect step (a Back/Continue round trip keeps it), is never persisted to
 // localStorage, and is dropped by wizardComplete, any wizard exit, or the key
 // row's revoke/rotate.
-const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.`
+const KEY_VISIBILITY_NOTE = `Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.`
 
 // #2912: one numbered block of the connect step ("1 Get your API key" →
 // "2 Set up Claude Code"). Before this the step was a flat run of captions,
@@ -9890,9 +9890,9 @@ function claimIntentInFlight() {
                         && (onboarding.capture_extract !== false)
                       // #14907: the prompt MODE for `wizardPromptText`. Until a key
                       // is in hand the prompt must carry the existing KEYLESS
-                      // variant ("I'll give you the API key when you need it") —
-                      // passing 'included' with an empty key rendered a bare
-                      // `Key: ` line.
+                      // variant (`SEPARATE_KEY_GUIDANCE`, #16016: keep the key out
+                      // of chat, store it in a password manager) — passing
+                      // 'included' with an empty key rendered a bare `Key: ` line.
                       const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
                       // #14907: block numbering is DERIVED from the blocks
                       // actually rendered, never hand-assembled per branch (the
@@ -9975,7 +9975,7 @@ function claimIntentInFlight() {
                         )
                       } else if (leaf === 'codexDesktop') {
                         // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "give your agent this prompt"
+                        // the HUMAN pastes, so the "Paste this into your agent"
                         // caption would lie there — and there is no agent-facing
                         // verify to order against a restart. #3232: it is the ONE
                         // config-writing leaf that stays single-block.
@@ -10182,13 +10182,13 @@ function claimIntentInFlight() {
                                           aria-pressed={wizardKeyMode === 'included'}
                                           onClick={() => setWizardKeyMode('included')}>
                                           <strong>Key included in prompt</strong>
-                                          <span>Simple — easiest</span>
+                                          <span>Fastest, puts the key in the prompt</span>
                                         </button>
                                         <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
                                           aria-pressed={wizardKeyMode === 'separate'}
                                           onClick={() => setWizardKeyMode('separate')}>
                                           <strong>Key separate from prompt</strong>
-                                          <span>Manual — more secure</span>
+                                          <span>More secure, store in your password manager</span>
                                         </button>
                                       </div>
                                     )}
@@ -10231,8 +10231,9 @@ function claimIntentInFlight() {
                                   rendered unless a key was in the browser's
                                   memory — the only user who ever saw them was a
                                   first-run org creator. The keyless prompt
-                                  variant already exists ("I'll give you the API
-                                  key when you need it"), and the prompt mode is
+                                  variant already exists (SEPARATE_KEY_GUIDANCE,
+                                  #16016: keep the key out of chat and store it
+                                  in a password manager), and the prompt mode is
                                   derived from the key actually being in hand. */}
                               <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}
@@ -10402,7 +10403,7 @@ function claimIntentInFlight() {
 
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
-  // connect step exposes it behind "I already have a key — paste it instead"
+  // connect step exposes it behind "Paste a saved key" (#16016)
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
   //
@@ -10503,7 +10504,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
       </div>
       {wizardShowPaste && wizardPasteRow}
@@ -10536,8 +10537,7 @@ function claimIntentInFlight() {
         Your organization already has an API key
         {connectGate.existing && connectGate.existing.key_prefix
           ? <> (<code>{connectGate.existing.key_prefix}</code>, created {fmtDateShort(connectGate.existing.created_at)})</>
-          : null}{' '}
-        — its value can&apos;t be shown here: keys are displayed once, when they are created.
+          : null}. Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys.
       </p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         {/* Every connect-step exit clears the in-memory plaintext + cap state
@@ -10550,7 +10550,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
         <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
           {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}

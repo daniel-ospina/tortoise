@@ -72,8 +72,13 @@ import {
 const here = dirname(fileURLToPath(import.meta.url))
 const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json'), 'utf8'))
 
-// Harnesses with a live wizard surface (chatgpt renders on none — #2698).
-const HARNESSES = ['pi', 'cursor', 'claude', 'codex', 'hermes', 'claude-desktop', 'claude-web', 'chatgpt']
+// Harnesses with a live wizard surface, DERIVED from the declaration that makes
+// a harness one (`HARNESS_SELF_INSTALL`) rather than hand-listed (#16038 review,
+// cycle 4): the Antigravity prompt shipped unpinned because a hand-list is not
+// forced to grow with a new self-install leaf, which is the #4885 gap itself.
+// Deriving keeps a DELETED prompt loud: its harness stays in the declaration, so
+// `REQUIRED_SURFACES` below still reds.
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'claude-desktop', 'claude-web', 'chatgpt']
 // #3430: the ONE config block still rendered (Codex Desktop). The per-harness
 // universal commands for agent-driven harnesses were deleted — they reached no
 // user, and pinning them let the suite assert a claim the product stopped making.
@@ -90,6 +95,9 @@ const REQUIRED_SURFACES = [
   'claude/1', 'claude/2',
   'codex/1', 'codex/2',
   'hermes/1', 'hermes/2',
+  // #16016: `antigravity` is a HARNESS_SELF_INSTALL leaf rendered live by
+  // main.jsx, so both of its surfaces are pinned (it was absent entirely).
+  'antigravity/1', 'antigravity/2',
   'claude-desktop/2', 'claude-web/2',
   // #9660 owner ruling: the ChatGPT journey renders both its first-job prompt
   // and the shared verify/file body, so both are pinned. Listing it here is
@@ -195,4 +203,77 @@ test('#15763: Step 5 starter prompts offer 3 role options, default to DECIDE_PRO
     assert.ok(!opt.text.includes('—'), `Step 5 prompt (${opt.id}) must not contain an em dash`)
   }
   assert.ok(!DECIDE_PAYOFF_NOTE.includes('—'), 'Step 5 payoff note must not contain an em dash')
+})
+
+test('#16016: separate-key mode never emits a Key: placeholder or forces shell profile, and prompts for password manager / secret store', () => {
+  // Derived, not hand-listed (#16038 review, cycle 5): a hand-list is not forced
+  // to grow with a new self-install leaf, which is how the Antigravity prompt
+  // shipped unpinned. A new leaf must be asserted against these properties.
+  for (const harness of HARNESS_SELF_INSTALL) {
+    const prompt = wizardPromptText(harness, 1, KEY, 'separate')
+    assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
+    assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)
+    // #16038 review (cycle 8): ban the INSTRUCTION SHAPE, not just the nouns —
+    // "Append it to your shell profile." used to pass this loop. The only
+    // permitted mention of a shell profile is the prohibition itself.
+    assert.equal((prompt.match(/shell profile/gi) || []).length, 1,
+      `${harness}: the only shell-profile mention may be the prohibition`)
+    assert.match(prompt, /Do not add the key to my shell profile/,
+      `${harness}: separate mode must prohibit the shell profile explicitly`)
+    assert.ok(!/export TORTOISE_API_KEY|>>\s*~\/|echo ['"]export/.test(prompt),
+      `${harness}: separate mode must not hand over a profile-write command`)
+    assert.ok(!/~\/\.zshrc/.test(prompt), `${harness}: separate mode must not name ~/.zshrc`)
+    assert.ok(!/~\/\.bashrc/.test(prompt), `${harness}: separate mode must not name ~/.bashrc`)
+    assert.match(prompt, /password manager/i, `${harness}: separate mode must reference the user's password manager / secret store`)
+    assert.match(prompt, /already have access/i, `${harness}: separate mode lets the agent use the secret store directly if it already has access`)
+    assert.ok(!/[–—]/.test(prompt), `${harness}: separate-mode prompt must contain no em/en dashes`)
+  }
+})
+
+// #16038 review (cycle 8): the INCLUDED arm's one-step mechanism had no
+// assertion at all — reverting it to add-then-install left every suite green
+// because the only guard was the snapshot byte-diff, whose documented repair is
+// regenerating that snapshot. Antigravity has no `${VAR}` indirection and the
+// installer writes `api_key` only when it CREATES the entry, so add-then-install
+// silently drops the key; this pins the one command that actually writes it.
+test('#16038: Antigravity included mode creates the entry WITH the key in one step', () => {
+  const prompt = wizardPromptText('antigravity', 1, KEY, 'included')
+  assert.match(prompt,
+    new RegExp(`tortoise install antigravity --api-key ${KEY} --scope global`),
+    'the key must ride inside the installer command that creates the entry')
+  // #16038 review (cycle 10): the assertions above only prove the installer is
+  // CALLED somewhere. A prompt that adds the entry first and then runs the
+  // installer (the silent no-op: an existing entry swallows the key) passed
+  // them, and regenerating the snapshot - the documented repair for a red
+  // copy snapshot - put it back green. So the line that NAMES the server must BE
+  // the installer command, and there must be exactly one such line.
+  const urlLines = prompt.split('\n').filter((l) => l.includes('api.premiselabs.co/mcp/'))
+  assert.equal(urlLines.length, 1, 'the MCP url must be named exactly once')
+  assert.match(urlLines[0], /tortoise install antigravity --api-key .* --scope global/,
+    'the url line must BE the one-step installer, never a separate add-the-entry step')
+  // #16038 review (cycle 11): the two assertions above still passed a single-line
+  // "Add Tortoise MCP at <url> first, then run the installer" (measured) — which
+  // is the same silent no-op. One step is a one-step instruction, so no ordering
+  // conjunction may appear in this arm at all; if a future edit genuinely needs
+  // one, that red is the review it should get.
+  assert.doesNotMatch(urlLines[0], /\bthen\b/i,
+    'the url line is ONE step: no "add it first, then install" sequencing on that line, ' +
+    'which would create the entry first and let the installer drop the key')
+  assert.match(prompt, /remove it first with tortoise install antigravity --uninstall/,
+    'an existing entry keeps its form and would swallow the key, so the prompt must say to remove it')
+  // #16038 review (cycle 14): "remove it first" without a re-install leaves a user
+  // who already had an entry with NO entry at all, because the uninstall also
+  // removes the capture hooks (measured). The sequence must close.
+  assert.match(prompt, /Then re-run the install command above/,
+    'the removal must be followed by the re-install, or it deletes the entry it exists to refresh')
+  assert.doesNotMatch(prompt, /--uninstall --scope global/,
+    'the uninstall must keep its default scope so it covers BOTH config files: removing ' +
+    'only the global one leaves a project entry the installer will NOT correct (it accepts ' +
+    '--scope global --api-key alongside it and writes a divergent pair, and Antigravity ' +
+    'documents no precedence), so the key can be inert with nothing on screen saying so')
+  assert.match(prompt, /--uninstall --dir/,
+    'the uninstall resolves the project file from --dir (default: the cwd), so the copy ' +
+    'must name the project folder or the remedy silently misses that entry')
+  assert.ok(!/^Key:/m.test(prompt),
+    'never a bare Key: line the agent pastes into a file Antigravity does not read it from')
 })
