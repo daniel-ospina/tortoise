@@ -336,23 +336,37 @@ alert_key() { # kind id -> the canonical dedup key for this incident
   # #2844 (round-7 P2): canonicalization is for the EMPTY — subject-less — id
   # ONLY. `global` is this driver's pre-#2844 spelling of that same
   # subject-less incident, so it survives below as a legacy READ/DELETE alias
-  # (see alert_keys_all), but it is NOT canonicalized here: a real subject
-  # literally named `global` would then write `_.json` while the AlertStore's
-  # `_keys()` keeps `global.json` for it — two create-once points for ONE
-  # condition, the exact defect this PR exists to fix. Every PLATFORM call site
-  # therefore passes `""`, never the literal "global".
-  if [ -z "$id" ]; then id="_"; fi
-  printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
+  # (see alert_keys_all), but it is NOT canonicalized here. Every PLATFORM call
+  # site therefore passes `""`, never the literal "global".
+  if [ -z "$id" ]; then
+    printf 'ops/alerts/%s/_.json\n' "$kind"
+    return 0
+  fi
+  # #3402: a REAL subject whose NAME is a platform spelling writes the ESCAPED
+  # key, exactly as `AlertStore._key()` does. The platform spelling belongs to
+  # the subject-less incident, and one key for two incidents is the #2844 defect
+  # this pair exists to prevent; `#` is outside the id grammar, so no subject can
+  # spell this key. No call site passes a subject today (this driver files
+  # platform incidents only) — this is the CROSS-LANGUAGE contract with
+  # `AlertStore._keys()`, pinned by case 67, so the two writers cannot drift.
+  case "$id" in
+    global|_) printf 'ops/alerts/%s/%s#subject.json\n' "$kind" "$id" ;;
+    *) printf 'ops/alerts/%s/%s.json\n' "$kind" "$id" ;;
+  esac
 }
 alert_keys_all() { # kind id -> the canonical key + every legacy spelling
   local kind="$1" id="${2:-}"
   alert_key "$kind" "$id"
   # #2844: `global.json` is the pre-#2844 spelling of a SUBJECT-LESS incident,
-  # so it is a legacy alias of the EMPTY id only. A real subject literally named
-  # `global` (or `_`) owns its own single key outright — it is never an alias
-  # set, and must not drag `global.json` in as a sibling spelling.
+  # so it is a legacy alias of the EMPTY id only — never a sibling spelling of a
+  # real subject's own key.
   if [ -z "$id" ]; then
     printf 'ops/alerts/%s/global.json\n' "$kind"
+  elif [ "$id" = "global" ] || [ "$id" = "_" ]; then
+    # #3402: the same mirror for a REAL subject of that name — a pre-#3402
+    # sentinel for it lives AT the platform spelling, so that spelling is a
+    # legacy READ/DELETE alias of it. Orphaning it files a duplicate.
+    printf 'ops/alerts/%s/%s.json\n' "$kind" "$id"
   fi
 }
 # ── #3146: recovery thresholds (hysteresis) ─────────────────────────────────
@@ -810,8 +824,24 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # #2844: delete EVERY spelling of this incident's sentinel. Deleting one and
     # leaving the other strands it holding a closed issue's number, and the next
     # detection re-files the incident that was just resolved.
-    local _k
-    while IFS= read -r _k; do r2_delete "$_k"; done < <(alert_keys_all "$kind" "$id")
+    #
+    # #3402: the body decides WHOSE object it is. A spelling can hold a DIFFERENT
+    # incident's sentinel — a real subject named `global`/`_` lives at the
+    # platform spelling — and deleting that one strands its still-open issue (the
+    # next recurrence then files a duplicate, #2844 inverted). Mirrors
+    # `AlertStore._alias_states`; an object naming no subject (the platform's
+    # pre-#2844 shape, or the empty `team_id` every object carries since #3402)
+    # is the platform incident's and is deleted.
+    local _k _body _bsubj
+    while IFS= read -r _k; do
+      _body="$(r2_get "$_k")"
+      _bsubj="$(printf '%s' "$_body" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true)"
+      if [ -n "$_bsubj" ] && [ "$_bsubj" != "${id:-}" ]; then
+        log "resolve: keeping ${_k} — its sentinel names the subject '${_bsubj}', not this incident"
+        continue
+      fi
+      r2_delete "$_k"
+    done < <(alert_keys_all "$kind" "$id")
   fi
   return 0
 }
@@ -1007,10 +1037,20 @@ file_alert() { # kind title body dedup_id
   # may already hold this incident under a DIFFERENT spelling. Consult every
   # spelling BEFORE creating ours, or one condition gets two create-once points
   # and each writer files its own issue.
-  local _k alias_num=""
+  local _k alias_num="" _body="" _bsubj=""
   while IFS= read -r _k; do
     if [ "$_k" = "$key" ]; then continue; fi
-    alias_num="$(printf '%s' "$(r2_get "$_k")" | jq -r '.issue_number // empty' 2>/dev/null || true)"
+    _body="$(r2_get "$_k")"
+    # #3402: the body decides WHOSE object this is. An alias whose sentinel NAMES
+    # a subject belongs to that subject (a real subject called `global`/`_` lives
+    # at the platform spelling) — adopting it here would silence a real team's
+    # filing under the platform incident. Mirrors `AlertStore._alias_states`.
+    _bsubj="$(printf '%s' "$_body" | jq -r '(.team_id // .org_id) // empty' 2>/dev/null || true)"
+    if [ -n "$_bsubj" ] && [ "$_bsubj" != "${id:-}" ]; then
+      log "dedup: ${kind} not adopting ${_k} — its sentinel names the subject '${_bsubj}'"
+      continue
+    fi
+    alias_num="$(printf '%s' "$_body" | jq -r '.issue_number // empty' 2>/dev/null || true)"
     if [ -n "$alias_num" ] && [ -z "${alias_num//[0-9]/}" ] && gh_issue_open "$alias_num"; then
       log "dedup: ${kind} already tracked by open issue #${alias_num} (alias ${_k}) — no-op"
       # #3146: this is the driver's choke point for "the condition is still

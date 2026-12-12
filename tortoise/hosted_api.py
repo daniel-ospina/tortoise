@@ -54069,10 +54069,18 @@ async def backups_sweep(request: Request):
                 # so one call clears both — a subject-scoped read of the
                 # spelling `global` is body-discriminated (#3402) and would skip
                 # a body-less platform sentinel as not its own, stranding it.
-                if subject:
-                    targets = [subject] if subject in open_cache[kind] else []
+                #
+                # The match itself is asked of the STORE (#3402 review): the
+                # listing reports raw key segments, and which spellings an
+                # incident can occupy is `_keys()`'s table — a real subject
+                # named `global` files `global#subject.json`, so comparing this
+                # candidate's own subject against the segments would never see
+                # its open incident and the sweep would silently stop clearing
+                # it.
+                if alerts.is_open_in_listing(kind, subject, open_cache[kind]):
+                    targets = [subject]
                 else:
-                    targets = [""] if open_cache[kind] & {"_", "global"} else []
+                    targets = []
                 if not targets:
                     continue
                 for target in targets:

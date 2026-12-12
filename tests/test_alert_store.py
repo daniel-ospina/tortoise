@@ -737,11 +737,51 @@ def test_a_reserved_subject_name_is_its_own_incident_not_the_platform_one():
             assert ch3.issues == {42: f"[DR] R2_DOWN — {reserved}"}
 
 
-def _sentinel(storage, kind, issue_number, writer=None, *, key="global"):
+def test_a_listing_alone_still_sees_a_reserved_subjects_incident():
+    """#3402 review P2: `open_subjects` reports the spellings the STORE writes.
+
+    A real subject named `global` files `global#subject.json`, so a caller that
+    compared its own SUBJECT against the listing's raw key segments never saw
+    its own open incident — the sweep's candidate→open test did exactly that, so
+    a team named `global` (or `_`) would never have its P0 incident cleared: it
+    stays open forever, and because it stays open every recurrence DEDUPs, so a
+    recurring fault re-pages only on its FIRST occurrence. The match therefore
+    asks the store, through the same `_keys()` table that writes the object.
+    """
+    for reserved in ("global", "_"):
+        storage = MemoryStorage()
+        ch = _FakeChannels()
+        ch.issues[7] = f"[DR] R2_DOWN — {reserved}"
+        ch._next = 8
+        store = _store(ch, storage=storage)
+        assert store.open_incident("R2_DOWN", reserved) is True
+        listing = store.open_subjects("R2_DOWN")
+        # The trap itself, pinned: the subject is not one of the segments.
+        assert reserved not in listing
+        assert store.is_open_in_listing("R2_DOWN", reserved, listing) is True
+
+    # A platform incident is found through EITHER of its spellings, so the
+    # caller no longer needs the spelling table to ask the question.
+    for key in ("_", "global"):
+        storage = MemoryStorage()
+        _sentinel(storage, "R2_DOWN", 9, key=key)
+        store = _store(_FakeChannels(), storage=storage)
+        listing = store.open_subjects("R2_DOWN")
+        assert store.is_open_in_listing("R2_DOWN", "", listing) is True
+
+    # Nothing open is not "open" for any subject.
+    store = _store(_FakeChannels(), storage=MemoryStorage())
+    assert store.is_open_in_listing("R2_DOWN", "", store.open_subjects("R2_DOWN")) is False
+    assert store.is_open_in_listing("R2_DOWN", "global", set()) is False
+
+
+def _sentinel(storage, kind, issue_number, writer=None, *, key="global",
+              team_id=None):
     """Seed the R2 create-once object a writer's filing path writes for ``kind``.
 
     Same shape as :func:`_driver_sentinel`, generalised to any kind so the #3147
     two-tier ownership tests can seed `R2_UNLISTABLE` as well as `R2_DOWN`.
+    ``team_id=None`` leaves the field ABSENT, which is the pre-#2844 shape.
     """
     payload = {
         "kind": kind,
@@ -750,6 +790,8 @@ def _sentinel(storage, kind, issue_number, writer=None, *, key="global"):
     }
     if writer is not None:
         payload["writer"] = writer
+    if team_id is not None:
+        payload["team_id"] = team_id
     storage.upload(f"ops/alerts/{kind}/{key}.json", json.dumps(payload).encode())
 
 
@@ -757,14 +799,15 @@ def _driver_sentinel(storage, issue_number, writer=None):
     """Seed the R2 object the bash DR driver's `file_alert` writes.
 
     Shape mirrors `.github/scripts/registry-cron.sh` (`kind`, `issue_number`,
-    `filed_at` with a `date -u +%FT%TZ` timestamp, plus `writer` since #3127 and
-    the EMPTY `team_id` every platform object carries since #3402 — the field the
-    store's body-based discrimination reads), under the legacy `global` alias so
-    the alias-consulting paths are the ones exercised. An older object predates
-    `team_id` entirely; both shapes must read as PLATFORM, which is what the
-    #3402 test asserts.
+    `filed_at` with a `date -u +%FT%TZ` timestamp, `writer` since #3127, and the
+    EMPTY `team_id` every platform object carries since #3402), under the legacy
+    `global` alias so the alias-consulting paths are the ones exercised. An
+    object written before #2844 carries no `team_id` at all — and since the
+    store's body test treats ``""`` and an ABSENT field as the same "names no
+    subject" (#3402), BOTH shapes read as PLATFORM. The stamp is what makes the
+    two distinguishable from an object that names a subject.
     """
-    _sentinel(storage, "R2_DOWN", issue_number, writer)
+    _sentinel(storage, "R2_DOWN", issue_number, writer, team_id="")
 
 
 class _RefilingStorage(MemoryStorage):

@@ -582,14 +582,23 @@ class AlertStore:
         — a duplicate issue is visible, a silently stranded sentinel is not.
         """
         try:
-            legacy_key = self._key(kind, legacy_subject)
             new_key = self._key(kind, new_subject)
+            # Read the legacy sentinel through the SAME body-discriminated alias
+            # set the caller located it with (`incident_record`), never through
+            # `_key()` alone (#3402 review): for a legacy subject whose NAME is a
+            # platform spelling, the pre-#3402 object lives at the platform
+            # spelling, which `_key()` no longer names — so a `_key()` read would
+            # report "nothing to move" and the caller would file a duplicate.
+            legacy_states = [
+                (k, s) for k, s in self._alias_states(kind, legacy_subject)
+                if s.get("issue_number")
+            ]
+            if not legacy_states:
+                return False
+            legacy_key, legacy = legacy_states[0]
             if new_key == legacy_key:
                 return False
-            legacy = _read_json(self._storage, legacy_key)
             number = legacy.get("issue_number")
-            if not number:
-                return False
             if _read_json(self._storage, new_key):
                 return False
             state = dict(legacy)
@@ -1150,13 +1159,13 @@ class AlertStore:
         that reports what it cleared should not call these "incidents closed" —
         only the live shape closes an issue.
 
-        Key-shape caveat: a platform subject is stored as ``"_"`` by ``_key()``,
-        but a caller that passes the literal subject ``"global"`` gets a
-        ``global.json`` object — the restore-drill path files exactly that. Both
-        spellings can therefore appear here, and a matcher must accept either for
-        a platform subject (and then RESOLVE THE SPELLING IT MATCHED: the two are
-        different objects). The sweep's four kinds are only ever filed with
-        ``org_id=""`` (→ ``"_"``), so this does not affect them today.
+        Key-shape caveat: the segments are the SPELLINGS this store writes, and
+        which spellings an incident can occupy is ``_keys``'s table, not the
+        caller's (#3402). A platform subject occupies ``_`` and the driver's
+        legacy ``global``; a REAL subject named ``global``/``_`` occupies
+        ``{name}#subject`` (and reads the platform spelling as a legacy alias).
+        So a caller must never compare its own SUBJECT against these segments —
+        ask :meth:`is_open_in_listing` instead, which consults ``_keys``.
 
         Fails SAFE: a listing error returns the empty set, so nothing is resolved
         on a read the caller could not perform. With ``strict=True`` it re-raises
@@ -1179,6 +1188,27 @@ class AlertStore:
             for k in keys
             if k.startswith(prefix) and k.endswith(".json")
         }
+
+    def is_open_in_listing(self, kind: str, org_id: str = "",
+                           segments: set[str] | frozenset[str] = frozenset()) -> bool:
+        """Does THIS incident hold an open object among an ``open_subjects`` listing?
+
+        The matching question belongs here, not to the caller (#3402): the
+        listing reports raw key SEGMENTS, and the spelling table that decides
+        which segments an incident can occupy is ``_keys()``'s. A caller that
+        compares its own SUBJECT against those segments gets the identity wrong
+        for exactly the reserved names — a real subject named ``global`` files
+        ``global#subject.json``, so ``"global" in segments`` is ``False`` and
+        the incident is unreachable through the listing forever (alert rot: it
+        never clears, and because it stays open every recurrence DEDUPs, so a
+        recurring fault never re-pages). ``_keys()`` is the one authority for
+        both sides of the comparison.
+        """
+        prefix = f"{DEDUP_PREFIX}{kind}/"
+        return any(
+            k[len(prefix):-len(".json")] in segments
+            for k in self._keys(kind, org_id)
+        )
 
     def resolve_incident_state(self, kind: str, org_id: str = "",
                                *, before: datetime | None = None,
