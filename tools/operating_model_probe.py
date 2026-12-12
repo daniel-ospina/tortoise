@@ -84,11 +84,14 @@ WHAT IT DOES NOT DO
   gate can drift. Three residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; and
-  operator connectivity errs in BOTH directions — it UNDER-counts because the
-  writer MINTS an endpoint it cannot resolve (#2552), and it OVER-counts a
-  `MITIGATES` whose target pair carries a mechanism a target cannot declare, whose
-  drop needs the whole emitted-edge set. Operator-derived `linked` is therefore not
-  a conservative bound in one direction: read it as approximate, and read
+  operator connectivity errs in BOTH directions, in more than one state. It
+  UNDER-counts where the writer MINTS an endpoint it cannot resolve (#2552); it
+  OVER-counts where the mint is instead REFUSED or HELD — a `MITIGATES` target pair
+  carrying a mechanism a target cannot declare, a target naming an emitted (or graph)
+  ENTITY (#4716), and an `unresolved`/`partial` identity lookup that HOLDS the
+  endpoint with its edge (#10997 S3). `_operator_endpoints` is the authoritative
+  enumeration of those arms. Operator-derived `linked` is therefore not a
+  conservative bound in either direction: read it as approximate, and read
   relation-derived connectivity as the exact half.
 """
 from __future__ import annotations
@@ -201,7 +204,7 @@ def _fold(name: str) -> str:
     return " ".join(str(name).split()).casefold()
 
 
-def _resolver(names: list[str], *, ambiguous_refuses: bool = True):
+def _resolver(names: list[str]):
     """Map an endpoint spelling to the EMITTED spelling it resolves to, or None.
 
     Exact first, then the case/whitespace fold — the writer's own order
@@ -232,8 +235,13 @@ def _resolver(names: list[str], *, ambiguous_refuses: bool = True):
         hits = folded.get(_fold(name)) or []
         if not hits:
             return None
-        if len(hits) == 1 or not ambiguous_refuses:
-            return hits[0]
+        # ⛔ NO ambiguity refusal here. This resolver serves the OPERATOR leg only
+        # (the relations leg delegates to the writer's `_assemble_relations`), and
+        # that leg resolves through the `point_ids`/`event_ids` DICTS, keyed on
+        # `_norm` — two spellings that fold together are ONE node there and the
+        # operator is wired. The relations leg's "two entities one fold apart resolve
+        # to nothing" rule is the writer's, and the writer now applies it itself.
+        return hits[0]
         # 2+ fold hits is AMBIGUOUS for the RELATIONS leg, and the writer refuses it
         # rather than guessing (`_resolve_relation_endpoint`: "an ambiguous match —
         # two entities differing only by a fold — resolves to None … guessing which
@@ -269,7 +277,8 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     return [r for r in kept if isinstance(r, dict)]
 
 
-def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
+def _operator_endpoints(embed_list: dict,
+                        entity_names: list[str]) -> dict[str, set[str]]:
     """The emitted point/event names an operator wires — only the operators it keeps.
 
     The operator path has no pure writer-side predicate to call, so this is a
@@ -325,12 +334,25 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
       is a safe local default, not a model of that path — an emission in that shape
       is a `s5_failed` capture, and this instrument still scores the rest of it.
     """
-    atoms = (_as_dicts(embed_list.get("points") or [])
-             + _as_dicts(embed_list.get("events") or []))
-    resolve = _resolver([_name_of(a) for a in atoms], ambiguous_refuses=False)
+    points = _as_dicts(embed_list.get("points") or [])
+    events = _as_dicts(embed_list.get("events") or [])
+    atoms = points + events
+    resolve = _resolver([_name_of(a) for a in atoms])
     entities = {_fold(n) for n in entity_names if n}
+    # ⛔ BUCKET IDENTITY IS PART OF THE ANSWER. The writer's `_resolve` is
+    # bucket-ORDERED (`point_ids` first, then `event_ids`) and the ids are distinct
+    # nodes (`_content_id("pt", …)` vs `_content_id("ev", …)`), so one operator naming
+    # a text that exists as BOTH a Point and an Event wires the POINT only. One merged
+    # set of folded names credits whichever of the two the row happened to be credited
+    # as — and dual emission is the NORMAL case here (a typed Object plus a
+    # `statement` paraphrase). So each endpoint is recorded into the bucket it
+    # actually resolves to.
+    point_names = {_fold(_name_of(a)) for a in points}
+    out: dict[str, set[str]] = {"point": set(), "event": set()}
 
-    out: set[str] = set()
+    def _bucket_of(resolved: str) -> str:
+        """Which bucket the writer resolved this ref into (point wins, then event)."""
+        return "point" if _fold(resolved) in point_names else "event"
     for op in _as_dicts(embed_list.get("operators") or []):
         op_type = str(op.get("op_type") or "").upper()
         if op_type not in OPERATOR_TYPES:
@@ -351,7 +373,12 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
         # collapse the target pair below applies, and decidable on the RAW text.
         if left is None and right is None and _fold(src) == _fold(dst):
             continue
-        if left is not None and left == right:
+        # the writer's operator identity is `_norm` (`point_ids`/`event_ids` are keyed
+        # on it), so two RESOLVED spellings that fold together are ONE node too and the
+        # operator is dropped — comparing the resolved spellings exactly missed that
+        # and credited an edge the graph does not carry
+        if left is not None and right is not None and _fold(left) == _fold(right):
+            continue
             continue
         if op_type == "MITIGATES":
             target = op.get("target") or op.get("target_edge") or {}
@@ -377,8 +404,12 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
                 continue
             if t_src is not None and t_src == t_dst:
                 continue
-            out |= {_fold(n) for n in (t_src, t_dst) if n}
-        out |= {_fold(n) for n in (left, right) if n}
+            for n in (t_src, t_dst):
+                if n:
+                    out[_bucket_of(n)].add(_fold(n))
+        for n in (left, right):
+            if n:
+                out[_bucket_of(n)].add(_fold(n))
     return out
 
 
@@ -451,8 +482,9 @@ def _exact_names(item: dict) -> set[str]:
     return out
 
 
-def _is_linked(p: dict, relations: set[str] | None = None,
-               operators: set[str] | None = None,
+def _is_linked(p: dict, bucket: str = "",
+               relations: set[str] | None = None,
+               operators: dict[str, set[str]] | None = None,
                referenced: set[str] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
@@ -480,11 +512,22 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     exact = _exact_names(p)
     if not exact:
         return False
-    # a kept relation names its endpoints EXACTLY, so membership is exact
-    if exact & (relations or set()):
-        return True
-    ids = {_fold(n) for n in exact}
-    return bool(ids & (referenced or set()) or ids & (operators or set()))
+    # ⛔ Each connectivity set is scoped to the buckets whose nodes it can actually
+    # reach, and it is matched against the credited item's OWN bucket:
+    #   * a kept relation wires ENTITY↔ENTITY, so it connects an entity and nothing
+    #     else — a Point whose content happens to equal an entity endpoint is a
+    #     different node;
+    #   * `referenced` is a claim naming an Object, so it connects the ENTITY it
+    #     names;
+    #   * an operator wires points/events, bucket-keyed (its own id space), so a
+    #     Point is credited only by a POINT endpoint and an Event only by an EVENT one.
+    # Without this, a name that exists in two buckets credited whichever node the row
+    # was credited as, inflating `matched_and_linked` — the epic's end-goal number.
+    if bucket == "entity":
+        return bool(exact & (relations or set()) or {_fold(n) for n in exact} & (referenced or set()))
+    if bucket in ("point", "event"):
+        return bool({_fold(n) for n in exact} & ((operators or {}).get(bucket) or set()))
+    return False
 
 
 def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
@@ -611,7 +654,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
             emitted_kind = _emitted_kind(item, kind_fields)
             emitted_key = (oracle.resolve_kind(emitted_kind, menu, index)[0]
                            if emitted_kind else None)
-            linked = _is_linked(item, relations, operators, referenced)
+            linked = _is_linked(item, bucket, relations, operators, referenced)
 
         results.append(
             {

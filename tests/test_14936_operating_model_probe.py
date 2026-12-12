@@ -208,6 +208,19 @@ def test_an_unmatchable_gold_kind_is_not_counted_as_a_model_miss():
     # absorbing it into the score
     assert "out-of-vocabulary" in probe.render("raw", res, "synthetic.md")
 
+    # ⛔ the AMBIGUOUS population is a FOURTH denominator and must be separated too.
+    # Two declared kinds sharing the bare word make the gold un-assignable, so the row
+    # is neither a miss nor choosable; folding it into `oov` (or into `choosable`)
+    # turns a vocabulary question back into a model failure — the exact defect this
+    # test pins for the other two populations.
+    amb_menu = {**MENU, "dev:rule": "a development rule"}  # `rule` now names two kinds
+    amb = probe.score([_row(9, "A", "some rule", "`core:rule`")], {},
+                      0.45, menu=amb_menu)
+    assert amb["items"][0]["population"] == "ambiguous"
+    assert amb["all"]["ambiguous"] == 1 and amb["all"]["choosable"] == 0
+    assert amb["ambiguous_gold_kinds"] == {"core:rule": 1}
+    assert "ambiguous gold kinds" in probe.render("raw", amb, "synthetic.md")
+
 
 def test_an_object_connected_by_a_relation_endpoint_is_linked():
     """An entity that is an endpoint of a KEPT edge is connected (#15960).
