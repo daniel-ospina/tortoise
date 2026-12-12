@@ -1127,7 +1127,6 @@ input::placeholder, textarea::placeholder {
   padding: 0;
 }
 .integration-tile {
-  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 12px;
@@ -1162,6 +1161,11 @@ input::placeholder, textarea::placeholder {
   color: var(--accent, #06b6d4);
 }
 .integration-tile-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* #16013 review: the tooltip's positioning context is the CELL, not the tile
+   button — the tooltip is a sibling of the button (a `role="tooltip"` inside a
+   `<button>` is presentational, WAI-ARIA 1.2). The cell is used for the hover
+   test too, so the pointer can travel from the tile onto the tooltip. */
+.integration-tile-cell { position: relative; }
 .integration-name-row { display: inline-flex; align-items: center; gap: 6px; }
 .integration-name { font-weight: 600; font-size: 14px; }
 .integration-info-dot {
@@ -1193,14 +1197,28 @@ input::placeholder, textarea::placeholder {
   font-weight: 400;
   line-height: 1.45;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
+  pointer-events: auto;
   opacity: 0;
   visibility: hidden;
   transform: translateY(4px);
   transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
 }
-.integration-tile:hover .integration-tooltip,
-.integration-tile:focus-visible .integration-tooltip {
+/* WCAG 2.1 SC 1.4.13 "hoverable": the tooltip sits 8px above the tile, so the
+   pointer would cross dead space and the tooltip would vanish on the way. This
+   bridge makes the gap part of the tooltip's own box. */
+.integration-tooltip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+/* SC 1.4.13 "dismissible": `[data-tooltip-dismissed='true']` is set by Escape
+   on the tile (`main.jsx`), so the `:not()` keeps this rule independent of
+   cascade order against the show rules below. */
+.integration-tile-cell:not([data-tooltip-dismissed='true']):hover .integration-tooltip,
+.integration-tile-cell:not([data-tooltip-dismissed='true']):focus-within .integration-tooltip {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);

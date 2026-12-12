@@ -784,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Memory sources.
+          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Data sources.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Memory sources above.
+            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Data sources above.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -803,7 +803,7 @@ function SettingsTab(props) {
           <p className="dim">Couldn't load capture status — refresh to retry.</p>
         ) : !sessionsOn ? (
           <p className="dim">
-            Session recording is off — new sessions are not captured. Turn it on under Memory sources above.
+            Session recording is off — new sessions are not captured. Turn it on under Data sources above.
           </p>
         ) : !sessionsLoaded ? (
           /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
@@ -13331,7 +13331,7 @@ function claimIntentInFlight() {
                         <span
                           title={teamAutoInjectEnabled(team)
                             ? undefined
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           <select
                             className="graph-recording-select"
@@ -13351,7 +13351,7 @@ function claimIntentInFlight() {
                           className="dim small"
                           title={teamAutoInjectEnabled(team)
                             ? 'Only owners and admins can change per-graph memory injection.'
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           {graphAutoInjectLabel(g, teamAutoInjectEnabled(team))}
                         </span>
@@ -14376,6 +14376,13 @@ function MemorySources(props) {
   // dialog rather than an inline panel below the fold, while 'sessions' stays
   // inline on Settings so opening/closing a GitHub modal never collapses it.
   const [sourceModal, setSourceModal] = React.useState(null)
+  // #16013 review: a hover/focus tooltip is "content on hover or focus", so
+  // WCAG 2.1 SC 1.4.13 requires a way to DISMISS it without moving the pointer
+  // or focus, and the APG Tooltip Pattern lists Escape as a required keyboard
+  // interaction. A pure-CSS `:hover` reveal has no dismiss path at all. Holding
+  // the dismissed tile's key here is what makes Escape work; it clears on the
+  // next focus, so re-focusing the tile shows the tooltip again.
+  const [tooltipDismissed, setTooltipDismissed] = React.useState(null)
   const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
   const sourceModalRestoreRef = React.useRef(null)
   const sourceModalDialogRef = React.useRef(null)
@@ -14627,7 +14634,11 @@ function MemorySources(props) {
           const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
           const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
           return (
-            <li key={t.key}>
+            <li
+              key={t.key}
+              className="integration-tile-cell"
+              data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
+            >
               <button
                 type="button"
                 className={'integration-tile'
@@ -14635,7 +14646,6 @@ function MemorySources(props) {
                   + (open ? ' active' : '')}
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
-                title={t.tooltip || undefined}
                 aria-label={tileAriaLabel(t, tileStatusInputs)}
                 aria-describedby={tooltipId}
                 aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
@@ -14644,6 +14654,14 @@ function MemorySources(props) {
                 onClick={(e) => (isComingSoon
                   ? openComingSoon(t.key, e.currentTarget)
                   : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
+                onKeyDown={(e) => {
+                  // SC 1.4.13 dismissible: Escape hides the tooltip while focus
+                  // stays on the tile. No `stopPropagation` — the document-level
+                  // Escape listener belongs to the source modal, and the tile is
+                  // never focused while that modal is open.
+                  if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
+                }}
+                onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
               >
                 {/* the fixed-size logo slot: a REAL logo when the tile
                     declares one (a vendored mark under `public/marks/`, per
@@ -14660,11 +14678,6 @@ function MemorySources(props) {
                       <span className="integration-info-dot" aria-hidden="true">i</span>
                     )}
                   </span>
-                  {t.tooltip && (
-                    <span id={tooltipId} role="tooltip" className="integration-tooltip">
-                      {t.tooltip}
-                    </span>
-                  )}
                   {/* #14907: the tile SUBTITLE (one-line description) is removed.
                       It restated the name in a sentence, made every tile two
                       lines tall, and the state badge below carries the only
@@ -14687,6 +14700,21 @@ function MemorySources(props) {
                   </span>
                 </span>
               </button>
+              {/* #16013 review: the tooltip is a SIBLING of the tile button, not a
+                  descendant. `<button>` has `Children Presentational: true`
+                  (WAI-ARIA 1.2), so a `role="tooltip"` element nested inside it
+                  never reaches the accessibility tree; as a sibling the role is
+                  real, while `aria-describedby` (above) still binds its text to
+                  the tile. There is deliberately NO `title` attribute: `title`
+                  is consulted only when no `aria-describedby` exists, so it
+                  could never be the fallback the first version claimed — it just
+                  produced a second, native browser tooltip saying the same
+                  thing. */}
+              {t.tooltip && (
+                <span id={tooltipId} role="tooltip" className="integration-tooltip">
+                  {t.tooltip}
+                </span>
+              )}
             </li>
           )
         })}
@@ -15015,7 +15043,13 @@ function MemorySources(props) {
                   })}
                 </span>
               </div>
-              <p className="dim small">Only the repositories you pick are synced.</p>
+              {/* #16013 review: this sentence replaced an INVITATION ("scope the
+                  index to the repos you choose") with an absolute claim, and the
+                  absolute is false in the DEFAULT scope — the summary one line
+                  above reads "Indexing all N repos." under `All repos`, so the
+                  same viewport contradicted itself on a privacy question. State
+                  the mechanism, which is true in both modes. */}
+              <p className="dim small">All repos syncs everything you can access. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
                 <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
                   {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}

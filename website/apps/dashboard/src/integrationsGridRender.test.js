@@ -684,6 +684,49 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
     'the sr-only region still renders the announced string, in a LIVE branch')
 })
 
+test('#16013: the tooltip tiles BIND their description and expose a real tooltip role', () => {
+  // The user-observable contract is two structural facts about the RENDERED tree:
+  // the tile's `aria-describedby` resolves to the tooltip element, and that
+  // element's `role="tooltip"` is not inert. Both are decided on the AST, because
+  // every text pin ever written is satisfied by the mutant that motivated this
+  // test: a `role="tooltip"` nested INSIDE the `<button>` — `<button>` is
+  // `Children Presentational: true` (WAI-ARIA 1.2), so that tooltip never reaches
+  // an accessibility tree — and by an `aria-describedby` naming an id that no
+  // element carries, which no source scan can see at all.
+  const ast = mainAst()
+  const attrExprName = (node, name) => {
+    const attr = node.openingElement.attributes.find((a) =>
+      a.type === 'JSXAttribute' && a.name.name === name)
+    const value = attr && attr.value
+    return value && value.type === 'JSXExpressionContainer' && value.expression.type === 'Identifier'
+      ? value.expression.name
+      : null
+  }
+  const tooltips = jsxElementsNamed(ast, 'span').filter(({ node }) => node.openingElement.attributes.some((a) =>
+    a.type === 'JSXAttribute' && a.name.name === 'role'
+      && a.value && a.value.type === 'StringLiteral' && a.value.value === 'tooltip'))
+  assert.equal(tooltips.length, 1,
+    'the grid renders exactly one `role="tooltip"` element (it repeats per tooltip-bearing tile)')
+  const [{ node: tooltip, ancestors }] = tooltips
+  assert.ok(!ancestors.some((a) => a.type === 'JSXElement' && a.openingElement.name.name === 'button'),
+    'the tooltip must NOT be a descendant of the tile `<button>` — the role is presentational there')
+  const tooltipIdName = attrExprName(tooltip, 'id')
+  assert.ok(tooltipIdName, 'the tooltip carries an `id` expression that the tile can reference')
+  assert.match(mainCode.slice(tooltip.start, tooltip.end), /\{t\.tooltip\}/,
+    'the tooltip renders the tile metadata\'s own `tooltip` text')
+  const describedBy = jsxElementsNamed(ast, 'button').filter(({ node }) =>
+    attrExprName(node, 'aria-describedby') === tooltipIdName)
+  assert.equal(describedBy.length, 1,
+    `exactly one tile button names aria-describedby={${tooltipIdName}} — the id the tooltip actually sets`)
+  // The association lives on the tile at ALL, and no `title` rides along: `title`
+  // is consulted only where no `aria-describedby` exists, so carrying both made
+  // the browser paint a second, native tooltip with the same words (verified
+  // against the WAI-ARIA APG tooltip pattern, whose description precedence the
+  // HTML-AAM accname computation follows).
+  assert.equal((mainCode.match(/\btitle=\{t\.tooltip/g) || []).length, 0,
+    'no `title` duplicate of the tooltip — aria-describedby wins and the native tooltip is pure noise')
+})
+
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
   // …and located by AST, not by spelling: `<ul` + its two STATIC attributes, so
   // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
