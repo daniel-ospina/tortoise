@@ -20133,31 +20133,39 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
             charge_usd = None
         if charge_usd is not None and not math.isfinite(charge_usd):
             charge_usd = None
+        # ── priced or not, and WHICH calls ──────────────────────────────────
+        # The population splits into three disjoint parts and the total must be
+        # honest about each:
+        #   * `succeeded`  — calls that answered; priced by the vendor's charge, else
+        #                    by the committed rate table over their tokens, else
+        #                    UNPRICED;
+        #   * `failed`     — attempts that never answered, so nothing could price
+        #                    them: ALWAYS unpriced (they are spend-shaped facts, and
+        #                    `llm_choice._count_attempt` records them for exactly
+        #                    that reason);
+        #   * the producer's own `calls_without_cost` — successes the route served
+        #                    without a charge, which the table can reprice.
+        # ⛔ The table branch fires ONLY when there are tokens to price: its guard
+        # used to be satisfiable by `charge_usd is None` alone, so a rung with no
+        # usage block was "priced" at $0.00 for zero tokens and its floor zeroed —
+        # `cost_source: table` / `cost_complete: True` over attempts nobody priced
+        # (`#15701` review round 3).
+        failed = max(0, attempted - succeeded)
+        charge_known = charge_usd is not None and (
+            charge_usd > 0.0 or bool(raw.get("cost_reported")))
+        producer_unpriced = int(raw.get("calls_without_cost") or 0)
+        if not charge_known:
+            producer_unpriced = succeeded
         priced_from_table = 0
-        # ⛔ The rung's OWN unpriced count, never `0` inferred from `charge == 0.0`
-        # (see the note above): a producer that emitted 0.0 for "no invoice" would
-        # otherwise render as a priced-free rung and answer `cost_complete: True` over
-        # calls nobody could price.
-        # ⛔ The producers' OWN unpriced count, plus the attempts that never
-        # succeeded. An escalation whose token/metadata is missing from the meter
-        # (``calls_without_cost`` is synthesised by ``_jev_totals`` and by
-        # ``llm_choice._record_call``) is still an unpriced CALL, and a charge of
-        # ``None`` means every call is unpriced.
-        unpriced = int(raw.get("calls_without_cost") or 0) + max(
-            0, attempted - succeeded)
-        if charge_usd is None or (charge_usd == 0.0
-                                  and not raw.get("cost_reported")):
-            unpriced = unpriced or calls
-        if charge_usd is None or (
-                charge_usd == 0.0 and not raw.get("cost_reported")
-                and (prompt or completion)):
+        if not charge_known and (prompt or completion):
             table_usd, _entry = price_tokens(
                 provider, model, prompt_tokens=prompt,
                 completion_tokens=completion)
             if table_usd is not None:
                 charge_usd = table_usd
-                priced_from_table = calls
-                unpriced = 0
+                priced_from_table = succeeded
+                producer_unpriced = 0
+        unpriced = producer_unpriced + failed
         bucket = _empty_cost_bucket()
         bucket["calls"] = calls
         bucket["prompt_tokens"] = prompt
@@ -20167,6 +20175,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         bucket["cost_usd"] = round(float(charge_usd or 0.0), 6)
         bucket["calls_without_cost"] = unpriced
         bucket["calls_priced_from_table"] = priced_from_table
+        bucket["calls_without_usage"] = max(0, calls - succeeded)
         bucket["usage_present"] = bool(prompt or completion
                                        or charge_usd is not None)
         stage_stats = {

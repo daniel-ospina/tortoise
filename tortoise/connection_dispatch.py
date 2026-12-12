@@ -386,10 +386,12 @@ MAX_PAIRS_PER_FAMILY = 24
 #: document names no parent of its own. A cross-document parent is a graph read, so
 #: the candidate set must stay small (the research puts the useful band at 5–15) or
 #: the closed choice becomes a needle-in-a-haystack question and the capture pays a
-#: model call to answer it badly. ⛔ This is the cap on what the MODEL is offered, not
-#: on what is read: the layer read orders by NAME, so reading only this many rows
-#: would hand the choice the alphabetically-first containers. The read scans a wider
-#: bounded page (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
+#: model call to answer it badly. ⛔ It caps the RANKED candidate list a decision
+#: record carries — NOT what the model is offered (that is
+#: :data:`MAX_CHOICE_CANDIDATES`) and not what is read: the layer read orders by NAME,
+#: so reading only this many rows would hand the choice the alphabetically-first
+#: containers. The read scans a wider bounded page
+#: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
 #: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
@@ -680,6 +682,31 @@ _CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
     return _CASED_TOKEN_RE.findall(str(text or ""))
+
+
+def _mentions_name(tokens: Sequence[str],
+                   name_tokens: Sequence[str]) -> bool:
+    """Does ONE item's token list NAME this entity? — the cross-document mention test.
+
+    A contiguous, CASE-EXACT run. ⛔ A **one-token** name additionally has to occur
+    somewhere other than the item's first token: "Platform teams shipped it" opens
+    with a capital because a SENTENCE does, and treating that as a proper noun is how
+    a stored `Platform` acquired a `supports` edge it was never mentioned in
+    (`#15701` review round 3, measured). A multi-word capitalised run is strong
+    evidence on its own — two capitalised words in a row are not a sentence artefact —
+    so it may appear anywhere. Fail-closed throughout: a missed mention offers no
+    candidate, which writes nothing.
+    """
+    span = len(name_tokens)
+    if not span or len(tokens) < span:
+        return False
+    wanted = list(name_tokens)
+    for start in range(len(tokens) - span + 1):
+        if list(tokens[start:start + span]) != wanted:
+            continue
+        if span > 1 or start > 0:
+            return True
+    return False
 
 
 def _content_tokens(text: object) -> list[str]:
@@ -1429,8 +1456,8 @@ def _dispatch_declared(
         declared = declared_relation_pairs() or {}
     emitted = _existing_edges(embed_list)
     batch_folds = {_fold(e.get("name")) for e in entities}
-    # The document's own words, tokenised once — the mention test a stored partner
-    # must pass, on BOTH sides in ONE token space.
+    # The document's own words, one token list PER ITEM — the mention test a stored
+    # partner must pass, on BOTH sides in ONE token space (`_cased_tokens`).
     #
     # ⛔ THREE PROPERTIES, each earned by a measured miss (`#15701` review):
     #  * PUNCTUATION is dropped on both sides — `_fold` keeps it, so a `_fold`-ed
@@ -1438,12 +1465,17 @@ def _dispatch_declared(
     #  * FUNCTION WORDS are kept — a stopword-filtered name is not the same token
     #    space as the text, so `Ministry of Finance` matched before the punctuation
     #    fix and stopped after it, trading one silent-no-op class for another;
-    #  * CASE IS KEPT — a lowercasing fold makes a one-word container name match ANY
-    #    use of the ordinary word (`Platform` matched "the platform team"), which is
-    #    not a mention of the entity and would write a false relation.
-    batch_text = " " + " ".join(
-        token for _index, item in _batch_items(embed_list)
-        for token in _cased_tokens(item.get("content"))) + " "
+    #  * CASE IS KEPT, and a ONE-WORD name needs the capital to come from somewhere
+    #    other than the start of the item — a lowercased fold matched the ordinary
+    #    word ("the platform team"), and even a case-preserving one matched
+    #    "Platform teams shipped …", whose capital is the SENTENCE's, not the name's.
+    # ⛔ PER ITEM, never one joined string: joining the batch's items put a space
+    # between two documents' words and manufactured a contiguous run no item stated
+    # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
+    item_tokens = [
+        _cased_tokens(item.get("content"))
+        for _index, item in _batch_items(embed_list)
+    ]
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
@@ -1459,7 +1491,8 @@ def _dispatch_declared(
         # a stored homonym — or the ORDINARY WORD a one-word name happens to be —
         # stand in for the entity the document actually wrote.
         if (not fold or not name_tokens or fold in batch_folds
-                or f" {' '.join(name_tokens)} " not in batch_text):
+                or not any(_mentions_name(tokens, name_tokens)
+                           for tokens in item_tokens)):
             continue
         partners.append((stored, True))
     for a in entities:
@@ -3220,7 +3253,8 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     """
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
                     "input_tokens": 0, "output_tokens": 0,
-                    "cost_reported": False, "calls_without_cost": 0}
+                    "attempted": 0, "cost_reported": False,
+                    "calls_without_cost": 0}
     for record in records:
         if not isinstance(record, Mapping):
             continue
@@ -3228,8 +3262,13 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         if not isinstance(choice, Mapping):
             continue
         calls = int(choice.get("calls") or 0)
-        if not calls:
+        # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` — and
+        # dropping it here reported the spend as NEVER ASKED, the exact `#15633`
+        # confusion the `attempted` counter exists to prevent.
+        attempted = int(choice.get("attempted") or 0)
+        if not calls and not attempted:
             continue
+        totals["attempted"] += attempted
         totals["calls"] += calls
         totals["rounds"] += int(choice.get("rounds") or 0)
         totals["input_tokens"] += int(choice.get("input_tokens") or 0)
@@ -3570,20 +3609,24 @@ def dispatch_connections(
     # figure is reported beside them, labelled, rather than silently added.
     jev = _jev_totals([conn.as_record() for conn in decisions])
     _nand_jev = _jev_totals(nand_verdicts)
-    for _key in ("calls", "rounds", "calls_without_cost"):
+    for _key in ("calls", "rounds", "calls_without_cost", "attempted",
+                 "input_tokens", "output_tokens"):
         jev[_key] += _nand_jev[_key]
     jev["cost_usd_incl_nand"] = round(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev
     stats["cost_usd"] += float(jev["cost_usd"] or 0.0)
-    # ⛔ The CEILING's count is `attempts` — what a cap bounds is how many times the
-    # rung was ASKED, which is not the rung's own `calls` (its SUCCESSES). Two
-    # different questions on two keys, so a receipt cannot read `exhausted: True`
-    # beside a success count that disagrees with the `cap` next to it.
+    # ⛔ THE CEILING LIVES UNDER ITS OWN KEY (`#15701` review round 3). It counts
+    # INVOCATIONS of the rung — what a cap bounds — while the rung's own meter counts
+    # MODEL CALLS (`calls`, `attempted`), and `ask()` may spend a second call on the
+    # stage-2 confirm. Flat in one block the two read as one number (`calls: 5` beside
+    # `cap: 16` looks like a breach of a bound that held), so each keeps its own name.
     stats["escalate"] = {
-        "attempts": int(escalate_budget.get("calls") or 0),
-        "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
-        "exhausted": bool(escalate_budget.get("exhausted")),
+        "ceiling": {
+            "attempts": int(escalate_budget.get("calls") or 0),
+            "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
+            "exhausted": bool(escalate_budget.get("exhausted")),
+        },
     }
     stats["escalate_budget_exhausted"] = bool(
         escalate_budget.get("exhausted"))

@@ -545,6 +545,11 @@ def _majority_choice(
                    # returned. Without them the rung was unrepricable by
                    # construction and `cost_reported` could never be inferred.
                    "input_tokens": 0, "output_tokens": 0,
+                   # `attempted`/`failed` are the rung's ASKED-but-answered-nothing
+                   # population: a decider whose every call failed reported `calls: 0`
+                   # and vanished from the session spend row, reading as "never asked"
+                   # (`#15701` review round 3).
+                   "attempted": 0, "failed": 0,
                    "cost_reported": False}
     if decider is None or len(offered) < 2:
         return None, stats
@@ -561,6 +566,8 @@ def _majority_choice(
         stats["cost_usd"] += float(sub.get("cost_usd") or 0.0)
         stats["input_tokens"] += int(sub.get("input_tokens") or 0)
         stats["output_tokens"] += int(sub.get("output_tokens") or 0)
+        stats["attempted"] += int(sub.get("attempted") or 0)
+        stats["failed"] += int(sub.get("failed") or 0)
         if sub.get("cost_reported"):
             stats["cost_reported"] = True
         picked = (got or {}).get(item_id)

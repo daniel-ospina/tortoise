@@ -250,6 +250,50 @@ class TestCrossDocumentParentLinking:
             "the common word was offered as a declared-relation partner")
         assert out["stats"]["store_partners_used"] == []
 
+    def test_a_sentence_initial_capital_is_not_a_mention(self) -> None:
+        """`Platform teams shipped …` opens with a capital because the SENTENCE does."""
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [{"content": "Platform teams shipped hot-region compaction.",
+                        "about_entities": ["hot-region compaction"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-p", "name": "Platform",
+                             "kind": "product-strategy:product", "summary": ""}])
+        assert [r["predicate"] for r in out["relations"]] == [
+            p for p in ()] or out["relations"] == []
+        assert out["stats"]["store_partners_used"] == []
+
+    def test_two_items_never_join_into_a_name(self) -> None:
+        """`…benchmarked Acme.` + `Corp shipped…` is not a mention of `Acme Corp`."""
+        batch = {
+            "entities": [{"name": "hot-region compaction",
+                          "kind": "product-strategy:feature"}],
+            "points": [
+                {"content": "We benchmarked Acme.",
+                 "about_entities": ["hot-region compaction"]},
+                {"content": "Corp shipped hot-region compaction.",
+                 "about_entities": ["hot-region compaction"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch,
+            declared={"supports": [("product-strategy:product",
+                                    "product-strategy:feature")]},
+            escalate=_Escalate("supports"),
+            store_entities=[{"id": "obj-acme", "name": "Acme Corp",
+                             "kind": "product-strategy:product",
+                             "summary": ""}])
+        assert out["relations"] == []
+        assert out["stats"]["store_partners_used"] == []
+
     def test_a_function_word_in_a_name_still_matches(self) -> None:
         """`Ministry of Finance` must match — a stopword-filtered name is not a mention."""
         batch = {
@@ -308,7 +352,7 @@ class TestTheDecisionLadder:
         assert out["stats"]["rungs"]["escalated"] == 1
         # Per-rung spend is on the receipt, so the ladder's cost is a record.
         assert out["stats"]["jev"]["calls"] > 0
-        assert out["stats"]["escalate"]["attempts"] >= 1
+        assert out["stats"]["escalate"]["ceiling"]["attempts"] >= 1
 
     def test_the_closed_choice_rung_answers_without_the_llm(self) -> None:
         decider = _Decider("Tortoise")
@@ -353,9 +397,10 @@ class TestTheDecisionLadder:
                                    store_entities=[STORED_PRODUCT])
         assert len(escalated.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
         assert out["stats"]["escalate_budget_exhausted"] is True
-        assert out["stats"]["escalate"]["attempts"] == (
-            MAX_ESCALATE_CALLS_PER_CAPTURE)
-        assert out["stats"]["escalate"]["cap"] == MAX_ESCALATE_CALLS_PER_CAPTURE
+        ceiling = out["stats"]["escalate"]["ceiling"]
+        assert ceiling["attempts"] == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert ceiling["cap"] == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert ceiling["exhausted"] is True
         # A refused escalation writes nothing — the ceiling holds down, not up.
         assert out["relations"] == []
 
@@ -411,6 +456,29 @@ class TestTheSpendReachesTheSessionTotals:
         assert llm["cost_complete"] is False, (
             "an unpriced rung must never render the session row complete")
 
+    def test_table_pricing_does_not_erase_the_attempts_floor(self) -> None:
+        """Pricing the tokens that exist must not price the calls that never answered.
+
+        ⛔ Measured before the fix: 1 priced-by-table success + 2 failed attempts read
+        `cost_source: table` / `cost_complete: True` — the reverse of what the same
+        attempt population reports when the vendor DOES invoice.
+        """
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(
+            llm, None,
+            {"calls": 1, "attempted": 3, "input_tokens": 900,
+             "output_tokens": 40, "cost_usd": 0.0, "cost_reported": False,
+             "model": "deepseek-v4-flash", "provider": "deepseek"})
+        stage = llm["by_stage"]["dispatch_escalate"]["deepseek"][
+            "deepseek-v4-flash"]
+        assert stage["calls"] == 3
+        assert stage["calls_without_cost"] == 2, (
+            "the two attempts that never answered were priced by the success's tokens")
+        assert stage["calls_without_usage"] == 2
+        assert llm["cost_complete"] is False
+
     def test_a_partially_priced_rung_discloses_the_floor(self) -> None:
         """One silent call among priced friends still makes the total a FLOOR."""
         from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
@@ -426,6 +494,30 @@ class TestTheSpendReachesTheSessionTotals:
         stage = llm["by_stage"]["dispatch_escalate"]["deepseek"]["chat"]
         # attempts, not only successes: the failed call is spend-shaped too
         assert stage["calls"] == 4
+
+    def test_a_failed_only_jev_rung_is_not_read_as_never_asked(self) -> None:
+        """`attempted` without `calls` is spend-shaped, not silence."""
+        from tortoise.connection_dispatch import dispatch_connections
+        from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+        def broken_decider(items):
+            return {}, {"calls": 0, "attempted": 3, "failed": 3}
+
+        out = dispatch_connections(
+            {"entities": [{"name": "Tortoise", "kind": "product-strategy:product"}],
+             "points": [{"content": "Tortoise ships on Mondays.",
+                         "about_entities": ["Tortoise"]},
+                        {"content": "Tortoise never ships on Mondays.",
+                         "about_entities": ["Tortoise"]}],
+             "events": [], "operators": [], "relations": []},
+            decider=broken_decider)
+        assert out["stats"]["jev"]["attempted"] > 0
+        assert out["stats"]["jev"]["calls"] == 0
+        llm = _empty_llm_stats()
+        rollup_dispatch_spend(llm, out["stats"], None)
+        assert "dispatch_jev" in llm["by_stage"], (
+            "a rung whose every call failed vanished from the spend row")
+        assert llm["calls_without_cost"] > 0
 
     def test_a_jev_rung_with_no_reported_charge_is_disclosed(self) -> None:
         """The `jev` totals' own unpriced count reaches the session row."""
