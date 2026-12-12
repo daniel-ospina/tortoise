@@ -240,10 +240,12 @@ def test_connectivity_is_not_only_about_entities_and_slots(label, item, embed_ex
     """
     mine = _row(1, "A", item.get("content") or item["name"], "`agent-ops:rule`")
     lonely = _row(2, "A", "an unrelated claim about nothing", "`agent-ops:rule`")
-    embed = {label: [dict(x) for x in embed_extra[label]],
-             "points": [item, {"content": "an unrelated claim about nothing",
-                              "pointKind": "statement"}]}
-    embed.update({k: v for k, v in embed_extra.items() if k != label})
+    # Built in one dict construction rather than `embed.update(...)`: an untyped
+    # `.update(` receiver grows the `tools/sdk_privatise.py` residue ratchet, which
+    # reds `surface-guard` naming this file and line (#15960's own fix caught it).
+    embed = {k: [dict(x) for x in v] for k, v in embed_extra.items()}
+    embed["points"] = [item, {"content": "an unrelated claim about nothing",
+                               "pointKind": "statement"}]
 
     res = probe.score([mine, lonely], embed, 0.45)
 
