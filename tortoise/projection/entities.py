@@ -1559,6 +1559,36 @@ def stated_json_record_prop(payload, key: str) -> tuple[str, object]:
     return "skip", None
 
 
+def stated_point_aliases(payload: dict) -> tuple[list[str], str | None]:
+    """The Point alias array a payload actually WRITES, and its derived mirror.
+
+    ``(#15708)`` ONE reader for ``_upsert_point_props`` (the writer) and
+    ``projection._apply_one`` (the journal view's carry-forward). They must agree
+    on "is an alias array STATED?", and spelling the rule twice is how a
+    carry-forward manufactures an unclearable ``check_consistency`` divergence:
+    a payload stating ``aliases: [""]`` is non-empty (so a naive gate calls it
+    stated) while the writer drops the blank entry and writes nothing — the fold
+    view then keeps a value the node never had, and the checker's advice ("replay
+    the journal") reproduces the graph it already reported as divergent (the
+    ``#8317`` class, whose fix was ``_stated_tags`` for exactly this reason).
+
+    Returns ``([], None)`` when the payload states nothing this writer would
+    write. The mirror is DERIVED, never read back from the payload: ``_aliasText``
+    is a single function of the array (``alias_policy.derive_alias_text``), and a
+    payload carrying its own value would let a record's ordering disagree with
+    every other derivation of the same array.
+    """
+    value = payload.get("aliases")
+    if not isinstance(value, (list, tuple)):
+        return [], None
+    aliases = [a for a in value if isinstance(a, str) and a.strip()]
+    if not aliases:
+        return [], None
+    from tortoise.alias_policy import derive_alias_text
+
+    return aliases, derive_alias_text(aliases)
+
+
 #: `#15707` slice 2 — the `:Subject` layer's analogue of
 #: `_POINT_JSON_RECORD_PROPS`: the properties whose PAYLOAD form is a list of
 #: RECORDS and whose GRAPH form is ONE compact JSON scalar.
@@ -2334,6 +2364,11 @@ class _EntityHandlers:
         # must NOT rewrite it via _persist_extra_props (the clobber guard ported
         # from #1350's Object clause: a re-mention of a superseded team/role/
         # person cannot reset superseded→live). Mirrors _OBJECT_HANDLED below.
+        # #15708: `aliases`/`_aliasText` are written by their OWN union clause
+        # below (never by the raw extra-props lane), so a replay restores the
+        # exact array the live write unioned. `_aliasText` is the derived flat
+        # mirror RediSearch can index (#5444); it is never caller-supplied.
+        "aliases", "_aliasText",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
         "id", "name", "object_kind", "objectKind", "createdAt", "title",
@@ -2345,6 +2380,8 @@ class _EntityHandlers:
         "embedding", "status",  # #1350: status is projection-owned — an
         # ObjectRegistered replay must NOT rewrite it via _persist_extra_props
         # (the clobber guard: superseded stays superseded on re-mention).
+        # #15708: own union clause, exactly as on :Subject above.
+        "aliases", "_aliasText",
     })
     _DOCUMENT_HANDLED: frozenset = frozenset({
         "id", "title", "document_kind", "documentKind", "content",
@@ -2874,6 +2911,15 @@ class _EntityHandlers:
         # also keeps the undeclared-list drop report from firing for a prop the
         # fold restores.
         "tags",
+        # #15708: a Point's `aliases[]` (a USER-FORCED merge's preserved wording)
+        # and its derived flat `_aliasText` mirror. Own conditional clause below,
+        # gated on the payload's own value exactly as `tags` is: automatic
+        # extraction never writes a Point alias, so on those records the clause
+        # is a no-op and the node keeps whatever the forced merge wrote. In
+        # `_POINT_HANDLED` so the open-set list passthrough does not ALSO write
+        # the array raw (`_POINT_LIST_PROPS` stays empty for exactly that
+        # reason).
+        "aliases", "_aliasText",
         # #5256: a DECLARED node property (own conditional clause below), the
         # extractedFrom READ-VERSION transit. It rides on the NODE because
         # `extractedFrom` is a replay-derived projection (the `#4042` recreate
@@ -3631,6 +3677,21 @@ class _EntityHandlers:
         if wrote_tags:
             set_clauses.append("n.tags=$tags")
             params["tags"] = tags_value
+        # ── #15708: a USER-FORCED merge's preserved wording ──
+        # PRESENCE-based on the SNAPSHOT (a PointAdded/PointPromoted record), never
+        # a union: the record is the authority for what this node said at write
+        # time, and `projection._apply_one` carries an omitted key forward on a
+        # re-emit — the union path is `_fold_entity_mutation` (an `EntityMutated`
+        # revise), which is how the forced merge journals the value in the first
+        # place. An automatic capture's Point snapshot carries no `aliases`, so
+        # this clause writes nothing and the claim stays free of paraphrase bloat.
+        _aliases, _alias_text = stated_point_aliases(p)
+        if _aliases:
+            set_clauses.append("n.aliases=$aliases")
+            params["aliases"] = _aliases
+            if _alias_text:
+                set_clauses.append("n._aliasText=$alias_text")
+                params["alias_text"] = _alias_text
         # Phase 2 #49: context removed — never written
         # #4457/#4520: the shared clear-then-set seam (`tortoise/vector_write.py`)
         # clears the property FIRST, in the same atomic query, so the
@@ -5347,6 +5408,82 @@ class _EntityHandlers:
 
     # ── Entity nodes ───────────────────────────────────────────────
 
+    def _union_entity_aliases(self, label: str, node_id: str,
+                             ev: dict) -> None:
+        """Union a projection record's ``aliases`` onto its node — never a
+        clobber UNDER THE CALLER'S LOCK (see the atomicity note at the end).
+
+        ``#15708``: ``Object``/``Subject`` folds used to write caller props through
+        the open extra-props lane, which meant a re-upsert carrying an alias list
+        REPLACED whatever the survivor already answered to (and a re-upsert
+        carrying none left it alone by luck, not by rule). Both halves are wrong
+        in a way that only shows up after a merge: the folded spelling vanishes on
+        the next mention of the canonical one, and the entity that was supposed to
+        be addressable by both names stops being so.
+
+        So the rule is mechanical and stated once, here:
+          * no incoming aliases → **zero queries** (the common case; a re-mention
+            costs nothing);
+          * incoming aliases → read the node's current array, union with
+            :func:`tortoise.alias_policy.union_entity_aliases` (which also repairs
+            a legacy array that predates the policy), and write the array plus its
+            derived ``_aliasText`` mirror.
+
+        The union is computed in PYTHON rather than Cypher on purpose: the policy
+        (dedupe on the fold, cap, generic refusal) is one function shared with the
+        live write path, and a Cypher expression would be a second implementation
+        of it.
+
+        ⛔ THE READ AND THE WRITE ARE TWO STATEMENTS, and the window between them
+        is REAL — this is "never a clobber" UNDER THE CALLER'S LOCK, not
+        unconditionally. Two folds that read the same array both write their own
+        union and the second one drops the first's alias (a lost update). What
+        bounds it is upstream, and the bound is narrower than "it cannot happen":
+        `create_entity` holds `entity_identity.entity_create_lock(label, name)`
+        around its resolve-and-write, so two writers of the SAME NAME are
+        serialised. Two writers that reach ONE id under DIFFERENT names take
+        different locks and can lose an alias: explicit-id adoption, and
+        `sdk._extract_session_v2`'s `reuse_entity_aliases` loop ->
+        `update_knowledge`, which reads the stored array and writes the union
+        through the open-props lane rather than here. That loop applies THIS
+        rule (the same `union_entity_aliases(stored, incoming,
+        canonical_name=…, filter_generic=False)` call, then `_aliasText` derived
+        by the same function) — it is a second WRITER of one rule, not a second
+        rule — and its read-then-write window has the same shape as this one's.
+        Closing either needs a
+        single-statement union (a second implementation of the policy, and of an
+        ordering that IS `_aliasText`'s value) or a compare-and-retry on the read
+        value; neither is worth a fork of the rule, so the residual is stated
+        instead of implied.
+        """
+        from tortoise.alias_policy import derive_alias_text, union_entity_aliases
+
+        incoming = ev.get("aliases")
+        if not incoming:
+            return
+        name = str(ev.get("name") or "")
+        existing_rows = self.g.ro_query(
+            f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
+            params={"id": node_id},
+        ).result_set
+        existing = existing_rows[0][0] if existing_rows else None
+        aliases = union_entity_aliases(
+            existing, incoming, canonical_name=name, filter_generic=False)
+        if not aliases:
+            return
+        # The WRITE goes through the layer's own extra-props lane rather than a
+        # second hand-rolled `SET`: it is the projection's one home for writing
+        # props the fold does not declare, and a private `SET` here would be a
+        # second writer of the same rule (and an untyped receiver the
+        # `sdk_privatise` ratchet counts). `aliases`/`_aliasText` are neither
+        # meta nor handled keys, and a list of strings is persistable, so the
+        # lane writes exactly the two names this rule owns.
+        self._persist_extra_props(
+            f"MATCH (n:{label} {{id: $id}})", {"id": node_id},
+            {"aliases": aliases,
+             "_aliasText": derive_alias_text(aliases)},
+            frozenset())
+
     def _upsert_subject(self, ev: dict) -> None:
         """MERGE the Subject by its opaque ``id``; ``name`` is a property."""
         sid = ev.get("id")
@@ -5555,6 +5692,7 @@ class _EntityHandlers:
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
         # caller's props land on exactly one entity.
+        self._union_entity_aliases("Subject", sid, ev)
         #
         # #15707 slice 2: `externalIds` is a list of identity RECORDS on the
         # payload and ONE compact JSON scalar on the node. This is the REPLAY
@@ -5712,6 +5850,7 @@ class _EntityHandlers:
         )
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
+        self._union_entity_aliases("Object", oid, ev)
         self._persist_extra_props(
             "MATCH (n:Object {id: $id})",
             {"id": oid},

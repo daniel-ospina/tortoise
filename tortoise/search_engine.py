@@ -3786,6 +3786,11 @@ def run_bm25_query(
         def _corpus_text(row) -> str:
             return point_index_text({
                 "content": row[1], "search_keys": row[2], "quote": row[3],
+                # #15708: the FORCED-MERGE alias mirror — the fourth field of
+                # `sparse.POINT_INDEX_TEXT_FIELDS`, so this leg scores exactly
+                # the text the label's own FTS index declares and the wording a
+                # user merged away stays retrievable on every lexical stack.
+                "_aliasText": row[5],
             })
     else:
         def _corpus_text(row) -> str:
@@ -3847,7 +3852,12 @@ def run_bm25_query(
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} "
             f"RETURN n.{id_field}, coalesce(n.content, n._searchText, ''), "
             "n.search_keys, coalesce(n.quote, ''), "
-            f"{recency_key_expr('n')} "
+            f"{recency_key_expr('n')}, "
+            # #15708: appended LAST on purpose — the recency column stays at a
+            # fixed index for every family the leg serves, and only the Point
+            # family's `_corpus_text` reads this one (NULL elsewhere, which
+            # `index_text` skips).
+            "coalesce(n._aliasText, '') "
             f"ORDER BY {recency_tie_clause('n', id_field)} LIMIT $cap"
         )
         rows = graph.query(

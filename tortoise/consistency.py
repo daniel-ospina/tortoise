@@ -437,6 +437,19 @@ _UNCARRIED_TAGS_UNWRITABLE = (
     "string, null inside an array, map/bytes/set) and an int outside INT64 is "
     "clamped or refused (`_store_holds_prop_value`)"
 )
+#: #15708: the same value-dependent carriage for a `Point`'s `aliases[]` — the
+#: writer's clause is presence+`_store_holds_prop_value` gated exactly like
+#: `tags`, so a value the store cannot hold must be NAMED rather than swallowed
+#: by the `_POINT_HANDLED` short-circuit (which would surface as an UNCLEARABLE
+#: `divergence="content"` whose advice reproduces the existing graph — the
+#: `#8317` class). The reason names the right prop: the `tags` text would tell a
+#: reader the wrong thing about an alias loss.
+_UNCARRIED_ALIASES_UNWRITABLE = (
+    "an `aliases` value the store cannot hold as stated — the `#7369` transport "
+    "gate nulls what `_value_ok` refuses (non-finite float, NUL/surrogate "
+    "string, null inside an array, map/bytes/set) and an int outside INT64 is "
+    "clamped or refused (`_store_holds_prop_value`)"
+)
 # #11239: the same predicate for the JSON-RECORD props, with the reason naming
 # the right prop — the `tags` text would tell a reader the wrong thing about a
 # `mentions` loss. Judged on the writer's OUTPUT (the encoded scalar), which is
@@ -804,7 +817,7 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
             continue
         found: dict[str, str] = {}
         for k, v in props.items():
-            if k == "tags":
+            if k in ("tags", "aliases"):
                 # #2897: the one `_POINT_HANDLED` key whose carriage depends on
                 # the VALUE's type rather than the key's presence. Its writer's
                 # clause is presence+`_store_holds_prop_value` gated
@@ -825,7 +838,8 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
                 # handled-and-dict-valued, and a generic reorder would newly flag
                 # it.)
                 if v is not None and not _store_holds_prop_value(v):
-                    found[k] = _UNCARRIED_TAGS_UNWRITABLE
+                    found[k] = (_UNCARRIED_TAGS_UNWRITABLE if k == "tags"
+                                else _UNCARRIED_ALIASES_UNWRITABLE)
                 continue
             if k in _POINT_HANDLED or k in _NOT_COMPARED:
                 continue

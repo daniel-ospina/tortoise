@@ -71,6 +71,11 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .alias_policy import (
+    LEGAL_SUFFIXES,
+    normalize_entity_aliases,
+    union_entity_aliases,
+)
 from .entity_resolver import normalize_entity_name
 
 logger = logging.getLogger(__name__)
@@ -103,16 +108,15 @@ __all__ = [
 #: different question and must say so.
 BATCH_BOUNDARY = "document"
 
-#: Legal-form suffixes the ALIAS rule may strip. Deliberately NARROW: only
+#: Legal-form suffixes the ALIAS rule may strip. ⛔ ONE DECLARATION (#15708):
+#: the set lives in :mod:`tortoise.alias_policy` (the shared alias policy) and is
+#: re-exported here for back-compat, because two copies of this value is how
+#: ``Acme Corp`` grounds on one path and not another. Deliberately NARROW: only
 #: corporate forms, never ``group`` / ``holdings`` / ``international``, which
 #: routinely denote a DIFFERENT legal entity from the bare name (``Acme Group``
 #: is not automatically ``Acme``). ``#14910``'s acceptance case is ``Acme`` /
 #: ``Acme Corp`` — that is what this set encodes, and nothing wider.
-CORPORATE_SUFFIXES: frozenset[str] = frozenset({
-    "inc", "incorporated", "corp", "corporation", "co", "company",
-    "ltd", "limited", "llc", "plc", "gmbh", "ag", "sa", "sas", "bv", "nv",
-    "ab", "oy", "aps", "pty",
-})
+CORPORATE_SUFFIXES: frozenset[str] = LEGAL_SUFFIXES
 
 #: The predicates that make a mention's SCOPE (its container/parent). Read off
 #: ``docs/ONTOLOGY.md`` §2's structural table — ``hasPart`` is the canonical
@@ -736,7 +740,8 @@ def plan_batch(
     stats["mentions"] = len(mentions)
     if not mentions:
         return {"clusters": [], "rename_map": {}, "stats": stats,
-                "warnings": warnings}
+                "warnings": warnings, "entity_aliases": {},
+                "reuse_aliases": []}
     clusters = cluster_mentions(mentions)
     stats["clusters"] = len(clusters)
     stats["in_batch_merges"] = sum(len(c["names"]) - 1 for c in clusters)
@@ -749,6 +754,24 @@ def plan_batch(
              if isinstance(e, Mapping) and e.get("id")]
     rename_map: dict[str, str] = {}
     plans: list[dict] = []
+    # ── #15708: the SPELLINGS the rename applied, so they stay addressable ──
+    # `rename_map` says *"this spelling becomes that one"* and is applied to the
+    # payload; on its own it is a DROP — after the rename nothing in the capture
+    # remembers `Acme Corp` or which node it resolved to, which is exactly the
+    # `T-alias` 0.000 that #14922 measured (`Acme Corp` unaddressable after the
+    # fold). These two maps are the missing half:
+    #
+    #   `entity_aliases` — `{canonical spelling: [variant spellings]}` for a
+    #                      cluster this batch will CREATE;
+    #   `reuse_aliases`  — `[{"id", "name", "aliases"}]` for a cluster bound to
+    #                      an EXISTING store node.
+    #
+    # Both are ADMITTED through `alias_policy`, so a variant that is really a
+    # generic description (`the vendor`) never becomes an alias on a node, and
+    # an identifier/date conflict (`billing v3 ledger` against `billing v2
+    # ledger`) is refused rather than widening the merge door.
+    entity_aliases: dict[str, list[str]] = {}
+    reuse_aliases: list[dict] = []
     for cluster in clusters:
         stats["store_scope_refusals"] += _store_scope_refusals(cluster, store)
         if not cluster.get("kind"):
@@ -780,18 +803,36 @@ def plan_batch(
             for name in cluster["names"]:
                 if target and name != target:
                     rename_map[name] = target
+            _reuse = normalize_entity_aliases(
+                [n for n in cluster["names"] if n != target],
+                canonical_name=target)
+            if target and plan.get("id") and _reuse:
+                reuse_aliases.append({"id": str(plan["id"]), "name": target,
+                                     "aliases": _reuse})
         elif plan["decision"] == "create":
             stats["creates"] += 1
+            _canon = cluster["canonical"]
             for name in cluster["names"]:
-                if name != cluster["canonical"]:
-                    rename_map[name] = cluster["canonical"]
+                if name != _canon:
+                    rename_map[name] = _canon
+            _aliases = normalize_entity_aliases(
+                [n for n in cluster["names"] if n != _canon],
+                canonical_name=_canon)
+            if _aliases:
+                # Two clusters can converge on one canonical spelling; the key is
+                # the spelling, so UNION rather than overwrite.
+                entity_aliases[_canon] = union_entity_aliases(
+                    entity_aliases.get(_canon), _aliases, canonical_name=_canon)
         else:
             stats["held"] += 1
     stats["scope_split"] = _scope_split_count(mentions, clusters)
     stats["scope_ambiguous"] = sum(
         1 for m in mentions if len(m.get("scope") or ()) > 1)
+    stats["entity_aliases"] = sum(len(v) for v in entity_aliases.values())
+    stats["reuse_alias_targets"] = len(reuse_aliases)
     return {"clusters": plans, "rename_map": rename_map, "stats": stats,
-            "warnings": warnings}
+            "warnings": warnings, "entity_aliases": entity_aliases,
+            "reuse_aliases": reuse_aliases}
 
 
 def _store_scope_refusals(cluster: Mapping, store: Sequence[Mapping]) -> int:

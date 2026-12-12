@@ -175,7 +175,16 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         #: column (`20261012000003_record_epistemic.sql`), so this is the same
         #: field set on both sides.
         "coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '') "
-        "|| ' ' || coalesce(t.quote, '')",
+        "|| ' ' || coalesce(t.quote, '') "
+        # #15708: the FOURTH graph-side field — the flat mirror of a user-forced
+        # merge's preserved `aliases[]`. ⛔ IT MUST BE HERE: the graph index is
+        # RETIRED on a record-backed store (`#15597`), so a field the graph
+        # declared but the record expression omits is a capability the record
+        # silently does not have. The column is `props->>'_aliasText'` (a
+        # property, not a real column), so the forward migration's GIN index
+        # spells the SAME expression — see
+        # `20261211000001_record_text_aliases.sql`.
+        "|| ' ' || coalesce(t.props->>'_aliasText', '')",
         ("t.created_at", "t.updated_at"),
         None,
     ),
@@ -183,7 +192,8 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         "object",
         "coalesce(t.id, t.node_key)",
         "coalesce(t.name, '') || ' ' || coalesce(t.title, '') "
-        "|| ' ' || coalesce(t.canonical_name, '')",
+        "|| ' ' || coalesce(t.canonical_name, '') "
+        "|| ' ' || coalesce(t.props->>'_aliasText', '')",  # #15708
         ("t.created_at", None),
         None,
     ),
@@ -195,7 +205,7 @@ LABEL_SERVED: dict[str, tuple[str, str, str,
         # the real schema). Naming a column the table does not have would make the
         # statement raise on every `subject` read, so the expression is `name`
         # alone and the migration's GIN index matches it exactly.
-        "coalesce(t.name, '')",
+        "coalesce(t.name, '') || ' ' || coalesce(t.props->>'_aliasText', '')",
         (None, None),
         None,
     ),

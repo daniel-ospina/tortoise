@@ -381,6 +381,17 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # unlisted `*_record_*.sql` file reaches neither this reader nor
     # `tests/test_9231_record_migrations_trigger.py`'s reverse direction.
     "20261210000005_record_event_id_key.sql",
+    # #15708 — the alias MIRROR's record-side index: `public.object` /
+    # `public.subject` / `public.point` gain a GIN index over their props'
+    # `_aliasText` (the flat string `alias_policy.derive_alias_text` produces),
+    # so the record leg's text read reaches a captured alias (`#15597` retired the
+    # graph index on a record-backed store, so this index IS the answering
+    # surface). It contributes no COLUMN and no refusal — two expression indexes
+    # and nothing else — and it is listed for the registry reason this tuple's
+    # header states: `pyproject.toml`'s `*_record_*.sql` glob ships it, so an
+    # unlisted file is read by nobody and the reverse direction of
+    # `tests/test_9231_record_migrations_trigger.py` reds on it.
+    "20261211000001_record_text_aliases.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -4528,6 +4539,15 @@ def _upsert_statement(
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in col_values)
     if updates:
         updates += ", "
+    # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
+    # keeps the earlier value) — and it is a merge over ALREADY-DECIDED values.
+    # #15708 considered unioning `aliases` here in SQL and rejected it: the array's
+    # contents are admitted, deduped and capped by `alias_policy` on the write, and
+    # `_aliasText`'s ORDER is part of its value, so a SQL-side union/re-derivation
+    # would be a SECOND implementation of the policy with a different ordering —
+    # live and replay would then disagree on the very property the record exists to
+    # reproduce. The union lives in the writer (`projection.entities`), which sees
+    # the stored array; this layer stores what it was given.
     updates += f"props = {node.table}.props || EXCLUDED.props"
     sql = (
         f"INSERT INTO public.{node.table} ({', '.join(columns)}) "
@@ -5834,6 +5854,40 @@ def _op_dispatch_statements(
     node = Node(table, str(label), NODE_TABLES[table][1])
     state = payload.get("state")
     state = state if isinstance(state, Mapping) else {}
+    # ── #15708: derive the alias MIRROR, in Python, exactly once ──
+    # A record whose `state` carries `aliases` must also carry `_aliasText`, or the
+    # record leg's text expression (`record_lexical.LABEL_SERVED`, now
+    # `... || coalesce(props->>'_aliasText', '')`) indexes nothing for it — and a
+    # record-sourced rebuild would materialise a node the journal replay makes
+    # searchable. Deriving it here (rather than in the trigger/SQL) is deliberate:
+    # `_aliasText`'s ORDERING is part of its value — the graph's fold derives it
+    # with `alias_policy.derive_alias_text` — and a `string_agg(DISTINCT …)` in
+    # SQL has no stable order, which would make live and replay disagree on the
+    # property. ONE derivation, in the language the graph side uses.
+    # ⛔ A COPY: `payload["state"]` is the caller's dict and is also read by the
+    # journal; writing a derived key into it would change the record's own bytes.
+    _state = dict(state)
+    if "aliases" in _state and "_aliasText" not in _state:
+        # ⛔ ABSOLUTE, never a relative import: this module is loaded BY FILE PATH
+        # by `supabase/tests/pglite/validate.mjs` as a PACKAGE-LESS module, so a
+        # relative import anywhere on the plan path raises `ImportError` and kills
+        # the schema drill — the exact hazard the allocator note below records
+        # (measured again here: `#7969 record projection` died on it). The absolute
+        # form resolves under BOTH loads ONLY because the harness puts the repo
+        # root on `sys.path` for it: ⛔ THIS COMMENT STOOD HERE CLAIMING "the drill
+        # runs at the repo root and the tree is installed", AND BOTH HALVES WERE
+        # FALSE (measured on 1d8a2f23 — the workflow `cd`s into
+        # `supabase/tests/pglite` before `npm run validate`, so `-c`'s `sys.path[0]`
+        # was that directory and this line raised `ModuleNotFoundError: No module
+        # named 'tortoise'`, redding `schema-drill`). The premise is now carried by
+        # code, not by a sentence: `PROJECTION_PY` inserts the tree above
+        # `tortoise/` at `sys.path[0]` before it execs this file.
+        from tortoise.alias_policy import derive_alias_text
+
+        _derived_text = derive_alias_text(_state.get("aliases"))
+        if _derived_text is not None:
+            _state["_aliasText"] = _derived_text
+    state = _state
     # The record's identity is the journal `id` — the SAME key the graph fold
     # matches (`_ENTITY_ID_PROP`). Since #9881 that is also the table's `node_key`
     # for every label this dispatch reaches; `state.name`/`state.url` remain a
@@ -7267,6 +7321,70 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _RECORD_ONLY_KEYS}
                 props[effect.key_from] = key
+        # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
+        # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
+        # array and no `_aliasText` (the graph derives it on write). Without this
+        # the record leg — the leg that ANSWERS on a record-backed store, since
+        # `#15597` retires the graph index — indexed NOTHING for a captured alias,
+        # and a record-sourced rebuild materialised a node whose text index the
+        # journal replay would have populated. Derived with the SAME function the
+        # graph uses, for the same ordering reason the `EntityMutated` arm states.
+        # ⛔ The gate is `derive_alias_text`, not an `isinstance(list|tuple)` test:
+        # `aliases` is undeclared-but-writable, so an ENTITY payload can carry a
+        # BARE STRING (`create_entity(..., aliases="Acme Corp")` passes
+        # `_sanitize_props` verbatim and is journaled as a string). A type test
+        # skipped exactly that shape, leaving it with no mirror AND a string where
+        # the node holds an array — the alias unsearchable on the record leg, and
+        # the two stores disagreeing about the property's shape.
+        # ⛔ AND THE ENTITY CONCESSION DOES NOT EXTEND TO `:Point` (#15708 review
+        # P3). A `Point`'s writer is `entities.stated_point_aliases`, which
+        # requires a `list`/`tuple` and writes NOTHING for a bare string, whereas
+        # `normalize_entity_aliases` DOES accept one for an entity. Wrapping here
+        # for BOTH labels made the record hold and index an alias the point's node
+        # never accepted — the inverse of the divergence this block closes:
+        # `search_knowledge` on the record leg returned a point the graph could not
+        # resolve for that spelling. The label decides, exactly as the writer does.
+        from tortoise.alias_policy import derive_alias_text
+
+        if "aliases" in props:
+            _raw_aliases = props["aliases"]
+            if node.label != "Point" and isinstance(_raw_aliases, str):
+                _raw_aliases = [_raw_aliases]
+            # ⛔ THE SAME NORMALISATION THE WRITER APPLIES, not a blank-filter
+            # approximation of it. The entity writer unions through
+            # `normalize_entity_aliases` (dedupe on the fold, cap 16, length/word
+            # bounds), so a store-side value taken from the RAW array would hold
+            # (and index) spellings the node refused — and `record_lexical` serves
+            # `props->>'_aliasText'` VERBATIM, so a 40-item array would be indexed
+            # in full while the node holds 16. A `Point`'s writer is the lighter
+            # `stated_point_aliases` (no cap: a forced merge is bounded already),
+            # so the label decides which rule this row mirrors.
+            _alias_list: list[str] = []
+            if isinstance(_raw_aliases, (list, tuple)):
+                if node.label == "Point":
+                    _alias_list = [a for a in _raw_aliases
+                                   if isinstance(a, str) and a.strip()]
+                else:
+                    from tortoise.alias_policy import normalize_entity_aliases
+
+                    _alias_list = normalize_entity_aliases(
+                        _raw_aliases, canonical_name=props.get("name"),
+                        filter_generic=False)
+            _derived_alias_text = derive_alias_text(_alias_list)
+            if _alias_list and _derived_alias_text is not None:
+                props = {**props, "aliases": _alias_list,
+                         "_aliasText": _derived_alias_text}
+            else:
+                # ⛔ AND THE KEY IS DROPPED WHEN NOTHING WOULD BE WRITTEN. The
+                # graph writer states aliases only when the array is non-empty
+                # (`entities._union_entity_aliases` / `stated_point_aliases`), so
+                # recording `aliases: ""`/`[]`/`7` would make the two stores
+                # disagree about the property AND about its SHAPE — the invariant
+                # this whole block exists to hold, one case short of it before
+                # this line. Dropping the key is also what keeps `props ||` doing
+                # the right thing: a record carrying no alias key leaves an earlier
+                # array alone, exactly as the node keeps its stored array.
+                props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
         if derived:
