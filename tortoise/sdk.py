@@ -17639,8 +17639,36 @@ class TortoiseSDK:
         # response SHAPE is unchanged. It is NOT byte-identical: the hard-delete
         # `PointRetracted` payload carries the `deleted` marker unconditionally
         # (`_deleted_point_payload`).
-        if type_ in _GRAPH_EVENT_TYPES or (
-                type_ == "PointRevised" and _change_feed_enabled()):
+        # #15700 — a FOLD record is NOT a creation, so it is NOT `PointAdded`
+        # in the change feed. `create_point(dedup=True)` reaching an existing
+        # claim journals a `PointAdded` snapshot so the accumulated provenance
+        # REPLAYS (#7704; pass-1a restates the props, pass-2 re-derives the
+        # `extractedFrom` edges) — but that record mints no Point, and the
+        # actor-merged `:GraphEvent` row it used to write said otherwise: a
+        # second actor's dedup-hit appended a SECOND `PointAdded` carrying the
+        # SAME `id`, stamped with THAT actor (#2600's context var). Every
+        # change-feed consumer counting `PointAdded` then counted one claim
+        # twice, and attributed a mint to a member who minted nothing —
+        # measured in `test_hosted_api.py::TestE2E5TwoActorDedup2600` (one
+        # point id in two events, actors A then B).
+        #
+        # ⛔ SUPPRESSED, not re-typed. The feed's contract is claim
+        # TRANSITIONS, and a provenance attachment is not one; inventing an
+        # `EvidenceFolded` type here would be new surface (`_GRAPH_EVENT_TYPES`
+        # is a client-visible event vocabulary, and the owner ruling on #15700
+        # forbids surface growth). What the fold must preserve is REPLAY, and
+        # replay reads the JSONL journal — the leg below, whose record keeps
+        # `EVIDENCE_FOLD_KEY` and is therefore byte-identical to before. The
+        # two legs have always been independent (graph store = live subscriber
+        # feed; JSONL = rebuild source), so declining one leaves the other
+        # untouched. `point` — not `payload` — decides: the flag rides the
+        # journal snapshot, which is the shape `record_is_evidence_fold` reads.
+        _is_fold_record = (
+            type_ == "PointAdded" and isinstance(point, dict)
+            and bool(point.get(EVIDENCE_FOLD_KEY)))
+        if (type_ in _GRAPH_EVENT_TYPES or (
+                type_ == "PointRevised" and _change_feed_enabled())
+                ) and not _is_fold_record:
             # #2600: copy FIRST — a caller-reused payload dict must never
             # gain an unexpected key from the actor merge below; then merge
             # the ContextVar actor (set by mcp_auth middleware / hosted
