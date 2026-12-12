@@ -25,6 +25,7 @@ as protection while protecting nothing (fails open by accident, or refuses nothi
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -321,12 +322,20 @@ def test_the_semantic_layer_fails_open_on_every_way_the_call_can_fail(
     def raise_http(payload: dict, key: str, timeout: float) -> dict:
         raise urllib.error.HTTPError(guard.SEMANTIC_ENDPOINT, 429, "slow down", {}, None)
 
+    def raise_malformed(payload: dict, key: str, timeout: float) -> dict:
+        # ⛔ NOT an OSError: `BadStatusLine`/`IncompleteRead`/`LineTooLong` inherit from
+        # `http.client.HTTPException`, so leaving them out of the caught tuple lets a
+        # truncated or proxied response escape as a traceback whose exit status is 1 —
+        # the code this tool defines as "refused". Measured before it was caught: a
+        # flaky endpoint blocked a push and read as a confidentiality verdict.
+        raise http.client.BadStatusLine("malformed")
+
     unreadable = [
         lambda p, k, t: {},
         lambda p, k, t: {"answers": {}},
         lambda p, k, t: _answer("some_label_the_caller_never_offered"),
     ]
-    for arm in (raise_timeout, raise_offline, raise_http, *unreadable):
+    for arm in (raise_timeout, raise_offline, raise_http, raise_malformed, *unreadable):
         monkeypatch.setattr(guard, "_post", arm)
         code, out, err = _run(capsys, "--root", str(repo), *_candidates(repo), "--semantic")
         assert code == 0, f"{arm}: {out}{err}"
@@ -426,6 +435,25 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     # 3. The tree itself is clean now — same repository, different question.
     code, out, _ = _run(capsys, "--root", str(repo), "--all")
     assert code == 0, out
+
+    # 4. A branch that PREDATES a base which deleted a private path is not asked about it.
+    # A two-dot diff would list main's deletions against this tree and refuse a push that
+    # publishes none of them — measured on a clean checkout at the commit before #15919
+    # merged: 22 refusals for files the lane never touched, with advice that would be wrong
+    # to follow. The population is the branch's own divergence, i.e. the merge base.
+    stale = tmp_path / "stale"
+    _git_repo(stale)
+    _write(stale, "product/competition/rival.md", "# Profile\n")
+    _git(stale, "add", ".")
+    _git(stale, "commit", "-qm", "profile")
+    _git(stale, "checkout", "-q", "-b", "feature")
+    _git(stale, "checkout", "-q", "main")
+    _git(stale, "rm", "-q", "product/competition/rival.md")
+    _git(stale, "commit", "-qm", "retire")
+    _git(stale, "checkout", "-q", "feature")
+    code, out, _ = _run(capsys, "--root", str(stale), "--diff", "main")
+    assert code == 0, out
+    assert "0 file(s)" in out, out
 
 
 def test_the_git_modes_grade_the_bytes_git_will_ship(
