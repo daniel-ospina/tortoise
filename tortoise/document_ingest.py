@@ -51,15 +51,27 @@ accord.
 from __future__ import annotations
 
 import os
+import re
 import ssl
+import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
 from .security import (
     AddressRefusal,
+    redact_secrets,
     resolve_global_addresses,
     validate_public_url,
 )
+
+_USERINFO_RE = re.compile(r"://[^@\s/]+@")
+
+
+def _safe_url(url: str) -> str:
+    """Strip userinfo and scrub tokens before embedding a URL in an error message."""
+    cleaned = _USERINFO_RE.sub("://***@", str(url))
+    scrubbed, _ = redact_secrets(cleaned)
+    return scrubbed
 
 # ── bounds (stated, not inherited from whatever the client defaults to) ────
 #: The largest binary payload the door accepts (MCP wire payloads; the plan on
@@ -178,7 +190,7 @@ def parse_document_payload(
         raise DocumentIngestError(
             f"the document is {len(data):,} bytes, over the "
             f"{MAX_INGEST_BINARY_BYTES:,}-byte ingestion cap; split the file or "
-            "ingest it through the SDK, whose cap is the same number",
+            "ingest it through the directory/bulk route",
             code=ERR_QUOTA, reason=REASON_TOO_LARGE)
     try:
         return doc_parser.parse_document_bytes(
@@ -257,8 +269,85 @@ class _TooLarge(Exception):
     """Internal: the body crossed the cap while it was being read."""
 
 
+class _UnsupportedEncoding(Exception):
+    """Internal: the server replied with a compressed Content-Encoding despite identity."""
+
+    def __init__(self, encoding: str) -> None:
+        super().__init__(encoding)
+        self.encoding = encoding
+
+
+def _build_deadline_transport(deadline: float, *, verify):
+    """Build an ``httpx.HTTPTransport`` whose sockets honour an absolute deadline.
+
+    ``httpx.Client(timeout=...)`` is a per-socket-operation timeout, so a slow
+    trickle resets the read timer on every byte. Wrapping ``httpcore``'s network
+    backend (same pattern as ``tortoise/cimd.py::_DeadlineStream``) bounds
+    connect, TLS, header reads and body reads under one wall-clock budget.
+    """
+    import httpcore
+    import httpx
+
+    class _DeadlineStream(httpcore.NetworkStream):
+        def __init__(self, inner, limit: float) -> None:
+            self._inner = inner
+            self._limit = limit
+
+        def _bound(self, timeout: float | None, exc_cls: type[Exception]) -> float:
+            remaining = self._limit - time.monotonic()
+            if remaining <= 0:
+                raise exc_cls("document fetch deadline exceeded")
+            return remaining if timeout is None else min(timeout, remaining)
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            return self._inner.read(
+                max_bytes, timeout=self._bound(timeout, httpcore.ReadTimeout))
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            return self._inner.write(
+                buffer, timeout=self._bound(timeout, httpcore.WriteTimeout))
+
+        def close(self) -> None:
+            return self._inner.close()
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            inner = self._inner.start_tls(
+                ssl_context, server_hostname=server_hostname,
+                timeout=self._bound(timeout, httpcore.ConnectTimeout))
+            return _DeadlineStream(inner, self._limit)
+
+        def get_extra_info(self, info: str):
+            return self._inner.get_extra_info(info)
+
+    class _DeadlineBackend(httpcore.NetworkBackend):
+        def __init__(self, inner, limit: float) -> None:
+            self._inner = inner
+            self._limit = limit
+
+        def connect_tcp(self, host, port, timeout=None, local_address=None,
+                        socket_options=None):
+            remaining = self._limit - time.monotonic()
+            if remaining <= 0:
+                raise httpcore.ConnectTimeout("document fetch deadline exceeded")
+            eff = remaining if timeout is None else min(timeout, remaining)
+            stream = self._inner.connect_tcp(
+                host, port, timeout=eff, local_address=local_address,
+                socket_options=socket_options)
+            return _DeadlineStream(stream, self._limit)
+
+        def connect_unix_socket(self, path, timeout=None, socket_options=None):
+            raise httpcore.ConnectError(
+                "unix sockets are not an acceptable document fetch destination")
+
+    transport = httpx.HTTPTransport(verify=verify)
+    transport._pool._network_backend = _DeadlineBackend(
+        transport._pool._network_backend, deadline)
+    return transport
+
+
 def _default_get(pinned_url: str, *, host_header: str, sni: str | None,
-                 timeout_s: float, max_bytes: int, accept: str):
+                 timeout_s: float, max_bytes: int, accept: str,
+                 http_transport=None):
     """The real transport: one bounded, pinned GET. Returns ``(status, headers, body)``.
 
     ``body`` is ``None`` for any non-2xx — the caller only needs the status and
@@ -270,31 +359,45 @@ def _default_get(pinned_url: str, *, host_header: str, sni: str | None,
     headers = {"User-Agent": USER_AGENT, "Accept": accept,
                "Host": host_header, **_UNCODED}
     extensions = {"sni_hostname": sni} if sni else None
+    deadline = time.monotonic() + float(timeout_s)
     # ``trust_env=False`` is load-bearing, not hygiene: an env-configured proxy
     # would take an absolute-form request and resolve the NAME itself, silently
     # discarding the pin and letting DNS choose the destination again. It also
     # turns off httpx's env-driven CA lookup, so ``SSL_CERT_FILE``/``SSL_CERT_DIR``
     # are restored explicitly — the same pair ``webhook_delivery`` restores, and
     # for the same reason (an operator-configured bundle must still verify).
+    if http_transport is None:
+        cafile = os.environ.get("SSL_CERT_FILE")
+        capath = os.environ.get("SSL_CERT_DIR")
+        verify = (ssl.create_default_context(cafile=cafile, capath=capath)
+                  if (cafile or capath) else True)
+        transport = _build_deadline_transport(deadline, verify=verify)
+    else:
+        transport = http_transport
     kwargs: dict = {"timeout": timeout_s, "follow_redirects": False,
-                    "trust_env": False}
-    cafile = os.environ.get("SSL_CERT_FILE")
-    capath = os.environ.get("SSL_CERT_DIR")
-    if cafile or capath:
-        kwargs["verify"] = ssl.create_default_context(cafile=cafile,
-                                                      capath=capath)
+                    "trust_env": False, "transport": transport}
     with httpx.Client(**kwargs) as client, client.stream("GET", pinned_url, headers=headers,
                        extensions=extensions) as resp:
         got = _labels(resp.headers)
         if not 200 <= resp.status_code < 300:
             return resp.status_code, got, None
+        # ⛔ ENFORCE IDENTITY ENCODING: ``Accept-Encoding: identity`` is only
+        # advisory; a hostile server that replies with ``Content-Encoding: gzip``
+        # would otherwise expand past ``max_bytes`` inside ``iter_bytes()``
+        # before our byte check ever runs. Refuse any non-identity encoding AND
+        # stream raw wire chunks via ``iter_raw()`` so httpx never auto-inflates.
+        enc = got.get("content-encoding", "").strip().lower()
+        if enc not in ("", "identity"):
+            raise _UnsupportedEncoding(enc)
         # Refuse on the DECLARED length before reading a byte: a hostile or
         # merely huge endpoint is cheaper to refuse than to download.
         declared = got.get("content-length")
         if declared and declared.isdigit() and int(declared) > max_bytes:
             raise _TooLarge(declared)
         buf = bytearray()
-        for chunk in resp.iter_bytes():
+        for chunk in resp.iter_raw():
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("document fetch deadline exceeded")
             buf.extend(chunk)
             if len(buf) > max_bytes:
                 raise _TooLarge(str(len(buf)))
@@ -312,11 +415,12 @@ def _pin_hop(url: str, *, resolver=None) -> list[tuple[str, str, str | None]]:
     the NAME (so virtual hosting and certificate verification are unaffected by
     the pin).
     """
+    safe = _safe_url(url)
     try:
         validate_public_url(url, label="url")
     except ValueError as exc:
         raise DocumentIngestError(
-            f"cannot fetch {url!r}: {exc}", reason=REASON_URL_REFUSED) from exc
+            f"cannot fetch {safe!r}: {exc}", reason=REASON_URL_REFUSED) from exc
     parts = urlsplit(url)
     host = (parts.hostname or "").strip().lower().rstrip(".")
     scheme = (parts.scheme or "").lower()
@@ -325,7 +429,7 @@ def _pin_hop(url: str, *, resolver=None) -> list[tuple[str, str, str | None]]:
         ascii_host = host.encode("idna").decode("ascii")
     except UnicodeError as exc:
         raise DocumentIngestError(
-            f"cannot fetch {url!r}: the host is not a valid IDNA name",
+            f"cannot fetch {safe!r}: the host is not a valid IDNA name",
             reason=REASON_URL_REFUSED) from exc
     try:
         addresses = resolve_global_addresses(ascii_host, port, resolver=resolver)
@@ -338,12 +442,12 @@ def _pin_hop(url: str, *, resolver=None) -> list[tuple[str, str, str | None]]:
             # refused) but not after `resolves to `, where the MCP boundary's
             # scrubber would hide it.
             raise DocumentIngestError(
-                f"cannot fetch {url!r}: {ascii_host!r} resolves to a non-public "
+                f"cannot fetch {safe!r}: {ascii_host!r} resolves to a non-public "
                 f"address ({exc.address}) — loopback, private, link-local and "
                 "cloud-metadata targets are refused",
                 reason=REASON_URL_BLOCKED) from exc
         raise DocumentIngestError(
-            f"cannot fetch {url!r}: {ascii_host!r} could not be resolved to a "
+            f"cannot fetch {safe!r}: {ascii_host!r} could not be resolved to a "
             f"public address ({exc.reason})",
             reason=REASON_URL_UNRESOLVED) from exc
     # ⛔ BY INDEX, NOT BY ATTRIBUTE, and the reason is a ratchet rather than taste:
@@ -402,8 +506,6 @@ def fetch_document(
     if not requested:
         raise DocumentIngestError(
             "cannot fetch an empty url", reason=REASON_URL_REFUSED)
-    import time
-
     deadline = time.monotonic() + float(timeout_s)
     current = requested
     hops: list[str] = []
@@ -431,10 +533,18 @@ def fetch_document(
                 break
             except _TooLarge as exc:
                 raise DocumentIngestError(
-                    f"{current!r} returned more than the {max_bytes:,}-byte "
+                    f"{_safe_url(current)!r} returned more than the {max_bytes:,}-byte "
                     f"fetch cap ({exc}); ingest it from disk with the bulk route "
                     "or split it", code=ERR_QUOTA,
                     reason=REASON_URL_TOO_LARGE) from exc
+            except _UnsupportedEncoding as exc:
+                raise DocumentIngestError(
+                    f"cannot fetch {_safe_url(current)!r}: server returned "
+                    f"compressed Content-Encoding {exc.encoding!r} despite "
+                    "Accept-Encoding: identity — uncompressed responses only",
+                    reason=REASON_URL_HTTP_ERROR) from exc
+            except DocumentIngestError:
+                raise
             except Exception as exc:
                 # Connect-class failures move on to the NEXT vetted address, the
                 # same failover ``webhook_delivery`` gives a dual-stack target:
@@ -445,41 +555,49 @@ def fetch_document(
                 continue
         if not answered:
             raise DocumentIngestError(
-                f"cannot fetch {current!r}: {failure or 'no vetted address answered'}",
+                f"cannot fetch {_safe_url(current)!r}: {failure or 'no vetted address answered'}",
                 reason=(REASON_URL_TIMEOUT if failure_was_timeout
                         else REASON_URL_TRANSPORT))
         if 300 <= status < 400:
             location = headers.get("location")
             if not location:
                 raise DocumentIngestError(
-                    f"cannot fetch {current!r}: HTTP {status} with no Location "
+                    f"cannot fetch {_safe_url(current)!r}: HTTP {status} with no Location "
                     "header — nothing to follow", reason=REASON_URL_HTTP_ERROR)
             if hop >= max_redirects:
                 raise DocumentIngestError(
-                    f"cannot fetch {requested!r}: more than {max_redirects} "
+                    f"cannot fetch {_safe_url(requested)!r}: more than {max_redirects} "
                     "redirects", reason=REASON_URL_TOO_MANY_REDIRECTS)
-            nxt = urljoin(current, location)
-            if urlsplit(nxt).scheme.lower() not in ("http", "https"):
+            try:
+                nxt = urljoin(current, location)
+                nxt_scheme = urlsplit(nxt).scheme.lower()
+            except ValueError as exc:
                 raise DocumentIngestError(
-                    f"cannot fetch {requested!r}: redirected to {nxt!r}, which is "
-                    "not an http(s) URL", reason=REASON_URL_INVALID)
+                    f"cannot fetch {_safe_url(requested)!r}: redirect Location "
+                    f"is not a valid URL ({exc})",
+                    reason=REASON_URL_INVALID) from exc
+            if nxt_scheme not in ("http", "https"):
+                raise DocumentIngestError(
+                    f"cannot fetch {_safe_url(requested)!r}: redirected to "
+                    f"{_safe_url(nxt)!r}, which is not an http(s) URL",
+                    reason=REASON_URL_INVALID)
             hops.append(nxt)
             current = nxt
             continue
         if not 200 <= status < 300:
             raise DocumentIngestError(
-                f"cannot fetch {current!r}: HTTP {status} — the document was not "
+                f"cannot fetch {_safe_url(current)!r}: HTTP {status} — the document was not "
                 "served, so nothing is ingested", reason=REASON_URL_HTTP_ERROR)
         if not body:
             raise DocumentIngestError(
-                f"cannot fetch {current!r}: the response body is empty — an empty "
+                f"cannot fetch {_safe_url(current)!r}: the response body is empty — an empty "
                 "document is never filed", reason=REASON_EMPTY_BODY)
         return FetchedDocument(
             url=current, requested_url=requested, content=body,
             content_type=headers.get("content-type"),
             redirects=tuple(hops))
     raise DocumentIngestError(  # pragma: no cover - the loop returns/raises
-        f"cannot fetch {requested!r}", reason=REASON_URL_TOO_MANY_REDIRECTS)
+        f"cannot fetch {_safe_url(requested)!r}", reason=REASON_URL_TOO_MANY_REDIRECTS)
 
 
 def _is_timeout(exc: Exception) -> bool:

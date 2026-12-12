@@ -7896,15 +7896,19 @@ def tortoise_ingest_knowledge(text: str | None = None,
         if not isinstance(url, str) or not url.strip():
             return _SafeError({"error": "url= must be a non-empty string",
                                "code": ERR_INVALID})
-        if url.strip().lower().startswith(("file:", "ftp:", "data:", "gopher:")):
+        stripped_url = url.strip()
+        if stripped_url.lower().startswith(("file:", "ftp:", "data:", "gopher:")):
             # A named early refusal for the schemes a caller most plausibly
             # reaches for: `fetch_document` would refuse them anyway, but its
             # refusal is about the URL policy, while the useful sentence here is
             # "we fetch http(s) only".
+            from tortoise.document_ingest import REASON_URL_REFUSED
             return _SafeError({
-                "error": f"url= must be an http(s) URL, not {url.split(':', 1)[0]}: "
+                "error": f"url= must be an http(s) URL, not {stripped_url.split(':', 1)[0]}: "
                          "— only public http/https documents can be fetched",
-                "code": ERR_INVALID})
+                "code": ERR_INVALID,
+                "reason": REASON_URL_REFUSED,
+            })
         fetched = _safe(
             _quota_gated(
                 _get_org_sdk().ingest_knowledge,
@@ -7991,8 +7995,9 @@ def tortoise_ingest_knowledge(text: str | None = None,
                                         machine_id=machine_id, model=model)
     return _SafeError({"error": "nothing to ingest — pass text= for a document, note "
                                 "or inline CSV table, content_base64=+filename= for a "
-                                "spreadsheet, conversation= for a session transcript, "
-                                "or items= for a distilled batch",
+                                "spreadsheet or document (PDF/DOCX/HTML), url= for a "
+                                "public document URL, conversation= for a session "
+                                "transcript, or items= for a distilled batch",
                        "code": ERR_INVALID})
 
 

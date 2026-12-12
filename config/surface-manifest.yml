@@ -2283,7 +2283,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest_knowledge
-  served_from: tortoise/mcp_server.py:ad63b1adbf77e4b2
+  served_from: tortoise/mcp_server.py:f72b7c08a7944b3d
   served_attributes: 805c3399d02c354d
   family: sessions
   family_rank: 4

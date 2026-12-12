@@ -27,9 +27,14 @@ pinning/redirect/bound logic runs for real against a fake wire.
 from __future__ import annotations
 
 import base64
+import gzip
 import importlib.util
 import sys
+import time
 from pathlib import Path
+
+import httpx
+import pytest
 
 import tortoise.document_ingest as di
 import tortoise.mcp_server as ms
@@ -119,6 +124,16 @@ def test_binary_documents_ingest_end_to_end_and_unparseable_ones_file_nothing(
             assert res["document"]["char_count"] > 0
             assert "::" not in res["source_url"]
 
+        # Omitting `title=` on a heading-less document falls back to `filename`
+        # (never "Untitled document") — matching the `url=` and tabular arms.
+        untitled_html = (
+            b"<html><body><p>Enterprise support guarantees a two-hour SLA.</p></body></html>"
+        )
+        unnamed = ms.tortoise_ingest_knowledge(
+            content_base64=_b64(untitled_html), filename="sla-policy.html")
+        assert not isinstance(unnamed, ms._SafeError), unnamed
+        assert unnamed["title"] == "sla-policy.html", unnamed
+
         # Provenance: every extracted Point hangs off its own :Source document.
         rows = sdk._get_proj().g.ro_query(
             "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
@@ -160,6 +175,7 @@ def test_url_arm_ingests_a_public_document_and_refuses_every_private_target(
     tells an agent to split its document, which is the wrong next action.
     """
     _sdk_ignored, tok = _install_sdk(monkeypatch, tmp_path)
+    orig_default_get = di._default_get
     html = mdc.make_html()
     _pin_to_public(monkeypatch)
     seen: list[tuple[str, str, str | None]] = []
@@ -187,15 +203,68 @@ def test_url_arm_ingests_a_public_document_and_refuses_every_private_target(
         assert seen[0][1] == "docs.example.com"
         assert seen[0][2] == "docs.example.com"
 
+        # A successful 302 redirect to a public host re-pins Host/SNI on hop 2
+        # and records the FINAL hop as provenance alongside the redirect chain.
+        redir_seen: list[tuple[str, str, str | None]] = []
+        final_url = "https://cdn.example.com/final/pricing.html"
+
+        def ok_redirect(pinned_url, *, host_header, sni, timeout_s, max_bytes, accept):
+            redir_seen.append((pinned_url, host_header, sni))
+            if host_header == "docs.example.com":
+                return 302, {"location": final_url}, None
+            return 200, {"content-type": "text/html; charset=utf-8"}, html
+
+        monkeypatch.setattr(di, "_default_get", ok_redirect)
+        redir_res = ms.tortoise_ingest_knowledge(
+            url="https://docs.example.com/start")
+        assert not isinstance(redir_res, ms._SafeError), redir_res
+        assert redir_res["source_url"] == final_url
+        assert redir_res["fetched"]["requested_url"] == "https://docs.example.com/start"
+        assert redir_res["fetched"]["url"] == final_url
+        assert redir_res["fetched"]["redirects"] == [final_url]
+        assert redir_seen[1][1] == "cdn.example.com"
+        assert redir_seen[1][2] == "cdn.example.com"
+
+        # Secret redaction (#4911): a tokenized/presigned URL (or redirect target)
+        # must never echo raw credentials in `result["fetched"]`.
+        raw_pat_a = "ghp_" + "A1b2C3d4E5" * 4
+        raw_pat_b = "ghp_" + "Z9y8X7w6V5" * 4
+        sec_start = f"https://docs.example.com/dl?token={raw_pat_a}"
+        sec_final = f"https://cdn.example.com/signed/report.html?token={raw_pat_b}"
+
+        def secret_redirect(pinned_url, *, host_header, sni, timeout_s, max_bytes, accept):
+            if host_header == "docs.example.com":
+                return 302, {"location": sec_final}, None
+            return 200, {"content-type": "text/html; charset=utf-8"}, html
+
+        monkeypatch.setattr(di, "_default_get", secret_redirect)
+        sec_res = ms.tortoise_ingest_knowledge(url=sec_start)
+        assert not isinstance(sec_res, ms._SafeError), sec_res
+        assert raw_pat_a not in sec_res["fetched"]["requested_url"]
+        assert raw_pat_b not in sec_res["fetched"]["url"]
+        assert all(raw_pat_b not in h for h in sec_res["fetched"]["redirects"])
+        assert sec_res["capture_redactions"] >= 2, sec_res
+
         # ── the refusals ──────────────────────────────────────────────────
-        # (a) shapes the URL policy refuses outright — no DNS, no connect.
+        # (a) shapes the URL policy refuses outright — no DNS, no connect —
+        #     every one carrying the closed `REASON_URL_REFUSED` token.
         for bad in ("file:///etc/passwd", "ftp://example.com/a.pdf",
                     "http://localhost/a.pdf", "http://127.0.0.1/a.pdf",
+                    "http://[::ffff:127.0.0.1]/a.pdf",
                     "http://169.254.169.254/latest/meta-data/",
-                    "https://user:pass@example.com/a.pdf", "http://db/report.pdf"):
+                    "https://user:supersecretpass@example.com/a.pdf",
+                    "http://db/report.pdf"):
             out = ms.tortoise_ingest_knowledge(url=bad)
             assert isinstance(out, ms._SafeError), (bad, out)
             assert out["code"] == ms.ERR_INVALID, (bad, out)
+            assert out["reason"] == di.REASON_URL_REFUSED, (bad, out)
+
+        # Even direct SDK callers must never receive raw userinfo credentials
+        # echoed back inside DocumentIngestError.
+        with pytest.raises(di.DocumentIngestError) as cred_err:
+            di.fetch_document("https://user:supersecretpass@example.com/a.pdf")
+        assert "supersecretpass" not in str(cred_err.value)
+        assert cred_err.value.reason == di.REASON_URL_REFUSED
 
         # (b) a NAME that resolves somewhere private (DNS rebinding's target).
         monkeypatch.setattr(
@@ -210,13 +279,30 @@ def test_url_arm_ingests_a_public_document_and_refuses_every_private_target(
             di, "resolve_global_addresses",
             lambda host, port, resolver=None, cap=None: ("93.184.216.34",))
 
-        # (c) a redirect INTO a private address is refused at that hop.
+        # (c) a redirect INTO a private address, a non-http scheme, or a
+        #     malformed Location is refused cleanly at that hop.
         monkeypatch.setattr(
             di, "_default_get",
             lambda *a, **k: (302, {"location": "http://169.254.169.254/latest"}, None))
         out = ms.tortoise_ingest_knowledge(url="https://docs.example.com/redir")
         assert isinstance(out, ms._SafeError), out
         assert out["reason"] == di.REASON_URL_REFUSED, out
+
+        monkeypatch.setattr(
+            di, "_default_get",
+            lambda *a, **k: (302, {"location": "file:///etc/passwd"}, None))
+        out = ms.tortoise_ingest_knowledge(url="https://docs.example.com/redir-file")
+        assert isinstance(out, ms._SafeError), out
+        assert out["code"] == ms.ERR_INVALID, out
+        assert out["reason"] == di.REASON_URL_INVALID, out
+
+        monkeypatch.setattr(
+            di, "_default_get",
+            lambda *a, **k: (302, {"location": "http://[::1"}, None))
+        out = ms.tortoise_ingest_knowledge(url="https://docs.example.com/redir-bad")
+        assert isinstance(out, ms._SafeError), out
+        assert out["code"] == ms.ERR_INVALID, out
+        assert out["reason"] == di.REASON_URL_INVALID, out
 
         # (d) a redirect CHAIN longer than the bound.
         hops: list[str] = []
@@ -241,12 +327,86 @@ def test_url_arm_ingests_a_public_document_and_refuses_every_private_target(
         out = ms.tortoise_ingest_knowledge(url="https://docs.example.com/empty")
         assert out["reason"] == di.REASON_EMPTY_BODY, out
 
-        # (f) the fetch cap — a well-formed URL serving too many bytes is a QUOTA
-        # refusal, not an invalid one.
-        def oversize(pinned_url, *, host_header, sni, timeout_s, max_bytes, accept):
-            raise di._TooLarge(str(max_bytes + 1))
+        # (f) real `_default_get` wire hardening via httpx.MockTransport:
+        #     gzip bomb refused before decompression, streaming raw byte cap
+        #     enforced, and slow-trickle wall-clock deadline enforced.
+        bomb = gzip.compress(b"A" * 100_000)
+        gzip_transport = httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                headers={"content-type": "text/plain", "content-encoding": "gzip"},
+                content=bomb,
+            )
+        )
+        with pytest.raises(di.DocumentIngestError) as gz_err:
+            di.fetch_document(
+                "https://docs.example.com/bomb.txt",
+                max_bytes=4096,
+                transport=lambda *a, **k: orig_default_get(
+                    *a, http_transport=gzip_transport, **k),
+            )
+        assert gz_err.value.reason == di.REASON_URL_HTTP_ERROR
+        assert "gzip" in str(gz_err.value)
 
-        monkeypatch.setattr(di, "_default_get", oversize)
+        class _ChunkStream(httpx.SyncByteStream):
+            def __init__(self, chunks, delay_s: float = 0.0) -> None:
+                self._chunks = chunks
+                self._delay_s = delay_s
+
+            def __iter__(self):
+                for c in self._chunks:
+                    if self._delay_s:
+                        time.sleep(self._delay_s)
+                    yield c
+
+        over_transport = httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                headers={"content-type": "text/plain"},
+                stream=_ChunkStream([b"x" * 600, b"y" * 600]),
+            )
+        )
+        with pytest.raises(di.DocumentIngestError) as cap_err:
+            di.fetch_document(
+                "https://docs.example.com/stream.txt",
+                max_bytes=1000,
+                transport=lambda *a, **k: orig_default_get(
+                    *a, http_transport=over_transport, **k),
+            )
+        assert cap_err.value.code == di.ERR_QUOTA
+        assert cap_err.value.reason == di.REASON_URL_TOO_LARGE
+
+        slow_transport = httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                headers={"content-type": "text/plain"},
+                stream=_ChunkStream([b"a", b"b", b"c", b"d"], delay_s=0.05),
+            )
+        )
+        with pytest.raises(di.DocumentIngestError) as slow_err:
+            di.fetch_document(
+                "https://docs.example.com/trickle.txt",
+                timeout_s=0.08,
+                transport=lambda *a, **k: orig_default_get(
+                    *a, http_transport=slow_transport, **k),
+            )
+        assert slow_err.value.reason == di.REASON_URL_TIMEOUT
+
+        declared_over_transport = httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                headers={
+                    "content-type": "application/pdf",
+                    "content-length": str(di.MAX_FETCH_BYTES + 1),
+                },
+                content=b"%PDF-1.7",
+            )
+        )
+        monkeypatch.setattr(
+            di, "_default_get",
+            lambda *a, **k: orig_default_get(
+                *a, http_transport=declared_over_transport, **k),
+        )
         out = ms.tortoise_ingest_knowledge(url="https://docs.example.com/huge.pdf")
         assert isinstance(out, ms._SafeError), out
         assert out["code"] == ms.ERR_QUOTA, out
@@ -282,6 +442,31 @@ def test_oversized_document_and_argument_conflicts_are_refused_with_the_numbers(
         assert f"{MAX_INGEST_TEXT_BYTES:,}" in out["error"], out
         assert "tokens" in out["error"], out
         assert _filed_sources(sdk) == [], "an over-cap document must file nothing"
+
+        # Same sync-cap refusal on `url=` keeps the URL intact (never mangled
+        # by `_scrub_error`'s `at <token>` rule).
+        _pin_to_public(monkeypatch)
+        monkeypatch.setattr(
+            di, "_default_get",
+            lambda *a, **k: (200, {"content-type": "text/html"}, big))
+        url_big = ms.tortoise_ingest_knowledge(
+            url="https://docs.example.com/big-report.html")
+        assert isinstance(url_big, ms._SafeError), url_big
+        assert url_big["code"] == ms.ERR_QUOTA, url_big
+        assert url_big["reason"] == di.REASON_TOO_LARGE, url_big
+        assert "https://docs.example.com/big-report.html" in url_big["error"], url_big
+        assert "***://" not in url_big["error"], url_big
+
+        # Hosted HTTP wire-cap refusal on a binary document (`content_base64=`
+        # past `RequestBodySizeMiddleware.MAX_BODY`) names the cap and `url=`.
+        from tortoise import mcp_auth as _auth_limits
+        wire_cap = _auth_limits.RequestBodySizeMiddleware.MAX_BODY
+        wire_over = ms.tortoise_ingest_knowledge(
+            content_base64="A" * (wire_cap + 64), filename="over-http.pdf")
+        assert isinstance(wire_over, ms._SafeError), wire_over
+        assert wire_over["code"] == ms.ERR_QUOTA, wire_over
+        assert wire_over["transport_body_cap_bytes"] == wire_cap, wire_over
+        assert "url=" in wire_over["error"], wire_over
 
         # `url=` is one pipeline among equals: combining it with a payload is a
         # caller error, not a silent precedence rule.

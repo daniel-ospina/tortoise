@@ -69718,8 +69718,9 @@ class TortoiseSDK:
             # silently ignored — the dropped-argument shape this door refuses.
             raise ValueError(
                 "ingest_knowledge: `filename=` needs the payload it describes — "
-                "pass `content_base64=` (binary/base64, .csv/.tsv/.xlsx) or "
-                "`text=` (inline CSV table)")
+                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.pdf/"
+                ".docx/.html), `url=` (public document URL), or `text=` "
+                "(inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
             return out if isinstance(out, dict) else {"result": out}
@@ -69729,9 +69730,9 @@ class TortoiseSDK:
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
             "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
-            "note, `content_base64=`+`filename=` for a spreadsheet, "
-            "`conversation=` for a session transcript, or `items=` for a "
-            "distilled batch"
+            "note, `content_base64=`+`filename=` for a spreadsheet or document "
+            "(PDF/DOCX/HTML), `url=` for a public document URL, `conversation=` "
+            "for a session transcript, or `items=` for a distilled batch"
         )
 
     def _ingest_document_payload(
@@ -69774,6 +69775,7 @@ class TortoiseSDK:
 
         from tortoise.document_ingest import (
             MAX_INGEST_BINARY_BYTES,
+            REASON_TOO_LARGE,
             DocumentIngestError,
             parse_document_payload,
             require_ingestible_text,
@@ -69792,7 +69794,7 @@ class TortoiseSDK:
                     f"ingest_knowledge: the base64 payload is {len(payload):,} "
                     f"characters, over the {encoded_bound:,}-character bound "
                     f"implied by the {MAX_INGEST_BINARY_BYTES:,}-byte document "
-                    "cap", code="ERR_QUOTA")
+                    "cap", code="ERR_QUOTA", reason=REASON_TOO_LARGE)
             try:
                 raw = _base64.b64decode(payload, validate=True)
             except (binascii.Error, ValueError) as exc:
@@ -69808,7 +69810,7 @@ class TortoiseSDK:
             parsed, source=f"document {filename!r}" if filename else "document")
         result = self._ingest_document_text(
             text,
-            title=title,
+            title=(title or filename),
             source_url=source_url,
             # `sourceKind` is set-on-create only, so the inherited "document"
             # default is the honest one for a parsed file; a caller that named
@@ -69857,28 +69859,48 @@ class TortoiseSDK:
             parse_document_payload,
             require_ingestible_text,
         )
+        from tortoise.security import redact_secrets
 
         fetched = fetch_document(url)
-        hint_name = filename or filename_from_url(fetched.url)
+        scrubbed_url, url_redactions = redact_secrets(fetched.url)
+        scrubbed_requested, req_redactions = redact_secrets(fetched.requested_url)
+        scrubbed_redirects: list[str] = []
+        redir_redaction_count = 0
+        for hop_url in fetched.redirects:
+            clean_hop, hop_redactions = redact_secrets(hop_url)
+            scrubbed_redirects.append(clean_hop)
+            redir_redaction_count += sum(hop_redactions.values())
+        fetched_redactions = (
+            sum(url_redactions.values())
+            + sum(req_redactions.values())
+            + redir_redaction_count
+        )
+
+        hint_name = filename or filename_from_url(scrubbed_url)
         parsed = parse_document_payload(
             fetched.content, filename=hint_name,
             mime_type=fetched.content_type)
-        text = require_ingestible_text(parsed, source=f"document at {fetched.url}")
+        text = require_ingestible_text(
+            parsed, source=f"document from {scrubbed_url}")
         result = self._ingest_document_text(
             text,
-            title=(title or hint_name or fetched.url),
-            source_url=(source_url or fetched.url),
+            title=(title or hint_name or scrubbed_url),
+            source_url=(source_url or scrubbed_url),
             source_kind=(source_kind or "document"),
             date=date,
             domain=domain,
         )
         result["document"] = parsed.as_dict()
         result["fetched"] = {
-            "url": fetched.url,
-            "requested_url": fetched.requested_url,
+            "url": scrubbed_url,
+            "requested_url": scrubbed_requested,
             "content_type": fetched.content_type,
-            "redirects": list(fetched.redirects),
+            "redirects": scrubbed_redirects,
         }
+        if fetched_redactions:
+            result["capture_redactions"] = (
+                int(result.get("capture_redactions") or 0) + fetched_redactions
+            )
         return result
 
     def _ingest_tabular_payload(
