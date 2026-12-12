@@ -5119,7 +5119,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('docs', (e && e.message) || 'Could not start docs sync — try again.')
+      setRowError('docs', (e && e.message) || 'Could not start GitHub Docs sync — try again.')
       setDocsJob(null)
     } finally {
       setDocsBusy(false)
@@ -14916,7 +14916,7 @@ function MemorySources(props) {
           ) : githubConnected ? (
             // #1924: Issues off is NOT a GitHub disconnect — say so, so the
             // off state never reads as "your connection was torn down".
-            <p className="dim small">GitHub Issues is paused. Your GitHub connection stays active for docs, and you can turn issues back on anytime.</p>
+            <p className="dim small">GitHub Issues is paused. Your GitHub connection stays active for GitHub Docs, and you can turn issues back on anytime.</p>
           ) : null}
           {issuesOn && indexJob && <GithubIndexStatus job={indexJob} now={now} />}
           {memoryErrors.issues && <p className="error" role="alert">{memoryErrors.issues}</p>}

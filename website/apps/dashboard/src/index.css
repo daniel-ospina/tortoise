@@ -1183,25 +1183,33 @@ input::placeholder, textarea::placeholder {
   flex: 0 0 auto;
 }
 .integration-tooltip {
-  /* ⛔ It overlays its OWN CELL (`inset: 0`), never the tile above. A box that
+  /* ⛔ It is anchored to its OWN CELL, never over the tile above. A box that
      reaches over a neighbour has to keep pointer events to satisfy SC 1.4.13
      "hoverable", and a pointer-events-bearing box over an adjacent TILE makes
-     that tile unhoverable and unclickable for as long as the tooltip is open —
-     measured: an ~68px tooltip anchored `bottom: calc(100% + 8px)` over ~67px
-     tiles covers essentially the whole tile in the row above. Inside its own
-     cell it obscures nothing that a user is interacting with elsewhere — the
-     SC 1.4.13 exemption does NOT apply (the standard's own words include "the
-     trigger element itself"), so Escape dismissal is what satisfies 1.4.13
-     here, not the overlap argument. ⛔ Do not remove the Escape path on the
-     grounds that this box "obscures nothing". */
+     that tile unhoverable and unclickable for as long as the tooltip is open.
+     Measured: an ~68px tooltip anchored `bottom: calc(100% + 8px)` over ~67px
+     tiles covered essentially the whole tile in the row above. Its own cell is
+     the one place with no separate interactive target inside it. NOTE the
+     SC 1.4.13 exemption still does NOT apply — the standard's own words include
+     "the trigger element itself" — so the ESCAPE path is what satisfies 1.4.13
+     here, not the overlap argument. ⛔ Do not remove Escape on the grounds that
+     this box "obscures nothing". */
   position: absolute;
-  inset: 0;
+  /* #16013 review round 5: `min-height: 100%`, NOT `inset: 0`. Pinning the
+     height to the cell does not clip — nothing sets `overflow`, and no ancestor
+     of `.integrations-grid` is a clip container — so at text-only zoom the tail
+     paints UNBACKED over the next row's label and both become unreadable.
+     Letting the box grow keeps the opaque background behind every line; it may
+     reach into the row below at large zoom, but as a legible panel, and
+     `pointer-events: none` means nothing under it is intercepted. */
+  top: 0;
+  left: 0;
+  right: 0;
+  min-height: 100%;
   display: flex;
-  /* `flex-start`, not `center`: if the text ever outgrows the cell (text-only
-     zoom, #16013 review round 4 measured clipping at 18px and 24px), clipping
-     must take the TAIL, never the head — a sentence whose beginning is cut off
-     is unrecoverable here, because the box is `pointer-events: none` and not
-     focusable, so any `overflow` would be unscrollable. */
+  /* `flex-start`: if a line has to leave the viewport, the TAIL goes, never the
+     head — the sentence must always start at its beginning, and this box is
+     `pointer-events: none` and unfocusable, so nothing here can be scrolled. */
   align-items: flex-start;
   z-index: 30;
   padding: 8px 10px;
