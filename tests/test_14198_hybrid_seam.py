@@ -1074,15 +1074,19 @@ class TestNothingElseInterceptsAPair:
 
 
 class TestTheCaptureBatchCarriesNoSourceIdentity:
-    """⛔ THE SHIPPED SENTENCE IS THE THIRD ARM, and Guard 5 cannot fire on it.
+    """⛔ `dispatch_connections`' DIRECT unlabelled-caller contract, pinned as such.
 
-    This is the one gap between the seam and the capture that a reader of the eval's
-    numbers cannot see: the eval LABELS each point with a `source_ref` carrying the case's
-    `author`, and `extractor_v2`'s `dispatch_connections(complete_list)` stamps nothing
-    (`connection_dispatch.nand_candidates` says so in its own comment, with the reason).
-    Measured at `#15808`: conflicts `15-16/17` labelled, `11/17` unlabelled, `report-005` back
-    in the false-alarm list. Filed as `#15892`; the assertions below pin the MECHANISM of
-    that gap so it cannot drift silently while the README still claims parity.
+    Since `#15892` the CAPTURE stamps a source identity onto every item before the batch
+    reaches the dispatch (`extractor_v2.stamp_batch_source_identity`), so the shipped path
+    grades real sides. This class pins what remains true for a caller that bypasses that
+    stamping — a hand-built batch, or a capture whose turns state nothing at all — which is
+    the ONLY shape `_same_source`'s both-unstated arm covers and the reason
+    `_provenance_line` still has a third sentence. The end-to-end threading is
+    `TestCaptureProvenanceThreading15892` below; this is the seam's own contract, asserted
+    THROUGH the seam rather than on a fixture.
+
+    Measured at `#15808` on the capture: conflicts `15-16/17` labelled, `11/17` unlabelled,
+    `report-005` back in the false-alarm list — the gap `#15892` closed.
     """
 
     def test_an_unlabelled_capture_takes_the_no_identity_arm_and_never_guard_five(self) -> None:
@@ -1148,3 +1152,286 @@ class TestTheCaptureBatchCarriesNoSourceIdentity:
             f"answered — got {verdict['verdict']!r}")
         assert verdict.get("provenance_downgraded") is True, verdict
         assert not out["supersede_pairs"], out["supersede_pairs"]
+
+
+# ── provenance is THREADED onto the capture's batch, so the arms are live ────
+
+
+class TestCaptureProvenanceThreading15892:
+    """⛔ THE CAPTURE NOW STATES ITS SOURCE, so `_provenance_line` and Guard 5 are live.
+
+    `#15892`: both read each item's `doc_id` / `source_id` / `source_ref`, and the batch
+    `complete_list` (the OUTPUT_CONTRACT shape) states none of the three. Every production
+    pair therefore took `_same_source`'s both-unstated arm: Guard 5 could not fire, and a
+    replacement across two DOCUMENTS landed as if one source had said both — the write the
+    `#14924` owner ruling forbids. `extract_session_v2` now stamps the identity from the
+    TURN each point resolved to (`extractor_v2.stamp_batch_source_identity`),
+    deterministically at extraction time, before the dispatch reads the batch.
+
+    These arms are deliberately coarse and end-to-end: the claim is about what a CAPTURE
+    records, so they drive the real `extract_session_v2` with a scripted model and read the
+    result, rather than pinning the helper's internals. The unit-level matrix of the
+    helper's own rules is the third arm below.
+    """
+
+    #: Two statements about ONE entity that differ, so the seam must ask about the pair.
+    LEASE = ("The lease says 1000.", "The lease now says 1200.")
+
+    @classmethod
+    def _capture(cls, monkeypatch, *, document: bool = False):
+        """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
+
+        ``document=True`` gives each turn its own ``doc_id`` — two documents in one
+        conversation, which is the shape the ruling is about.
+        """
+        import json as _json
+
+        from tortoise import extractor_v2, llm_choice
+
+        def turn(i: int, text: str) -> dict:
+            row: dict[str, Any] = {"role": "user", "content": text}
+            if document:
+                row["doc_id"] = f"doc-{'ab'[i]}"
+            return row
+
+        turns = [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])]
+        embed = {
+            "entities": [{"name": "the lease", "kind": "core:workflow"}],
+            "events": [],
+            "points": [{"content": text, "pointKind": "statement",
+                        "about_entities": ["the lease"], "quote": text}
+                       for text in cls.LEASE],
+            "operators": [], "chain_notes": [], "link_before_create": [],
+            "relations": [],
+        }
+
+        class _Model:
+            route = "mock"
+
+            def complete(self, *, system: str, user: str, max_tokens=None) -> str:
+                if "STORY SUMMARIZER" in system:
+                    return " ".join(cls.LEASE)
+                if "ENTITY RESOLUTION" in system:
+                    return _json.dumps({"resolutions": [], "new": ["the lease"]})
+                return _json.dumps(embed)
+
+        asked: list[str] = []
+
+        def fake_as_escalate(model=None, *, model_id_override=None, stats=None):
+            def escalate(item_id: str, text: str, offered) -> str | None:
+                asked.append(text)
+                return "replacement" if "replacement" in offered else None
+            return escalate
+
+        monkeypatch.setattr(llm_choice, "as_escalate", fake_as_escalate)
+        # The shipped configuration: escalate UNSET (armed), the Jev decider OFF — the
+        # one rung a capture really constructs, and the one under test.
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_ESCALATE", raising=False)
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+        out = extractor_v2.extract_session_v2(_Model(), turns, session_id="s-15892")
+        return out, asked
+
+    def test_one_session_stamps_its_session_and_its_replacement_lands(
+            self, monkeypatch) -> None:
+        out, asked = self._capture(monkeypatch)
+        assert not out["errors"], out["errors"]
+
+        assert {p["source_ref"] for p in out["embed_list"]["points"]} == {
+            "session:s-15892"}, out["embed_list"]["points"]
+        assert any("SAME standing source/conversation." in a for a in asked), (
+            "the seam was never told these two sides share a source — the identity did "
+            f"not reach the batch; asked: {[a[-80:] for a in asked]}")
+
+        verdict = out["connection_dispatch"]["nand"][0]
+        assert verdict["verdict"] == NLI_SUPERSEDE, verdict
+        assert verdict.get("provenance_downgraded") is not True, verdict
+        assert len(out["embed_list"].get("supersede_pairs") or ()) == 1, (
+            "a one-source replacement must still land — the arm exists to permit exactly "
+            f"this write; got {out['embed_list'].get('supersede_pairs')!r}")
+
+        assert all("source_ref" not in p for p in out["s2_embed"]["points"]), (
+            "the stamping MUTATED S2's own list: `s2_embed` is the pre-stage-4 record the "
+            "capture witness reads, so a stage-3 key written there reports the dispatch's "
+            f"work as S2's; got {out['s2_embed']['points']}")
+        assert {p["source_ref"] for p in out["payload"]["points"]} == {"session.md"}, (
+            "the Layer-1 write payload's own stamp is a SEPARATE mechanism (the document "
+            "link) and must not be re-pointed by the dispatch's episode identity; got "
+            f"{[p.get('source_ref') for p in out['payload']['points']]}")
+
+    def test_two_documents_never_replace_each_other(self, monkeypatch) -> None:
+        out, asked = self._capture(monkeypatch, document=True)
+        assert not out["errors"], out["errors"]
+
+        assert [p["source_ref"] for p in out["embed_list"]["points"]] == [
+            "doc-a", "doc-b"], out["embed_list"]["points"]
+        assert any("DIFFERENT authors/sources" in a for a in asked), (
+            "a two-document pair must be told the `#14924` ruling — this is the sentence "
+            f"an unlabelled batch never got; asked: {[a[-80:] for a in asked]}")
+
+        verdict = out["connection_dispatch"]["nand"][0]
+        assert verdict["verdict"] == NLI_CONTRADICTION, (
+            "one party cannot update another party's claim: a `replacement` across two "
+            f"documents must be recorded as a CONFLICT; got {verdict['verdict']!r}")
+        assert verdict.get("provenance_downgraded") is True, verdict
+        assert not (out["embed_list"].get("supersede_pairs") or ()), (
+            "a cross-document supersession was recorded — the write the ruling forbids; "
+            f"got {out['embed_list'].get('supersede_pairs')!r}")
+        assert any(o.get("op_type") == "NAND"
+                   for o in out["embed_list"]["operators"]), out["embed_list"]["operators"]
+        assert any(o.get("op_type") == "NAND"
+                   for o in out["payload"]["operators"]), (
+            "the downgraded pair must still reach the WRITE as a NAND, or the conflict is "
+            "decided and then discarded")
+
+    def test_the_stamping_rules(self) -> None:
+        """The helper's own contract, at the grain a caller can observe it.
+
+        Every rule below is a decision that changes a WRITE, so they are asserted together
+        on one batch rather than as a dozen micro-fixtures: precedence (what wins when a
+        row states more than one thing), the session fallback (so a single-session capture
+        has a source at all), index-not-position lookup (`_edus_from_conversation` drops
+        empty turns while keeping their indices), the multi-source fail-safe (an
+        unanchorable item is left unstated rather than stamped with a guess) and
+        copy-on-write (the batch and its items are never mutated).
+        """
+        from tortoise import extractor_v2 as v2
+
+        # ── `_edus_from_conversation`: a document turn carries its identity, a plain turn
+        # does not, and the plain turn's key set is unchanged (three keys, no `source_ref`).
+        edus = v2._edus_from_conversation([
+            {"role": "user", "content": "first", "doc_id": "doc-1"},
+            {"role": "user", "content": ""},                       # dropped, index kept
+            {"role": "user", "content": "second", "source_ref": "  doc-2  "},
+            {"role": "user", "content": "third"},
+        ])
+        assert [e["index"] for e in edus] == [0, 2, 3], edus
+        assert edus[0]["source_ref"] == "doc-1"
+        assert edus[1]["source_ref"] == "doc-2", "the identity must be STRIPPED"
+        assert set(edus[2]) == {"index", "role", "text"}, edus[2]
+
+        # ── precedence: `doc_id` > `source_id` > `source_ref`, and an unstated spelling is
+        # unstated (`None`, a bool and whitespace are not identities).
+        assert v2._extract_source_identity(
+            {"doc_id": "d", "source_id": "s", "source_ref": "r"}) == "d"
+        assert v2._extract_source_identity(
+            {"doc_id": True, "source_id": None, "source_ref": "  r  "}) == "r"
+        assert v2._extract_source_identity({"doc_id": True}) == ""
+        assert v2._extract_source_identity({"source_ref": "   "}) == ""
+
+        # ── one source in the whole batch: an item that anchors to no turn inherits it, so
+        # a single-session capture always has a standing to be same-as.
+        single = {
+            "points": [{"content": "first", "quote": "first"},
+                       {"content": "unanchored", "quote": "zzz"}],
+            "events": [{"content": "an event"}],
+        }
+        plain = v2._edus_from_conversation([{"role": "user", "content": "first"}])
+        out = v2.stamp_batch_source_identity(single, plain, session_id=None)
+        assert [p["source_ref"] for p in out["points"]] == ["session.md", "session.md"], (
+            "a blank/absent `session_id` must still yield the document the Layer-1 payload "
+            f"names, never an empty stamp; got {out['points']}")
+        assert out["events"][0]["source_ref"] == "session.md", (
+            "`events` must be stamped by the SAME rule as `points`")
+
+        # ── an explicit identity on the ITEM wins, and a turn's identity is found by
+        # `e["index"]` (the point quotes turn 2, which is `edus[1]` — a positional lookup
+        # would resolve it to turn 0's document, or to nothing at all).
+        kept = {"points": [{"content": "second", "quote": "second", "source_ref": "explicit"}],
+                "events": []}
+        assert v2.stamp_batch_source_identity(kept, edus)[
+            "points"][0]["source_ref"] == "explicit"
+        by_index = {"points": [{"content": "second", "quote": "second"}], "events": []}
+        assert v2.stamp_batch_source_identity(
+            by_index, edus)["points"][0]["source_ref"] == "doc-2", (
+            "the turn must be looked up by `e['index']`, not by list position")
+
+        # ── MULTI-SOURCE batch: a `[document, plain_turn]` mix names two sources, so an
+        # item that anchors to no turn is left UNSTATED. Stamping either one would assert a
+        # sameness the capture cannot prove — which is how a cross-source replacement lands.
+        mixed = v2._edus_from_conversation([
+            {"role": "user", "content": "first", "doc_id": "doc-1"},
+            {"role": "user", "content": "third"},
+        ])
+        batch = {"points": [{"content": "first", "quote": "first"},
+                            {"content": "third", "quote": "third"},
+                            {"content": "unanchored", "quote": "zzz"}],
+                 "events": [], "entities": [{"name": "the lease"}]}
+        out = v2.stamp_batch_source_identity(batch, mixed, session_id="sess")
+        assert [p.get("source_ref") for p in out["points"]] == [
+            "doc-1", "session:sess", None], (
+            "anchored items take their OWN turn's identity; the unanchorable one must stay "
+            f"unstated rather than be guessed; got {out['points']}")
+
+        # ── MULTI-SOURCE via explicit item identity: a single-session EDU batch plus one
+        # item carrying a distinct explicit `doc_id` also names two sources, so a second
+        # unanchorable item must stay unstated rather than inherit the session id.
+        item_mix = {
+            "points": [{"content": "from doc", "doc_id": "doc-x"},
+                       {"content": "unanchored", "quote": "zzz"}],
+            "events": [],
+        }
+        out_mix = v2.stamp_batch_source_identity(item_mix, plain, session_id="sess")
+        assert [p.get("source_ref") for p in out_mix["points"]] == [None, None]
+        assert out_mix["points"][0]["doc_id"] == "doc-x"
+
+        # ── CONSUMER SIDE (`connection_dispatch._assertion_rows`): a stamped item that
+        # ALSO carried a non-identity spelling (`doc_id: True`, `source_id: "   "`) must
+        # read the stamped `"doc-1"` — never `True` or `"   "` — so `_same_source` stays
+        # True on a single-document capture, and unstated rows yield `None`.
+        from tortoise.connection_dispatch import _assertion_rows
+        one_doc = v2._edus_from_conversation([
+            {"role": "user", "content": "alpha", "doc_id": "doc-1"},
+        ])
+        dirty = v2.stamp_batch_source_identity({
+            "points": [
+                {"content": "alpha one", "quote": "alpha",
+                 "about_entities": ["Acme"], "doc_id": True},
+                {"content": "alpha two", "quote": "alpha",
+                 "about_entities": ["Acme"], "source_id": "   "},
+            ],
+            "events": [],
+        }, one_doc, session_id="sess")
+        rows = _assertion_rows(dirty)
+        assert [r["source_ref"] for r in rows] == ["doc-1", "doc-1"], rows
+        assert _same_source(rows[0], rows[1], {}) is True
+        unstated_rows = _assertion_rows({
+            "points": [
+                {"content": "bare bool", "about_entities": ["Acme"], "doc_id": True},
+                {"content": "bare space", "about_entities": ["Acme"], "source_ref": "   "},
+            ],
+            "events": [],
+        })
+        assert [r["source_ref"] for r in unstated_rows] == [None, None], unstated_rows
+
+        # ── ⛔ A QUOTE IS THE ANCHOR, AND NOTHING ELSE IS: a quote-less item carries the
+        # model's ADVISORY `source_turn_id`, which resolves to `doc-1` here. Trusting it
+        # would stamp a doc-2 point with doc-1, grade the pair same-as and let a
+        # cross-document replacement LAND (the `#14924` write) — so it must stay unstated
+        # in a multi-source batch and take the sole source only where there is one.
+        advisory = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                    "events": []}
+        warned: list[str] = []
+        assert v2.stamp_batch_source_identity(
+            advisory, mixed, session_id="sess", warnings=warned
+        )["points"][0].get("source_ref") is None, (
+            "a quote-less item was anchored on the model's `source_turn_id`, which is "
+            "advisory — a self-report decided its source, and the multi-source fail-safe "
+            "stopped being one")
+        assert warned, "the un-anchored multi-source item must be recorded, not silent"
+        one_source = {"points": [{"content": "no quote", "source_turn_id": 0}],
+                      "events": []}
+        assert v2.stamp_batch_source_identity(
+            one_source, plain, session_id="sess")["points"][0]["source_ref"] == (
+                "session:sess"), (
+            "with ONE source in the batch the quote-less item inherits it — the arm that "
+            "lets a single-capture replacement land at all")
+
+        # ── COPY-ON-WRITE: neither the outer batch nor any item is mutated, and the
+        # stamped items are new objects (an in-place write would edit `s2_embed`).
+        assert "source_ref" not in single["points"][0], (
+            "the caller's batch was MUTATED — `result['s2_embed']` is this same object")
+        assert "source_ref" not in batch["points"][0]
+        assert out["points"][0] is not batch["points"][0]
+        assert out["entities"] == [{"name": "the lease"}], (
+            "every OTHER key on the batch must survive the copy — the helper rebuilds only "
+            "`points` and `events`")

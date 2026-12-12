@@ -1342,12 +1342,15 @@ def _s3_dispatch_escalate_enabled() -> bool:
     ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
     — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
-    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
-    the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
-    carry. On the unlabelled shape this slot really receives, the same command measures
-    ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
-    ``15-16/17`` above is this slot given source identity, and it is NOT the capture's recall
-    until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
+    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
+    ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
+    eval's LABELLED batch stamped a ``source_ref`` the capture batch did not carry, so the same
+    command on the unlabelled shape measured ``11/17`` caught with ``report-005`` back in the
+    false-alarm list. The capture now stamps the item's identity at extraction time
+    (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
+    shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
+    figure for this head is a re-measurement of ``--shape production`` with a live chat-model
+    credential, and no number is claimed here without one.** ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
     single run produced.
@@ -1365,8 +1368,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
     ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES on the `labelled` shape — it STILL FIRES on `production`**, which
-    is the shape this slot really receives (see the shape note above): it is carried because
+    and **NO LONGER FIRES on the `labelled` shape**. It fired on `production` only for as long
+    as that shape was the UNLABELLED one — the two shapes now stamp the same provenance
+    question (#15892), so the same result is expected there, and the row that would confirm it
+    is a re-measurement of `--shape production` with a credential (⛔ no live figure is claimed
+    here without one): it is carried because
     it is the measurement that
     SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
     intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
@@ -15798,10 +15804,185 @@ def _rekey_slots(embed_list: dict) -> int:
 
 # ── The orchestrator ───────────────────────────────────────────────────────
 
+#: The keys a capture turn or batch item may state its source identity under, in
+#: PRECEDENCE order (#15892). ``doc_id`` wins over ``source_id`` over ``source_ref``.
+#: ONE list for both ends of the seam, so a turn and the point extracted from it
+#: cannot be read as two different sources by the same capture.
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _clean_source_identity(value: object) -> str:
+    """A source identity as a non-empty stripped string, or ``""`` for *unstated*.
+
+    ⛔ ``bool`` is refused BEFORE ``str()``: ``True`` would become the string
+    ``"True"``, a source identity no caller ever wrote, and it would then make a
+    pair look cross-source. ``None`` means unstated, not the string ``"None"``.
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip()
+
+
+def _extract_source_identity(row: Mapping[str, Any]) -> str:
+    """The first STATED identity on ``row``, in :data:`_PROVENANCE_KEYS` order.
+
+    ``""`` means the row states no source at all — which is the case the capture
+    used to be in for EVERY batch item (#15892), and the reason this reader exists.
+    """
+    if not isinstance(row, Mapping):
+        return ""
+    for key in _PROVENANCE_KEYS:
+        src = _clean_source_identity(row.get(key))
+        if src:
+            return src
+    return ""
+
+
 def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
-    return [{"index": i, "role": str(t.get("role", "unknown")),
-             "text": str(t.get("content", ""))}
-            for i, t in enumerate(conversation) if t.get("content")]
+    """The conversation as EDU rows; a turn's source identity rides along (#15892).
+
+    A turn that states no identity emits exactly the three keys it always did
+    (``index`` / ``role`` / ``text``) — a plain ``{"role", "content"}`` turn and a
+    document turn are the same shape apart from the ``source_ref`` the document turn
+    supplies, so nothing downstream needs two code paths.
+    """
+    edus: list[dict] = []
+    for i, t in enumerate(conversation):
+        if not t.get("content"):
+            continue
+        edu = {"index": i, "role": str(t.get("role", "unknown")),
+               "text": str(t.get("content", ""))}
+        _src = _extract_source_identity(t)
+        if _src:
+            edu["source_ref"] = _src
+        edus.append(edu)
+    return edus
+
+
+def stamp_batch_source_identity(
+        embed_list: Mapping[str, Any],
+        edus: Sequence[Mapping[str, Any]] | None = None,
+        *, session_id: str | None = None,
+        warnings: list[str] | None = None) -> dict[str, Any]:
+    """Put a SOURCE IDENTITY on every batch item, so provenance is live (#15892).
+
+    **Why this exists.** ``connection_dispatch`` grades provenance on each item's
+    ``doc_id`` / ``source_id`` / ``source_ref``: ``_provenance_line`` tells the model
+    which provenance sentence applies, and Guard 5 enforces the ``#14924`` owner ruling
+    in code (two sources disagreeing is a CONFLICT, never a replacement). The capture
+    batch carried NONE of the three, so every production pair took ``_same_source``'s
+    both-unstated arm and Guard 5 could never fire — the write path was running the
+    ``#15808`` measurement's ``production`` shape (``11/17`` conflicts caught, Guard 5
+    unreachable) rather than the ``labelled`` one (``15-16/17``). This is the fix: the
+    identity is attached deterministically at extraction time from the turn the point
+    came from, not asked of the model.
+
+    **Precedence, in order:** an item that already states an identity keeps it;
+    otherwise the identity of the TURN the item resolves to
+    (:func:`_resolve_source_turn`, looked up by ``e["index"]`` — never by list
+    position, since ``_edus_from_conversation`` drops empty turns while preserving
+    their index); otherwise the batch's sole source, if it has exactly one; otherwise
+    nothing, and the item stays unstated.
+
+    ⛔ **THE ANCHOR IS TRANSCRIPT EVIDENCE ONLY — never the model's
+    ``source_turn_id``.** :func:`_resolve_source_turn`'s D4 step 3 will answer with the
+    MODEL's advisory index when the quote is empty and the index names a real turn, and
+    a quote-less claim is legitimate on the shipped path
+    (``admission.verify_quote_in_source`` keeps one as ``missing_quote`` rather than
+    demoting it). Taking that answer here would let a self-report decide a WRITE: a
+    doc-B point the model indexed as turn 0 would be stamped with doc-A, ``_same_source``
+    would grade the pair same-as, and a cross-document replacement would LAND — the exact
+    write ``#14924`` forbids, through the fail-safe this function exists to keep. So an
+    item with no quote is not resolved at all: it takes the sole-source fallback, or
+    stays unstated in a multi-source batch.
+
+    ``warnings``, when given, receives the anchoring decisions a reader would otherwise
+    have to re-derive (a model index that contradicts its own quote; a multi-source
+    item left unstated). A caller that passes nothing loses the record, never the rule.
+
+    ⛔ **A MULTI-SOURCE BATCH WITH AN UNANCHORABLE ITEM STAMPS NOTHING ON IT**
+    (``fallback_source`` is ``""`` whenever the batch names more than one source).
+    Stamping one of several sources on an item whose turn could not be resolved would
+    be a GUESS, and the guess decides a write: it would assert sameness with a
+    document the point may not have come from, letting a cross-source replacement
+    land. Left unstated, ``_same_source``'s one-sided arm refuses the replacement
+    instead — the fail-safe direction the ruling asks for.
+
+    ⛔ **COPY-ON-WRITE.** Every item and the outer batch are shallow-copied, so
+    ``result["s2_embed"]``, ``admission["admitted_*"]`` and every other alias of
+    ``embed_list`` keep the batch they were handed. This runs on the capture path, where
+    a mutation would be silent and remote from the decision it changed.
+    """
+    _clean_sid = _clean_source_identity(session_id)
+    #: NEVER empty: a single-session capture with no `session_id` still states the
+    #: document the existing Layer-1 payload stamps (`"session.md"`), so the batch has
+    #: a source to be same-as rather than no source at all.
+    _session_source = f"session:{_clean_sid}" if _clean_sid else "session.md"
+    _warnings: list[str] = warnings if warnings is not None else []
+    #: MATERIALISED ONCE: `edus` is walked three times below (the index map, the source
+    #: set, then once per item), and a one-shot iterable would not raise — it would
+    #: silently invert the multi-source fail-safe into the guess it exists to prevent,
+    #: stamping every item with the session source (measured on a two-document batch:
+    #: the list form stamps `['doc-a', 'doc-b']`, the generator form `['session:S1'] * n`).
+    _edu_list: list[Mapping[str, Any]] = [
+        e for e in (edus or ()) if isinstance(e, Mapping)]
+
+    #: BY INDEX VALUE — `_edus_from_conversation` drops empty-content turns while
+    #: preserving their original index, so `edus[i]` is not turn `i`.
+    _edu_by_index: dict[int, Mapping[str, Any]] = {
+        e["index"]: e for e in _edu_list if type(e.get("index")) is int}
+    #: What `_resolve_source_turn` is handed: only rows with an INT index, because it
+    #: reads `e["index"]` directly on the turns it walks.
+    _edus_bound: list[Mapping[str, Any]] = list(_edu_by_index.values())
+
+    _all_sources: set[str] = set()
+    for _e in _edu_list:
+        _all_sources.add(_extract_source_identity(_e) or _session_source)
+    if not _all_sources:
+        _all_sources.add(_session_source)
+    for _key in ("points", "events"):
+        for _item in (embed_list.get(_key) or ()):
+            if not isinstance(_item, Mapping):
+                continue
+            _src = _extract_source_identity(_item)
+            if _src:
+                _all_sources.add(_src)
+    #: One source in the whole batch ⇒ an unanchorable item inherits it. Two or more ⇒
+    #: no inheritance, because picking one would be the guess described above.
+    _fallback_source = next(iter(_all_sources)) if len(_all_sources) == 1 else ""
+
+    def _stamped(item: Any) -> Any:
+        if not isinstance(item, Mapping):
+            return item
+        if _extract_source_identity(item):
+            return dict(item)
+        _resolved = ""
+        #: ⛔ TRANSCRIPT EVIDENCE ONLY — the quote gates the lookup, so `_resolve_source_turn`
+        #: can never answer with the model's advisory `source_turn_id` here (its D4 step 3).
+        #: A quote-less claim is legitimate (`verify_quote_in_source` → `missing_quote`), and
+        #: letting a model index decide its source would let a self-report decide a write:
+        #: a doc-B point indexed as turn 0 would grade same-as doc-A and a cross-document
+        #: replacement would land. With no quote the item takes the sole-source fallback, or
+        #: stays unstated in a multi-source batch — the fail-safe direction.
+        if _edus_bound and str(item.get("quote") or "").strip():
+            _turn_idx = _resolve_source_turn(
+                dict(item), _edus_bound, warnings=_warnings)
+            if _turn_idx is not None and _turn_idx in _edu_by_index:
+                _resolved = (_extract_source_identity(_edu_by_index[_turn_idx])
+                             or _session_source)
+        if not _resolved:
+            _resolved = _fallback_source
+            if not _resolved:
+                _warnings.append(
+                    "provenance: '" + str(item.get("content") or "")[:40]
+                    + "' could not be anchored to a turn of a multi-source batch — left "
+                    "without a source identity, so a replacement against it is refused "
+                    "rather than guessed")
+        return {**item, "source_ref": _resolved} if _resolved else dict(item)
+
+    return {**embed_list,
+            "points": [_stamped(_i) for _i in (embed_list.get("points") or ())],
+            "events": [_stamped(_i) for _i in (embed_list.get("events") or ())]}
 
 
 def _merge_verdict_keys(text: object) -> frozenset[str]:
@@ -18692,6 +18873,21 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _store_parent_report: dict = {}
     _s3_escalate_stats: dict = {}
     _jev_available = False
+    # ── PROVENANCE IS THREADED HERE, BEFORE the dispatch reads the batch (#15892) ──
+    # The dispatch grades each item's `doc_id` / `source_id` / `source_ref`: the
+    # provenance sentence it tells the model, and Guard 5 (the `#14924` ruling enforced
+    # in code) — two sources disagreeing is a CONFLICT, never a replacement. The batch
+    # `complete_list` carries is the OUTPUT_CONTRACT shape, which states NONE of the
+    # three, so every pair used to take `_same_source`'s both-unstated arm and Guard 5
+    # could never fire on the shipped write path. The identity comes from the TURN each
+    # point resolved to (`edus`), determined at extraction time — never asked of the
+    # model, which would let a wrong self-report decide a write.
+    _stamp_warnings: list[str] = []
+    if complete_list:
+        complete_list = stamp_batch_source_identity(
+            complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
+    if _stamp_warnings:
+        connection_dispatch.setdefault("warnings", []).extend(_stamp_warnings)
     if complete_list and (complete_list.get("entities") or []):
         # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
         # review). The dict above is REBOUND from `_cd` a few lines below, so a
@@ -18801,7 +18997,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
+                "warnings": (list(connection_dispatch.get("warnings") or ())
+                             + _arm_warnings + list(_cd.get("warnings") or ())),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:
