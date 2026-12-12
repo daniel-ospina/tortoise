@@ -50742,8 +50742,20 @@ async def _upsert_oauth_connector(org_id: str, source_type: str,
             raise RuntimeError(
                 f"connector_by_org_source returned a {source_type} connector "
                 "without an id — cannot rotate its credential")
+        # ⛔ A CREDENTIAL ROTATION IS A ROTATION (#15986 round-5 P2). The
+        # credential is part of what a worker's cached config means, so the
+        # fence must move with it: passing only ``credential_enc=`` left
+        # ``config_generation`` unchanged, a pass that started before the token
+        # changed still matched ``connector_update``'s
+        # ``config_generation = $expected`` predicate, and it committed its run
+        # and advanced ``sync_cursor`` under a credential it never read. Derived
+        # here exactly as the PATCH endpoint derives it — never caller-supplied.
+        generation = existing.get("config_generation")
+        rotation: dict = {"config_generation": int(generation or 1) + 1}
+        if generation is not None:
+            rotation["expected_config_generation"] = generation
         if not _sb_conn_update(cp, org_id, connector_id,
-                               credential_enc=credential_enc):
+                               credential_enc=credential_enc, **rotation):
             raise RuntimeError(
                 f"connector_update matched no {source_type} connector for a "
                 "completed OAuth")
@@ -51072,6 +51084,18 @@ _CONNECTOR_SOURCE_TYPES = frozenset({
 })
 _CONNECTOR_SYNC_STATUSES = frozenset({"idle", "syncing", "error", "completed"})
 
+#: Every write that changes WHAT a pass reads — not merely how far it has got.
+#: Rotating any of these invalidates a worker's cached config, so
+#: ``config_generation`` (the fencing token ``AnalyticFeedStore``/``_refuse_stale``
+#: and ``connector_update``'s ``config_generation = $expected`` predicate refuse a
+#: stale worker on) must move with it. ``sync_status``/``sync_cursor``/
+#: ``last_error``/``last_sync_at`` are the worker's OWN progress and deliberately
+#: do NOT count: a status write that bumped the generation would refuse the very
+#: worker that just wrote it.
+_CONNECTOR_FENCE_ROTATING_FIELDS = frozenset({
+    "config", "graph_id", "admission_scope",
+})
+
 
 def _reject_non_finite_json(v, field: str):
     """Refuse NaN/Infinity inside a JSON body field with 422, not a 500.
@@ -51340,7 +51364,13 @@ async def update_connector(
         if not current:
             raise HTTPException(status_code=404, detail="Connector not found")
         raw_generation = current.get("config_generation")
-        if "config" in updates:
+        if _CONNECTOR_FENCE_ROTATING_FIELDS & set(updates):
+            # ⛔ ANY rotation-bearing field, not only ``config`` (#15986 round-5
+            # P2): ``graph_id``/``admission_scope`` re-point the feed, which
+            # makes an in-flight pass's cached config just as wrong as new
+            # settings do — bumping only on ``config`` left those two landing
+            # with an unchanged fence, so ``_refuse_stale`` kept admitting the
+            # worker holding the pre-rotation value.
             updates["config_generation"] = int(raw_generation or 1) + 1
         # ⛔ Pass the fence ONLY when the row carries a generation. A legacy
         # row (pre-migration, or a test double that omits the column) cannot be

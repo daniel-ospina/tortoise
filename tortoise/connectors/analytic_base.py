@@ -101,11 +101,31 @@ FORBIDDEN_PII_KEYS: frozenset[str] = frozenset({
 
 #: Shapes that make a staging coordinate a PERSON rather than a provider id.
 #: An email is unambiguous. A phone number is accepted only in a WRITTEN form (a
-#: leading ``+`` or a separator) or as a bare run of 10+ digits, so a date
-#: (``20261212``), an epoch or a short numeric id is not misread as one — a
-#: false refusal here would block a legitimate provider key, so the shape is
-#: deliberately narrow rather than "anything numeric".
+#: leading ``+`` or a separator) or as a bare run of 10+ digits — a shape rule,
+#: not a validator, because a coordinate's VALUE carries no region or provenance
+#: to validate against. Two consequences are deliberate and must not be
+#: mis-stated again (both were wrong here once, and the wrongness was invisible
+#: while the tests only pinned ``20261212``):
+#:
+#: A DATE IS ALWAYS ACCEPTED, in both spellings the feeds use — bare
+#: (``20261212``) and ISO (``2026-12-12``, ``2026-12-12T00:00:00Z``). Without the
+#: explicit exemption the hyphenated spelling matched the phone shape and its
+#: ``-`` counted as the "written form" separator, so the same date was refused
+#: as a phone number purely because of how it was punctuated.
+#:
+#: A BARE 10-DIGIT RUN IS REFUSED, deliberately — and that includes an
+#: epoch-seconds coordinate like ``1755000000``. That shape is ambiguous with no
+#: way out: a bare area-code-first phone number is also ten digits, and no shape
+#: rule can separate them (libphonenumber's own FAQ is that the parser cannot
+#: even tell whether a number's leading digits are a country code or the start
+#: of the national number, which is why it requires a region). This control
+#: therefore fails CLOSED on the ambiguous shape: a refused epoch is loud
+#: friction the provider routes around (write the window in ISO, or key the row
+#: on its own opaque id), while an accepted bare phone silently lands a person's
+#: number in a table every org member can ``SELECT`` under RLS.
 _EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DATE_SHAPE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$")
 _PHONE_SHAPE = re.compile(r"^\+?[(\d][\d\s().\-]{5,}$")
 
 
@@ -195,6 +215,9 @@ class ReadingSpec:
     source_kind: str
     origin_key: str
     admission_scope: str = "org:default"
+    #: See :attr:`AnalyticReading.external_coordinate` — the panel door needs the
+    #: same reachable handle for the erasure sweep.
+    external_coordinate: str | None = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +264,13 @@ class AnalyticReading:
     source_uri: str
     payload_hash: str
     admission_scope: str = "org:default"
+    #: The STAGED coordinate this reading was derived from (a snapshot row's
+    #: ``external_coordinate``), when the provider knows it. It is what makes the
+    #: reading reachable by :func:`erase_customer_pii`'s label-anchored sweep:
+    #: the reading's own ``snapshot_coordinate`` is a metric-window identity, not
+    #: the person/row key an erasure request names. Declared LAST so the
+    #: positional/keyword construction existing callers use is unchanged.
+    external_coordinate: str | None = None
     #: ``"money"`` / ``"percent"`` / ``"quantity"`` — REPORTED, never used to
     #: reinterpret ``value_props``: the props ARE the value, and a second decoder
     #: is how two shapes come to disagree about what they hold.
@@ -391,6 +421,11 @@ def _refuse_person_coordinate(coordinate: str) -> None:
             "a provider id — the staging tables are PII-minimized by design "
             "(INTEGRATION-ARCHITECTURE §4); key the row on the provider's own "
             "opaque id (or a hash of the address) instead")
+    if _DATE_SHAPE.match(text):
+        # A date is not a phone number in either spelling — see _DATE_SHAPE's
+        # note above the constants. Checked BEFORE the phone arm, which would
+        # otherwise read the ISO form's hyphens as a phone's separators.
+        return
     if _PHONE_SHAPE.match(text):
         digits = sum(1 for char in text if char.isdigit())
         written = text.startswith("+") or any(
@@ -434,9 +469,24 @@ def _refuse_forbidden_pii(payload: Any, *, coordinate: str) -> None:
                          if isinstance(item, (Mapping, list, tuple)))
 
 
+def _coordinate_prop(external_coordinate: str | None) -> dict[str, str]:
+    """The ``externalCoordinate`` prop a reading carries, when it names one.
+
+    ⛔ THIS IS WHAT MAKES THE ERASURE SWEEP LIVE. ``_ERASURE_COORDINATE_SWEEP``
+    matches this property, and until the record paths stamped it here the sweep
+    matched ZERO nodes this foundation created: a reading's own props carry
+    ``snapshotCoordinate`` (a metric-window identity), so the graph surface of
+    ``erase_customer_pii`` erased only the fixtures that hand-set the prop and
+    reported success over a reading that survived — which ``rebuild_all`` then
+    faithfully re-created.
+    """
+    if not external_coordinate:
+        return {}
+    return {"externalCoordinate": str(external_coordinate)}
+
+
 class AnalyticFeedStore:
     """Staging persistence + fenced cursor for one control plane."""
-
     def __init__(self, cp: Any) -> None:
         self.cp = cp
 
@@ -615,9 +665,16 @@ def _find_live_event_id(sdk: Any, prop: str, value: str) -> str | None:
 #: the shape ``docs/plans/2026-08-07-327-db-indexes.md §46`` names as the core
 #: bug pattern: an unlabelled match bypasses the label index and cannot say
 #: which labels it intends to cover. Completeness is safe for every node a
-#: product writer can mint, because the only writer of ``externalCoordinate`` in
-#: this tree is this module's own record path, which creates through
-#: ``_create_object`` / ``_create_event`` (labelled).
+#: product writer can mint, because the writers of ``externalCoordinate`` in
+#: this tree are (a) this module's own record paths — the reading ``:Event``
+#: stamped by ``_create_reading_event``/``project_indicator_reading`` when the
+#: reading names the staged coordinate (``external_coordinate``) — and (b) a
+#: caller that passes ``graph_entity_ids`` explicitly. ⛔ THAT SENTENCE IS A
+#: CLAIM ABOUT CODE, so it is pinned by a test that projects a reading through
+#: the product path and erases it (``test_erasure_reaches_a_reading_the_product_
+#: path_projected``): before that stamp existed this sweep matched ZERO nodes
+#: this foundation created, reported ``graph_entities_deleted == 0``, and only
+#: the hand-stamped fixtures were ever erased.
 #:
 #: ⛔ THE LABEL LIST HERE MUST EQUAL ``projection._CANONICAL_ENTITY_ID_PROPS``
 #: and the query is a LITERAL because the Cypher census has to read it, so the
@@ -732,6 +789,7 @@ def project_indicator_reading(sdk: Any, spec: ReadingSpec) -> dict[str, Any]:
         definitionVersion=spec.definition_version,
         originKey=spec.origin_key,
         admissionScope=spec.admission_scope,
+        **_coordinate_prop(spec.external_coordinate),
         **dict(spec.value_props),
     )
     event_id = event.get("id") or event.get("eventId")
@@ -982,6 +1040,7 @@ class AnalyticFeedConnector:
             "revision": revision,
             "payloadHash": reading.payload_hash,
             "admissionScope": reading.admission_scope,
+            **_coordinate_prop(reading.external_coordinate),
         }
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id

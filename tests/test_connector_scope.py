@@ -395,6 +395,38 @@ def test_patch_config_rotation_bumps_the_generation(client) -> None:
     assert mine["config_generation"] == 2
 
 
+def test_patch_every_rotation_bearing_field_bumps_the_generation(client) -> None:
+    """A rotation is any write that changes WHAT the feed reads — not only
+    ``config``.
+
+    ``ConnectorUpdateRequest`` describes ``graph_id``/``admission_scope`` as
+    "re-point the feed at another graph / admission scope", which invalidates an
+    in-flight pass's cached config exactly as a ``config`` rotation does. Gating
+    the bump on ``"config" in updates`` let either land while
+    ``config_generation`` stayed put, so ``_refuse_stale`` kept admitting the
+    worker holding the pre-rotation value: it committed its run and advanced
+    ``sync_cursor`` under settings it never read — the outcome the fence exists
+    to prevent.
+
+    REDs on: restoring the ``if "config" in updates:`` gate — the stored
+    generation stays 1 and a stale worker's ``config_generation = $expected``
+    predicate still matches.
+    """
+    tc, cp = client
+    mine = next(x for x in cp.tables["connectors"] if x["id"] == CONN_A)
+    assert mine["config_generation"] == 1  # precondition
+
+    for payload, expected in (
+            ({"graph_id": "graph-2"}, 2),
+            ({"admission_scope": "org:shared"}, 3)):
+        r = tc.patch(f"/v1/connectors/{CONN_A}", json=payload)
+        assert r.status_code == 200, (payload, r.text)
+        assert mine["config_generation"] == expected, (
+            payload, mine["config_generation"])
+        for field, value in payload.items():
+            assert mine[field] == value, (payload, mine)
+
+
 def test_patch_passes_the_generation_fence_so_a_racing_rotation_is_refused(
         client, monkeypatch) -> None:
     """The generation the handler READ is passed as the write's WHERE predicate.

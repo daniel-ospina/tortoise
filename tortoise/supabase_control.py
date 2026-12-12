@@ -3200,10 +3200,13 @@ def connector_create(cp, *, org_id: str, source_type: str,
     responses.
 
     ``config_generation`` is the fencing token the analytic-feed sync workers
-    write with (#15910/#15899). It starts at 1 and every config/credential
-    rotation bumps it, so a worker holding an older value cannot advance
-    ``sync_cursor`` or persist a run (``connector_update``'s
-    ``expected_config_generation`` and ``AnalyticFeedStore``).
+    write with (#15910/#15899). It starts at 1 and every rotation-bearing write
+    bumps it — ``config``, ``graph_id``, ``admission_scope`` (each re-points what
+    a pass reads) and the credential rotation in ``hosted_api`` — so a worker
+    holding an older value cannot advance ``sync_cursor`` or persist a run
+    (``connector_update``'s ``expected_config_generation`` and
+    ``AnalyticFeedStore``). The worker's own progress writes
+    (``sync_status``/``sync_cursor``/``last_error``) deliberately do not.
     """
     rows = cp.query(
         "connectors",
