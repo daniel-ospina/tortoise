@@ -22967,10 +22967,11 @@ class FalkorProjection(
                         "event-identity heal repaired %d `:Event` node(s) onto "
                         "canonical `id` (#15734)", healed_count,
                     )
-                # The watermark rides the same `:Meta{key:…}` seam every other
-                # one-shot sweep uses (`_fts_flag`/`_set_fts_flag`) — the seam
-                # is the `:Meta` idiom, not an FTS-only door, and a second
-                # spelling of it here is what that seam exists to prevent.
+            # The watermark is runtime schema/migration bookkeeping (sibling to
+            # `point_fts_v2` / `event_fts_v2`), not a journal-replayed corpus
+            # write, so it rides `_graph_metadata_write_scope("schema-ddl")`
+            # rather than `_replay_write_scope()`.
+            with _graph_metadata_write_scope("schema-ddl"):
                 self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.error(

@@ -7299,8 +7299,15 @@ def _declared_mutations(
                     continue
                 if column in columns.get(node.table, frozenset()):
                     col_values[column] = value
-        if node.key_column not in col_values:
+        if node.key_column not in col_values or col_values[node.key_column] is None:
             col_values[node.key_column] = key
+        # #15734: `public.event`'s CHECK enforces `id IS NOT NULL AND event_id
+        # IS NOT NULL AND node_key = id`. Moving `key_column` to `id` leaves an
+        # `id`-only `EventRecorded` (e.g. `TortoiseSDK.checkpoint()`) without
+        # `event_id`, so mirror the resolved canonical key into `event_id` when
+        # the payload omitted it.
+        if node.table == "event" and not col_values.get("event_id"):
+            col_values["event_id"] = key
         # ⛔ THE `:Source` ROW KEY IS A RESOLUTION, NOT THE RECORD'S RAW SPELLING
         # (#9956 — the record half of #5140 finding 12, whose graph half landed
         # in #9952). The graph folds a URL-variant document identity onto ONE

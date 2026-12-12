@@ -207,6 +207,16 @@ def test_a_legacy_eventid_only_record_still_projects_to_the_record():
           "event": {"eventId": "legacy-nested", "eventKind": "decision",
                     "name": "nested"}},
          "legacy-nested"),
+        # Canonical id-only EventRecorded (e.g. TortoiseSDK.checkpoint()) must
+        # mirror `id` into `event_id` so `chk_event_node_key_is_contract_key`
+        # (`id IS NOT NULL AND event_id IS NOT NULL AND node_key = id`) holds.
+        ({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+          "id": "canon-id-only", "eventKind": "pointAdded"},
+         "canon-id-only"),
+        ({"type": "EventRecorded", "ts": "2026-12-10T00:00:00Z",
+          "event": {"id": "canon-nested-id-only", "eventKind": "decision",
+                    "name": "nested-canon"}},
+         "canon-nested-id-only"),
     ]:
         stmts = _declared_mutations(payload, org_id="org-1", graph_id="g-1")
         ev_inserts = [s for s in stmts if "INSERT INTO public.event" in s.sql]
