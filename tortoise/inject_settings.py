@@ -117,11 +117,24 @@ def _read_json_file_safe(
     path: Path,
     *,
     max_bytes: int | None = None,
+    nofollow: bool = False,
 ) -> dict[str, Any] | None:
-    """Safely read a regular JSON object file (rejecting FIFOs, oversize, NaN/Inf)."""
+    """Safely read a regular JSON object file (rejecting FIFOs, oversize, NaN/Inf).
+
+    When ``nofollow=True``, refuses symlink targets via ``os.O_NOFOLLOW`` (and
+    pre-checks ``path.is_symlink()`` on platforms lacking ``O_NOFOLLOW``).
+    """
+    if nofollow:
+        try:
+            if path.is_symlink():
+                return None
+        except OSError:
+            return None
     flags = os.O_RDONLY
     if hasattr(os, "O_NONBLOCK"):
         flags |= os.O_NONBLOCK
+    if nofollow and hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
         fd = os.open(str(path), flags)
     except OSError:
@@ -478,36 +491,82 @@ def read_user_settings(settings_path: Path | None = None) -> dict[str, Any]:
     return dict(doc) if isinstance(doc, dict) else {}
 
 
+def _verify_real_owned_dir(directory: Path) -> None:
+    """Ensure ``directory`` is a real, non-symlink directory owned by the current user."""
+    if directory.is_symlink():
+        raise OSError(f"Refusing symlink directory: {directory}")
+    st = os.lstat(str(directory))
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"Expected directory at: {directory}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise OSError(f"Directory owner mismatch at: {directory}")
+
+
+def _write_json_file_atomic(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    require_real_dir: bool = False,
+    compact: bool = False,
+) -> Path:
+    """Atomically write a JSON object file (dir 0700, file 0600, flush+fsync+replace).
+
+    Shared single atomic JSON writer for ``inject_settings`` and
+    ``inject_continuity`` (#15948).
+    """
+    parent = path.parent
+    if require_real_dir and parent.exists():
+        _verify_real_owned_dir(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    if require_real_dir:
+        _verify_real_owned_dir(parent)
+    with contextlib.suppress(OSError):
+        os.chmod(parent, 0o700)
+    if require_real_dir:
+        try:
+            if path.is_symlink():
+                raise OSError(f"Refusing to replace symlink target: {path}")
+        except OSError:
+            raise
+    now = time.time()
+    for stale in parent.glob(f"{path.name}.tmp-*"):
+        try:
+            if now - stale.stat().st_mtime > 3600:
+                stale.unlink()
+        except OSError:
+            pass
+    tmp_path = parent / f"{path.name}.tmp-{uuid.uuid4().hex}"
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        open_flags |= os.O_NOFOLLOW
+    fd = os.open(str(tmp_path), open_flags, 0o600)
+    try:
+        serialized = (
+            json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+            if compact
+            else json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def write_user_settings(
     data: dict[str, Any],
     settings_path: Path | None = None,
 ) -> Path:
     """Atomically write ``~/.tortoise/settings.json`` (dir 0700, file 0600)."""
     sp = settings_path if settings_path is not None else default_settings_path()
-    parent = sp.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(parent, 0o700)
-    now = time.time()
-    for stale in parent.glob(f"{sp.name}.tmp-*"):
-        try:
-            if now - stale.stat().st_mtime > 3600:
-                stale.unlink()
-        except OSError:
-            pass
     payload = dict(data)
     payload.setdefault("version", SETTINGS_VERSION)
-    tmp_path = parent / f"{sp.name}.tmp-{uuid.uuid4().hex}"
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-        os.replace(tmp_path, sp)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
-    return sp
+    return _write_json_file_atomic(sp, payload, require_real_dir=False, compact=False)
 
 
 def update_user_settings(
