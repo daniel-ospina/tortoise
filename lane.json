@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/purge-14948-wave4.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/14948-record-projection-cite"
+    },
+    {
+      "kind": "sha",
+      "value": "3cc3b0e7c58c806a97474059a54055b6b8b1bdf0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/purge-14948-wave4"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 11400,
+  "duration_s": 5392,
+  "ended_at": 1797034826,
+  "exit_code": 0,
+  "heartbeat_at": 1797034826,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-purge-14948-wave4-1797029434-p3735373-02c1d9b8",
+  "lease_until": 1797046226,
+  "pid": 3735373,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797029434,
+  "state": "DONE",
+  "tag": "purge-14948-wave4",
+  "worktree": "/home/cmux/tortoise/.worktrees/purge-14948-wave4"
+}
