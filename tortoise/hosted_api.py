@@ -34715,14 +34715,7 @@ async def _apply_graph_auto_inject_override(
             lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
             op="set_graph_auto_inject")
     else:
-        # ⛔ OFF THE LOOP (#3718/#4660). Opening the registry SDK, its
-        # `_get_registry()` attach and the write are ALL blocking FalkorDB
-        # socket I/O, and this is an `async def` route body: run them inline and
-        # every other request on the loop waits for a cold connect. The whole
-        # sequence is ONE submission because the SDK it opens must be closed on
-        # the thread that opened it (`finally:` inside the callable, never
-        # around the await).
-        def _embedded_set_graph_auto_inject():
+        def _apply_registry_auto_inject():
             sdk = _make_sdk(namespace="registry")
             try:
                 rows = sdk._get_registry().query(
@@ -34731,20 +34724,17 @@ async def _apply_graph_auto_inject_override(
                     params={"tid": org_id},
                 ).result_set
                 if graph_id == "default":
-                    found = any(r[1] == "default" and r[2] != "deleted"
-                                for r in rows)
+                    found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
                 else:
-                    found = any(r[0] == graph_id and r[2] != "deleted"
-                                for r in rows)
+                    found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
                 if not found:
-                    raise HTTPException(status_code=404,
-                                        detail="Unknown graph")
+                    return False
                 return sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
             finally:
                 sdk.close()
 
         written = await _graph_offload(
-            _embedded_set_graph_auto_inject, op="set_graph_auto_inject")
+            _apply_registry_auto_inject, op="set_graph_auto_inject")
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "auto_inject": auto_inject}
