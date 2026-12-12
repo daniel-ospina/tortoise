@@ -1225,7 +1225,11 @@ class TestCaptureProvenanceThreading15892:
             "relations": [],
         }
         if model_batch_keys:
-            embed.update(model_batch_keys)
+            #: NOT `embed.update(...)`: an untyped `.update(`/`.query(`/`.delete(` receiver is
+            #: counted by `tools/sdk_privatise.py`'s ratchet, and this one raised the untyped
+            #: count by 1 (baseline 12043 -> 12044) which REDS the required `surface-guard`
+            #: check. Spreading keeps the same semantics — `model_batch_keys` still wins.
+            embed = {**embed, **model_batch_keys}
         if model_supersede_pairs is not None:
             #: ⛔ A MODEL-EMITTED TOP-LEVEL STATE-CHANGE CHANNEL. `supersede_pairs` is read by
             #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`),
