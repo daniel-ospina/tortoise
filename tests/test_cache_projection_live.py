@@ -45,10 +45,6 @@ from tortoise.status_vocabulary import STATUS_DEGRADED, STATUS_EMPTY
 
 GRAPH_NAME = "test_7971_cache_projection"
 
-#: The id BOTH sides of the `:Event` parity measurement build — the same key, so
-#: the comparison covers `id`/`eventId` too and not only the seven defaults.
-EVENT_ID = "e-parity"
-
 
 def _projection() -> FalkorProjection:
     _skip_unless_live_uri()

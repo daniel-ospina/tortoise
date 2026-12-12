@@ -516,8 +516,9 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
         "CLOSED, update this row — the union must have GROWN, not the "
         "jurisdiction shrunk")
     assert rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
-        "#9721 landing alone must NOT complete coverage: the cache resolves a "
-        "Source from a bare `id` that the record can only address by url")
+        "#15940/#9710 landing alone must NOT complete coverage: the cache "
+        "resolves a Source from a bare `id` that the record can only address by "
+        "url")
     assert rs.entity_coverage_complete() is False, (
         "coverage cannot be complete while either blocker stands — the `{}` "
         "arm must stay unreachable rather than be fabricated")
