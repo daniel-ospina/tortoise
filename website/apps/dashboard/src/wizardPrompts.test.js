@@ -182,13 +182,16 @@ test('#4365: onboarding is delivered on every live surface, as instructions', ()
     'onboarding must not be a member of the shipped set')
 })
 
-test('#15763: Step 5 starter prompts offer 3 role options, default to DECIDE_PROMPT, and use no em dashes', () => {
+test('#15763 / #16018: Step 5 starter prompts offer role and Day-1 seeding options, default to DECIDE_PROMPT, and use no em dashes', () => {
   assert.deepEqual(
     DECIDE_PROMPT_OPTIONS.map((opt) => opt.id),
-    ['product', 'engineering', 'founder'],
+    ['product', 'engineering', 'founder', 'seed'],
   )
   assert.equal(DECIDE_PROMPT_OPTIONS[0].text, DECIDE_PROMPT,
     'the default Product option must preserve the owner DECIDE_PROMPT verbatim')
+  const seed = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === 'seed')
+  assert.ok(seed && /roadmap/i.test(seed.text) && /decisions/i.test(seed.text) && /handoffs/i.test(seed.text),
+    'the Day-1 seed prompt must guide ingesting distilled repo docs, decisions, roadmap, and handoffs')
   assert.ok(DECIDE_PAYOFF_NOTE.length > 0, 'the persistent-memory payoff note must be non-empty')
   for (const opt of DECIDE_PROMPT_OPTIONS) {
     assert.ok(!opt.label.includes('—'), `Step 5 option label must not contain an em dash: ${opt.label}`)

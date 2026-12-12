@@ -1118,6 +1118,14 @@ them, so the parity test asserts the re-enable write lands.
 same owned node, so the tool, the dashboard toggle and a "yes" to this ask all
 reach the one state path.
 
+### Future-only session capture and Day-1 seeding (#16018)
+
+Session-capture hooks record **future sessions only**; they do not bulk-import
+past chat logs. When a user asks how to populate Tortoise on Day 1, recommend
+seeding from the repository's distilled durable artifacts (recorded decisions /
+ADRs, roadmap, architecture docs, product specs, and recent handoffs) rather
+than importing raw historical transcripts.
+
 ### The off-switch is ONE shared fact, never re-typed
 
 Recorded at `Settings → Memory sources → Agent sessions` (the
