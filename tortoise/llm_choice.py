@@ -450,11 +450,11 @@ def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
 def _parse_confirm(reply: object, offered: Sequence[str]) -> tuple[str | None, bool]:
     """``(label or None, direction_vetoed)`` from one Stage-2 confirmation (#15835).
 
-    The label is parsed exactly as :func:`_confirmed_label` documents — including its
-    fail-closed list, which this function extends with the direction cases below. The
-    second element answers a DIFFERENT question — *"was a `replacement` withheld or voided
-    because the model put the update on the wrong side?"* — so the meter can report the
-    direction veto separately from an ordinary label change or an unparseable hold.
+    The label is parsed by the same rules :func:`_confirmed_label` states (one list, not two).
+    The second element answers a DIFFERENT question — *"was a `replacement` withheld or
+    voided because its direction was reversed, absent, ambiguous, or stated after the
+    label?"* — so the meter can report the direction veto separately from an ordinary label
+    change or an unparseable hold.
 
     ⛔ FAIL-CLOSED ON THE DIRECTION, in the direction that writes nothing:
 

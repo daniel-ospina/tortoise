@@ -196,9 +196,9 @@ and must not move; ⛔ **at a PRE-GATE head `caught` is NOT** — a cycle-2 re-r
 twice out of four (`report-002` → `neutral`), so the PRE-GATE conflict cell is a RANGE and an
 earlier cut of this paragraph wrongly called it a point. ⛔ **AT A HEAD AFTER `#15835` IT IS A
 NARROWER RANGE, NOT A POINT**: `17/17` on the PRE-`#15892` post-`#15835` head (3/3 runs at
-`ccbf155f1e8`) and **`16-17/17`** across the 4 runs taken on the combined
+`ccbf155f1e8`) and **`16-17/17`** across the 3 runs taken on the combined
 post-`#15892`+`#15835` head — the `16` is `serendipity-002` going `neutral` — with
-`production` at `17/17` over those same 4 runs. ⛔ **So it is still a range, and calling it a
+`production` at `17/17` over those same 3 runs. ⛔ **So it is still a range, and calling it a
 point here was the same mistake this paragraph names two sentences above**; what the gate did
 was move the range's FLOOR from `15` to `16`. **The before/after block below is what a
 post-gate re-run is compared against — not the row above**, which is the pre-gate baseline that
@@ -297,8 +297,9 @@ conflict recall moves from `13-15/17` into `15-16/17`. ⛔ **On the PRE-`#15892`
 shape it came back** (see above): the fix is real, and its reach was the labelled shape until
 `#15999` threaded the identity onto the capture's own batch.
 
-⛔ **ON THE COMBINED POST-`#15892`+`#15835` HEAD, BOTH SHAPES EXCEED THE OWNER-APPROVED CONFLICT
-BAND, REPRODUCE THE APPROVED REPLACEMENT NUMBER, AND HOLD A 1-CASE FALSE-ALARM DELTA — STATED
+⛔ **ON THE COMBINED POST-`#15892`+`#15835` HEAD, `production` EXCEEDS THE OWNER-APPROVED
+CONFLICT BAND, `labelled` SITS AT OR ABOVE ITS UPPER EDGE, BOTH REPRODUCE THE APPROVED
+REPLACEMENT NUMBER, AND BOTH HOLD A 1-CASE FALSE-ALARM DELTA — STATED
 HERE, NOT ABSORBED.** The approval (`#14198` comment `7597462470`) records the validated
 mechanism as `15-16/17` conflicts, `10/10` replacements and `2-3/56` false alarms (`1-2/55`
 excluding `report-028`) over 238 pairs and 3 independent repeats. On the combined head (3
@@ -342,7 +343,9 @@ runs as well as the count, and that is why the before/after table above lists bo
 ⛔ `report-014` (pre-`#15892` `production` only; `neutral` in 3/3 runs on the combined
 post-`#15892`+`#15835` head) and
 `polarity-001` are the two residuals to watch, and both are named rather than tidied — each
-fires intermittently and neither is the direction gate's doing.
+fires intermittently. ⛔ **`polarity-001` is not the direction gate's doing; `report-014` IS** —
+it appears only after the direction line, and only on the pre-`#15892` `production` shape
+(`0/3` before, `2/3` after), clearing again on the combined head (`0/3` on both shapes).
 
 - `report-021` — ⛔ **NOT a residual any more (#15835).** The mechanism could express direction
   only as *"B replaces A"* and nothing downstream could see a REVERSED answer (both points
@@ -399,7 +402,8 @@ explicit `=0` is the escape hatch. ⛔ **The row to quote for a capture is the
 before you use it for shipped recall. ⛔ **EXCEPT ITS CONFLICT CELL, WHICH IS PRE-`#15835`** —
 take that one from the before/after block above (`16-17/17` after the `NEWER:` gate), and note
 its CALLS / COST / WALL cells are pre-gate too (`CONFIRM_MAX_TOKENS` grew `110 → 120`) — the
-post-gate runs are called and priced ABOVE the row's range, as the note under the table states. ⛔ **The PRE-`#15892` capture handed over an unlabelled
+post-gate runs sit at the row's own CALL range (`116-119`) and are PRICED above it, as the note
+under the table states. ⛔ **The PRE-`#15892` capture handed over an unlabelled
 batch, which measured `11/17`; `#15999` threads the identity at extraction time, and the
 `production` shape re-measured on the combined head WITH a credential reads `17/17 / 11/11 / 3 / 0`
 — 3/3 runs, so `#15999` reaching the write path is measured rather than assumed** — NOT the
