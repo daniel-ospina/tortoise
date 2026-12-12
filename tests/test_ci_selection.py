@@ -503,6 +503,18 @@ def test_a_graphevent_census_tool_only_diff_selects_its_pins():
         "that can weaken them (a refused read returning 1, a dropped READERS "
         "row, an event-type set that stopped matching `sdk._GRAPH_EVENT_TYPES`)"
     )
+    # #15857: the SAME arm for the CUTOVER instrument. Its write half — a preview
+    # that stopped being the default, a `strip` that lost the same-process census,
+    # its digest binding or its `record_only` precondition — is exactly the diff
+    # class that must not merge with every falsifier asleep.
+    cut = _sel(["tools/graphevent_cutover.py"])
+    assert cut["full"] is False
+    assert cut["surfaces"] == ["core"], (
+        "the cutover instrument's own entry is what keeps a tool-only diff out "
+        f"of the docs-only early return; got {cut['surfaces']!r}")
+    assert "test_13094_graphevent_cutover.py" in cut["test_files"], (
+        "the entry exists so the write half's refusals run on the only diff "
+        "class that can weaken them")
 
 
 def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
@@ -15166,6 +15178,11 @@ ROWED_BY_THIS_FOLD = (
     # ⛔ The rebase onto #13144 earlier made this fold's own `durations:` copy a DUPLICATE
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
+    # #15738 — the RECORD-side vector backfill (`record_derivation`'s repair, the leg
+    # `STORAGE-ARCHITECTURE.md` §17.2 recorded as having no operator CLI). A file this
+    # PR ADDED, so it cannot have a `durations:` row from anywhere else; named here so
+    # the entry-rule pin sees it and a later edit cannot drop the row silently.
+    "test_15738_record_vector_backfill.py",
     # #13103 (this PR) — the fault-in CONTENT pins. Hermetic (a stub graph handle
     # and an injected searcher), registered on `core`, and shipped WITH its
     # `durations:` row; listed here because the ENTRY-RULE pin iterates this

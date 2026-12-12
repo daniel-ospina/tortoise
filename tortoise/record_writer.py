@@ -1869,8 +1869,24 @@ class _DerivedEmbedding:
 
 def derived_embedding_columns(
     record: Mapping[str, Any],
+    *,
+    bounded: bool = True,
 ) -> _DerivedEmbedding:
     """The embedding the RECORD computes for one journal line (#13220).
+
+    ``bounded`` is the LIVE door's cold-embedder bound (`#13224`), and it stays
+    the DEFAULT so every existing caller keeps the contract it already had. A
+    caller that is a REBUILD passes ``False``, and there is exactly one such
+    caller: `tools/record_vector_backfill.py` (`#15738`), the operator repair for
+    the rows a bounded write stored without a vector. Its reasoning is
+    :func:`tortoise.derived_embedding.derive_row`'s, which already defaults to
+    ``bounded=False`` for the same caller shape: a repair that may DECLINE gives
+    two runs of one repair different results, and the whole point of the run is
+    the vector it would have dropped — `embeddings.encode_for_row`'s own note says
+    a rebuild may not decline. ⛔ The bound is a TIMING policy and never a VALUE
+    policy: both arms compose the same text through the same rule and encode
+    through the same seam, so a repair cannot produce a vector a live write would
+    not have.
 
     The journal never carried a vector for `object`/`subject` (the graph fold
     derives it and writes it straight onto the node, #7845) and carries none for
@@ -2108,7 +2124,7 @@ def derived_embedding_columns(
         # change in HOW MANY TIMES the text is encoded, never in whether a decline
         # may drop a vector — the `bounded` flag is exactly what it was.
         vec = _derived_embedding.encode(
-            composed.text, None, bounded=True,
+            composed.text, None, bounded=bounded,
             bounded_scope=BOUNDED_SCOPE_RECORD_DERIVATION,
         )
     except Exception:  # noqa: BLE001, RUF100 — every failure is "this row has no vector"

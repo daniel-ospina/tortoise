@@ -909,7 +909,7 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             f"the fold no longer reads `{undecidable}` from the payload through "
             "`_or_absent` — re-derive the residual (#15940) before moving this "
             "pin")
-    # ⛔ `classificationLevel` IS DECIDABLE since the fold's `or` sweep, and it
+    # ⛔ `classificationLevel` IS DECIDABLE since the fold's `_or_absent` sweep, and it
     # is held out for a DIFFERENT reason than the five above (#15937 review
     # cycle 6, P3-2 — this pin used to share their message and so stated the
     # opposite of the declaration block): every record-producing writer supplies

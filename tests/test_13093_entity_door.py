@@ -294,10 +294,12 @@ def test_SDK_an_EVENT_is_not_hot_and_never_an_empty_answer(armed):
     `#9721` declared the one `:Event` create value the record can DECIDE (the
     ONTOLOGY §4.5-REQUIRED `eventKind`), and that is a real fix for the rebuild
     path. It did NOT make the label servable: `:Event` has other writers — the
-    session capture, the corpus `DocumentCreated` — that journal an
-    `EventRecorded` row and never write `subject`/`object`/`startedAt`/
-    `participants`/`classificationLevel`/`format` at all, so a NULL column cannot
-    tell which writer made the row. Filling those on a cold read would put values
+    session capture, the corpus `DocumentCreated`, `session_indexer` — that
+    journal an `EventRecorded` row without supplying the full fold default set
+    (none write `subject`/`object`/`participants`, and writers differ on
+    `startedAt`/`format`; `classificationLevel` is supplied by all four and
+    stays sequenced behind them), so a NULL column cannot tell which writer
+    made the row. Filling those on a cold read would put values
     on a node the LIVE writer left bare, and `parity_difference` could not redden
     it (a declared default is skipped in BOTH directions). That is `#15940`, and
     while it stands the door abstains rather than shipping a warm/cold

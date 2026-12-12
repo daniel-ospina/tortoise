@@ -308,6 +308,21 @@ record's existing `(org_id, graph_id)` index, partial index for the few large on
 and a **shortfall assertion in the read path** — a tenant holding ≥ k rows must never quietly receive
 fewer. A recall-only test passes while the product under-returns.
 
+> **STATUS — the GRAPH leg's shortfall half is built (`#13911`).** The graph dense leg
+> (`search_engine.run_vector_query`, the in-graph `db.idx.vector.queryNodes` branch) no longer answers
+> short silently: it **widens its candidate window** while the engine proves there are rows behind it, and
+> where it CANNOT recover them it **declares the shortfall on the leg trace**
+> (`search_engine.VECTOR_SHORTFALL_KEY`) with `asked` / `returned` / `window` / `cause` — including the
+> branch where the `#689` predicate ate the whole window. ⛔ It is deliberately **not** `degraded`: a
+> partial answer still contributed semantic rows, so `degraded` there would make `require_hybrid_read`
+> refuse a read that did fuse them (`#4999`'s recorded decision, which this does not reverse).
+> **What is still open, and is the residue of M1 §2/§3:** the declaration is a *trace* fact, not a fifth
+> read-status term (the four-term vocabulary is recorded and must not grow), and the per-label /
+> selectivity **measurement** at 1 % / 10 % / 50 % over a real engine is a separate artefact — the pins
+> that ship are a graph double's, which grade the leg's behaviour and cannot stand in for that number.
+> The RECORD leg's half (`record_vector.VectorShortfall`, `hnsw.iterative_scan`) shipped earlier and is
+> unchanged here.
+
 ### 6.2 Text ranking — the text index has MOVED (owner ruling 2026-12-07, `#15597`)
 
 > **STATUS — MOVED, and measured per label (2026-12-09, `#15597`).** The owner ruled: *"most likely

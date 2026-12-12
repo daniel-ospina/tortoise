@@ -752,7 +752,7 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   * `classificationLevel` — every record-producing writer above SUPPLIES
 #:     `'internal'`, so the writer class is not the obstacle here; it is the
 #:     fold's own absent-vs-present-null split, which `#9721` closed in
-#:     `_upsert_event` (`inner.get(k) or …`). With that closed, this name is
+#:     `_upsert_event` (`_or_absent(inner.get(k), d)`). With that closed, this name is
 #:     decidable — and it is left undeclared because the REST of the residual
 #:     must close first: a table that declares one of a set whose siblings still
 #:     fabricate is a rule an editor cannot re-derive, and the honest unit here
