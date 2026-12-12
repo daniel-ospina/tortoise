@@ -1825,10 +1825,9 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     lane the repair cannot exist.
 
     So the invariant is asserted over the whole JURISDICTION — which is that
-    state with `Event` and `Source` served — rather than over
-today's smaller served set:
-    every label a bare value can name has its contract key among its cache
-    branches. What the record does NOT cover (a second branch, until a probe
+    state with `Event` and `Source` served — rather than over today's smaller
+    served set: every label a bare value can name has its contract key among its
+    cache branches. What the record does NOT cover (a second branch, until a probe
     does) stays `ENTITY_UNION_ADDRESS_RESIDUALS`' question, derived and pinned by
     the sibling row — see the helper's docstring for why it must not be doubled
     here.
