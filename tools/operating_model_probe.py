@@ -81,7 +81,7 @@ WHAT IT DOES NOT DO
 - **Its connectivity is not a re-implementation of the write path, and where it
   cannot call the write path it says so.** A relation counts only when
   `_assemble_relations` — the writer's own predicate — keeps it, so no arm of that
-  gate can drift. Five residuals remain, all stated at their source rather than
+  gate can drift. Nine residuals remain, all stated at their source rather than
   left to be discovered: a relation whose endpoint resolves only against a STORED
   row (#15701) reads as dropped here, because a single emission has no store; a
   relation naming an entity S3 **HELD** is dropped by the write path and counted
@@ -96,10 +96,16 @@ WHAT IT DOES NOT DO
   ⛔ while an unresolvable subject/object SLOT is instead DROPPED by
   `_resolve_slot_refs` ("a stray slot must never sink the whole commit"), so it
   costs connectivity and nothing else; a slot whose `(name, bare kind)` matches the
-  EMITTED kind is credited here even where the writer REPAIRS that kind before the
-  key set (`unclassified`, or a kind outside the extended object vocabulary →
-  `_ENTITY_FALLBACK`), which is the over-count direction and needs the pack
-  vocabulary to decide; and operator connectivity errs in BOTH directions, in more
+  EMITTED kind is credited here even where the writer REPAIRS a kind before the key
+  set (`_clean_slots` repairs a slot kind outside the accepted vocabulary, and
+  `execute_embed` repairs an entity's `unclassified`/out-of-vocabulary kind to
+  `_ENTITY_FALLBACK`) — the over-count direction, and deciding it needs the pack
+  vocabulary; the binder's THRESHOLDS are its module defaults
+  (`decide_binding`), so a deployment with `TORTOISE_SUBJECT_TAU_*` set moves the
+  writer's boundary and not this one; the binder also resolves its target against
+  the STORE (`_resolve_target`) and only edges a `created_here` point, neither of
+  which one emission can see — the same under-count arm as the store-gated half;
+  and operator connectivity errs in BOTH directions, in more
   than one state. It
   UNDER-counts where the writer MINTS an endpoint it cannot resolve (#2552); it
   OVER-counts where the mint is instead REFUSED or HELD — a `MITIGATES` target pair
@@ -222,61 +228,82 @@ def _fold(name: str) -> str:
 
 
 def _about_entity_names(item: dict) -> tuple[set[str], list[str]]:
-    """``about_entities`` as the payload's ``list[str]`` — names, then bad entries.
+    """``about_entities`` in the shape the payload actually carries — RAW entries.
 
-    Layer 1 resolves each entry against the emitted entity NAMES by equality
-    (`commit_schema`: ``{n for n in pt.about_entities if n not in entity_names}``,
-    and ``entity_names = {e.name}`` — the extractor only ``.strip()``s a name, so an
-    internal whitespace run is part of the identity). ⛔ A mapping entry where the
-    contract says ``list[str]`` is a payload SHAPE error, so it is reported as
-    malformed rather than unwrapped into a name it does not carry.
+    ⛔ The reference is NOT stripped. The extractor builds it as
+    ``[str(a) for a in (p.get("about_entities") or []) if isinstance(a, str) and a.strip()]``
+    — a truthiness FILTER, but the string is kept as emitted — while Layer 1
+    compares it by equality against the entity name, which the extractor DOES strip
+    (``name = str(e.get("name", "")).strip()``). So ``"Retention "`` names no
+    emitted entity and refuses the session. Stripping it here (round-2 review P1)
+    credited a padded entry the graph never receives.
+
+    A non-string entry is FILTERED by the extractor before the payload, so it names
+    nothing and refuses nothing — it is returned as ``ignored`` rather than
+    reported as a session refusal.
     """
     names: set[str] = set()
-    bad: list[str] = []
+    ignored: list[str] = []
     raw = item.get("about_entities")
     if raw is None:
-        return names, bad
+        return names, ignored
     for entry in (raw if isinstance(raw, (list, tuple)) else [raw]):
         if isinstance(entry, str):
             if entry.strip():
-                names.add(entry.strip())
+                names.add(entry)
         elif entry not in (None, ""):
-            bad.append(repr(entry)[:60])
-    return names, bad
+            ignored.append(repr(entry)[:60])
+    return names, ignored
 
 
-def _point_slot_keys(item: dict, bucket: str) -> tuple[set[tuple[str, str]], list[str]]:
-    """The typed slot references the WRITE PATH BINDS — ``(name, bare kind)`` keys.
+def _bound_slot_keys(item: dict, bucket: str) -> tuple[set[tuple[str, str]], list[str]]:
+    """The slot references that become an EDGE — `bind_point_subjects`' own gates.
 
-    ⛔ Three narrowing rules, each the writer's own:
+    Four narrowing rules, each the writer's own, all decidable on the emission:
 
     * **POINTS ONLY.** `subject_binding._ROLE_TARGET` is subject/object and its only
       call site is `bind_point_subjects` (`sdk.py`), so an EVENT's slot refs are
-      validated by Layer 1 and then never bound — they create no edge.
+      validated and then never bound — no edge (#15960 review).
     * **subject/object ONLY.** The `event` role is event-as-CONTENT (#1417 B2):
       `_resolve_slot_refs` passes it through untouched and NOTHING resolves it
-      (#11021), so it references nothing the graph holds.
-    * **`(name, bare kind)`**, not the name: `commit_schema.entity_keys` is
-      ``{(e.name, _bare_kind(e.kind)) …}`` and `SlotRef.kind` is a REQUIRED,
-      non-empty field — so a ref without one is a payload shape error, and a ref
-      whose kind disagrees is DROPPED by `_resolve_slot_refs` (a stray slot never
-      sinks the commit, so it buys no connectivity either).
+      (#11021).
+    * **`(name, bare kind)`**, the Layer 1 key (`commit_schema.entity_keys`) — its
+      `SlotRef.kind` is a REQUIRED non-empty field, and `_resolve_slot_refs` DROPS a
+      ref that does not match.
+    * **THE BINDER'S OWN REFUSALS.** A `subject` whose kind the §5 vocabulary does
+      not declare is refused (`is_subject_kind`, D2), and any role whose
+      `confidence` is not ``bound`` (``decide_binding``: fail-closed below
+      ``tau_lo``, bound from ``tau_hi``) is refused too. Both are pure functions,
+      so they are CALLED, not re-implemented — a ref the binder refuses creates no
+      edge, and crediting it would over-count by construction.
+
+    Returns (keys, unbound) where ``unbound`` names the refs no edge will exist for.
     """
+    from tortoise.subject_binding import BOUND, decide_binding, is_subject_kind
+
     keys: set[tuple[str, str]] = set()
-    bad: list[str] = []
+    unbound: list[str] = []
     if bucket != "point":
-        return keys, bad
+        return keys, unbound
     slots = item.get("slots")
     if not isinstance(slots, dict):
-        return keys, bad
+        return keys, unbound
     for role in ("subject", "object"):
         for ref in _as_dicts(slots.get(role) or []):
             name, kind = ref.get("name"), ref.get("kind")
-            if isinstance(name, str) and name.strip() and isinstance(kind, str) and kind.strip():
-                keys.add((name.strip(), _bare_kind(kind)))
-            else:
-                bad.append(repr(ref)[:60])
-    return keys, bad
+            if not (isinstance(name, str) and name.strip()
+                    and isinstance(kind, str) and kind.strip()):
+                unbound.append(f"{repr(ref)[:40]} (no name/kind)")
+                continue
+            tag = f"{name.strip()} [{kind.strip()}]"
+            if role == "subject" and not is_subject_kind(kind):
+                unbound.append(f"{tag} (kind is not a Subject kind)")
+                continue
+            if decide_binding(ref.get("confidence")) != BOUND:
+                unbound.append(f"{tag} (confidence does not bind)")
+                continue
+            keys.add((name.strip(), _bare_kind(kind)))
+    return keys, unbound
 
 
 def _entity_slot_key(item: dict) -> tuple[str, str]:
@@ -291,47 +318,61 @@ def _entity_ref_keys(embed_list: dict) -> tuple[set[str], set[tuple[str, str]]]:
 
     An Object is connected when a Point/Event is ABOUT it — the product's most
     common Object linkage — and an entity carries neither field itself (#15960
-    review). Returned as (``about_entities`` names, point-subject/object keys) so
-    each is compared against the key the writer actually uses for it.
+    review). Returned as (``about_entities`` names, BOUND point-slot keys) so each
+    is compared in the key the writer actually uses for it, and so a slot the binder
+    refuses credits nothing.
     """
     names: set[str] = set()
     keys: set[tuple[str, str]] = set()
     for label, key, *_rest in BUCKETS:
         for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
-            about, _bad = _about_entity_names(item)
+            about, _ignored = _about_entity_names(item)
             names |= about
-            slot_keys, _bad2 = _point_slot_keys(item, label)
+            slot_keys, _unbound = _bound_slot_keys(item, label)
             keys |= slot_keys
     return names, keys
 
 
-def _dangling_refs(embed_list: dict, entity_names: set[str],
-                   entity_keys: set[tuple[str, str]]) -> list[str]:
-    """The references the write path cannot accept — a WHOLE-session refusal.
+def _unresolved_about_refs(embed_list: dict, entity_names: set[str]) -> list[str]:
+    """``about_entities`` entries that name no emitted entity — a SESSION refusal.
 
-    Layer 1 checks `points/events[i].about_entities` against the emitted entity
-    names, and `sdk.commit_session` folds a `not l1.ok` into `ok=False` WITHOUT
-    POSTing — so ONE of these means the capture writes NOTHING. That is a property
-    of the SESSION and cannot be expressed as one row's `linked`, which is why it
-    is reported here, once, where a reader cannot miss it.
+    Layer 1 checks these against the emitted entity names and
+    `sdk.commit_session` folds a `not l1.ok` into `ok=False` WITHOUT POSTing, so ONE
+    of them means the capture writes NOTHING. That is a property of the SESSION and
+    cannot be expressed as one row's `linked`, which is why it is reported here,
+    once, where a reader cannot miss it.
 
-    ⛔ The slot half is the OTHER failure mode, stated so this cannot be read as a
-    session verdict for slots: `_resolve_slot_refs` DROPS an unresolvable
-    subject/object slot before Layer 1 runs ("a stray slot must never sink the whole
-    commit"), so it costs connectivity and nothing else. It is listed here because
-    it is still a reference the write path will not create — the render line names
-    both as "references the write path cannot accept" rather than claiming each one
-    refuses the session.
+    ⛔ This is NOT the slot case and must never be read as one: `_resolve_slot_refs`
+    DROPS an unresolvable slot BEFORE Layer 1 runs ("a stray slot must never sink the
+    whole commit"), so those are reported by `_unbound_slot_refs` instead and cost
+    connectivity only.
+    """
+    out: set[str] = set()
+    for _label, key, *_rest in BUCKETS:
+        for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
+            about, _ignored = _about_entity_names(item)
+            out |= {n for n in about if n not in entity_names}
+    return sorted(out)
+
+
+def _unbound_slot_refs(embed_list: dict, entity_keys: set[tuple[str, str]]) -> list[str]:
+    """References that buy no edge but refuse nothing — the session still commits.
+
+    Two arms, both silent in the emission: a slot the binder/S5 refuses (see
+    `_bound_slot_keys`), and a `about_entities` entry the extractor FILTERS out
+    because it is not a string. Neither refuses Layer 1, so neither may be reported
+    as a session failure — the only cost is the edge the graph does not get.
     """
     out: set[str] = set()
     for label, key, *_rest in BUCKETS:
         for item in _as_dicts(embed_list.get(key) or [], mapping_ok=False):
-            about, bad_about = _about_entity_names(item)
-            out |= {n for n in about if n not in entity_names}
-            out |= set(bad_about)
-            slot_keys, bad_slots = _point_slot_keys(item, label)
-            out |= {f"{n} [{k}]" for n, k in slot_keys if (n, k) not in entity_keys}
-            out |= set(bad_slots)
+            _about, ignored = _about_entity_names(item)
+            out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
+                    for x in ignored}
+            slot_keys, unbound = _bound_slot_keys(item, label)
+            out |= set(unbound)
+            out |= {f"{n} [{k}] (slot names no emitted entity)"
+                    for n, k in slot_keys if (n, k) not in entity_keys}
     return sorted(out)
 
 
@@ -565,16 +606,6 @@ def _operator_endpoints(embed_list: dict,
     return out
 
 
-def _referenced_names(embed_list: dict) -> set[str]:
-    """Every name a claim/event names via ``about_entities``.
-
-    Kept as a thin wrapper over `_entity_ref_keys` for the readers that only want
-    the name space (the entity bucket's ``about_entities`` route).
-    """
-    names, _keys = _entity_ref_keys(embed_list)
-    return names
-
-
 def _named_in_row(item: dict, row_text: str) -> bool:
     """Is this item's NAME fully present in the row, and specific enough to mean it?
 
@@ -635,12 +666,15 @@ def _is_linked(p: dict, bucket: str = "",
     Five ways, any of which is connectivity — and each is the reference the WRITE
     PATH actually creates, in the writer's own key space:
 
-    * ``about_entities`` — a claim about an emitted entity by NAME (Layer 1's exact
-      predicate; an entry that is not a string is a payload shape error);
-    * ``subject``/``object`` slots on a POINT — resolved by ``(name, bare kind)``,
-      which is what `bind_point_subjects` binds into an ``aboutSubject``/
-      ``aboutObject`` edge. ⛔ NOT an Event's slots (nothing binds them) and NOT the
-      ``event`` role (event-as-CONTENT, nothing resolves it — #11021/#1417);
+    * ``about_entities`` — a claim about an emitted entity by NAME, compared RAW as
+      Layer 1 compares it (the extractor strips the entity name, not the reference).
+      ⛔ A reference of this item's that does NOT resolve refuses the WHOLE session,
+      so the item cannot be connected at all — it is not merely "one route short";
+    * ``subject``/``object`` slots on a POINT that `bind_point_subjects` actually
+      BINDS — resolved by ``(name, bare kind)`` AND past its subject-kind and
+      confidence gates. ⛔ NOT an Event's slots (nothing binds them) and NOT the
+      ``event`` role (event-as-CONTENT, nothing resolves it — #11021/#1417). A
+      refused slot costs connectivity only, so it does not block the other routes;
     * ``referenced`` — the item IS one of those: an Object named by a claim is
       connected to it, though an entity carries neither field itself;
     * participation in ``relations`` — an entity that is an endpoint of a relation
@@ -656,17 +690,20 @@ def _is_linked(p: dict, bucket: str = "",
     endpoints) and FOLDED where the writer's is `_norm` (operator endpoints) — see
     each set's own note below.
     """
-    about, bad_about = _about_entity_names(p)
-    slot_keys, bad_slots = _point_slot_keys(p, bucket)
-    if about & (entity_names or set()):
+    about, _ignored = _about_entity_names(p)
+    names = entity_names or set()
+    if about - names:
+        # ⛔ The item names something the emission never produced. Layer 1 refuses the
+        # session and nothing is POSTed, so neither this reference nor any other route
+        # is an edge the graph holds — returning True here would be the false PASS
+        # this module exists to remove. (A non-string entry is a different thing: the
+        # extractor filters it, so it refuses nothing and credits nothing.)
+        return False
+    if about & names:
         return True
+    slot_keys, _unbound = _bound_slot_keys(p, bucket)
     if slot_keys & (entity_keys or set()):
         return True
-    if bad_about or bad_slots:
-        # ⛔ A malformed reference is not a weaker connection — it is a payload the
-        # write path refuses (a non-string `about_entities` entry, a slot without its
-        # required `kind`). It cannot credit connectivity.
-        return False
     exact = _exact_names(p)
     if not exact:
         return False
@@ -797,7 +834,8 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     emitted_slot_keys = {_entity_slot_key(e) for e in entity_items} - {("", "")}
     referenced = _entity_ref_keys(embed_list)
-    dangling_refs = _dangling_refs(embed_list, emitted_names, emitted_slot_keys)
+    dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
+    unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys)
     kept_relations = _kept_relations(embed_list, entity_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
@@ -896,6 +934,12 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
         # `about_entities`/slot reference and the capture then POSTs NOTHING, so a
         # reader must not read this emission's scores as what the graph holds.
         "dangling_entity_refs": dangling_refs,
+        # ⛔ The OTHER failure mode, split out so neither is read as the other: these
+        # buy no edge and refuse NOTHING — `_resolve_slot_refs` drops a stray slot
+        # before Layer 1 runs ("a stray slot must never sink the whole commit"), and
+        # the extractor filters a non-string `about_entities` entry. The session
+        # still commits; the graph just does not get this edge.
+        "unbound_refs": unbound_refs,
         "emitted_operators": len(_as_dicts(embed_list.get("operators") or [], mapping_ok=False)),
         "oov_gold_kinds": dict(sorted(oov_gold.items())),
         "ambiguous_gold_kinds": dict(sorted(ambiguous_gold.items())),
@@ -916,16 +960,22 @@ def render(arm: str, res: dict, label: str) -> str:
         f"(**{res['kept_relations']}** the write path would keep), "
         f"**{res['emitted_operators']}** operators",
         f"- match threshold: {res['threshold']} content-word overlap",
-        *([f"- ⚠️ **{len(res['dangling_entity_refs'])}** reference(s) the write path "
-           f"cannot accept ({', '.join(repr(x) for x in res['dangling_entity_refs'][:5])}"
-           f"{'…' if len(res['dangling_entity_refs']) > 5 else ''}) — an unknown "
-           f"`about_entities` name (or a malformed reference) makes Layer 1 refuse the "
-           f"WHOLE session (`commit_schema` + `sdk.commit_session`), so the write path "
-           f"POSTs NOTHING and every score below describes an emission the graph never "
-           f"receives; an unresolvable subject/object SLOT is instead dropped by "
-           f"`_resolve_slot_refs` (that row just loses an edge). Read the number as a "
-           f"SESSION failure, not a row miss."]
+        *([f"- ⚠️ **{len(res['dangling_entity_refs'])}** `about_entities` reference(s) "
+           f"name no emitted entity ({', '.join(repr(x) for x in res['dangling_entity_refs'][:5])}"
+           f"{'…' if len(res['dangling_entity_refs']) > 5 else ''}) — Layer 1 refuses the "
+           f"WHOLE session (`commit_schema`) and `sdk.commit_session` returns before "
+           f"the POST, so the graph receives NOTHING and every score below describes "
+           f"an emission that was never written. Read this as a SESSION failure, not "
+           f"a row miss."]
           if res.get("dangling_entity_refs") else []),
+        *([f"- **{len(res['unbound_refs'])}** reference(s) buy no edge but refuse "
+           f"nothing ({', '.join(repr(x) for x in res['unbound_refs'][:5])}"
+           f"{'…' if len(res['unbound_refs']) > 5 else ''}) — a slot the binder does "
+           f"not bind (kind, confidence, or no emitted entity) is DROPPED by "
+           f"`_resolve_slot_refs`, and a non-string `about_entities` entry is "
+           f"filtered by the extractor. The session commits; the graph does not get "
+           f"this edge."]
+          if res.get("unbound_refs") else []),
         f"- kind populations (all rows): **{a['choosable']}** choosable · "
         f"{a['unrated']} unrated · {a['oov']} out-of-vocabulary · {a['ambiguous']} ambiguous "
         f"— {a['alias']} of the choosable rows reach their kind by a spelling the "

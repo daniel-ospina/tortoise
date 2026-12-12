@@ -495,92 +495,167 @@ def test_an_object_named_by_a_claim_is_connected():
 
 
 def test_the_preexisting_link_paths_still_count():
-    """`about_entities` and filled `slots` remain connectivity (#15960 is additive).
+    """`about_entities` and a BOUND slot remain connectivity (#15960 is additive).
 
-    Expressed through `score()` — the probe's OUTPUT — rather than against the
-    private `_is_linked()` helper. That helper has moved its call shape on each of
-    the last two commits (`relations`/`operators`, then `referenced`), so pinning
-    it constrains a signature that is legitimately changing rather than a behaviour
-    (AGENTS.md, "Tests prove the product works": a shape pin is a second, worse
-    copy of the design). The negative half is already pinned by
-    `test_an_unconnected_item_stays_unlinked`.
+    Expressed through `score()` — the probe's OUTPUT — rather than against a private
+    helper: that helper has moved its call shape on each of the last commits, so
+    pinning it constrains a signature that is legitimately changing rather than a
+    behaviour (AGENTS.md, "Tests prove the product works").
 
-    ⛔ The named entity must be EMITTED: Layer 1 resolves these references by
-    equality against `payload.entities`, so a claim about a name the emission never
-    produced is not connectivity — it is a session Layer 1 refuses. That half lives
-    in `test_a_reference_the_writer_refuses_is_not_connectivity`.
+    ⛔ Both references must be ones the WRITE PATH actually creates: the entity must
+    be EMITTED (Layer 1 compares the name against `payload.entities`), and the slot
+    must pass `bind_point_subjects` — a §5 Subject kind for the `subject` role and a
+    confidence that BINDS (`decide_binding`, default tau_hi 0.7). The negative halves
+    live in `test_a_reference_the_writer_refuses_is_not_connectivity`.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     for extra in ({"about_entities": ["Retention"]},
-                  {"slots": {"subject": [{"name": "Retention", "kind": "core:target"}]}}):
+                  {"slots": {"subject": [{"name": "Retention", "kind": "core:team",
+                                          "confidence": 0.9}]}}):
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
-        res = probe.score([row], {"entities": [{"name": "Retention", "kind": "core:target"}],
+        res = probe.score([row], {"entities": [{"name": "Retention", "kind": "core:team"}],
                                  "points": [item]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"], (extra, res["items"][0])
         assert res["items"][0]["linked"] is True, (extra, res["items"][0])
-        assert res["dangling_entity_refs"] == [], res
+        assert res["dangling_entity_refs"] == [] and res["unbound_refs"] == [], res
 
 
 def test_a_reference_the_writer_refuses_is_not_connectivity():
     """A reference must be the one the WRITE PATH creates, or it is not an edge.
 
-    Three arms, all measured on the writer:
+    Four arms, each measured on the writer, and the two failure MODES are reported
+    separately because they are not the same event:
 
-    * `about_entities` is `list[str]` and Layer 1 resolves it against the emitted
-      entity NAMES by equality — an unknown name, or a case/whitespace variant of
-      one, refuses the WHOLE session (`sdk.commit_session` folds `not l1.ok` into
-      `ok=False` without POSTing), so it cannot credit a row either;
-    * a slot reference resolves by ``(name, bare kind)`` (`commit_schema.entity_keys`)
-      and `_resolve_slot_refs` DROPS one that does not — a stray slot never sinks the
-      commit, it just buys no connectivity;
-    * `slots.event` binds event-as-CONTENT and NOTHING resolves it (#11021 / #1417
-      B2 — `subject_binding._ROLE_TARGET` is subject/object), so naming an emitted
-      event there is not an edge either.
-
-    The session-level refusal cannot be a per-item flag, so it is reported once as
-    `dangling_entity_refs`, and `render` names it.
+    * `about_entities` — Layer 1 compares the entry RAW against the emitted entity
+      names (the extractor strips the entity name, not the reference), so an unknown
+      name, a case variant AND a padded spelling all refuse the WHOLE session
+      (`sdk.commit_session` folds `not l1.ok` into `ok=False` without POSTing);
+    * a slot reference resolves by ``(name, bare kind)`` and then past
+      `bind_point_subjects` — a `subject` whose kind is not a §5 Subject kind, a
+      confidence that does not BIND, or a name/kind no entity carries. Those are
+      DROPPED by `_resolve_slot_refs`/the binder: the session commits and the row
+      just loses the edge, so they are `unbound_refs`, never `dangling_entity_refs`;
+    * `slots.event` (and any slot on an EVENT) binds nothing — event-as-CONTENT,
+      `subject_binding._ROLE_TARGET` is subject/object and its only call site is
+      `bind_point_subjects` (#11021 / #1417);
+    * a non-string `about_entities` entry is FILTERED by the extractor before the
+      payload, so it refuses nothing and credits nothing.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
     emitted = {"entities": [{"name": "Retention", "kind": "core:target"}]}
+    point = {"content": "retention is ninety days", "pointKind": "statement"}
 
-    # a name no emitted entity carries — dangling, so no connectivity
-    for extra in ({"about_entities": ["Retention policy"]},
-                  {"slots": {"object": [{"name": "Retention policy",
-                                          "kind": "core:target"}]}},
-                  # case and internal whitespace are KEPT by Layer 1: these are names
-                  # it refuses, not ones it folds
-                  {"about_entities": ["retention"]},
-                  {"about_entities": ["Retention  policy"]}):
-        item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
-        res = probe.score([row], {**emitted, "points": [item]}, 0.45, menu=MENU)
+    # ── session REFUSALS: `about_entities` Layer 1 cannot resolve ────────────────
+    for entry in ("Retention policy", "retention", "Retention  policy", "Retention "):
+        res = probe.score([row], {**emitted, "points": [{**point, "about_entities": [entry]}]},
+                          0.45, menu=MENU)
+        assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
+            (entry, res["items"][0])
+        assert res["dangling_entity_refs"] == [entry], (entry, res)
+        assert res["unbound_refs"] == [], (entry, res)
+
+    # ── DROPPED refs: the session commits, the row just loses the edge ──────────
+    dropped = (
+        # no emitted entity by that name
+        {"slots": {"object": [{"name": "Retention policy", "kind": "core:target",
+                               "confidence": 0.9}]}},
+        # kind disagrees with the emitted entity's
+        {"slots": {"object": [{"name": "Retention", "kind": "core:other",
+                               "confidence": 0.9}]}},
+        # `subject` role demands a §5 Subject kind — `core:target` is not one
+        {"slots": {"subject": [{"name": "Retention", "kind": "core:target",
+                                "confidence": 0.9}]}},
+        # a confidence that does not BIND (`decide_binding` tau_hi)
+        {"slots": {"object": [{"name": "Retention", "kind": "core:target",
+                               "confidence": 0.2}]}},
+        # no confidence at all → fail-closed
+        {"slots": {"object": [{"name": "Retention", "kind": "core:target"}]}},
+        # a non-string about_entities entry is FILTERED before the payload
+        {"about_entities": [{"name": "Retention"}]},
+    )
+    for extra in dropped:
+        res = probe.score([row], {**emitted, "points": [{**point, **extra}]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
             (extra, res["items"][0])
-        assert res["dangling_entity_refs"], (extra, res)
+        assert res["unbound_refs"], (extra, res)
+        assert res["dangling_entity_refs"] == [], (extra, res)
 
-    # a slot whose KIND disagrees is dropped by `_resolve_slot_refs`
-    mismatched = {"slots": {"object": [{"name": "Retention",
-                                         "kind": "core:other"}]}}
-    item = {"content": "retention is ninety days", "pointKind": "statement", **mismatched}
-    res = probe.score([row], {**emitted, "points": [item]}, 0.45, menu=MENU)
-    assert res["items"][0]["linked"] is False, res["items"][0]
-    assert res["dangling_entity_refs"] == ["Retention [other]"], res
-
-    # `slots.event` names nothing the graph holds — not even an emitted event
-    slot = {"slots": {"event": [{"name": "we froze the schema"}]}}
-    item = {"content": "retention is ninety days", "pointKind": "statement", **slot}
-    for extra in ({}, {"events": [{"content": "we froze the schema",
-                                   "eventKind": "core:decision"}]}):
-        res = probe.score([row], {**emitted, "points": [item], **extra}, 0.45, menu=MENU)
-        assert res["items"][0]["linked"] is False, (extra, res["items"][0])
-
-    # the disclosure is IN THE REPORT, not only in a field
-    res = probe.score([row], {**emitted,
-                              "points": [{"content": "retention is ninety days",
-                                          "pointKind": "statement",
-                                          "about_entities": ["Ghost gate"]}]},
+    # ── the `event` role and EVENT-carried slots bind nothing ───────────────────
+    # ⛔ Each fixture names an emitted ENTITY — the only shape that discriminates:
+    # a `slots.event` naming an *event* resolves to nothing under either reading.
+    bound_ref = {"name": "Retention", "kind": "core:team", "confidence": 0.9}
+    far_entity = {"entities": [{"name": "Retention", "kind": "core:team"}]}
+    for ev in ({}, {"events": [{"content": "we froze the schema",
+                                "eventKind": "core:decision"}]}):
+        res = probe.score([row], {**far_entity,
+                                  "points": [{**point, "slots": {"event": [bound_ref]}}], **ev},
+                          0.45, menu=MENU)
+        assert res["items"][0]["linked"] is False, (ev, res["items"][0])
+    # …and an EVENT's own subject slot, naming an emitted entity, binds nothing
+    # (the only binder call site is `bind_point_subjects`)
+    res = probe.score([row], {**far_entity,
+                              "events": [{"content": "retention is ninety days",
+                                          "eventKind": "core:decision",
+                                          "slots": {"subject": [bound_ref]}}]},
                       0.45, menu=MENU)
-    report = probe.render("narrative", res, "synthetic")
-    assert "reference(s) the write path" in report and "Ghost gate" in report, report
+    assert res["items"][0]["bucket"] == "event" and res["items"][0]["linked"] is False, \
+        res["items"][0]
+
+    # ── a refused SESSION blocks every other route on that row ──────────────────
+    # The row is not "one route short": Layer 1 refuses the session, so the operator
+    # edge it also carries is not written either.
+    wired = {"entities": [{"name": "Retention", "kind": "core:target"}],
+             "points": [{**point, "about_entities": ["Ghost gate"]}],
+             "operators": [{"src": "retention is ninety days",
+                            "dst": "the schema freeze", "op_type": "IMPL"}]}
+    res = probe.score([row], wired, 0.45, menu=MENU)
+    assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
+        res["items"][0]
+    assert res["dangling_entity_refs"] == ["Ghost gate"], res
+
+    # ── both disclosures are IN THE REPORT, and they do not claim each other's mode
+    refused = probe.score([row], {**emitted,
+                                  "points": [{**point, "about_entities": ["Ghost gate"]}]},
+                          0.45, menu=MENU)
+    report = probe.render("narrative", refused, "synthetic")
+    assert "name no emitted entity" in report and "Ghost gate" in report, report
+    assert "SESSION failure" in report, report
+    lost = probe.score([row], {**emitted,
+                               "points": [{**point,
+                                           "slots": {"object": [{"name": "Retention",
+                                                                 "kind": "core:other",
+                                                                 "confidence": 0.9}]}}]},
+                       0.45, menu=MENU)
+    lost_report = probe.render("narrative", lost, "synthetic")
+    assert "buy no edge but refuse" in lost_report, lost_report
+    assert "SESSION failure" not in lost_report, lost_report
+
+
+def test_the_operator_identity_is_the_writers_own_fold():
+    """`_fold` is `extractor_v2._norm` — `.lower()`, NOT `.casefold()` (#15960 review).
+
+    Both miss the same spellings, but `casefold` folds WIDER: `"straße".casefold() ==
+    "strasse".casefold()` while the writer's `lower()` keeps them distinct nodes. The
+    operator leg's entity guard reads the fold, so a casefold here silently skips an
+    operator the writer keeps — the under-count this probe exists to remove.
+
+    Discriminator: the operator's `src` names only an ENTITY (so the guard decides
+    it) and its `dst` names an emitted Point. Under `lower()` the guard does not fire
+    and the point is wired; under `casefold()` it folds to the emitted entity, the
+    operator is dropped, and the point scores unlinked.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "Straße AG", "kind": "core:target"}],
+        "points": [{"content": "retention is ninety days", "pointKind": "statement"}],
+        "operators": [{"src": "STRASSE AG", "dst": "retention is ninety days",
+                       "op_type": "IMPL"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["matched"] and item["bucket"] == "point", item
+    assert item["linked"] is True, item
 
 
 def test_an_operator_the_writer_never_receives_does_not_connect():
@@ -893,7 +968,10 @@ def test_mapping_shaped_non_relation_sections_rejected_by_matcher_and_referenced
     res = probe.score(rows, embed, threshold=0.35)
     assert res["emitted_points"] == 0
     assert res["all"]["matched"] == 0
-    assert probe._referenced_names(embed) == set()
+    assert res["all"]["linked"] == 0
+    # ⛔ no private-helper assertion here: `_referenced_names` was deleted with the
+    # refactor (dead code), and a pin on the replacement's NAME would be the shape
+    # pin AGENTS.md refuses. `matched`/`linked` on the OUTPUT is the behaviour.
 
 
 if __name__ == "__main__":  # pragma: no cover
