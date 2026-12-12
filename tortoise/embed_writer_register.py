@@ -1235,6 +1235,29 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
         ),
     ),
     (
+        # ⛔ #15942 SHIPPED THIS SEAM WITH NO DECLARATION, and DoD row 2 caught it at that
+        # head: `test_11641_runtime_vector_label`'s row-2 HOLD set named exactly this key and
+        # the probe read PARTIAL. `_EMBED_WRITE` reads a function's RAW SOURCE and the
+        # docstring below quotes the builder call this body does NOT make — the register is
+        # the home for a named exception, so it is declared here rather than by rewording the
+        # prose the reader needs.
+        "tortoise.vector_write::clear_stale_embedding",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/vector_write.py::clear_stale_embedding` REMOVES a stored vector whose "
+            "text the incoming write moved out from under it (`#13451`), so it stores no "
+            "vector of its own: the body delegates the one statement to `_remove_embedding`, "
+            "the same site `clear_embedding` uses, and the target is `<alias>.embedding` "
+            "DISPOSED, never assigned. The instrument's match is DOCSTRING PROSE — the "
+            "reason this function exists quotes `set_embedding_clause(preserve_on_null=True)` "
+            "because that preserve branch is what strands the vector (`#8870`'s ordering "
+            "hazard is why the clear is a separate statement); no store clause is issued "
+            "here",
+            "#15942",
+            stores=NO_LIVE_VECTOR,  # `MATCH … [WHERE …] REMOVE <alias>.embedding`
+        ),
+    ),
+    (
         # ⛔ THE `#14220` LANDING SHIPPED THIS WRITER WITH NO DECLARATION (#14483). The census's
         # discovery is deliberately OVER-INCLUSIVE at the NAME level and says so, so it credits
         # any function that produces a vector; a seam carrying a PARSER therefore arrives with no
