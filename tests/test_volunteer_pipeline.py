@@ -582,7 +582,7 @@ def test_born_contested_dispute_surfaces_at_the_default_threshold():
     # surfacing a dispute rather than the belief.
     line = next(ln for ln in r["block"].splitlines()
                 if f"point/{planted['claim']}" in ln)
-    assert "contested — read the counterargument" in line, line
+    assert "challenged — read the counterargument" in line, line
     relations = next(ln for ln in r["block"].splitlines()
                      if "relations:" in ln and "NAND" in ln)
     assert "90 days" in relations, relations
@@ -823,7 +823,7 @@ def test_injected_block_marks_a_contested_pointer_flag_first():
     bullet = next((line for line in r["block"].splitlines()
                    if f"point/{planted['claim']}" in line), None)
     assert bullet is not None, f"contested claim must ride the block: {r['block']!r}"
-    assert "contested" in bullet, f"block must flag the dispute: {bullet!r}"
+    assert "challenged" in bullet, f"block must flag the dispute: {bullet!r}"
     # The flag is a boolean-derived mark — never graph text.
     assert "\n" not in bullet
 

@@ -21311,12 +21311,14 @@ _DEMO_EPISTEMIC_POINTS = [
 # (pid, pointKind, content, tags)
 _DEMO_PROCEDURAL_POINTS = [
     ("proc_wf1", "workflow",
-     "CONTEXT-INJECTION: Before any coding task, call tortoise_suggest_entry_points() "
-     "to find related context from past sessions and decisions.",
+     "CONTEXT-INJECTION: When prior goals, decisions, or tradeoffs appear relevant, "
+     "call tortoise_search_knowledge() to find related context from past sessions — "
+     "skip if the task is self-contained.",
      ["workflow", "context"]),
     ("proc_wf2", "workflow",
-     "DECISION-CAPTURE: After making a design decision, call tortoise_create_point() "
-     "with kind='decision' so future agents can trace the reasoning chain.",
+     "DECISION-CAPTURE: After making a durable design decision, call "
+     "tortoise_write_question() (or tortoise_create_entity() for standalone claims) "
+     "so future agents can trace the options, evidence, and reasoning chain.",
      ["workflow", "decision"]),
     ("proc_wf3", "workflow",
      "REVIEW-GATE: Before merging any PR, verify that key decisions are filed in Tortoise. "
@@ -44773,16 +44775,8 @@ async def session_context(
     if intent == "auto":
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
-            return {
-                "no_prior_sessions": True,
-                "diary_entries": [],
-                "recent_points": [],
-                "recent_events": [],
-                "confidence_changes": [],
-                "degraded_reason": None,
-                "policy_disabled": True,
-                "policy_scope": scope,
-            }
+            from tortoise.recall_neighborhood import empty_session_context
+            return empty_session_context(policy_disabled=True, policy_scope=scope)
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket

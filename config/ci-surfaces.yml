@@ -10918,6 +10918,7 @@ surfaces:
   - test_volunteer_contract.py          # volunteer contract (hermetic, no DB)
   - test_capture_phase_d_dedup.py       # capture Phase-D content-hash/rephrase dedup
   - test_volunteer_pipeline.py          # volunteer canonical pipeline (docker-lane; skipif no URI)
+  - test_15947_memory_ax_core.py        # #15947 memory AX core, epistemic read, multi-entity reflex, MemoryDojo
   # #2125 (epic #2080 end-state frameworks): the injection middleware
   # (`tortoise/framework.py` — ADK before_model_callback / LangGraph pre-model
   # node / Semantic Kernel Prompt Render Filter). `tortoise/framework.py`
@@ -16112,6 +16113,7 @@ durations:
   test_mcp_client.py: 6.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 6.2
   test_sdk_props_coercion.py: 5.8  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 3.3
   test_volunteer_pipeline.py: 9.8  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 3.8
+  test_15947_memory_ax_core.py: 7.2  # new in #15947 (measured 7.2s wall)
   test_mcp_bridge.py: 13.2  # #10605 review P2 (#3400/#4348 trap): the file is registered on the `api` surface (it IS the bridge's guard) and must carry a row here or it packs at the flat 2.0 s `DEFAULT_FAST_WEIGHT` and counts as unweighted in `--integrity`'s `duration_coverage_issues` ratio. MEASURED on this host, embedded carve-out lane, `--junitxml`, at the `origin/main@af475e096` merge of this branch: the file collects 35 (`pytest --collect-only -q` -> 35; `grep -cE '^[[:space:]]*def test_'` -> 35, no `parametrize` at THIS head), 35 passed in 24.19 s wall, sum of `testcase/@time` = 23.77 s -> WAS declared 23.8 (the per-test sum IS the packer's unit); the 2026-11-16 census replaced that declaration with `11.0`, and the local 23.77 s reading is kept here as the contrary evidence rather than dropped. ⚠️ The two rows this replaces were BOTH stale, in the two different ways this class goes wrong: the branch-side row said 18.7 for a 33-case file it had measured before the merge, and main's row was the correct "a PR-added file has no junit reading yet, so take the flat default" placeholder — the union merge of the two left BOTH keys in the map (a duplicate YAML key), which the loader silently resolves to the LAST one. Re-derived here rather than carried, and de-duplicated to one key. The cost is real work, not a slow import: most cases spawn `python -m tortoise.mcp_bridge` as a REAL subprocess (the module's own doctrine — the header on the wire is the observable) plus two uvicorn upstreams per test. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep collects it. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 10.7
   eval/retrieval/test_1348.py: 6.5  # ci-timing junit-census+top-15 2026-10-26 (run 40259128208); was 6.1
   test_about_event_untangle.py: 2.9  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 1.4
