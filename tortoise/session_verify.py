@@ -305,7 +305,11 @@ def resolve_install_root(harness: str,
     the harness's own default, resolved through the ONE shared resolver
     ``tortoise hook_install.default_root`` — Codex's ``$CODEX_HOME`` (default
     ``~/.codex``), Cursor's ``~/.cursor`` (no env override — Cursor has none),
-    Claude's cwd (project-scoped).  A harness with no ``HarnessLayout`` (its
+    Claude's cwd (project-scoped).  A harness with a WORKSPACE form resolves an
+    explicit ``install_dir`` through ``hook_install.workspace_scope_root``, so
+    ``--dir <repo>`` names the same seam the installer did (Antigravity:
+    ``<repo>/.agents``) instead of a root the client never reads (#16017).  A
+    harness with no ``HarnessLayout`` (its
     seam is not a scripted hook) is looked up in ``hook_install``'s
     ``ARTIFACT_CONTRACTS`` instead and resolved through
     ``hook_install.artifact_root`` — the SAME registry entry ``_static_findings``
@@ -313,6 +317,9 @@ def resolve_install_root(harness: str,
     one place and literal in another (#4680 review).
     """
     if install_dir is not None:
+        layout = hook_install.get_layout_optional(harness)
+        if layout is not None and layout.workspace_subdir is not None:
+            return hook_install.workspace_scope_root(layout, install_dir)
         return Path(install_dir)
     artifact = hook_install.artifact_root(harness, Path(home))
     if artifact is not None:

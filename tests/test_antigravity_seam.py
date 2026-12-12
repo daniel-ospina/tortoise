@@ -41,6 +41,7 @@ that payload are not.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1406,3 +1407,96 @@ def test_cli_install_and_record_antigravity_workspace_scope(tmp_path):
     )
     assert p_global.returncode == 0, p_global.stderr + p_global.stdout
     assert "current os user" in p_global.stdout.lower()
+
+
+def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_path):
+    """#16017: `hooks status|upgrade --dir <repo>` and `session verify --dir`
+    resolve the seam at `<repo>/.agents`, the root the workspace install wrote.
+
+    Resolved to `<repo>` itself, `hooks upgrade --dir <repo>` wrote a
+    `<repo>/hooks.json` + `<repo>/hooks/` pair Antigravity never reads, printed
+    `✅ … upgraded.`, and left the real `.agents` seam stale — a success message
+    over a silent no-capture.
+    """
+    from tortoise.session_verify import resolve_install_root
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+    ws_root = capture_install.antigravity_workspace_root(repo)
+
+    assert install_capture("antigravity", root=repo, home=home,
+                           scope="workspace").ok
+    assert resolve_install_root("antigravity", home=home,
+                               install_dir=repo) == ws_root
+
+    p_status = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status",
+         "--harness", "antigravity", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_status.returncode == 0, p_status.stderr + p_status.stdout
+    assert "missing" not in p_status.stdout.lower(), p_status.stdout
+
+    p_up = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_up.returncode == 0, p_up.stderr + p_up.stdout
+    # NO litter beside the seam: `<repo>/hooks.json` + `<repo>/hooks/` is a
+    # path Antigravity never reads, written into the user's git working tree.
+    assert not (repo / "hooks.json").exists(), p_up.stdout
+    assert not (repo / "hooks").exists(), p_up.stdout
+    assert (ws_root / "hooks.json").is_file()
+
+
+def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
+        tmp_path, monkeypatch):
+    """#16017: `record on|off --scope workspace` posts no install-probe.
+
+    The probe carries `{harness, active}` and nothing else, and the server keys
+    Settings off it — a `record_off_` row is what stops Settings offering STOP
+    permanently. One repository's toggle is not that fact: the global recorder
+    can still be installed and filing (#16054 review).
+    """
+    import tortoise.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(cli, "_post_install_probe",
+                        lambda harness, *, active: calls.append((harness, active)))
+
+    for state in ("on", "off"):
+        rc = cli.main(["record", state, "--harness", "antigravity",
+                       "--scope", "workspace", "--dir", str(repo)])
+        assert rc == 0
+    assert calls == [], f"workspace-scoped toggles sent {calls}"
+
+    # The GLOBAL toggle is the machine-wide fact the probe exists for.
+    assert cli.main(["record", "on", "--harness", "antigravity",
+                     "--scope", "global"]) == 0
+    assert calls == [("antigravity", True)], calls
+
+
+def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():
+    """#16017: `both` is the CLI's per-root EXPANSION, not a primitive scope.
+
+    Accepting it in `install_capture`/`remove_capture` did the GLOBAL half only
+    and reported success, so a `remove_capture(..., scope="both")` left a
+    workspace seam installed; and `--scope` on a non-antigravity harness must
+    say so rather than being ignored.
+    """
+    for scope in ("both", "nonsense"):
+        r = install_capture("antigravity", scope=scope)
+        assert not r.ok and "scope" in (r.error or "").lower(), r.error
+        r = remove_capture("antigravity", scope=scope)
+        assert not r.ok and "scope" in (r.error or "").lower(), r.error
+    r = install_capture("codex", scope="workspace")
+    assert not r.ok and "only supported for antigravity" in (r.error or "")

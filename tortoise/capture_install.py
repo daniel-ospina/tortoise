@@ -1105,8 +1105,36 @@ def antigravity_workspace_root(workspace: Path) -> Path:
     ``<workspace>/.agents/hooks.json`` with scripts under
     ``<workspace>/.agents/hooks/``, firing only inside that repository without
     touching ``~/.gemini/config/hooks.json``.
+
+    The resolution itself lives in :func:`hook_install.workspace_scope_root`, so
+    the installer, ``tortoise hooks status|upgrade`` and ``session verify`` — the
+    readers a workspace install is inspected with — cannot disagree about where
+    a ``--dir`` seam lives.
     """
-    return Path(workspace).resolve() / ".agents"
+    return hook_install.workspace_scope_root(
+        hook_install.get_layout("antigravity"), Path(workspace))
+
+
+def _scope_refusal(harness: str, scope: str | None) -> str | None:
+    """Why ``scope`` cannot be honoured for ``harness``, else ``None``.
+
+    ``scope`` is the PER-ROOT selector these two functions honour — ``global``
+    or ``workspace`` — and ``None`` keeps the harness's own default. ``both`` is
+    a CLI-level convenience that ``_cmd_install_antigravity`` EXPANDS into one
+    call per root, so accepting it here silently did the GLOBAL half only: a
+    ``remove_capture(..., scope="both")`` reported success while a workspace
+    seam stayed installed (#16054 review, P2). Refusing it keeps the wording
+    honest instead of silently answering a different question.
+    """
+    if scope is None:
+        return None
+    if harness != "antigravity":
+        return (f"--scope {scope!r} is only supported for antigravity "
+                "(for claude, pass --dir <project>)")
+    if scope not in ("global", "workspace"):
+        return (f"invalid scope {scope!r} for antigravity (expected 'global' or "
+                "'workspace' — 'both' is the CLI's per-root expansion)")
+    return None
 
 
 def pi_home(home: Path) -> Path:
@@ -4190,15 +4218,9 @@ def install_capture(
         known = ", ".join(sorted(CAPTURE_SEAM))
         return InstallResult(harness, error=(
             f"no capture seam for harness {harness!r} (known: {known})"))
-    if scope is not None:
-        if harness != "antigravity":
-            return InstallResult(harness, error=(
-                f"--scope {scope!r} is only supported for antigravity "
-                "(for claude, pass --dir <project>)"))
-        if scope not in ("global", "workspace", "both"):
-            return InstallResult(harness, error=(
-                f"invalid scope {scope!r} for antigravity "
-                "(expected 'global', 'workspace', or 'both')"))
+    refusal = _scope_refusal(harness, scope)
+    if refusal is not None:
+        return InstallResult(harness, error=refusal)
     ag_target_root = (
         antigravity_workspace_root(Path(root))
         if harness == "antigravity" and scope == "workspace"
@@ -4984,14 +5006,9 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
             f"{harness} has no recorder `tortoise record` can stop on this "
             f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). " + hint))
     if scope is not None:
-        if harness != "antigravity":
-            return InstallResult(harness, error=(
-                f"--scope {scope!r} is only supported for antigravity "
-                "(for claude, pass --dir <project>)"))
-        if scope not in ("global", "workspace", "both"):
-            return InstallResult(harness, error=(
-                f"invalid scope {scope!r} for antigravity "
-                "(expected 'global', 'workspace', or 'both')"))
+        refusal = _scope_refusal(harness, scope)
+        if refusal is not None:
+            return InstallResult(harness, error=refusal)
     try:
         resolved_home = Path(home) if home is not None else Path.home()
         if harness == "pi":

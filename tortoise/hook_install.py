@@ -667,6 +667,13 @@ class HarnessLayout:
     #: the write to its own hook and flipping this flag, not by the reader
     #: guessing.
     writes_hook_run: bool = False
+    #: The subdirectory a WORKSPACE-scoped install lives under, when the harness
+    #: has one. Antigravity reads project hooks from
+    #: ``<workspace>/.agents/hooks.json`` (docs ``antigravity.google/docs/hooks``),
+    #: so an explicit ``--dir`` naming the workspace must resolve to
+    #: ``<workspace>/.agents`` — see :func:`workspace_scope_root`. ``None`` (every
+    #: other layout) means ``--dir`` IS the root.
+    workspace_subdir: str | None = None
 
     def hooks_root(self, root: Path) -> Path:
         return root / self.hooks_dir
@@ -892,9 +899,13 @@ def _antigravity_layout() -> HarnessLayout:
     Antigravity reads lifecycle hooks from ``hooks.json`` — GLOBAL
     ``~/.gemini/config/hooks.json`` or WORKSPACE ``<root>/.agents/hooks.json``
     (docs ``antigravity.google/docs/hooks``, read 2026-12-08). The GLOBAL file
-    is the one this layout describes: ``root_home_default`` is
-    ``.gemini/config``, and there is NO config-dir env var (the docs name none,
-    unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``.
+    is the one this layout describes as its DEFAULT root: ``root_home_default``
+    is ``.gemini/config``, and there is NO config-dir env var (the docs name
+    none, unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``. The
+    WORKSPACE form is declared as ``workspace_subdir=".agents"`` so an explicit
+    ``--dir`` naming a workspace resolves to ``<workspace>/.agents``
+    (:func:`workspace_scope_root`) rather than to the workspace itself — which
+    would write a ``hooks.json`` the client never reads (#16017).
 
     ⛔ THE DOCUMENT IS KEYED BY HOOK NAME, NOT BY EVENT — the one shape fact
     that differs from every sibling seam. ``{"tortoise": {"Stop": [handler]}}``
@@ -946,6 +957,7 @@ def _antigravity_layout() -> HarnessLayout:
         root_home_default=".gemini/config",
         flat_entry=True,
         hook_container="tortoise",
+        workspace_subdir=".agents",
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "Stop", None,
@@ -1402,6 +1414,37 @@ ARTIFACT_CONTRACTS: dict[str, ArtifactContract] = {
     # is the module Hermes loads.
     "hermes": _hermes_artifact_contract(),
 }
+
+
+def workspace_scope_root(layout: HarnessLayout,
+                         directory: str | os.PathLike[str]) -> Path:
+    """The install root an explicit WORKSPACE path denotes for ``layout``.
+
+    A layout that declares ``workspace_subdir`` (Antigravity: ``.agents``)
+    reads its project-scoped document from ``<workspace>/<subdir>/hooks.json``,
+    so a directory naming the WORKSPACE resolves to ``<workspace>/.agents``.
+    Resolving it to ``<workspace>`` itself is not a cosmetic difference: on
+    Antigravity it made ``hooks upgrade --dir <repo>`` write ``<repo>/hooks.json``
+    plus a ``<repo>/hooks/`` script pair the client never reads, print
+    ``✅ … upgraded.``, and leave the real ``.agents`` seam stale — the
+    installed-but-reported-present class this module exists to remove (#16054
+    review, P1).
+
+    A path that ALREADY ends in the subdirectory is accepted as-is, so pasting
+    the resolved root from an install message back into ``--dir`` is not
+    double-nested. A layout with no workspace form returns ``directory``
+    unchanged. The result is ``~``-expanded and ABSOLUTE, like
+    :func:`default_root` — the registered hook command is an absolute path (the
+    handler runs from the agent's cwd), so a relative root would register a
+    relative command that never resolves.
+    """
+    path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
+    if subdir is None:
+        return path
+    if path.name == subdir:
+        return path
+    return path / subdir
 
 
 def default_root(layout: HarnessLayout, home: Path) -> Path:
