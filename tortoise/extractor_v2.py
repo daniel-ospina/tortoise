@@ -15838,6 +15838,16 @@ def _extract_source_identity(row: Mapping[str, Any]) -> str:
     return ""
 
 
+def _normalise_anchor_text(value: object) -> str:
+    """Whitespace- and case-normalised text, the form the verbatim anchor compares in.
+
+    One definition for both sides of the comparison (a turn's ``text`` and an item's
+    ``quote``), so a quote cannot fail to match the turn it was copied from because one
+    side collapsed a newline and the other did not (#15892).
+    """
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
 def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
     """The conversation as EDU rows; a turn's source identity rides along (#15892).
 
@@ -15878,27 +15888,41 @@ def stamp_batch_source_identity(
     came from, not asked of the model.
 
     **Precedence, in order:** an item that already states an identity keeps it;
-    otherwise the identity of the TURN the item resolves to
-    (:func:`_resolve_source_turn`, looked up by ``e["index"]`` — never by list
-    position, since ``_edus_from_conversation`` drops empty turns while preserving
-    their index); otherwise the batch's sole source, if it has exactly one; otherwise
-    nothing, and the item stays unstated.
+    otherwise the identity of the turn its own verbatim **quote** matches, when those
+    matching turns name exactly ONE source; otherwise the batch's sole source, if it has
+    exactly one; otherwise nothing, and the item stays unstated.
 
-    ⛔ **THE ANCHOR IS TRANSCRIPT EVIDENCE ONLY — never the model's
-    ``source_turn_id``.** :func:`_resolve_source_turn`'s D4 step 3 will answer with the
-    MODEL's advisory index when the quote is empty and the index names a real turn, and
-    a quote-less claim is legitimate on the shipped path
-    (``admission.verify_quote_in_source`` keeps one as ``missing_quote`` rather than
-    demoting it). Taking that answer here would let a self-report decide a WRITE: a
-    doc-B point the model indexed as turn 0 would be stamped with doc-A, ``_same_source``
-    would grade the pair same-as, and a cross-document replacement would LAND — the exact
-    write ``#14924`` forbids, through the fail-safe this function exists to keep. So an
-    item with no quote is not resolved at all: it takes the sole-source fallback, or
-    stays unstated in a multi-source batch.
+    ⛔ **THE ANCHOR IS A UNIQUE VERBATIM MATCH — never the model's ``source_turn_id`` and
+    never a similarity band.** Three failure modes were measured and are refused here:
 
-    ``warnings``, when given, receives the anchoring decisions a reader would otherwise
-    have to re-derive (a model index that contradicts its own quote; a multi-source
-    item left unstated). A caller that passes nothing loses the record, never the rule.
+    * ``source_turn_id`` is ADVISORY. :func:`_resolve_source_turn`'s D4 step 3 answers
+      with it when the quote is empty, and a quote-less claim is legitimate on the
+      shipped path (``admission.verify_quote_in_source`` keeps one as ``missing_quote``).
+      A doc-B point the model indexed as turn 0 would be stamped doc-A, ``_same_source``
+      would grade the pair same-as, and a cross-document replacement would LAND.
+    * :func:`_resolve_source_turn`'s step 1 returns the **first** turn containing the
+      quote. Two documents can contain the same sentence, and the second document's
+      point then inherits the FIRST one's source — measured on a two-document batch
+      whose turns both read ``"The lease is annual."``: stamped ``docA``, pair graded
+      same-as, replacement landed.
+    * Its step 3 accepts a ≥0.6 token-overlap turn — which that function's own comment
+      says proves a turn is *about* the claim, never that the claim's words are in it.
+      A paraphrased doc-B quote resolved to doc-A that way.
+
+    So the stamper asks its own question: which sources' turns contain this quote
+    VERBATIM? One source ⇒ anchor to it. More than one ⇒ ambiguous, leave the item
+    unstated and say so in ``warnings`` rather than pin it to the first match. None ⇒
+    the sole-source fallback, or unstated in a multi-source batch. ``warnings``, when
+    given, receives every such decision a reader would otherwise have to re-derive; a
+    caller that passes nothing loses the record, never the rule.
+
+    ⛔ **THE CALLER'S CONTRACT: a MULTI-SOURCE capture exists only when the conversation's
+    turns state an identity.** The default turn is ``{"role", "content"}`` (the SDK's
+    documented conversation shape, and the only two keys the capture spool serialises), so
+    a default capture is ONE source — every item stamps ``session:<id>`` and a replacement
+    within it is correctly permitted. Stating ``doc_id`` / ``source_id`` / ``source_ref``
+    on a turn is what makes two sources distinguishable, and from there the ``#14924``
+    ruling bites. Nothing in this function can invent that identity, and it must not.
 
     ⛔ **A MULTI-SOURCE BATCH WITH AN UNANCHORABLE ITEM STAMPS NOTHING ON IT**
     (``fallback_source`` is ``""`` whenever the batch names more than one source).
@@ -15919,70 +15943,74 @@ def stamp_batch_source_identity(
     #: a source to be same-as rather than no source at all.
     _session_source = f"session:{_clean_sid}" if _clean_sid else "session.md"
     _warnings: list[str] = warnings if warnings is not None else []
-    #: MATERIALISED ONCE: `edus` is walked three times below (the index map, the source
-    #: set, then once per item), and a one-shot iterable would not raise — it would
-    #: silently invert the multi-source fail-safe into the guess it exists to prevent,
-    #: stamping every item with the session source (measured on a two-document batch:
-    #: the list form stamps `['doc-a', 'doc-b']`, the generator form `['session:S1'] * n`).
+    #: ⛔ MATERIALISED ONCE, ALL THREE. `edus`, `points` and `events` are each walked
+    #: more than once below, and a one-shot iterable does not raise — it silently changes
+    #: the answer. On `edus` it inverted the multi-source fail-safe into the guess it
+    #: exists to prevent (measured on a two-document batch: the list form stamps
+    #: `['doc-a','doc-b']`, the generator form `['session:S1'] * n`); on `points`/`events`
+    #: it consumed the generator in the source walk and returned a batch with NO points.
     _edu_list: list[Mapping[str, Any]] = [
         e for e in (edus or ()) if isinstance(e, Mapping)]
-
-    #: BY INDEX VALUE — `_edus_from_conversation` drops empty-content turns while
-    #: preserving their original index, so `edus[i]` is not turn `i`.
-    _edu_by_index: dict[int, Mapping[str, Any]] = {
-        e["index"]: e for e in _edu_list if type(e.get("index")) is int}
-    #: What `_resolve_source_turn` is handed: only rows with an INT index, because it
-    #: reads `e["index"]` directly on the turns it walks.
-    _edus_bound: list[Mapping[str, Any]] = list(_edu_by_index.values())
+    _points: list[Any] = list(embed_list.get("points") or ())
+    _events: list[Any] = list(embed_list.get("events") or ())
 
     _all_sources: set[str] = set()
     for _e in _edu_list:
         _all_sources.add(_extract_source_identity(_e) or _session_source)
     if not _all_sources:
         _all_sources.add(_session_source)
-    for _key in ("points", "events"):
-        for _item in (embed_list.get(_key) or ()):
-            if not isinstance(_item, Mapping):
-                continue
-            _src = _extract_source_identity(_item)
-            if _src:
-                _all_sources.add(_src)
+    for _item in (*_points, *_events):
+        if not isinstance(_item, Mapping):
+            continue
+        _src = _extract_source_identity(_item)
+        if _src:
+            _all_sources.add(_src)
     #: One source in the whole batch ⇒ an unanchorable item inherits it. Two or more ⇒
     #: no inheritance, because picking one would be the guess described above.
     _fallback_source = next(iter(_all_sources)) if len(_all_sources) == 1 else ""
+
+    #: EVERY turn's text, normalised ONCE — the anchor compares a quote against it, and
+    #: re-normalising per item would be the same work for each of them.
+    _turn_texts: list[tuple[str, str]] = [
+        (_normalise_anchor_text(_e.get("text")),
+         _extract_source_identity(_e) or _session_source)
+        for _e in _edu_list]
 
     def _stamped(item: Any) -> Any:
         if not isinstance(item, Mapping):
             return item
         if _extract_source_identity(item):
             return dict(item)
+        _excerpt = str(item.get("content") or "")[:40]
         _resolved = ""
-        #: ⛔ TRANSCRIPT EVIDENCE ONLY — the quote gates the lookup, so `_resolve_source_turn`
-        #: can never answer with the model's advisory `source_turn_id` here (its D4 step 3).
-        #: A quote-less claim is legitimate (`verify_quote_in_source` → `missing_quote`), and
-        #: letting a model index decide its source would let a self-report decide a write:
-        #: a doc-B point indexed as turn 0 would grade same-as doc-A and a cross-document
-        #: replacement would land. With no quote the item takes the sole-source fallback, or
-        #: stays unstated in a multi-source batch — the fail-safe direction.
-        if _edus_bound and str(item.get("quote") or "").strip():
-            _turn_idx = _resolve_source_turn(
-                dict(item), _edus_bound, warnings=_warnings)
-            if _turn_idx is not None and _turn_idx in _edu_by_index:
-                _resolved = (_extract_source_identity(_edu_by_index[_turn_idx])
-                             or _session_source)
+        _quote = _normalise_anchor_text(item.get("quote"))
+        #: ⛔ VERBATIM, AND UNIQUE. `source_turn_id` is never consulted (advisory), and
+        #: no similarity band is used: both were measured to stamp a second document's
+        #: point with the FIRST document's source, which lets the cross-document
+        #: replacement `#14924` forbids land.
+        _matched: set[str] = set()
+        if _quote:
+            _matched = {_src for _text, _src in _turn_texts if _quote in _text}
+        if len(_matched) == 1:
+            _resolved = next(iter(_matched))
+        elif len(_matched) > 1:
+            _warnings.append(
+                "provenance: '" + _excerpt + "' quotes a sentence that appears in "
+                + str(len(_matched)) + " sources — left without a source identity rather "
+                "than pinned to the first match, so a replacement against it is refused")
         if not _resolved:
             _resolved = _fallback_source
-            if not _resolved:
+            if not _resolved and not _matched:
                 _warnings.append(
-                    "provenance: '" + str(item.get("content") or "")[:40]
+                    "provenance: '" + _excerpt
                     + "' could not be anchored to a turn of a multi-source batch — left "
                     "without a source identity, so a replacement against it is refused "
                     "rather than guessed")
         return {**item, "source_ref": _resolved} if _resolved else dict(item)
 
     return {**embed_list,
-            "points": [_stamped(_i) for _i in (embed_list.get("points") or ())],
-            "events": [_stamped(_i) for _i in (embed_list.get("events") or ())]}
+            "points": [_stamped(_i) for _i in _points],
+            "events": [_stamped(_i) for _i in _events]}
 
 
 def _merge_verdict_keys(text: object) -> frozenset[str]:

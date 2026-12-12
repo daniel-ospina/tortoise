@@ -78,6 +78,19 @@ it belongs below: `author: different` cases reaching Guard 5's precondition went
 `25/25`, and `author: same` graded *SAME standing source/conversation.* `58/58` — in BOTH
 shapes.
 
+⛔ **AND THE PRECONDITION THAT MAKES THOSE NUMBERS A CONDITIONAL, NOT A GUARANTEE: the
+multi-source arm needs a caller that LABELS TURNS.** A capture is a conversation, and the
+default conversation contract is `{"role", "content"}` (`TortoiseSDK.commit_session`; the
+capture spool serialises exactly those two keys), so a DEFAULT capture is ONE source —
+`session:<id>` — and Guard 5 correctly cannot fire on it: there is no second source to
+disagree. `--shape production` models the caller that states a turn's identity (`doc_id` >
+`source_id` > `source_ref`), because that is the only shape on which the cross-source
+question is decidable at all. Measured with plain turns instead (`/tmp` probe over all 83
+cases): the same 25 `author: different` cases reach Guard 5's precondition **`0/25`** and are
+told *SAME standing source/conversation.* — which is CORRECT for a single-source capture, and
+is why the eval's one-author cases are it. Wiring turn identity through the capture spool and
+the document ingest is follow-up work, not something this file assumes.
+
 ⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
 as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
 corpus, and the reason is specific: it is **the same claim twice**
