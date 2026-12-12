@@ -30,6 +30,7 @@ from __future__ import annotations  # noqa: I001
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import json as _json
 import logging
@@ -8767,6 +8768,55 @@ def _merge_advisories(*payloads: dict) -> dict:
             if note not in merged:
                 merged.append(note)
     return {"advisories": merged} if merged else {}
+
+
+def _v2_extractor_version_token() -> str:
+    """The version of the extractor that READS the bytes (#15700 review P2).
+
+    ⛔ `TORTOISE_EXTRACT_MODEL` is a MODEL-SELECTION env var (documented at the
+    capture seam as picking the provider/model), not a version: unset by default,
+    it made `extractor_version` the constant ``"v2"`` for every deployment, so
+    Rung 0's fingerprint degenerated to bytes-only and silently skipped the
+    re-extraction a prompt/contract change makes necessary — the stale-cache
+    failure `compute_extraction_fingerprint`'s docstring and
+    `docs/architecture/DEDUP-SERVICE.md` §3 exist to prevent.
+
+    So the token is a DIGEST of what the extractor actually runs: the prompt and
+    output-contract constants plus the selected model. The constants only change
+    across a deploy (a new process), which is why the digest is cached per
+    ``(model)`` rather than recomputed per capture; a runtime monkeypatch that
+    changes a template can clear the cache, and the tests do.
+
+    Fails open to the historical ``"v2"`` token: a fingerprint that cannot be
+    versioned costs a re-extraction, never a lost capture.
+    """
+    model = str(os.environ.get("TORTOISE_EXTRACT_MODEL", "") or "").strip()
+    return _v2_extractor_prompt_digest(model)
+
+
+@functools.lru_cache(maxsize=8)
+def _v2_extractor_prompt_digest(model: str) -> str:
+    """``_v2_extractor_version_token``'s cache body — one digest per model name."""
+    try:
+        from tortoise import extractor_v2 as _ev2
+
+        parts = (
+            "v2",
+            model,
+            str(getattr(_ev2, "S1_TMPL", "")),
+            str(getattr(_ev2, "S2_TMPL", "")),
+            str(getattr(_ev2, "S2_TMPL_CORE_ONLY", "")),
+            str(getattr(_ev2, "S4_TMPL", "")),
+            str(getattr(_ev2, "OUTPUT_CONTRACT", "")),
+            str(getattr(_ev2, "OUTPUT_CONTRACT_CORE_ONLY", "")),
+            str(getattr(_ev2, "UNTRUSTED_DATA_CLAUSE", "")),
+            str(_ev2._prompt_contract(core_only=False)),
+        )
+        digest = hashlib.sha256(
+            "\x00".join(parts).encode("utf-8")).hexdigest()[:16]
+    except Exception:  # additive: never fails the capture
+        return "v2"
+    return f"v2+{digest}"
 
 
 def _v2_fingerprint_packs_hash(master: dict | None) -> str:
@@ -23048,12 +23098,23 @@ class TortoiseSDK:
                     f"{m.get('role') or ''}:{m.get('content') or ''}"
                     for m in conversation if isinstance(m, dict))
                 if _doc_text.strip():
+                    # ⛔ BOTH version inputs are COMPUTED here, never defaulted
+                    # (#15700 review P2). `extractor_version` is the digest of
+                    # the prompts/contract that read the bytes; `packs_hash` is
+                    # taken from the master the extraction will actually run
+                    # against — `build_master_list(self)` (tenant-scoped) when
+                    # no master was threaded in, which is what the extractor
+                    # does internally on the default path. Passing `""` for
+                    # either made the fingerprint bytes-only, so a pack install
+                    # or a prompt upgrade skipped the re-extraction it requires.
+                    _packs_master = master
+                    if _packs_master is None:
+                        from tortoise.extractor_v2 import build_master_list
+                        _packs_master = build_master_list(self)
                     _fingerprint = compute_extraction_fingerprint(
                         _doc_text,
-                        extractor_version=str(
-                            os.environ.get("TORTOISE_EXTRACT_MODEL", "")
-                            or "v2"),
-                        packs_hash=_v2_fingerprint_packs_hash(master),
+                        extractor_version=_v2_extractor_version_token(),
+                        packs_hash=_v2_fingerprint_packs_hash(_packs_master),
                     )
                     _hit = check_document_fingerprint(
                         self._get_proj().g, _fingerprint,
@@ -24000,11 +24061,13 @@ class TortoiseSDK:
                 #   * `eventId` — a prior minted by commit/mine/m2 carries
                 #     Sources and no eventId, and was treated as un-surfaceable.
                 # All three are replaced by the SERVICE's own answer: it decided
-                # the fold, so it owns the fold's source axis. A deleted prior
-                # (the W6 race) is still skipped — that is a missing node, not a
-                # policy, and linking a Source to an id nothing holds would mint
-                # a dangling reference.
-                if row is None or not row[1]:
+                # the fold, so it owns the fold's source axis.
+                # ⛔ The ONLY remaining refusal is a MISSING NODE: `row is None`
+                # means the canonical this capture folded onto is gone (the W6
+                # race), and linking a Source to an id nothing holds would mint
+                # a dangling reference. That is a state of the graph, not a
+                # policy about who minted the prior.
+                if row is None:
                     skipped_noops += 1
                     continue
                 content_txt, _event_id = row
@@ -24067,8 +24130,8 @@ class TortoiseSDK:
             if skipped_noops:
                 warnings.append(
                     f"{skipped_noops} consolidation fold(s) not surfaced "
-                    "(non-capture canonical / paraphrase fold / missing "
-                    "node — deferred surface)")
+                    "(canonical node missing/unreadable — the capture's source "
+                    "could not be linked to anything)")
             if same_source_noops:
                 warnings.append(
                     f"{same_source_noops} folded claim(s) already carried this "

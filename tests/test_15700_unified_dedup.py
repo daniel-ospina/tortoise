@@ -24,6 +24,7 @@ shape-pin and does not belong (agent-infra PR #4318).
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 
 import pytest
@@ -127,6 +128,47 @@ def test_a_closed_choice_same_claim_verdict_folds_and_unions_attachments():
     assert decision.outcome is DedupOutcome.MERGE_ATTACHMENTS
     assert "backpressure" in decision.union_entities
     assert decision.prior_id == "pt_prior"
+
+
+def test_the_adjudicators_prior_id_is_validated_against_the_guard_clean_set():
+    """A model reply may not choose a prior the guard did not clear.
+
+    ⛔ The adjudicator is an INJECTED MODEL CALL — the component D12/O4 assumes
+    may be degraded or prompt-injected — and `_run_adjudicator` enforces only the
+    SHAPE of its answer. Two hostile replies, both refused (the claim is stored
+    NEW, with `possible_duplicate`, never silently):
+
+      * `prior_id` naming a prior the GUARD REFUSED. Folding there defeats
+        `hard_never_across_difference` from the reply side — the unbypassable
+        property D12/O4 mandates would hold for the deterministic ladder and
+        leak through the model seam.
+      * `prior_id` naming NO candidate at all (a hallucinated id). Folding onto
+        a node nothing holds drops the caller's claim and targets nothing, and
+        `_union_needed`/`_attachments_preserved` fail open on an absent row.
+
+    The guard-clean candidate is present in both cases, so the rung RUNS — the
+    test cannot pass vacuously by never reaching the adjudicator.
+    """
+    gray = _prior("the ingest queue is missing backpressure control",
+                  pid="pt_clean")
+    refused = _prior("the ingest queue is missing 5 backpressure controls",
+                     pid="pt_refused")
+    candidate = {"content": "the ingest queue lacks backpressure control entirely"}
+    # Precondition: the guard really does refuse the second prior, so the
+    # refused-id leg is not testing a prior that was clean all along.
+    assert svc.hard_never_across_difference(
+        str(refused["content"]), candidate["content"]) is not None
+
+    for hostile_id in ("pt_refused", "pt_never_existed"):
+        decision = resolve_claim(
+            candidate, [gray, refused], mode=CallerMode.EXTRACTION,
+            adjudicator=lambda _c, _p, pid=hostile_id: {
+                "same_claim": True, "prior_id": pid})
+        assert decision.outcome is DedupOutcome.NEW, (
+            f"the adjudicator folded onto {hostile_id!r}: ", decision)
+        assert decision.prior_id in (None, ""), decision
+        assert any(note["code"] == "possible_duplicate"
+                   for note in decision.advisories), decision.advisories
 
 
 # ── Rung 1: exact identity, including the id shape that lost the witness ───
@@ -536,6 +578,95 @@ def test_the_authored_door_mints_a_second_claim_when_only_the_band_matches(
         sdk.close()
 
 
+# ── the capture NOOP loop: a fold ALWAYS keeps its witness ─────────────────
+
+def _fold_only_extraction(noops):
+    """A stub ``extract_session_v2`` producing NOOP folds, no payload claims."""
+    def _fake(model, conversation, **kw):
+        return {
+            "payload": {"points": [], "entities": [], "events": [],
+                        "operators": [], "supersessions": []},
+            "noops": list(noops), "errors": [], "warnings": [],
+            "minted_kinds": [], "chain_notes": [], "link_before_create": [],
+            "supersessions": [], "story_arc": "", "search": {}, "stats": {},
+        }
+
+    return _fake
+
+
+def test_a_capture_fold_onto_an_eventid_less_authored_prior_keeps_its_witness(
+        tmp_path, monkeypatch):
+    """⛔ #15700 review P1 — the LAST silent-loss refusal, `eventId`.
+
+    A prior minted by the AUTHORED door (commit/mine/m2) carries Sources and no
+    `eventId`. The capture NOOP loop gated the source attach on `not row[1]`
+    (`n.eventId`), so a capture folding onto such a prior dropped the new
+    document's provenance — the witness loss #15700 exists to remove, still
+    reachable after the `pt_` and `reason` gates were deleted.
+
+    Drives the REAL capture lane (not the service directly, which is why the
+    previous round's tests could not see it), then rebuilds the graph: the
+    attach rides the journaled writer (#7704), so live and replay must agree.
+    """
+    from tortoise.batch_normalise import ATTACH_SOURCE
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "t.db"),
+        event_log_path=str(events / "events.jsonl"),
+        namespace=f"test_suite_{os.urandom(4).hex()}")
+    try:
+        g = sdk._get_proj().g
+        content = ("the reconciliation job runs at 02:00 against the "
+                   "reporting replica")
+        prior = sdk._create_point("statement", content,
+                                  session_id="prior-session")
+        # PRECONDITION: this is the shape the removed gate refused — an authored
+        # prior with content and NO capture `eventId`.
+        rows = g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.eventId",
+            params={"id": prior["id"]}).result_set
+        assert rows and rows[0][0] == content, rows
+        assert rows[0][1] in (None, ""), (
+            "precondition: the prior must carry no capture eventId "
+            f"(it has {rows[0][1]!r}) — otherwise this test cannot see the gate")
+
+        import tortoise.extractor_v2 as ev2
+        monkeypatch.setattr(ev2, "extract_session_v2", _fold_only_extraction([
+            {"point_id": prior["id"], "reason": "identical", "overlap": 1.0,
+             "evidence": "exact"}]))
+        res = sdk._capture_session([{"role": "user", "content": "hello"}])
+        assert res["ok"] is True, res
+        assert res["sources_attached"] == 1, (
+            "the fold onto an eventId-less authored prior attached no source: "
+            f"{res}")
+        assert any("gained a NEW source" in w for w in res["warnings"]), res
+        assert not any("not surfaced" in w for w in res["warnings"]), (
+            "the receipt still reports the fold as deferred: "
+            f"{res['warnings']}")
+        assert res["points"] and \
+            res["points"][0]["identity_outcome"]["outcome"] == ATTACH_SOURCE, res
+
+        pair_query = (
+            "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) "
+            "RETURN s.url")
+        live = {str(r[0]) for r in g.ro_query(
+            pair_query, params={"pid": prior["id"]}).result_set}
+        assert live, "the capture's Source was not linked to the prior"
+
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        replayed = {str(r[0]) for r in g.ro_query(
+            pair_query, params={"pid": prior["id"]}).result_set}
+        assert replayed == live, (
+            "the source link did not replay — live and rebuild disagree: "
+            f"{live} -> {replayed}")
+    finally:
+        sdk.close()
+
+
 # ── Rung 0: the document fingerprint fast-path ─────────────────────────────
 
 def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(
@@ -654,6 +785,114 @@ def test_identical_bytes_at_a_new_location_skip_the_extraction_entirely(
 
 # ── Rung 1 concurrency: the check-then-create window is serialized ─────────
 
+def test_the_capture_paths_fingerprint_is_invalidated_by_a_prompt_or_pack_change(
+        sdk_factory, monkeypatch):
+    """⛔ #15700 review P2 — the Rung 0 version inputs must be COMPUTED.
+
+    The capture lane passed `extractor_version=os.environ.get(
+    "TORTOISE_EXTRACT_MODEL") or "v2"` (a model-SELECTION var, unset by default)
+    and `packs_hash=_v2_fingerprint_packs_hash(master)` with `master=None`, so its
+    fingerprint degenerated to `sha256("1" ␀ "v2" ␀ "" ␀ bytes)`: bytes-only, the
+    stale-cache defect the design warns about.
+
+    Pitched at BEHAVIOUR, not arithmetic: the capture lane runs, then an identical
+    re-capture must skip the extractor; a pack change and a prompt/contract change
+    must each invalidate that fingerprint and re-extract. Each leg changes exactly
+    one version input, so no leg can pass by changing the bytes.
+    """
+    import tortoise.extractor_v2 as ev2
+    from tortoise import sdk as sdk_module
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    real_master = ev2.build_master_list()
+    state = {"master": real_master}
+    monkeypatch.setattr(ev2, "build_master_list",
+                        lambda _sdk=None: state["master"])
+
+    calls: list[int] = []
+
+    def _counting_extract(*args, **kwargs):
+        calls.append(1)
+        return {
+            "payload": {"points": [{
+                "id": "pt_fp_probe",
+                "content": "we reconcile against the reporting replica",
+                "pointKind": "statement", "about_entities": [],
+                "search_keys": [], "quote": ""}],
+                "entities": [], "events": [], "operators": [],
+                "supersessions": []},
+            "noops": [], "errors": [], "warnings": [],
+            "minted_kinds": [], "chain_notes": [], "link_before_create": [],
+            "supersessions": [], "story_arc": "", "search": {}, "stats": {},
+        }
+
+    monkeypatch.setattr(ev2, "extract_session_v2", _counting_extract)
+    sdk = sdk_factory()
+    try:
+        conversation = [{"role": "user", "content": "we reconcile nightly"}]
+        sdk._capture_session(conversation, document_fingerprint=True)
+        assert len(calls) == 1, calls
+
+        # Unchanged bytes + unchanged prompt + unchanged packs → Rung 0 hit.
+        sdk._capture_session(conversation, document_fingerprint=True)
+        assert len(calls) == 1, (
+            "an identical re-capture re-ran the extractor — the fingerprint is "
+            f"not being stamped/read ({len(calls)} calls)")
+
+        # A PACK change invalidates the fingerprint.
+        mutated = dict(real_master)
+        mutated["__fingerprint_probe__"] = "pack-set-b"
+        state["master"] = mutated
+        sdk._capture_session(conversation, document_fingerprint=True)
+        assert len(calls) == 2, (
+            "a changed pack set kept the fingerprint — packs_hash is empty: "
+            f"{len(calls)} calls")
+
+        # A PROMPT/CONTRACT change invalidates it too (the packs are restored, so
+        # the prompt is the only changed input).
+        state["master"] = real_master
+        monkeypatch.setattr(ev2, "S1_TMPL", ev2.S1_TMPL + "\n# prompt bump")
+        sdk_module._v2_extractor_prompt_digest.cache_clear()
+        sdk._capture_session(conversation, document_fingerprint=True)
+        assert len(calls) == 3, (
+            "an extractor prompt change kept the fingerprint — the version "
+            f"token is constant: {len(calls)} calls")
+    finally:
+        sdk.close()
+        sdk_module._v2_extractor_prompt_digest.cache_clear()
+
+
+def test_create_point_enters_the_claim_write_lock(sdk_factory, monkeypatch):
+    """⛔ #15700 review P3 — the lock must be WIRED, not merely exported.
+
+    `claim_write_lock` closed #9879's check-then-create window, but a lock that
+    `_create_point` never enters is an inert enforcer: the unit test above pins
+    the lock's own semantics and would stay green if the `with` block in
+    `sdk._create_point` were deleted. So this spies on the service's lock and
+    asserts the PUBLIC create door actually acquires it, on the claim's identity.
+    """
+    seen: list[tuple[str, str, str]] = []
+    real = svc.claim_write_lock
+
+    def _spy(graph_key: str = "", point_kind: str = "",
+             identity: str = ""):
+        seen.append((graph_key, point_kind, identity))
+        return real(graph_key, point_kind, identity)
+
+    monkeypatch.setattr(svc, "claim_write_lock", _spy)
+    sdk = sdk_factory()
+    try:
+        content = "the claim write lock is wired into the create door"
+        sdk.create_entity(type="point", name=content)
+        assert seen, (
+            "the create door never entered dedup_service.claim_write_lock — the "
+            "#9879 check-then-create window is open")
+        identity_calls = [c for c in seen if c[1] == "statement"]
+        assert identity_calls, seen
+        assert all(c[2] for c in identity_calls), (
+            f"the lock was acquired with no claim identity: {seen}")
+    finally:
+        sdk.close()
 def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():
     """#9879: two writers on one claim must not both create.
 

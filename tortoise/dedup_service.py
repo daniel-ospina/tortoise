@@ -717,14 +717,41 @@ def resolve_claim(
         is None
     ]
     if adjudicator is not None and gray:
+        # ⛔ THE ADJUDICATOR'S ID IS UNTRUSTED (#15700 review P2), so the reply is
+        # validated against the GUARD-CLEAN candidate set and nothing wider. The
+        # adjudicator is an injected model call — exactly the component D12/O4
+        # assumes may be degraded or prompt-injected — and `_run_adjudicator`
+        # only enforces the SHAPE of its answer. Without this map an adjudicator
+        # returning `{"same_claim": True, "prior_id": "<a prior the guard
+        # REFUSED>"}` folded onto that prior, defeating the unbypassable guard
+        # from the reply side; an id in no candidate set folded onto a
+        # non-existent node (`_union_needed` read `{}`, `_attachments_preserved`
+        # failed open on an absent set), dropping the claim and targeting nothing.
+        # Both are refusals now, and the refusal is `NEW` — the claim survives.
+        gray_by_id = {
+            str(row.get("id") or ""): row for row in gray if row.get("id")}
         verdict = _run_adjudicator(adjudicator, content, gray,
                                   timeout_s=policy.adjudicator_timeout_s)
         if verdict is not None:
             pid = str(verdict.get("prior_id") or "")
+            if pid and pid not in gray_by_id:
+                return DedupDecision(
+                    outcome=DedupOutcome.NEW, mode=mode, match_method="none",
+                    reason="adjudicator named a prior outside the guard-clean "
+                           "candidates",
+                    candidates=len(priors), near_miss=record.near_miss,
+                    advisories=(_advisory(
+                        "possible_duplicate",
+                        "deduplication could not use its verdict: the "
+                        "candidate it named is not one this write may fold "
+                        "onto. The claim was stored as a NEW claim; it may "
+                        "duplicate an existing one.",
+                        candidates=len(gray)),))
             if verdict.get("same_claim") is True and pid:
-                union = _union_needed(
-                    next((r for r in priors if str(r.get("id") or "") == pid),
-                         {}), point)
+                # The GUARD-CLEAN row, never `next(...)` over `priors` with a
+                # `{}` fallback: the union is computed from the row the guard
+                # actually cleared.
+                union = _union_needed(gray_by_id[pid], point)
                 outcome, state = _source_outcome(
                     pid, prior_sources=prior_sources, source=source,
                     mode=mode, union_entities=union)
@@ -1058,11 +1085,19 @@ def apply_document_fingerprint_hit(
 def record_document_fingerprint(g: Any, source_key: str, fingerprint: str) -> None:
     """Rung 0's RECORD half: stamp the extraction's identity on the Source.
 
-    Written on the ``:Source`` the capture already materialised, through the
-    shared write door the caller owns (``_link_source`` / the projection's own
-    setters), so live and replay agree. A missing Source is a caller bug and
-    raises nothing here — Rung 0 is an OPTIMISATION, never a correctness gate:
-    an unstamped fingerprint costs a re-extraction, never a wrong answer.
+    ⛔ THE STAMP IS AN EPHEMERAL GRAPH-CACHE HINT, not journaled state (#15700
+    review P3). It is written with ``SET`` through the vendor write verb and
+    emits NO ``:GraphEvent``, so ``derived == replay(journal)`` does NOT hold for
+    it: a rebuilt graph loses every stamp and Rung 0 stops matching until the
+    document is extracted once more. That is a bounded cost — the stamp is an
+    optimisation over extraction, so losing it costs one re-extraction and never
+    produces a wrong answer — and it is stated here rather than papered over.
+    Do not read the stamp as a recorded fact; a reader that needs durable
+    provenance reads the ``:Source`` link, which IS journaled (#7704).
+
+    A missing Source is a caller bug and raises nothing here — Rung 0 is an
+    OPTIMISATION, never a correctness gate: an unstamped fingerprint costs a
+    re-extraction, never a wrong answer.
     """
     if not source_key or not fingerprint:
         return

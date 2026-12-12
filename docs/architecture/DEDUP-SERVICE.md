@@ -65,6 +65,26 @@ bytes-only fingerprint is a stale cache, and a stale cache silently drops
 knowledge. A hit means the extraction already happened: the new `Source` is
 attached to the surviving (non-terminal) claims and no model call is made.
 
+The two version inputs are computed, never defaulted (#15700 review P2):
+
+- **extractor version** — `sdk._v2_extractor_version_token()`, a cached digest
+  over the extractor's own prompt/contract constants (`S1_TMPL`, `S2_TMPL`,
+  `S4_TMPL`, the output contracts, the untrusted-data clause and
+  `_prompt_contract()`) plus the selected `TORTOISE_EXTRACT_MODEL`. A prompt or
+  contract edit therefore changes the token at the next process start — which is
+  the deploy boundary — instead of leaving it pinned at the literal `"v2"`.
+- **packs hash** — `_v2_fingerprint_packs_hash(master)` over the master the
+  extraction ran against; the capture lane builds it with
+  `build_master_list(sdk)` when no master was threaded, so a pack install or
+  uninstall invalidates the fingerprint instead of degenerating to `""`.
+
+⛔ **The stamp is an EPHEMERAL graph-cache hint, not journalled state.**
+`record_document_fingerprint` writes `SET s.lastExtractedFingerprint` through the
+vendor write verb and emits no `:GraphEvent`, so `derived == replay(journal)`
+does **not** hold for it: a rebuilt graph loses every stamp and Rung 0 simply
+re-extracts once. The bounded cost is the reason that is acceptable; the
+`extractedFrom` source link is the durable half and it IS journalled (#7704).
+
 *Availability:* `sdk._extract_session_v2(..., document_fingerprint=False)`.
 **Off by default**, deliberately: the fast path replaces the extractor's own
 per-capture receipt (the money abstention, the §4.7 value-without-instant
@@ -110,6 +130,31 @@ safety property:
    **discarded**, because a verdict that can return prose is a verdict that can
    rewrite a canonical claim. A timeout, an exception or an absent adjudicator
    degrades to `NEW` + `possible_duplicate` — the fail-safe direction.
+   ⛔ **Its `prior_id` is validated against the guard-clean candidate set** and
+   nothing wider: an id the guard refused, or one that names no candidate at
+   all, is a refusal (`NEW` + `possible_duplicate`), never a fold. The
+   adjudicator is an injected model call, i.e. exactly the component D12/O4
+   assumes may be degraded or prompt-injected, so the reply may not choose a
+   prior the deterministic guard did not clear.
+
+### Which caller supplies which rung's inputs
+
+⛔ Stated explicitly so the doc does not over-claim wiring (#15700 review P3).
+`resolve_claim` is an internal seam with keyword-only capability inputs; a rung
+runs only when the caller supplies what it reads.
+
+| rung | input | supplied today by |
+|---|---|---|
+| 1 | `key`, `prior_keys` | `_create_point` / `_resolve_dedup_hit` (key identity); `prior_keys` — **no caller yet** |
+| 1 | `prior_aliases` (user-forced fold) | **no caller yet** — the alias leg of Rung 2 retrieval (`retrieve_claim_candidates`) is the wired path |
+| 2 | candidate rows + `embeddings` | `_claim_candidate_rows` (authored door); embeddings only when the caller holds them |
+| 3 | `merge_flagged` | the extractor's `S2.2b VET` fusion path |
+| 3 | `source`, `prior_sources` | `_create_point`'s fold branch and `_extract_session_v2`'s NOOP loop — the two write seams that own the source axis |
+| 3 | `adjudicator` | **no production caller today** — an exported, optionally-injected seam; its safety contract is pinned by test |
+
+A rung with no caller is inert by construction (nothing supplies its input), and
+that is the honest state: the parameter exists so a caller can arm the rung
+without a second implementation, not because it is already armed.
 
 ## 4. What constrains it
 
