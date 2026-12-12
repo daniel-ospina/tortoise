@@ -10264,7 +10264,9 @@ def _scripts(content: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> frozenset[str]:
+def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
+                          *, generic_substitution: bool = True,
+                          fold_pronouns: bool = False) -> frozenset[str]:
     """Every identity dimension in which ``a`` and ``b`` differ.
 
     Deliberately independent of the value dimensions.  Asking only for the
@@ -10276,6 +10278,19 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
     ``absorbed`` (#5329 out-param, never read by this function's answer): the
     pair's ONE-SIDED content tokens, which a fold therefore discards.  See the
     vocabulary-gap census appended at the end of this module.
+
+    ⛔ The two keyword flags are #15700's FOLD-guard posture and they default to
+    the pre-#15700 reading, so every existing caller (``_boundary`` and the
+    three predicates built on it) is byte-identical.  ``generic_substitution``
+    selects the two-way content arm (``only_a and only_b``): it is the
+    conservative answer to "may these be SUBSTITUTED for one another", and the
+    wrong question for "is this the same claim re-worded" — that question is
+    the arbiter's, and the fold guard's job is only to make sure nothing
+    DISTINGUISHING is lost. ``fold_pronouns`` narrows the one-sided
+    pronoun/name arm to the pronouns that carry a distinguishing referent: the
+    authorial first person ("our goal" vs "the goal") and the bare
+    demonstratives ("a cutoff that meets it" vs "a cutoff and it") are the
+    speaker's own voice and a determiner, not a re-subjected claim.
     """
     out: set[str] = set()
     neg_a, neg_b = _negation_markers(a), _negation_markers(b)
@@ -10293,9 +10308,11 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
     if absorbed is not None:  # #5329: deterministic order; never a decision
         absorbed.extend(sorted(one_sided))
     named = _proper_nouns(a) | _proper_nouns(b)
-    if only_a and only_b:
+    _pronoun_arm = (_ENTITY_PRONOUNS - _FOLD_NEUTRAL_PRONOUNS
+                    if fold_pronouns else _ENTITY_PRONOUNS)
+    if only_a and only_b and generic_substitution:
         out.add("substituted_content")
-    elif (one_sided & _ENTITY_PRONOUNS) or (one_sided & named):
+    elif (one_sided & _pronoun_arm) or (one_sided & named):
         # A pronoun on ONE side re-subjects the claim, and so does a name: "the
         # manager approved the plan" and "his manager approved the plan" are
         # not one claim in two spellings, and neither are "the deploy failed"
@@ -10361,6 +10378,75 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None) -> 
             and _marker_scope(a) != _marker_scope(b):
         out.add("scope")
     return frozenset(out)
+
+
+#: Pronouns and demonstratives that do NOT carry a distinguishing referent when
+#: they appear on ONE side of a paraphrase: the authorial first person ("our
+#: goal" / "we are chasing" name the same speaker, and eliding the possessive
+#: leaves the same noun as the claim's subject) and the bare demonstratives
+#: ("a cutoff that meets the requirement" is a relative pronoun, not an entity).
+#: Only the #15700 FOLD guard subtracts these; `_ENTITY_PRONOUNS` is unchanged
+#: and `_boundary` still treats every one of them as entity-bearing, which is
+#: what keeps `fold_allowed` / `supersede_allowed` and the #5080 pins intact.
+_FOLD_NEUTRAL_PRONOUNS = frozenset({
+    "i", "me", "my", "mine", "myself",
+    "we", "us", "our", "ours", "ourselves",
+    "this", "that", "these", "those",
+})
+
+#: Relative-day words that frame the PRESENT rather than naming a date.  "We
+#: hold eighteen today" and "we currently hold 18" assert the same value at the
+#: same (unstated) instant, so a one-sided "today" is not a date difference for
+#: the FOLD guard.  Absolute months/days are never dropped.
+_FOLD_DATE_FRAME = frozenset({"today"})
+
+
+def _fold_values(content: str) -> tuple[str, ...]:
+    """The claim's value sequence — ``_value_bindings`` without the anchors.
+
+    ORDER is kept and the anchor noun is dropped, and both halves are the point:
+    a paraphrase re-words the noun beside a value ("40 restaurant accounts by
+    December" / "forty accounts by the end of December") while a genuine
+    re-binding swaps which value belongs to which: "we have 2 cats and 3 dogs"
+    against "we have 3 cats and 2 dogs" carries one value MULTISET and two
+    claims, and only the sequence sees it.
+    """
+    return tuple(value for _anchor, value in _value_bindings(content))
+
+
+def _reversed_shared_content(a: str, b: str) -> bool:
+    """True when the two claims' SHARED content tokens occur in reverse order.
+
+    A role inversion that swaps the whole frame ("We supply 12 crates to
+    NordicFreight" / "NordicFreight supplies 12 crates to us") defeats both
+    ``_role_inversion`` (which needs ONE frame multiset, and the verbs differ)
+    and the value comparison (the numbers agree).  What it does not defeat is the
+    ORDER of the tokens the two sides still share: they appear reversed.
+
+    Deliberately narrow — an EXACT reversal of the shared subsequence, at least
+    two tokens long.  A paraphrase that merely reorders clauses ("backpressure
+    control is missing from the ingest queue" / "the ingest queue is missing
+    backpressure control") is not a reversal of its shared subsequence, and
+    ``_identity_differences`` already refuses the true multiset exchanges.
+    """
+    seq_a = [t for t in _content_token_seq(a) if t in _content_tokens(b)]
+    if len(seq_a) < 2:
+        return False
+    seq_b = [t for t in _content_token_seq(b) if t in _content_tokens(a)]
+    return len(seq_b) == len(seq_a) and seq_b == list(reversed(seq_a))
+
+
+def _content_token_seq(content: str) -> list[str]:
+    """``_content_tokens`` as an ORDERED sequence (first occurrence wins)."""
+    _frame, tokens = _frame_and_content(content)
+    seen: set[str] = set()
+    out: list[str] = []
+    for _pos, t in tokens:
+        if t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out
 
 
 def _boundary(a: str, b: str) -> tuple[str | None, frozenset[str]]:
@@ -10467,6 +10553,97 @@ def supersede_allowed(a: str, b: str) -> bool:
     verdict, not a promise about what the pipeline may do with a declaration.
     """
     return not _boundary(a, b)[1]
+
+
+# ── #15700 — the FOLD guard and the value-anchored paraphrase arm ──────────
+# The three predicates above answer "may one of these replace the other".  A
+# deduplication FOLD asks a different question: "is this the same claim, said
+# again" — and the conservative two-way content arm (`only_a and only_b`) is
+# the wrong instrument for it.  It refuses every genuine re-wording (#14691's
+# measured 29 of 30 two-way paraphrases), because a paraphrase re-words nearly
+# every token by construction while a MINIMAL PAIR differs in exactly one.  The
+# arm is right about the substitution question and blind to the paraphrase one.
+#
+# So the fold path is split in two, and the split is the safety property:
+#
+#   * `hard_never_across_difference` is the UNBYPASSABLE guard.  It keeps every
+#     dimension D12/O4 names — numbers, names, negations, conditions, dates,
+#     scopes, role inversions, language, possessive/connective/polarity
+#     substitutions — and drops ONLY the generic two-way arm.  Nothing may fold
+#     while it reports a dimension, including under a hostile adjudicator.
+#   * `value_anchored_paraphrase` is the deterministic HIGH-CONFIDENCE arm the
+#     guard admits: same value sequence, a shared content anchor, and nothing
+#     distinguishing lost.  It is the "deterministic semantic-threshold
+#     auto-fold" #15700 lists as the offline/keyless alternative to a model
+#     call, and it is deliberately narrow — a pair whose values disagree, or
+#     which shares no content token, stays NEW.
+#
+# ⛔ WHAT THIS DOES NOT CLAIM: that a guard-clean pair with equal values is
+# ALWAYS one claim.  A predicate substitution between two value-equal, name-free
+# statements ("we hold 18 accounts" / "we hold 18 customers") shares no
+# distinguishing dimension the deterministic vocabulary can read, and it is the
+# ONE residual this arm carries.  It is bounded by the value-agreement
+# precondition (the first dimension D12/O4 names) and by the shared-anchor
+# precondition, it is disclosed in `docs/architecture/DEDUP-SERVICE.md`, and it
+# is measurable: `tests/test_15700_unified_dedup.py` pins the guard against the
+# committed adversarial fixture, plain and with a hostile adjudicator.
+
+def hard_never_across_difference(a: str, b: str) -> str | None:
+    """The distinguishing dimension that forbids a FOLD, else ``None``.
+
+    Fail-closed toward KEEP, exactly like :func:`fold_allowed`: an unreadable
+    pair, a differing identity dimension, a differing value sequence or a
+    differing absolute date all refuse.  The ONLY arm it drops, relative to
+    ``_boundary``'s identity set, is the generic two-way content substitution —
+    which is precisely the arm that made a re-wording indistinguishable from a
+    substitution.  Every dimension D12/O4 names by name is retained, and the
+    pronoun/name arm is compared with ``fold_pronouns`` (the authorial first
+    person and bare demonstratives are not re-subjections; every third-person
+    pronoun, name and possessive still is).
+    """
+    try:
+        ta, tb = _guard_tokens(a), _guard_tokens(b)
+        if not ta or not tb:
+            return "unreadable"
+        identity = _identity_differences(
+            a, b, generic_substitution=False, fold_pronouns=True)
+        if identity:
+            return sorted(identity)[0]
+        if _fold_values(a) != _fold_values(b):
+            return "number"
+        date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
+        date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
+        if date_a != date_b:
+            return "date"
+        if _reversed_shared_content(a, b):
+            return "substituted_content"
+        return None
+    except Exception:  # noqa: BLE001, RUF100 — total, fail-closed
+        return "unreadable"
+
+
+def value_anchored_paraphrase(a: str, b: str) -> str | None:
+    """``"value_anchored"`` when ``a`` and ``b`` are one claim in two wordings.
+
+    Both preconditions are deterministic and model-free:
+
+    1. :func:`hard_never_across_difference` reports nothing — no name, negation,
+       condition, scope, role inversion, language, possessive or connective
+       difference, and the two value SEQUENCES agree;
+    2. the value sequence is NON-EMPTY (an unvalued pair is the overlap band's
+       job, not this arm's) and the two claims share at least one content token
+       (an anchor: the assertion is about the same thing).
+
+    Returns the basis string, or ``None``.
+    """
+    values = _fold_values(a)
+    if not values:
+        return None
+    if hard_never_across_difference(a, b) is not None:
+        return None
+    if not (_content_tokens(a) & _content_tokens(b)):
+        return None
+    return "value_anchored"
 
 
 # ── D12/O4 (#5006) — a fold may not lose EVIDENCE either ───────────────────
