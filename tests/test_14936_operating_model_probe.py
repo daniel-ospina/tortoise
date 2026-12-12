@@ -1685,6 +1685,40 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
         0.45, menu=MENU, edus=anchored_edus)
     assert anchored["emitted_operators"] == 3, anchored
 
+    # ── a MINTED endpoint participates in canonicalisation too ──────────────
+    # `turn_by_point` is built over `payload_points` AFTER the #2552 mint pre-pass, and
+    # the mint stamps its own `source_turn_id` from the CLAMPED content — so a NAND over
+    # refs the emission never carried as points still gets swapped. Leaving minted
+    # endpoints out made the target pair look already emitted and dropped an IMPL the
+    # payload receives (writer 3, probe 2).
+    mint_edus = [{"index": 0, "role": "user",
+                  "text": "we always deploy on fridays"},
+                 {"index": 1, "role": "user",
+                  "text": "deploys moved to tuesdays"}]
+    minted = probe.score([op_row], {
+        "points": [{"content": "unrelated scaffold", "pointKind": "statement"}],
+        "operators": [
+            {"op_type": "NAND", "src": "we always deploy on fridays",
+             "dst": "deploys moved to tuesdays"},
+            {"op_type": "MITIGATES", "src": "unrelated scaffold",
+             "dst": "ghost mitigation",
+             "target": {"src": "we always deploy on fridays",
+                        "dst": "deploys moved to tuesdays"}}]},
+        0.45, menu=MENU, edus=mint_edus)
+    # NAND (swapped over the MINTED endpoints) + materialised IMPL + MITIGATES
+    assert minted["emitted_operators"] == 3, minted
+
+    # ── two refs that CLAMP to one node are ONE side, as the mint keys them ──
+    # The mint's node key is `_norm(_write_span(ref, _MAX_CONTENT))`, so two over-cap
+    # refs sharing a prefix mint ONE point and the writer's `src == dst` gate drops the
+    # operator. Folding the RAW ref kept it and counted an operator nothing receives.
+    over = ("alpha bravo charlie " * 100).strip()
+    clamped_self = probe.score([op_row], {
+        "points": [{"content": "a", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": over,
+                       "dst": over + " and one more clause"}]}, 0.45, menu=MENU)
+    assert clamped_self["emitted_operators"] == 0, clamped_self
+
 
 
 def test_one_reader_for_an_items_name_and_content():

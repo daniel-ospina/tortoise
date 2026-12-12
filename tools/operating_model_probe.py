@@ -169,14 +169,17 @@ only where it is not:
   mirrors;
 * the OPERATOR IDENTITY is one reader (`_emit_identity`): the writer's `_resolve` over
   the emitted atoms with its own three ref spellings, its `src == dst` self-edge gate
-  (RESOLVED ids), the `emitted_edges` pair ledger as it ACCUMULATES a materialised
-  target IMPL, and the NAND-direction canonicalization the writer applies BEFORE that
-  ledger records the pair — whose turns come from the writer's own
-  `_resolve_source_turn` over the TRANSCRIPT (the verbatim quote is the anchor and the
+  on RESOLVED ids — where an UNRESOLVED ref's identity is the MINT's own key
+  (`_norm(_write_span(ref, _MAX_CONTENT))`, so two over-cap refs that clamp to one
+  content are one node) — the `emitted_edges` pair ledger as it ACCUMULATES a
+  materialised target IMPL, and the NAND-direction canonicalization the writer applies
+  BEFORE that ledger records the pair. Its turns come from the writer's own
+  `_resolve_source_turn` over the TRANSCRIPT — the verbatim quote is the anchor and the
   emission's `source_turn_id` is ADVISORY, so a caller that passes no transcript gets
-  the writer's own answer for that input). The payload count, the materialised-target
-  decision and the endpoint leg are therefore one decision rather than three
-  approximations of each other;
+  the writer's own answer for that input — and they cover MINTED endpoints too (the
+  writer builds `turn_by_point` over `payload_points` after its mint pre-pass). The
+  payload count, the materialised-target decision and the endpoint leg are therefore
+  one decision rather than three approximations of each other;
 * EVERYTHING ELSE is a residual, and the list above is the whole of it. A reviewer
   should treat an arm named there as DECLARED, not as a finding; an arm that is
   neither modelled nor declared is a finding.
@@ -952,9 +955,20 @@ def _emit_identity(embed_list: dict,
         return None
 
     def ident(ref: str) -> str:
-        """The node's identity: the resolved name when it resolves, else the mint's fold."""
+        """The node's identity: the resolved name, else the MINT's own clamped key.
+
+        ⛔ The unresolved branch is not `_fold(ref)`: the mint keys its node on
+        `_norm(_write_span(ref, _MAX_CONTENT))` (`extractor_v2`, `content =
+        _write_span(...)` → `n = _norm(content)` → `point_ids[n] = pid`), so two
+        unresolved refs that CLAMP to one content are one node to the writer and its
+        `src == dst` gate drops the operator. Folding the raw ref kept that operator and
+        counted it (#15960 round-20 review).
+        """
         hit = resolve_ref(ref)
-        return _fold(hit) if hit else _fold(ref)
+        if hit:
+            return _fold(hit)
+        return _fold(_writer_population()["write_span"](str(ref or "").strip(),
+                                                         _writer_population()["MAX_CONTENT"]))
 
     # the NAND-direction canonicalizer's input — the writer's OWN derivation, not the
     # emission's `source_turn_id`.
@@ -976,6 +990,38 @@ def _emit_identity(embed_list: dict,
         turn = _resolve_source_turn(p, edus, warnings=[])
         if type(turn) is int:
             turns[_fold(_name_of(p, "point"))] = turn
+
+    # ⛔ …and the MINTED endpoints, which the emission never carried as points.
+    # The writer builds `turn_by_point` over `payload_points` AFTER the #2552 mint
+    # pre-pass, and the mint stamps its own `source_turn_id` — anchored by the minted
+    # node's CLAMPED content and its token-safe quote span — so a minted endpoint
+    # participates in canonicalization. Leaving it out missed the swap for exactly the
+    # endpoints the mint exists for: a NAND over two non-emitted refs that anchor to
+    # ordered turns was not swapped, the target pair then looked "already emitted" and
+    # an IMPL the payload receives was dropped (writer 3, probe 2; #15960 round-20
+    # review).
+    W = _writer_population()
+    for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
+        refs = [str(op.get(side) or "") for side in ("src", "dst")]
+        _target = op.get("target") or op.get("target_edge") or {}
+        if isinstance(_target, dict):
+            refs += [str(_target.get(side) or "") for side in ("src", "dst")]
+        for ref in refs:
+            text = ref.strip()
+            if not text or resolve_ref(text):
+                continue
+            content = W["write_span"](text, W["MAX_CONTENT"])
+            if not content:
+                continue
+            key = _fold(content)
+            if key in turns:
+                continue
+            quote = W["write_span"](content, W["MAX_QUOTE"],
+                                     hard_cut_single_token=False)
+            turn = _resolve_source_turn({"content": content, "quote": quote},
+                                        edus, warnings=[])
+            if type(turn) is int:
+                turns[key] = turn
 
     def canonical_pair(src: str, dst: str, op_type) -> tuple[str, str]:
         """The pair as `emitted_edges` records it: resolved, and NAND-canonicalized."""
