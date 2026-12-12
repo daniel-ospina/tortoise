@@ -462,12 +462,20 @@ _MIGRATIONS = Path(__file__).resolve().parent.parent / "supabase" / "migrations"
 
 
 def _check_list_from_migration(column: str) -> set[str]:
-    """Extract `CHECK (<column> IN ('a', 'b', ...))` from the connectors SQL."""
+    """Extract the LATEST `CHECK (<column> IN ('a', 'b', ...))` from the
+    connectors SQL.
+
+    The vocabulary is re-asserted by forward migrations (#15910/#15899 widen
+    ``source_type``), so the FIRST match in the concatenated history is a
+    superseded list. Take the LAST one in filename order — that is the CHECK a
+    freshly-migrated database actually holds, and the validators mirror it.
+    """
     sql = "".join(p.read_text()
                   for p in sorted(_MIGRATIONS.glob("*connectors*.sql")))
-    m = re.search(rf"CHECK\s*\(\s*{column}\s+IN\s*\(([^)]*)\)", sql, re.S)
-    assert m, f"no CHECK ({column} IN ...) in the connectors migration"
-    return set(re.findall(r"'([^']+)'", m.group(1)))
+    matches = list(
+        re.finditer(rf"CHECK\s*\(\s*{column}\s+IN\s*\(([^)]*)\)", sql, re.S))
+    assert matches, f"no CHECK ({column} IN ...) in the connectors migrations"
+    return set(re.findall(r"'([^']+)'", matches[-1].group(1)))
 
 
 def test_the_validators_mirror_the_migration_check_lists() -> None:
@@ -583,6 +591,91 @@ def test_non_canonical_uuid_id_resolves_to_the_same_row(client) -> None:
     r = tc.get(f"/v1/connectors/{packed}")
     assert r.status_code == 200, r.text
     assert r.json()["connector"]["id"] == CONN_A
+
+
+def test_analytic_source_types_and_new_columns_exclude_credential_enc() -> None:
+    """PR 1 (#15910/#15899): widened source_type CHECK, new public columns,
+    and column-level GRANT SELECT never exposing credential_enc."""
+    from tortoise.hosted_api import _CONNECTOR_SOURCE_TYPES
+
+    for st in ("stripe", "posthog", "supabase_app", "supabase_waitlist"):
+        assert st in _CONNECTOR_SOURCE_TYPES
+
+    assert "graph_id" in sc._CONNECTOR_PUBLIC_SELECT
+    assert "admission_scope" in sc._CONNECTOR_PUBLIC_SELECT
+    assert "config_generation" in sc._CONNECTOR_PUBLIC_SELECT
+    assert "credential_enc" not in sc._CONNECTOR_PUBLIC_SELECT
+
+    mig = _MIGRATIONS / "20261212000001_analytic_feed_connectors_staging.sql"
+    assert mig.exists(), "shared analytic-feed migration must exist"
+    sql = mig.read_text()
+    for tbl in (
+        "public.connector_snapshot_runs",
+        "public.connector_snapshot_rows",
+        "public.connector_erasure_tombstones",
+    ):
+        assert tbl in sql
+    # Column-level GRANT SELECT must never include credential_enc.
+    grant_match = re.search(
+        r"GRANT\s+SELECT\s*\(([^)]+)\)\s*ON\s+public\.connectors\s+TO\s+authenticated",
+        sql,
+        re.S | re.I,
+    )
+    assert grant_match is not None
+    granted_cols = {c.strip() for c in grant_match.group(1).split(",")}
+    assert {"graph_id", "admission_scope", "config_generation"} <= granted_cols
+    assert "credential_enc" not in granted_cols
+
+    cp = _cp()
+    row = sc.connector_create(
+        cp,
+        org_id=ORG_A,
+        source_type="stripe",
+        config={"materialize_raw_transactions": False},
+        graph_id="g_primary",
+        admission_scope="finance:billing",
+    )
+    assert row is not None
+    assert "credential_enc" not in row
+    assert row["graph_id"] == "g_primary"
+    assert row["admission_scope"] == "finance:billing"
+    assert row["config_generation"] == 1
+
+
+def test_connector_by_id_with_secret_is_org_scoped() -> None:
+    """The sync-only reader that DOES carry credential_enc stays tenancy-bound.
+
+    Every connector helper runs on the service-role key, which BYPASSES RLS, so
+    the org predicate is the only boundary. This one returns the ciphertext, so
+    a cross-org read would hand another tenant's secret to a sync worker.
+    """
+    cp = _cp()
+    mine = sc.connector_by_id_with_secret(cp, ORG_A, CONN_A)
+    assert mine is not None and mine["credential_enc"] == "enc-blob-a"
+    assert sc.connector_by_id_with_secret(cp, ORG_B, CONN_A) is None
+    assert sc.connector_by_id_with_secret(cp, ORG_A, CONN_B) is None
+
+
+def test_connector_update_is_fenced_on_config_generation() -> None:
+    """A stale worker cannot advance sync_cursor over a newer generation.
+
+    The fence is the WHERE clause (`config_generation = expected`), so the write
+    simply does not match — the same "tenancy is the WHERE clause" discipline.
+    """
+    cp = FakeControlPlane(tables={"connectors": [
+        {"id": CONN_A, "org_id": ORG_A, "source_type": "stripe",
+         "config": {}, "sync_status": "idle", "sync_cursor": {"n": 1},
+         "config_generation": 3,
+         "created_at": "2026-01-01T00:00:00+00:00"},
+    ]})
+    stale = sc.connector_update(
+        cp, ORG_A, CONN_A, sync_cursor={"n": 2}, expected_config_generation=2)
+    assert stale is False
+    assert cp.tables["connectors"][0]["sync_cursor"] == {"n": 1}
+    current = sc.connector_update(
+        cp, ORG_A, CONN_A, sync_cursor={"n": 2}, expected_config_generation=3)
+    assert current is True
+    assert cp.tables["connectors"][0]["sync_cursor"] == {"n": 2}
 
 
 def test_duplicate_source_type_is_a_409_not_a_500(client) -> None:

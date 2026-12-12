@@ -62,6 +62,18 @@ UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     # literal exactly as PostgREST does, or it stays green against the
     # production 500 (#2642 re-review P2).
     ("connectors", "id"),
+    # #15910/#15899 (migration 20261212000001): the analytic-feed staging
+    # tables key on uuid columns, and the seams filter them directly. A
+    # non-UUID literal would be a 22P02 → HTTP 400 in prod; without these
+    # entries the fake would silently no-match and a real 400 would read as
+    # "no rows".
+    ("connector_snapshot_runs", "run_id"),
+    ("connector_snapshot_runs", "connector_id"),
+    ("connector_snapshot_rows", "row_id"),
+    ("connector_snapshot_rows", "run_id"),
+    ("connector_snapshot_rows", "connector_id"),
+    ("connector_erasure_tombstones", "id"),
+    ("connector_erasure_tombstones", "connector_id"),
 }
 
 
@@ -141,6 +153,18 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connectors", "created_at"),
     ("connectors", "last_sync_at"),
     ("connectors", "updated_at"),
+    # #15910/#15899 (migration 20261212000001): the analytic-feed staging
+    # tables. DERIVED from the migration like every row here — a forgotten
+    # column is the #4243 bug recurring (the fake accepting a write the real
+    # seam rejects with a 400).
+    ("connector_snapshot_runs", "period_start"),
+    ("connector_snapshot_runs", "period_end"),
+    ("connector_snapshot_runs", "observed_at"),
+    ("connector_snapshot_runs", "created_at"),
+    ("connector_snapshot_rows", "effective_at"),
+    ("connector_snapshot_rows", "expires_at"),
+    ("connector_snapshot_rows", "created_at"),
+    ("connector_erasure_tombstones", "erased_at"),
     ("deck_views", "viewed_at"),
     # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
     # feed's record home. `ts` is the node's own instant stored as `timestamptz`
@@ -2235,6 +2259,21 @@ class FakeControlPlane:
             # exercising a shape the real table cannot produce. Minted before
             # the unique check so the stored row carries the id the echo does.
             if table == "connectors" and row.get("id") is None:
+                row["id"] = str(uuid.uuid4())
+            # #15910/#15899: migration 20261212000001 gives `connectors` two
+            # NOT NULL DEFAULTs and the staging tables gen_random_uuid()
+            # primary keys. Mirror them, or a row inserted through the seam
+            # comes back without the id the caller must address it by, and
+            # every downstream read is a no-match.
+            if table == "connectors":
+                row.setdefault("admission_scope", "org:default")
+                row.setdefault("config_generation", 1)
+            if table == "connector_snapshot_runs" and row.get("run_id") is None:
+                row["run_id"] = str(uuid.uuid4())
+            if table == "connector_snapshot_rows" and row.get("row_id") is None:
+                row["row_id"] = str(uuid.uuid4())
+            if (table == "connector_erasure_tombstones"
+                    and row.get("id") is None):
                 row["id"] = str(uuid.uuid4())
             # #2636 unique parity (migration 20261001000003,
             # `idx_connectors_org_source`): ONE connector per (org_id,

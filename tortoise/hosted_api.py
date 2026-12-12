@@ -4205,6 +4205,17 @@ async def _lifespan(app):
                 "capacity notice sweep not started — no 80 %/100 % working-set "
                 "notice will be sent by this process: %s", exc, exc_info=True)
 
+        # ── #15910/#15899: mount the analytic-feed provider routers ONCE.
+        # PR 1 (this change) ships only the registry, so this is inert today;
+        # PR 2 (Stripe/Funnel) and PR 3 (PostHog) each register their own
+        # provider module and get their routes mounted here with ZERO edits to
+        # this file. Deliberately NOT wrapped in a suppression: a provider
+        # module that raises a real ImportError must fail loudly, while a
+        # not-yet-shipped provider stays inert (the registry only swallows
+        # ModuleNotFoundError for the provider module ITSELF).
+        from tortoise.connectors.analytic_base import mount_analytic_routers
+        mount_analytic_routers(app)
+
         # ── #2850: the DB probe refresher — keeps /health's ``db`` field
         # honest without the request path doing any I/O at all.
         _arm_health_probe_refresher(app)
@@ -51003,7 +51014,12 @@ def _clear_github_credentials(org_id: str) -> None:
 # a client error reported as a server error (#2642 re-review P2). Validated at
 # the model boundary (422), following the SessionRequest.harness precedent above.
 _CONNECTOR_SOURCE_TYPES = frozenset({
+    # #15910/#15899 (migration 20261212000001): the analytic-feed sources.
+    # `stripe`/`supabase_app`/`supabase_waitlist` are the commercial feeds;
+    # `posthog` is the product-analytics feed. Their reads land in the shared
+    # staging bridge, never as raw graph rows.
     "github", "slack", "linear", "google_drive", "confluence", "notion", "asana",
+    "stripe", "posthog", "supabase_app", "supabase_waitlist",
 })
 _CONNECTOR_SYNC_STATUSES = frozenset({"idle", "syncing", "error", "completed"})
 
@@ -51070,6 +51086,12 @@ async def _reject_non_finite_body(request: Request) -> None:
 class ConnectorCreateRequest(BaseModel):
     source_type: str
     config: dict | None = None
+    # #15910/#15899: the pinned target graph and the security binding scope.
+    # Both are optional so every existing caller keeps working: `graph_id`
+    # defaults to NULL (the org's primary graph) and `admission_scope` to
+    # `org:default`.
+    graph_id: str | None = None
+    admission_scope: str | None = None
 
     @field_validator("source_type")
     @classmethod
@@ -51091,6 +51113,12 @@ class ConnectorUpdateRequest(BaseModel):
     sync_status: str | None = None
     sync_cursor: dict | None = None
     last_error: str | None = None
+    # #15910/#15899: re-point the feed at another graph / admission scope.
+    # ``config_generation`` is deliberately NOT caller-writable — the endpoint
+    # derives it (see ``update_connector``), because a caller that could set it
+    # could defuse the fence a stale sync worker is refused on.
+    graph_id: str | None = None
+    admission_scope: str | None = None
 
     # Same 500-instead-of-4xx shape as source_type, on the same migration's
     # CHECK (sync_status). Mirroring both keeps the twins from re-diverging.
@@ -51180,7 +51208,9 @@ async def create_connector(
             row = await _cp_offload(
                 lambda: _sb_conn_create(
                     get_control_plane(), org_id=org_id,
-                    source_type=body.source_type, config=body.config),
+                    source_type=body.source_type, config=body.config,
+                    graph_id=body.graph_id,
+                    admission_scope=body.admission_scope or "org:default"),
                 op="connector_create")
         except RuntimeError as e:
             # The migration declares `idx_connectors_org_source`, one connector
@@ -51236,6 +51266,9 @@ async def update_connector(
 ):
     """Update connector config/sync state, scoped to the caller's org."""
     from tortoise.supabase_control import (
+        connector_by_id as _sb_conn_by_id,
+    )
+    from tortoise.supabase_control import (
         connector_update as _sb_conn_update,
     )
     from tortoise.supabase_control import (
@@ -51246,9 +51279,29 @@ async def update_connector(
     if is_supabase_enabled():
         connector_id = _require_uuid_connector_id(connector_id)
         updates = body.model_dump(exclude_none=True)
+        control = get_control_plane()
+        # #15910/#15899: the FENCE needs the generation the caller is acting
+        # on, so read the row first. It also keeps a cross-org id a 404 (the
+        # seam's read is org-scoped) and — when `config` rotates — lets us bump
+        # the generation so a worker holding the old value is refused rather
+        # than silently able to advance the cursor under new settings.
+        current = await _cp_offload(
+            lambda: _sb_conn_by_id(control, org_id, connector_id),
+            op="connector_by_id")
+        if not current:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        raw_generation = current.get("config_generation")
+        if "config" in updates:
+            updates["config_generation"] = int(raw_generation or 1) + 1
+        # ⛔ Pass the fence ONLY when the row carries a generation. A legacy
+        # row (pre-migration, or a test double that omits the column) cannot be
+        # fenced on a value it does not have — requiring one would 404 every
+        # update of it, turning a migration backfill into an outage.
+        if raw_generation is not None:
+            updates["expected_config_generation"] = raw_generation
         # #4350: off-loop — the seam blocks on HTTP against the control plane.
         if not await _cp_offload(
-                lambda: _sb_conn_update(get_control_plane(), org_id,
+                lambda: _sb_conn_update(control, org_id,
                                         connector_id, **updates),
                 op="connector_update"):
             # No row in THIS org matched — a foreign id is indistinguishable
