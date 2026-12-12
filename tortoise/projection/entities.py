@@ -6229,6 +6229,15 @@ class _EntityHandlers:
         # a suppressed re-index of a row an earlier sweep embedded keeps a vector for the
         # old text. That arm is #15945 (the fold is meant to leave the row vectorless and
         # let the sweep produce the vector: see `graph-scripts/backfill_embeddings.py`).
+        # ⛔ AND COMPARE AGAINST THE EXPRESSION THE REPAIR READS, not the raw property:
+        # `backfill_embeddings.py`'s Document surface embeds `coalesce(n._searchText,
+        # n.title)` (the same `title` fallback the MERGE below writes), so on a PRE-#125
+        # `:Source` — `_searchText` NULL, vector encoded from the title — a re-write carrying
+        # that same title would look like a MOVE against the NULL property and clear a vector
+        # that still describes the row exactly (#15942 review; measured both ways). Do NOT
+        # "simplify" the two-sided coalesce to `$st <> s._searchText` — that IS the regression.
+        # The reachability of this block guarantees `$st` is truthy (above), so the post-write
+        # text is `$st` and the right-hand side is the text BEFORE the write.
         if _encode_attempted:
             clear_stale_embedding(
                 self.g, "(s:Source {url:$id})", "s", {"id": did, "st": st},
@@ -7217,14 +7226,10 @@ class _EntityHandlers:
         # text and never leaves a stale vector. The opposite bias — missing a move — is the
         # defect, so the coalesce makes a NULL stored part compare equal to an empty one
         # (the composition drops both) rather than dropping out of the test.
-        # ⛔ AND COMPARE AGAINST THE EXPRESSION THE REPAIR READS, not the raw property:
-        # `backfill_embeddings.py`'s Document surface embeds
-        # `coalesce(n._searchText, n.title)` (the same `title` fallback this fold writes),
-        # so on a PRE-#125 `:Source` — `_searchText` NULL, vector encoded from the title — a
-        # re-write carrying that same title used to look like a MOVE against the NULL
-        # property and cleared a vector that still described the row exactly (#15942 review).
-        # The reachability of this block already guarantees `$st` is truthy (see above), so
-        # the post-write text IS `$st`; the right-hand side is the text BEFORE the write.
+        # ⛔ AND THIS FOLD NEEDS NO "text is non-empty" GUARD for the same reason the block is
+        # reachable at all: `encode_attempted` is set only inside
+        # `event_content.strip() and _derived_mirror_required("event")`, so the three parts
+        # written by `props` compose NON-EMPTY text on every path that gets here.
         # ⛔ EMITTED ONLY when an encode was ATTEMPTED (see `encode_attempted`), so the
         # `#13610` retirement arm is untouched, and only on the plain path — the guarded
         # (meeting) merge writes NO embedding clause at all (`_event_guarded_merge` is a
