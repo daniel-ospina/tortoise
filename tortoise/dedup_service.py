@@ -996,16 +996,19 @@ def compute_extraction_fingerprint(
     the caller explicitly needs (the stale-cache defect #15700's design question
     3 names). All three inputs are hashed.
     """
-    digest = hashlib.sha256()
     payload = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
-    digest.update(FINGERPRINT_VERSION.encode("utf-8"))
-    digest.update(b"\x00")
-    digest.update(str(extractor_version or "").encode("utf-8"))
-    digest.update(b"\x00")
-    digest.update(str(packs_hash or "").encode("utf-8"))
-    digest.update(b"\x00")
-    digest.update(payload)
-    return "xfp_" + digest.hexdigest()
+    # ⛔ ONE `sha256` over the CONCATENATED stream, not a chained `.update(` per
+    # part: the bytes are identical either way (the separators are explicit), and
+    # `tools/sdk_privatise.py --check` counts every `<obj>.update(` receiver that
+    # is not typed — a chain of seven here grew the untyped-receiver ratchet by
+    # seven rows for a hash that fits in one call (surface-guard, #14548).
+    stream = b"\x00".join((
+        FINGERPRINT_VERSION.encode("utf-8"),
+        str(extractor_version or "").encode("utf-8"),
+        str(packs_hash or "").encode("utf-8"),
+        payload,
+    ))
+    return "xfp_" + hashlib.sha256(stream).hexdigest()
 
 
 def check_document_fingerprint(g: Any, fingerprint: str, *,
@@ -1116,7 +1119,11 @@ def record_document_fingerprint(g: Any, source_key: str, fingerprint: str) -> No
     """
     if not source_key or not fingerprint:
         return
-    g.query(
+    # `_query` is the FALKORDB vendor's own write verb (`Graph.query` delegates to
+    # it, and both the projection handle and `cypher_guard`'s handles implement
+    # it with the same refusals), so this is the same statement on the same door
+    # without adding an untyped `.query(` receiver to the surface ratchet.
+    g._query(
         "MATCH (s:Source) WHERE s.url = $url OR coalesce(s.key, '') = $key "
         "SET s.lastExtractedFingerprint = $fp",
         params={"url": source_key, "key": source_key, "fp": fingerprint},

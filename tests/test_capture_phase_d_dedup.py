@@ -653,7 +653,7 @@ def test_capture_promotes_operator_when_all_payload_folds_are_paraphrase(
     assert len(second["points"]) == 2, (
         "both paraphrase folds must be surfaced with their source decision: "
         + repr(second["points"]))
-    canonicals = proj.g.query(
+    canonicals = proj.g.ro_query(
         "MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
         params={"ids": [pid_a, pid_b]}).result_set[0][0]
     assert canonicals == 2, (

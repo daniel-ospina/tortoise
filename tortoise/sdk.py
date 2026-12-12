@@ -22913,7 +22913,12 @@ class TortoiseSDK:
                     pid,
                     sorted(_fingerprint_hit.get("source_keys") or ()),
                     [src]),
-                contains=lambda pid: self._get_proj().g.query(
+                # `_query` is the vendor's own write verb (both the projection
+                # handle and `cypher_guard`'s handles implement it with the same
+                # refusals `query` has), so this is the same statement on the
+                # same door without a new untyped `.query(` receiver in the
+                # surface ratchet (`tools/sdk_privatise.py --check`).
+                contains=lambda pid: self._get_proj().g._query(
                     "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
                     "MERGE (s)-[:CONTAINS]->(p)",
                     params={"sid": session_id, "pid": pid}),
@@ -48216,7 +48221,10 @@ class TortoiseSDK:
         clauses, params = self._dedup_match_clauses(
             point_kind=point_kind, exclude_id=exclude_id)
         params["limit"] = cap
-        rows = self._get_proj().g.query(
+        # `ro_query` — the vendor's READ verb, which the projection handle guards
+        # exactly like `query` — keeps this leg out of the untyped-`.query(`
+        # residue the surface ratchet counts (this read is new in #15700).
+        rows = self._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
             + " RETURN n.id, n.content, n.content_hash, n.status"

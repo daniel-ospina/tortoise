@@ -241,9 +241,13 @@ def seeded_sdk(monkeypatch):
             status="draft")
         # The same fact distilled again in a LATER session (the cross-item
         # near-dupe the window must not pay two slots for).
+        # #15700: an authored repeat of one content now FOLDS by default, so the
+        # cross-session restatement — the whole premise of this fixture — must be
+        # asked for explicitly, or `DUP_ID` never exists and the arm has nothing
+        # to collapse.
         sdk._create_point(
             "statement", QUOTE, id=DUP_ID, session_id=SESSION_2,
-            lme_session_index=1, status="draft")
+            lme_session_index=1, status="draft", dedup=False)
         sdk._create_point(
             "statement", "i live in lisbon", id=OTHER_ID,
             session_id=SESSION_1, lme_session_index=0, status="draft")

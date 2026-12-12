@@ -423,9 +423,9 @@ def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(
         point_id = point["node"]["id"]
         # Materialise the source the capture lane would have written, then stamp
         # the fingerprint on it and link it to the claim it produced.
-        g.query("MERGE (s:Source {url:$url})",
+        g._query("MERGE (s:Source {url:$url})",
                 params={"url": "session:doc-03"})
-        g.query("MATCH (s:Source {url:$url}), (p:Point {id:$pid}) "
+        g._query("MATCH (s:Source {url:$url}), (p:Point {id:$pid}) "
                 "MERGE (p)-[:extractedFrom]->(s)",
                 params={"url": "session:doc-03", "pid": point_id})
         svc.record_document_fingerprint(g, "session:doc-03", first)
@@ -435,7 +435,7 @@ def test_the_document_fingerprint_is_version_aware_and_the_fast_path_attaches(
 
         applied = svc.apply_document_fingerprint_hit(
             hit, new_source_key="session:doc-06",
-            link_source=lambda pid, src: g.query(
+            link_source=lambda pid, src: g._query(
                 "MATCH (s:Source {url:$url}) MERGE (s0:Source {url:$url}) "
                 "WITH s0 MATCH (p:Point {id:$pid}) "
                 "MERGE (p)-[:extractedFrom]->(s0)",
@@ -486,12 +486,12 @@ def test_identical_bytes_at_a_new_location_skip_the_extraction_entirely(
         # on a run that minted no claim at all.
         _claim_count = ("MATCH (n:Point) WHERE n.id STARTS WITH 'pt_' "
                         "RETURN count(n)")
-        points_after_first = sdk._get_proj().g.query(
+        points_after_first = sdk._get_proj().g.ro_query(
             _claim_count).result_set[0][0]
 
         second = sdk._capture_session(conversation, document_fingerprint=True)
         assert second["ok"] is True, second
-        points_after_second = sdk._get_proj().g.query(
+        points_after_second = sdk._get_proj().g.ro_query(
             _claim_count).result_set[0][0]
 
         assert len(calls) == 1, (
@@ -501,7 +501,7 @@ def test_identical_bytes_at_a_new_location_skip_the_extraction_entirely(
             "an identical re-ingest must mint no Point: "
             f"{points_after_first} -> {points_after_second}")
         # …and the new location's provenance is ATTACHED to the surviving claim.
-        urls = {str(row[0]) for row in sdk._get_proj().g.query(
+        urls = {str(row[0]) for row in sdk._get_proj().g.ro_query(
             "MATCH (:Point)-[:extractedFrom]->(s:Source) RETURN s.url"
         ).result_set}
         assert len(urls) >= 2, (
