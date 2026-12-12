@@ -1433,5 +1433,68 @@ def test_the_writer_transforms_are_applied_PER_SECTION_not_uniformly():
 
 
 
+def test_each_section_is_keyed_on_the_field_the_writer_reads():
+    """Five arms where one section's field, key or population was borrowed from another.
+
+    * a POINT's kind is `pointKind` — the writer never reads `kind` there — so an
+      emission carrying only `kind` LANDS `statement`; scoring it as the carried kind
+      reported a MATCH for a miss. An EVENT mirrors it on `eventKind`;
+    * an ENTITY's kind is `kind` (the same field `_entity_payload_kind` keys on), so an
+      emission whose `objectKind` disagrees must be scored on `kind`;
+    * an operator is admitted on its TARGET PAIR (`MITIGATES` with no pair is dropped)
+      and on sides compared in the writer's `_norm` space (two spellings that fold
+      together are a self-edge and are dropped);
+    * an ENTITY that is `unclassified` and one that is `core:other` are ONE node — the
+      sentinel is repaired before the `(name, kind)` key;
+    * an operator's endpoints resolve against the PAYLOAD population, so a point the
+      `#10360` rule drops cannot claim a spelling the writer resolves to a surviving
+      Event.
+    """
+    # ── the point/event kind field ───────────────────────────────────────────
+    pt_row = _row(1, "A", "the release gate requires a second approval", "`agent-ops:rule`")
+    pt = probe.score([pt_row], {"points": [{"content": "the release gate requires a second "
+                                                       "approval",
+                                            "kind": "agent-ops:rule"}]}, 0.45, menu=MENU)
+    assert pt["items"][0]["emitted_kind"] == "statement", pt["items"][0]
+    assert pt["items"][0]["kind_match"] is False, pt["items"][0]
+
+    # ── the entity kind is `kind`, not `objectKind` ──────────────────────────
+    ent_row = _row(2, "A", "Retention Policy owns this", "`core:team`")
+    ent = probe.score([ent_row], {"entities": [{"name": "Retention Policy",
+                                                "objectKind": "core:team",
+                                                "kind": "core:other"}]}, 0.45, menu=MENU)
+    assert ent["items"][0]["emitted_kind"] == "core:other", ent["items"][0]
+
+    # ── the operator's target pair and its fold-space sides ──────────────────
+    op_row = _row(3, "A", "claim one", "`agent-ops:rule`")
+    claim = {"content": "claim one", "pointKind": "statement"}
+    no_pair = probe.score([op_row], {"points": [claim], "operators": [
+        {"op_type": "MITIGATES", "src": "claim one", "dst": "claim two"}]}, 0.45, menu=MENU)
+    assert no_pair["emitted_operators"] == 0, no_pair
+    fold_self = probe.score([op_row], {"points": [claim], "operators": [
+        {"op_type": "IMPL", "src": "Claim One", "dst": "claim  one"}]}, 0.45, menu=MENU)
+    assert fold_self["emitted_operators"] == 0, fold_self
+
+    # ── the entity key is repaired before it is a key ────────────────────────
+    dup = probe.score([ent_row], {"entities": [{"name": "Retention Policy",
+                                                "kind": "unclassified"},
+                                               {"name": "Retention Policy",
+                                                "kind": "core:other"}]}, 0.45, menu=MENU)
+    assert dup["emitted_entities"] == 1, dup
+
+    # ── a dropped carrier owns no operator endpoint ──────────────────────────
+    drop_row = _row(4, "A", "the p95 hit 4.0 seconds", "`core:statement`")
+    dropped = probe.score([drop_row], {
+        "points": [{"content": "the p95 hit 4.0 seconds",
+                    "quote": "the p95 hit 5.5 seconds", "pointKind": "statement"}],
+        "events": [{"content": "the p95 hit 4.0 seconds", "eventKind": "core:occurrence"}],
+        "operators": [{"op_type": "IMPL", "src": "the p95 hit 4.0 seconds",
+                       "dst": "something else"}]}, 0.45, menu=MENU)
+    assert dropped["emitted_points"] == 0, dropped
+    item = dropped["items"][0]
+    assert item["bucket"] == "event" and item["linked"] is True, item
+
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))

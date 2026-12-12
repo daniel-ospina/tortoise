@@ -209,15 +209,17 @@ import s1_survival as S  # noqa: E402
 #: entity carries NO `content`/`description`, which is exactly why it needs the
 #: name-containment rule below; the extra entity fields are read defensively
 #: because a STORED row carries its own free text, and joining them cannot lose a
-#: match. The KIND fields are read in order: the graph's stored spellings
-#: (`objectKind`/`subjectKind`) first, then the emission's own `kind`.
+#: match. The KIND field is the ONE field the writer READS for that section — `pointKind`,
+#: `kind`, `eventKind`. ⛔ Not a preference order: `execute_embed` never reads `kind` on a
+#: point or an event, and never reads `objectKind`/`subjectKind` on an emission, so
+#: accepting them scored a kind the graph does not land (round-11 review).
 BUCKETS = (
-    ("point", "points", ("content", "name"), ("pointKind", "kind"), False),
+    ("point", "points", ("content", "name"), ("pointKind",), False),
     ("entity", "entities",
      ("name", "note", "description", "rationale", "summary", "content"),
-     ("objectKind", "subjectKind", "kind"), True),
+     ("kind",), True),
     ("event", "events", ("content", "name", "description", "summary"),
-     ("eventKind", "kind"), False),
+     ("eventKind",), False),
 )
 
 #: How many content words a NAME must carry before containment may credit a row.
@@ -467,6 +469,15 @@ def _entity_payload_kind(item: dict) -> str:
         from tortoise.extractor_v2 import _ENTITY_FALLBACK
 
         kind = _ENTITY_FALLBACK["kind"]
+    # ⛔ the `unclassified` SENTINEL is repaired before the key, exactly as
+    # `execute_embed` does (`elif kind.lower() == UNCLASSIFIED: kind = _ENTITY_FALLBACK`),
+    # and it needs no vocabulary. Without it two emissions of ONE name — `unclassified`
+    # and `core:other` — were two nodes here and one to the writer (round-11 review).
+    from tortoise.extractor_v2 import _ENTITY_FALLBACK as _EF
+    from tortoise.extractor_v2 import UNCLASSIFIED as _UNCLASSIFIED
+
+    if str(kind).strip().lower() == _UNCLASSIFIED:
+        kind = _EF["kind"]
     return str(kind).strip()
 
 
@@ -814,11 +825,28 @@ def _operator_admitted(op: dict) -> bool:
     the report printed `1 operators` while every operator named was credited nothing
     (round-10 review).
     """
-    if str(op.get("op_type") or "").upper() not in OPERATOR_TYPES:
+    op_type = str(op.get("op_type") or "").upper()
+    if op_type not in OPERATOR_TYPES:
         return False
     src = str(op.get("src") or "").strip()
     dst = str(op.get("dst") or "").strip()
-    return bool(src) and bool(dst) and src != dst
+    if not src or not dst:
+        return False
+    # ⛔ the writer compares the RESOLVED ids, which are `_norm`-keyed, so two
+    # spellings that fold together are ONE node and the self-edge gate drops the
+    # operator. Comparing raw strings kept it (round-11 review).
+    if _fold(src) == _fold(dst):
+        return False
+    if op_type == "MITIGATES":
+        # ⛔ a MITIGATES with no usable target PAIR is dropped whole
+        # (`_mitigation_target_warning("", "")` → "target edge not emitted … dropped").
+        target = op.get("target") or op.get("target_edge") or {}
+        if not isinstance(target, dict):
+            return False
+        if not str(target.get("src") or "").strip() \
+                or not str(target.get("dst") or "").strip():
+            return False
+    return True
 
 
 def _operator_endpoints(embed_list: dict,
@@ -878,8 +906,13 @@ def _operator_endpoints(embed_list: dict,
       is a safe local default, not a model of that path — an emission in that shape
       is a `s5_failed` capture, and this instrument still scores the rest of it.
     """
-    points = _as_dicts(embed_list.get("points") or [], mapping_ok=False)
-    events = _as_dicts(embed_list.get("events") or [], mapping_ok=False)
+    # ⛔ the ONE population (see `_payload_items`): a carrier the write path DROPS owns
+    # no id, so it can neither resolve nor claim the bucket — building these from the
+    # raw section let a `#10360`-refused point own a spelling the writer resolves to a
+    # surviving EVENT, so the operator was credited to the wrong bucket and the row
+    # read as unconnected (round-11 review).
+    points = _payload_items(embed_list, "point", "points")
+    events = _payload_items(embed_list, "event", "events")
     atoms = points + events
     resolve = _resolver([_name_of(a) for a in atoms])
     entities = {_fold(n) for n in entity_names if n}
