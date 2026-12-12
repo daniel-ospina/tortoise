@@ -6231,13 +6231,21 @@ class _EntityHandlers:
         # let the sweep produce the vector: see `graph-scripts/backfill_embeddings.py`).
         # ⛔ AND COMPARE AGAINST THE EXPRESSION THE REPAIR READS, not the raw property:
         # `backfill_embeddings.py`'s Document surface embeds `coalesce(n._searchText,
-        # n.title)` (the same `title` fallback the MERGE below writes), so on a PRE-#125
-        # `:Source` — `_searchText` NULL, vector encoded from the title — a re-write carrying
-        # that same title would look like a MOVE against the NULL property and clear a vector
-        # that still describes the row exactly (#15942 review; measured both ways). Do NOT
-        # "simplify" the two-sided coalesce to `$st <> s._searchText` — that IS the regression.
-        # The reachability of this block guarantees `$st` is truthy (above), so the post-write
-        # text is `$st` and the right-hand side is the text BEFORE the write.
+        # n.title)`. BOTH halves of the two-sided coalesce below are load-bearing, and a
+        # "simplification" loses a real case in each direction (both measured on the
+        # embedded lane, #15942 review):
+        #   * `$st <> s._searchText` is NULL-FALSY against a NULL property, so on a PRE-#125
+        #     `:Source` (`_searchText` NULL, vector encoded from the title) a re-write that
+        #     MOVES the title would NOT clear — the stale vector survives, which is
+        #     #13451's false PASS. The `coalesce(s._searchText, s.title, '')` right-hand
+        #     side is what makes that move visible;
+        #   * `coalesce($st, '') <> coalesce(s._searchText, '')` — the form this replaced —
+        #     compares against the raw property, so a SAME-title re-write on that row reads
+        #     as a move (`'Doc' <> ''`) and clears a vector that still describes the row.
+        # The two-sided form therefore clears exactly when the text the repair would read
+        # has changed, in both directions. The reachability of this block guarantees `$st`
+        # is truthy (see above), so the post-write text is `$st` and the right-hand side is
+        # the text BEFORE the write.
         if _encode_attempted:
             clear_stale_embedding(
                 self.g, "(s:Source {url:$id})", "s", {"id": did, "st": st},
