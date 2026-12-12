@@ -1020,9 +1020,6 @@ export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
 export STUB_412=1
 export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
-# The OTHER spelling's GET fails, so the case covers both arms in one run: a
-# READABLE foreign body (`_.json`) and an UNREADABLE one (`global.json`).
-export STUB_GET_ONLY_CANONICAL=1
 export GH_ISSUE_STATE=open
 run_driver
 assert_eq "$RC" 1 "21c. the platform incident is still RED (1)"
@@ -1034,8 +1031,30 @@ assert_not_contains "$OUT" "recorded recurrence" \
   "21c. the platform recurrence is not pinned onto the team's issue"
 assert_not_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" \
   "21c. neither sentinel is OVERWRITTEN with an issue number (the team's object survives)"
+
+# ── 21d. a READ FAILURE is not diagnosed as a foreign writer (#3402 review) ──
+# `_.json` holds a readable foreign body while `global.json`'s GET fails. Both
+# spellings are unusable, but the reason differs — and telling an operator that
+# "another incident" holds the key when R2 simply did not answer sends them after
+# the wrong surface (and repeats hourly for the outage's duration).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body false '"REGISTRY_STREAM_KEY not set"' null)"
+export STUB_412=1
+export STUB_GET_BODY='{"kind":"SWEEP_CONFIG_ERROR","team_id":"_","issue_number":42}'
+export STUB_GET_ONLY_CANONICAL=1     # `global.json`'s GET FAILS
+export GH_ISSUE_STATE=open
+run_driver
+assert_eq "$RC" 1 "21d. the platform incident is still RED (1)"
 assert_contains "$OUT" "its body could not be read" \
-  "21c. the unreadable spelling is named, not silently skipped"
+  "21d. the unreadable spelling is named, not silently skipped"
+assert_contains "$OUT" "could not establish a dedup point" \
+  "21d. the refusal fires"
+assert_not_contains "$OUT" "occupied by ANOTHER incident's sentinel" \
+  "21d. a failed read is NOT diagnosed as a foreign writer"
+assert_not_match "$(cat "$LOG")" "AWS put-object body=\{\"kind\":\"SWEEP_CONFIG_ERROR\",\"issue_number\":[0-9]" \
+  "21d. nothing is overwritten on an unattributable spelling"
 
 # ── 22. 412 + R2 object with a CLOSED issue_number → re-files ───────────────
 reset_case
@@ -1142,6 +1161,11 @@ run_driver
 assert_eq "$RC" 0 "29. healthy run exits 0"
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/_.json" "29. the driver dedup object is deleted on resolve"
 assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/APP_DOWN/global.json" "29. the legacy spelling is deleted too (#2844)"
+# #3402 review: the guard must not cry wolf. The alias set names a spelling this
+# incident does not hold, and an ABSENT key is not a suspected foreign sentinel —
+# a false "could not be read" on every resolve makes the real warning worthless.
+assert_not_contains "$OUT" "could not be read" \
+  "29. an ABSENT spelling is skipped SILENTLY (no false foreign-sentinel warning)"
 
 # ── 29b. a FAILED close keeps the dedup object (cycle-2 review P1) ─────────
 # The shell twin of the Python P0: deleting the object on a failed PATCH leaves

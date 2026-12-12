@@ -620,13 +620,30 @@ r2_put_once() { # key body_file -> 0 created, 1 already exists, 2 UNRESOLVED (lo
 r2_get() { # key -> body (empty on failure)
   aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null || true
 }
-r2_get_checked() { # key -> body on stdout; rc 0 only when the READ succeeded
-  # `r2_get` collapses "absent" and "UNREADABLE" into "", which is fine for a
-  # caller that only wants an issue number. A caller that must decide whether an
-  # object is SAFE TO TOUCH cannot use it: an empty body from a failed GET is not
-  # an empty object (#3402). This is the same call without the `|| true`, so the
-  # exit status answers the question "did the read happen".
-  aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null
+r2_get_state() { # key -> body on stdout; rc 0 read OK, 1 ABSENT, 2 READ FAILED
+  # `r2_get` collapses ABSENT, UNREADABLE and a genuinely empty body into "", and
+  # a caller deciding whether an object is SAFE TO ADOPT OR DELETE needs the three
+  # told apart (#3402): an absent key is nothing to do, a failed read means
+  # ownership is UNKNOWN (never take it), and an empty body claims nothing.
+  # NoSuchKey is the only absence signal the CLI gives; everything else is a
+  # failure, so an unmodelled error falls to 2 — the direction that keeps the
+  # object.
+  local out err
+  # stderr goes to its own file so the BODY stays pure on the success path (a CLI
+  # warning merged into it would fail the JSON parse and read as unattributable).
+  err="${TMPDIR:-/tmp}/r2-get-state.$$.err"
+  if out="$(aws s3api get-object --endpoint-url "$R2_ENDPOINT" \
+      --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>"$err")"; then
+    rm -f "$err"
+    printf '%s' "$out"
+    return 0
+  fi
+  out="$(cat "$err" 2>/dev/null || true)"
+  rm -f "$err"
+  case "$out" in
+    *NoSuchKey*|*"404"*) return 1 ;;
+  esac
+  return 2
 }
 r2_delete() { # key — delete-to-resolve (the alert_store lifecycle contract)
   aws s3api delete-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" >/dev/null 2>&1 || true
@@ -901,10 +918,19 @@ gh_close() { # number comment kind id -> 0 ONLY when the close was CONFIRMED 2xx
     # (the next recurrence then files a duplicate, #2844 inverted).
     local _k _body
     while IFS= read -r _k; do
-      if ! _body="$(r2_get_checked "$_k")"; then
-        # The READ failed, so the body is unknown — and taking another incident's
-        # sentinel on a failed read is unrecoverable cross-talk (=its OPEN issue
-        # stranded, a duplicate on its next recurrence). Keep it and say so.
+      _body="$(r2_get_state "$_k")" && _st=0 || _st=$?
+      if [ "$_st" = "1" ]; then
+        # ABSENT: the alias set names a spelling this incident routinely does not
+        # hold (one of `_.json`/`global.json`), and absence is not a suspected
+        # foreign sentinel — silence here, or the guard cries wolf on EVERY
+        # resolve and the real cross-talk warning becomes indistinguishable.
+        continue
+      fi
+      if [ "$_st" = "2" ]; then
+        # The READ failed, so ownership is unknown — and taking another
+        # incident's sentinel on a failed read is unrecoverable cross-talk (its
+        # OPEN issue stranded, a duplicate on its next recurrence). Keep it and
+        # say so.
         log "resolve: keeping ${_k} — its body could not be read, so it is not proven to be this incident's"
         continue
       fi
@@ -1158,40 +1184,54 @@ file_alert() { # kind title body dedup_id
   # backfilling would overwrite the other one. The platform has two spellings, so
   # the next one is normally free.
   rc=2
+  _done=""
   _foreign=""
+  _unreadable=""
   for _cand in $(alert_keys_all "$kind" "$id"); do
-    _foreign=""
     if r2_put_once "$_cand" "$tmp"; then
       rc=0
       key="$_cand"
+      _done=1
       break
     else
       rc=$?
     fi
-    if [ "$rc" = "2" ]; then break; fi
-    if ! _body="$(r2_get_checked "$_cand")"; then
+    if [ "$rc" = "2" ]; then _done=1; break; fi
+    _body="$(r2_get_state "$_cand")" && _st=0 || _st=$?
+    if [ "$_st" = "2" ]; then
       # `r2_put_once` said the object EXISTS and the READ failed, so its body
       # (and therefore whose sentinel it is) is unknown. Adopting or overwriting
       # it would take another incident's only dedup point — try the next
       # spelling instead, exactly as `gh_close` does before a delete.
       log "dedup: ${kind} spelling ${_cand} exists but its body could not be read (#3402) — leaving it and trying this incident's next spelling"
+      _unreadable=1
+      rc=2
+      continue
+    fi
+    if [ "$_st" = "0" ] && [ -n "$_body" ] && ! object_owned_by "${id:-}" "$_body"; then
+      log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
       _foreign=1
       rc=2
       continue
     fi
-    if [ -z "$_body" ] || object_owned_by "${id:-}" "$_body"; then
-      key="$_cand"
-      break
-    fi
-    log "dedup: ${kind} spelling ${_cand} holds ANOTHER incident's sentinel (#3402) — trying this incident's next spelling"
-    _foreign=1
-    rc=2
+    # Nothing there (the 412 winner vanished: `_st` = 1), an empty body, or this
+    # incident's own sentinel — take the create-once point here.
+    key="$_cand"
+    _done=1
+    break
   done
-  if [ -n "$_foreign" ] && [ "$rc" = "2" ]; then
-    # Every spelling is occupied by another incident's object. There is no honest
-    # create-once point left, and adopting (or overwriting) one is exactly the
-    # corruption this guard prevents — refuse LOUDLY instead.
-    fail "dedup: every spelling of ${kind}/${id:-_} is occupied by ANOTHER incident's sentinel (#3402) — refusing to adopt or overwrite it; filing DEFERRED"
+  if [ -z "$_done" ] && [ "$rc" = "2" ] && { [ -n "$_foreign" ] || [ -n "$_unreadable" ]; }; then
+    # Every spelling is unusable. There is no honest create-once point left, and
+    # adopting (or overwriting) one is exactly the corruption this guard
+    # prevents — refuse LOUDLY instead, naming the reason that was OBSERVED: a
+    # failed read is NOT evidence of a foreign writer, and diagnosing an R2 read
+    # fault as "another incident holds the key" sends the operator to the wrong
+    # surface.
+    if [ -n "$_unreadable" ]; then
+      fail "dedup: could not establish a dedup point for ${kind}/${id:-_} — a spelling exists but its body could not be read (#3402); refusing to adopt or overwrite what was not proven ours; filing DEFERRED"
+    else
+      fail "dedup: every spelling of ${kind}/${id:-_} is occupied by ANOTHER incident's sentinel (#3402) — refusing to adopt or overwrite it; filing DEFERRED"
+    fi
     LOUD=1
     rm -f "$tmp"
     return 0

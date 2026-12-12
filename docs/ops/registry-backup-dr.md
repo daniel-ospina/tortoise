@@ -921,9 +921,10 @@ which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
 recovery-count paths all skip an object whose body belongs to another incident —
 an alias is never adopted, overwritten, deleted or counted for an incident it
 does not belong to. A DELETE additionally requires a body it could actually READ
-or a key the HEAD-check cannot find: `r2_get` collapses "absent" and
-"unreadable" into "", and taking another incident's sentinel on a failed read is
-unrecoverable cross-talk while keeping a stale object only delays a re-file. The
+(`r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart): taking another
+incident's sentinel on a failed read is unrecoverable cross-talk, while an absent
+key is simply nothing to delete and is skipped silently — a false
+"could-not-read" on every resolve would make the real warning worthless. The
 body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
 because they disagreed on one input — an empty `team_id` beside a set `org_id`,
 where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
