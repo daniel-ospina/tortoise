@@ -1,0 +1,68 @@
+{
+  "schema": "capstone-preregistration-v1",
+  "issue": 11935,
+  "epic": 11934,
+  "document": "docs/evidence/11935-capstone/PRE-REGISTRATION.md",
+  "document_sha256": "28bfb2ae72555daa69d52fbc682f68611bbad882d6e31f63f18e5b7670a92bce",
+  "required_criteria": [
+    "L1",
+    "L2",
+    "L3",
+    "L4",
+    "L5",
+    "L6",
+    "L7"
+  ],
+  "criteria": [
+    {
+      "id": "L1",
+      "metric": "impl_up_and_nand_down_delta",
+      "denominator": 2,
+      "comparator": ">=",
+      "threshold": 0.1,
+      "required_passes": 2
+    },
+    {
+      "id": "L2",
+      "metric": "decision_table_total_cells",
+      "denominator": 576,
+      "comparator": "==",
+      "threshold": 576
+    },
+    {
+      "id": "L3",
+      "metric": "read_legs_excluding_retired",
+      "denominator": 5,
+      "comparator": "==",
+      "threshold": 5
+    },
+    {
+      "id": "L4",
+      "metric": "cascade_and_honest_denominator_invariants",
+      "denominator": 3,
+      "comparator": "==",
+      "threshold": 3
+    },
+    {
+      "id": "L5",
+      "metric": "target_revision_invalidation_and_rederivation",
+      "denominator": 3,
+      "comparator": "==",
+      "threshold": 3
+    },
+    {
+      "id": "L6",
+      "metric": "rebuild_all_derived_prop_parity_rows",
+      "denominator": 4,
+      "comparator": "==",
+      "threshold": 4
+    },
+    {
+      "id": "L7",
+      "metric": "explain_surface_names_reading_target_comparison",
+      "denominator": 4,
+      "comparator": "==",
+      "threshold": 4
+    }
+  ]
+}
