@@ -139,7 +139,7 @@ test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no
     'the CTA mints through wizardMintDurableKey (silent, never-expiring)',
   )
   assert.match(affordance, /'Create an API key'/, 'the CTA is labelled for the dead-end user')
-  assert.match(affordance, /I already have a key — paste it instead/,
+  assert.match(affordance, /Paste a saved key/,
     'owner/admin can paste a key they already hold')
 })
 
@@ -1914,7 +1914,7 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
 // visibility window AND the recovery path are now stated on their own line.
 test('#3218: the key surfaces state the visibility window + the recovery path, never "shown once"', () => {
   const connect = connectStep()
-  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup\. Need another\? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one\.`/,
+  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible only while you're on this step\. Save it in your password manager \(like 1Password\) now, because we can't show it again after you leave setup\. You can create or rotate keys anytime on the API Keys page\.`/,
     'ONE shared note so the three key surfaces cannot drift')
   assert.doesNotMatch(connect, /shown once/,
     'the connect step must not claim the plaintext is unrecoverable-after-one-paint')

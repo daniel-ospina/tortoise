@@ -314,7 +314,7 @@ test('#4885 falsifiability: a re-pointed caption (the data it must agree with) f
   const a = analyse(mutated)
   assert.deepEqual(census(a.described), PROSE_CENSUS, 'the census is unchanged by a re-point')
   const { rendered } = await observeOne(a, mutated, byIndex(VERIFY_CAPTION), 're-pointed caption')
-  assert.equal(rendered.renders[0].text, 'Give this prompt to your agent to connect Tortoise:',
+  assert.equal(rendered.renders[0].text, 'Paste this into your agent to connect Tortoise:',
     'the re-pointed caption renders the OTHER caption')
   assert.notDeepEqual(rendered.renders, snapshot.nodes[VERIFY_CAPTION].renders,
     'the pin must reject the re-pointed caption')

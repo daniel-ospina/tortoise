@@ -1504,7 +1504,7 @@ def test_owner_connect_step_paste_toggle_reaches_prompt_card(page: Page) -> None
     expect(page.get_by_role("button", name="Use an existing key")).to_be_visible()
     assert "already has an API key" in page.locator("body").inner_text(), \
         "#3783: the step must name the key that already exists"
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     expect(page.locator("#wizard-paste-row")).to_be_visible(timeout=5_000)
     page.get_by_label("Paste an API key").fill(PASTED_KEY)
     page.get_by_role("button", name="Use this key").click()
@@ -1530,7 +1530,7 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     _seed_cookie(page, f"u-refuse-{refusal}")
     cap = _wire(page, role="owner", key_rows=[row] if row else [])
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
     # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
@@ -1556,7 +1556,7 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     _seed_cookie(page, "u-malformed")
     _wire(page, role="owner")
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     use = page.get_by_role("button", name="Use this key")
     assert use.is_disabled(), "an empty paste box must not be submittable"
     page.get_by_label("Paste an API key").fill("not-a-tortoise-key")
@@ -1722,7 +1722,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     assert page.locator("#wizard-paste-row").count() == 0
     # … so the alert must be visible OUTSIDE it, and the user can retry or paste.
     expect(page.get_by_role("button", name="Create an API key")).to_be_enabled()
-    expect(page.get_by_role("button", name="I already have a key — paste it instead")).to_be_visible()
+    expect(page.get_by_role("button", name="Paste a saved key")).to_be_visible()
     # #14907 un-gated the instructions; the failed mint must not leave a key in one.
     assert "tt_" not in " ".join(
         page.locator(".wizard-prompt-card").all_inner_texts())

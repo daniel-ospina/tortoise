@@ -196,3 +196,15 @@ test('#15763: Step 5 starter prompts offer 3 role options, default to DECIDE_PRO
   }
   assert.ok(!DECIDE_PAYOFF_NOTE.includes('—'), 'Step 5 payoff note must not contain an em dash')
 })
+
+test('#16016: separate-key mode never emits a Key: placeholder or forces shell profile, and prompts for password manager / secret store', () => {
+  for (const harness of ['pi', 'cursor', 'claude', 'codex', 'hermes', 'antigravity']) {
+    const prompt = wizardPromptText(harness, 1, KEY, 'separate')
+    assert.ok(!prompt.includes(`Key: ${KEY}`), `${harness}: separate mode must not embed the key`)
+    assert.ok(!/^Key:/m.test(prompt), `${harness}: separate mode must not leave a Key: paste placeholder`)
+    assert.ok(!/Save it to my shell profile/i.test(prompt), `${harness}: separate mode must not force a shell profile edit`)
+    assert.match(prompt, /password manager/i, `${harness}: separate mode must reference the user's password manager / secret store`)
+    assert.match(prompt, /already have access/i, `${harness}: separate mode lets the agent use the secret store directly if it already has access`)
+    assert.ok(!/[—–]/.test(prompt), `${harness}: separate-mode prompt must contain no em/en dashes`)
+  }
+})

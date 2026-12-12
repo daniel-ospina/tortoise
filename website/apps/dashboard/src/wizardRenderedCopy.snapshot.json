@@ -67,7 +67,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Give this prompt to your agent to connect Tortoise:",
+          "text": "Paste this into your agent to connect Tortoise:",
           "tags": []
         }
       ]
@@ -78,7 +78,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Then give it this prompt to verify the connection and file your first memory:",
+          "text": "After restarting, paste this to confirm the connection and save your first memory:",
           "tags": []
         }
       ]
@@ -276,7 +276,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Your API key is inside the block below — keep it private.",
+          "text": "Your API key is inside this prompt, so keep it private.",
           "tags": []
         }
       ]
@@ -287,7 +287,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "text": "Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create or rotate keys anytime on the API Keys page.",
           "tags": []
         }
       ]
@@ -314,7 +314,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "text": "Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create or rotate keys anytime on the API Keys page.",
           "tags": []
         }
       ]
@@ -378,7 +378,7 @@
       "renders": [
         {
           "label": "",
-          "text": "Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.",
+          "text": "Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create or rotate keys anytime on the API Keys page.",
           "tags": []
         }
       ]
