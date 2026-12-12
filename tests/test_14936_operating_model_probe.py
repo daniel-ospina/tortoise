@@ -507,14 +507,25 @@ def test_the_preexisting_link_paths_still_count():
     must pass `bind_point_subjects` — a §5 Subject kind for the `subject` role and a
     confidence that BINDS (`decide_binding`, default tau_hi 0.7). The negative halves
     live in `test_a_reference_the_writer_refuses_is_not_connectivity`.
+
+    ⛔ The two arms use DIFFERENT entity kinds on purpose: `about_entities` is the
+    topic channel, which the writer SKIPS for a §5 Subject kind (the binder owns that
+    edge), so `core:team` is reachable through a slot and `core:target` through
+    `about_entities` — crediting either on the other route is an over-count.
     """
     row = _row(1, "A", "retention is ninety days", "`agent-ops:rule`")
-    for extra in ({"about_entities": ["Retention"]},
-                  {"slots": {"subject": [{"name": "Retention", "kind": "core:team",
-                                          "confidence": 0.9}]}}):
+    cases = (
+        # the topic channel: a non-Subject Object named by the claim
+        ({"about_entities": ["Retention"]},
+         {"name": "Retention", "kind": "core:target"}),
+        # the binder: a Subject-kind entity reached through a BOUND subject slot
+        ({"slots": {"subject": [{"name": "Retention", "kind": "core:team",
+                                    "confidence": 0.9}]}},
+         {"name": "Retention", "kind": "core:team"}),
+    )
+    for extra, entity in cases:
         item = {"content": "retention is ninety days", "pointKind": "statement", **extra}
-        res = probe.score([row], {"entities": [{"name": "Retention", "kind": "core:team"}],
-                                 "points": [item]}, 0.45, menu=MENU)
+        res = probe.score([row], {"entities": [entity], "points": [item]}, 0.45, menu=MENU)
         assert res["items"][0]["matched"], (extra, res["items"][0])
         assert res["items"][0]["linked"] is True, (extra, res["items"][0])
         assert res["dangling_entity_refs"] == [] and res["unbound_refs"] == [], res
@@ -681,6 +692,72 @@ def test_the_master_list_is_threaded_into_the_slot_cleaning():
     without = probe.score([row], embed, 0.45, menu=MENU)
     assert without["items"][0]["linked"] is False, without["items"][0]
     assert without["unbound_refs"], without
+
+
+def test_a_carrier_or_a_subject_name_the_write_path_drops_credits_nothing():
+    """Five shapes where the probe used to credit an edge the graph never receives.
+
+    Every arm is measured on the writer, and the two failure MODES stay separate:
+    a reference Layer 1 cannot resolve refuses the whole SESSION; everything else
+    costs an edge and the session still commits.
+
+    * the `about_entities` VALUE is ITERATED by the extractor, so a bare string
+      contributes its CHARACTERS and a bare mapping its KEYS — both refused by Layer 1.
+      Wrapping them in a one-element list modelled a container the writer never sees;
+    * an `about_entities` entry naming a §5 SUBJECT-kind entity buys NO edge: the
+      writer skips the topic channel there (`subject_entity_names`) because the binder
+      owns that edge and the binder reads `slots` — so a team named by a claim is
+      connected only if a subject slot names it too;
+    * a reference carried by a POINT whose content is empty credits nothing — the
+      writer drops that point whole (#9906);
+    * a reference carried by an INTRA-BATCH DUPLICATE point is not a session refusal —
+      the duplicate is skipped before the payload, so the surviving session commits.
+      Reporting it as `dangling_entity_refs` claimed the graph receives NOTHING when
+      it receives the survivor.
+    """
+    row = _row(1, "A", "The Retention policy is ninety days", "`agent-ops:rule`")
+    entity = {"name": "Retention policy", "kind": "core:target"}
+    claim = {"content": "retention is ninety days", "pointKind": "statement"}
+
+    def _run(embed):
+        return probe.score([row], embed, 0.45, menu=MENU)
+
+    # ── the CONTAINER is what the writer iterates, not a one-element list ───────
+    for container in ("Retention policy", {"name": "Retention policy"}):
+        res = _run({"entities": [entity],
+                    "points": [{**claim, "about_entities": container}]})
+        assert res["items"][0]["linked"] is False, (container, res["items"][0])
+        assert res["dangling_entity_refs"], (container, res)
+        assert res["unbound_refs"] == [], (container, res)
+
+    # ── a SUBJECT-kind name on the topic channel is no edge ────────────────────
+    res = _run({"entities": [{"name": "Acme", "kind": "core:team"}],
+                "points": [{**claim, "about_entities": ["Acme"]}]})
+    assert res["items"][0]["linked"] is False, res["items"][0]
+    assert res["dangling_entity_refs"] == [], res
+    assert any("subject-kind" in x for x in res["unbound_refs"]), res
+    # …and the SAME entity IS connected through a bound subject slot
+    res = _run({"entities": [{"name": "Acme", "kind": "core:team"}],
+                "points": [{**claim, "slots": {"subject": [
+                    {"name": "Acme", "kind": "core:team", "confidence": 0.9}]}}]})
+    assert res["items"][0]["linked"] is True, res["items"][0]
+
+    # ── a carrier the writer DROPS WHOLE credits nothing ───────────────────────
+    res = _run({"entities": [entity],
+                "points": [{"content": "", "pointKind": "statement",
+                            "about_entities": ["Retention policy"]}]})
+    assert res["items"][0]["matched"] and res["items"][0]["linked"] is False, \
+        res["items"][0]
+    assert res["dangling_entity_refs"] == [], res
+
+    # ── …and a DUPLICATE carrier does not turn into a session refusal ──────────
+    dup = _run({"entities": [entity],
+                "points": [{"content": "retention is ninety days",
+                            "pointKind": "statement"},
+                           {"content": "retention is ninety days",
+                            "pointKind": "statement",
+                            "about_entities": ["Ghost gate"]}]})
+    assert dup["dangling_entity_refs"] == [], dup
 
 
 def test_a_refused_slot_does_not_block_the_other_routes():
