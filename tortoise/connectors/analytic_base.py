@@ -79,11 +79,19 @@ ERASED_MARKER = "[ERASED]"
 
 #: Keys a normalized snapshot payload may NEVER carry. The staging tables are
 #: PII-minimized by design (§4): a raw card number, a billing address, a phone
-#: number, a webhook body or an invoice PDF is the exact material an erasure
-#: request is about, so it must never be persisted to be erased later.
+#: number, an email address, a webhook body or an invoice PDF is the exact
+#: material an erasure request is about, so it must never be persisted to be
+#: erased later.
+#:
+#: ⛔ ``email``/``customer_email`` are here because the migration's own comment
+#: (``20261212000001_…:126``) tells a reader that ``external_coordinate`` is
+#: "never a person's email/phone/address — see the analytic base's forbidden-key
+#: validation". That claim is only true if the deny-list actually names email:
+#: it used to omit it, so ``{"email": "a@b.c"}`` was staged into a table every
+#: org member can ``SELECT`` under RLS while the guard read as covering it.
 FORBIDDEN_PII_KEYS: frozenset[str] = frozenset({
-    "card", "card_number", "billing_address", "phone", "raw_webhook",
-    "invoice_pdf",
+    "card", "card_number", "billing_address", "phone", "email",
+    "customer_email", "raw_webhook", "invoice_pdf",
 })
 
 
@@ -545,6 +553,40 @@ def _find_live_event_id(sdk: Any, prop: str, value: str) -> str | None:
     return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
 
 
+def _erasure_graph_labels() -> tuple[str, ...]:
+    """The labels an erasure must search — the canonical identity set.
+
+    ``_CANONICAL_ENTITY_ID_PROPS`` is the one place the identity labels are
+    declared, and the sweep below is a STATIC query (the Cypher census must be
+    able to read it), so the two cannot be tied together by construction. They
+    are tied by a TEST instead: ``test_erasure_sweep_covers_every_canonical_
+    label`` reddens when a label is added to the canonical set and not to the
+    sweep. A test is the stronger of the two — it fails loudly instead of
+    deriving quietly — and it keeps this query greppable and statically
+    countable.
+    """
+    from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
+
+    return tuple(label for label, _ in _CANONICAL_ENTITY_ID_PROPS)
+
+
+#: ⛔ LABEL-ANCHORED, one branch per canonical label, in ONE round trip. The
+#: unlabelled ``MATCH (n) WHERE n.externalCoordinate = $coord`` this replaces is
+#: the shape ``docs/plans/2026-08-07-327-db-indexes.md §46`` names as the core
+#: bug pattern: an unlabelled match bypasses the label index and cannot say
+#: which labels it intends to cover. Completeness is safe for every node a
+#: product writer can mint, because the only writer of ``externalCoordinate`` in
+#: this tree is this module's own record path, which creates through
+#: ``_create_object`` / ``_create_event`` (labelled).
+_ERASURE_COORDINATE_SWEEP = (
+    "MATCH (n:Point) WHERE n.externalCoordinate = $coord RETURN n.id "
+    "UNION ALL MATCH (n:Subject) WHERE n.externalCoordinate = $coord RETURN n.id "
+    "UNION ALL MATCH (n:Object) WHERE n.externalCoordinate = $coord RETURN n.id "
+    "UNION ALL MATCH (n:Source) WHERE n.externalCoordinate = $coord RETURN n.id "
+    "UNION ALL MATCH (n:Event) WHERE n.externalCoordinate = $coord RETURN n.id"
+)
+
+
 def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     """Resolve the indicator Object by slug, creating it on first use.
 
@@ -650,9 +692,18 @@ class AnalyticFeedConnector:
     half; everything about staging, fencing, reading identity and provenance is
     here so it is written once (``#15910``/``#15899``).
 
-    ``expected_generation`` is the fence this instance acts under: it is read
-    once when the pass starts, re-checked before every write, and passed to the
-    cursor advance. Assign it to re-read the fence after a config rotation.
+    ``expected_generation`` is the fence this instance acts under. It is read
+    once when the pass starts, RE-READ AND REFUSED before every write this
+    class performs (``persist_snapshot_rows``, ``project_reading_event``,
+    ``supersede_reading_event``), and passed to the cursor advance.
+
+    ⛔ THE CURSOR ADVANCE IS THE STRONG FENCE AND THE OTHER WRITES ARE NOT: the
+    staging tables and the graph carry no ``config_generation`` column, so no
+    predicate there can enforce the token the way ``connector_update``'s
+    ``config_generation = $expected`` WHERE clause does. Those two writes
+    therefore get a PRE-write re-read — it narrows the window to the write
+    itself instead of closing it — and this paragraph states that rather than
+    claiming a fence the resource does not enforce.
     """
 
     source_type: str = ""
@@ -700,9 +751,13 @@ class AnalyticFeedConnector:
             expected=self.expected_generation, actual=actual)
 
     def _generation(self) -> int:
-        """The generation this pass writes under, read if not yet known."""
-        if self.expected_generation is None:
-            self.assert_generation_current()
+        """The generation this pass writes under, RE-READ and refused.
+
+        ⛔ A re-read, not a cached read: the fence has to be re-checked at the
+        write, because a rotation that lands mid-pass would otherwise let the
+        stale pass stage rows under a configuration that no longer exists.
+        """
+        self.assert_generation_current()
         if self.expected_generation is None:
             raise StaleConfigGenerationError(
                 f"connector {self.connector_id!r} in org {self.org_id!r} "
@@ -729,7 +784,18 @@ class AnalyticFeedConnector:
             raise LookupError(
                 f"connector {self.connector_id!r} not found in org "
                 f"{self.org_id!r}")
-        graph_id = connector.get("graph_id") or ""
+        graph_id = connector.get("graph_id")
+        if not graph_id:
+            # ⛔ REFUSE, do not wave through: ``connector_snapshot_runs.
+            # graph_id`` is ``TEXT NOT NULL``, and an empty string satisfies
+            # NOT NULL while naming no graph — the row would look valid and
+            # address nothing. Sibling ``_refuse_stale`` refuses an
+            # unverifiable fence for the same reason; a staged run that names
+            # no graph is a broken deployment, not a normal state.
+            raise RuntimeError(
+                f"connector {self.connector_id!r} in org {self.org_id!r} "
+                "carries no graph_id, so a snapshot run cannot name the graph "
+                "it stages for — refusing to open the run")
         run_id = self._store.begin_run(SnapshotRunSpec(
             org_id=self.org_id,
             graph_id=str(graph_id),
@@ -748,7 +814,13 @@ class AnalyticFeedConnector:
     def persist_snapshot_rows(
         self, *, run_id: str,
         rows: Sequence[SnapshotRowRecord | AnalyticSnapshotRow]) -> int:
-        """Stage rows for ``run_id``; returns how many were written."""
+        """Stage rows for ``run_id``; returns how many were written.
+
+        ⛔ THE FENCE IS RE-CHECKED HERE, before the first row lands: the
+        staging tables have no generation column, so this pre-write re-read is
+        the only guard a rotation-during-a-pass gets on this surface.
+        """
+        self._generation()
         return self._store.write_rows(
             run_id, self.org_id, self.connector_id,
             self.source_type, rows)
@@ -861,7 +933,12 @@ class AnalyticFeedConnector:
 
         A caller that already holds the old event id can drive that explicitly
         through :meth:`supersede_reading_event`.
+
+        ⛔ THE FENCE IS RE-CHECKED BEFORE THE GRAPH WRITE: the graph carries no
+        generation column, so a pre-write re-read is what a rotation-during-a-
+        pass gets on this surface.
         """
+        self._generation()
         existing = self._live_reading_props(reading.snapshot_key.coordinate())
         if existing is not None and existing.get("id"):
             old_event_id = str(existing["id"])
@@ -911,7 +988,12 @@ class AnalyticFeedConnector:
         retired reading's status but lose the fact that the new one replaced it.
         Nothing is DELETED: a correction is a new reading, and the history is
         what makes the correction auditable.
+
+        ⛔ THE FENCE IS RE-CHECKED BEFORE THE GRAPH WRITE (see
+        :meth:`project_reading_event`), and the ``aboutEvent`` edge below is
+        what a rebuild replays — a prop would be dropped.
         """
+        self._generation()
         indicator_id = self._indicator_of(old_event_id)
         if indicator_id is None:
             raise LookupError(
@@ -1047,7 +1129,7 @@ def erase_customer_pii(
     entity_ids = {str(eid) for eid in graph_entity_ids if eid}
     if sdk is not None:
         rows = sdk._get_proj().g.query(
-            "MATCH (n) WHERE n.externalCoordinate = $coord RETURN n.id",
+            _ERASURE_COORDINATE_SWEEP,
             params={"coord": external_coordinate},
         ).result_set
         entity_ids.update(str(row[0]) for row in rows if row and row[0])

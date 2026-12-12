@@ -2275,6 +2275,27 @@ class FakeControlPlane:
             if (table == "connector_erasure_tombstones"
                     and row.get("id") is None):
                 row["id"] = str(uuid.uuid4())
+            # #15910/#15899 unique parity (migration 20261212000001,
+            # `idx_erasure_tombstones_org_conn_coord`): ONE tombstone per
+            # (org_id, connector_id, external_coordinate). The real table rejects
+            # a duplicate with 23505 → PostgREST 409, and
+            # `erasure_tombstone_add` is idempotent BY that rejection — so
+            # without this the fake silently accepts a duplicate the real table
+            # refuses, and BOTH the idempotency contract and its concurrent
+            # arm would be untested. The error shape mirrors the real client
+            # exactly (`RuntimeError` carrying `status_code`/`pg_code`), because
+            # that is what the caller inspects.
+            if table == "connector_erasure_tombstones" and any(
+                    r.get("org_id") == row.get("org_id")
+                    and str(r.get("connector_id")) == str(row.get("connector_id"))
+                    and r.get("external_coordinate") == row.get("external_coordinate")
+                    for r in self.tables.get(table, [])):
+                conflict = RuntimeError(
+                    "Supabase control-plane query failed "
+                    f"({table}): HTTP 409")
+                conflict.status_code = 409  # type: ignore[attr-defined]
+                conflict.pg_code = "23505"  # type: ignore[attr-defined]
+                raise conflict
             # #2636 unique parity (migration 20261001000003,
             # `idx_connectors_org_source`): ONE connector per (org_id,
             # source_type). Without this the fake silently ACCEPTS a duplicate

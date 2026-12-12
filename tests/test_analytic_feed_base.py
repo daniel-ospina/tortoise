@@ -18,8 +18,10 @@ requirement rather than a style preference:
 """
 from __future__ import annotations
 
+import importlib
 import os
 import sys
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -119,6 +121,33 @@ def _reading_spec(**overrides) -> ReadingSpec:
     return ReadingSpec(**kwargs)
 
 
+def _reading(**overrides) -> AnalyticReading:
+    """A complete reading for the bound-instance contract's write paths."""
+    key = SnapshotKey(connector_id=CONN_ID, metric_key="commercial_net_mrr_usd",
+                      window_start="2026-11-12T00:00:00Z",
+                      window_end="2026-12-12T00:00:00Z", config_generation=1)
+    kwargs = dict(
+        snapshot_key=key,
+        indicator_slug="commercial_net_mrr_usd",
+        indicator_name="Commercial Net MRR (USD)",
+        value_kind="money",
+        value_props=money_props(190_000, "USD", minor_unit_exponent=2),
+        numeric_value=1900.0,
+        unit="USD",
+        started_at="2026-12-12T00:00:00Z",
+        window_start=key.window_start,
+        window_end=key.window_end,
+        observed_at="2026-12-12T00:00:00Z",
+        definition_version="v1",
+        source_kind="stripe_account",
+        source_uri="stripe://acct_test/snapshot/run_1",
+        payload_hash="sha256:reading-1",
+        admission_scope="finance:billing",
+    )
+    kwargs.update(overrides)
+    return AnalyticReading(**kwargs)
+
+
 # ── the fence ───────────────────────────────────────────────────────────────
 
 def test_stale_config_generation_rejected_before_cursor_advance():
@@ -167,7 +196,25 @@ def test_fail_run_never_advances_the_cursor():
 
 # ── staging ─────────────────────────────────────────────────────────────────
 
-def test_snapshot_rows_refuse_raw_pii():
+@pytest.mark.parametrize("payload", [
+    pytest.param({"card": {"number": "4111111111111111"}}, id="top-level"),
+    pytest.param({"customer": {"phone": "+15550000000"}},
+                 id="nested-mapping"),
+    pytest.param({"invoices": [{"invoice_pdf": "https://x/y.pdf"}]},
+                 id="nested-inside-a-list"),
+    pytest.param({"email": "a@b.c"}, id="top-level-email"),
+    pytest.param({"customer": {"email": "a@b.c"}}, id="nested-email"),
+])
+def test_snapshot_rows_refuse_raw_pii(payload):
+    """The deny-list applies AT ANY DEPTH — and it names email.
+
+    Two protections live here, and both used to be unasserted: the guard's
+    docstring says "at any depth" while the old fixture put the forbidden key at
+    the TOP LEVEL (a single-level mutant stayed green, so a nested
+    ``{"customer": {"phone": …}}`` would have been staged into a table every
+    org member can read), and the migration's comment (``…:126``) tells a reader
+    the guard covers a person's email while ``email`` was not in the set.
+    """
     cp = _cp()
     store = AnalyticFeedStore(cp)
     run_id = store.begin_run(_spec())
@@ -177,7 +224,7 @@ def test_snapshot_rows_refuse_raw_pii():
                 entity_kind="stripe_customer",
                 external_coordinate=COORD,
                 effective_at="2026-12-12T00:00:00Z",
-                normalized_payload={"card": {"number": "4111111111111111"}},
+                normalized_payload=payload,
             )
         ])
     assert cp.tables["connector_snapshot_rows"] == []
@@ -225,6 +272,29 @@ def test_idempotent_reading_projection_and_zero_numeric_points(sdk):
     assert stored["amountMinor"] == 190_000
     assert stored["currency"] == "USD"
     assert "value" not in stored
+
+
+def test_indicator_identity_is_the_slug_not_the_display_name(sdk):
+    """Two readings of one slug land on ONE indicator, even when renamed.
+
+    ``_ensure_indicator``'s lookup is what makes the slug the identity; without
+    an assertion a mutant that always creates a fresh ``:Object`` stayed green,
+    and the reading history would fork the moment a provider re-labelled its
+    metric.
+    """
+    first = project_indicator_reading(sdk, _reading_spec())
+    renamed = project_indicator_reading(sdk, _reading_spec(
+        indicator_name="Monthly Recurring Revenue (net, USD)",
+        origin_key="stripe:acct_test:commercial_net_mrr_usd:2026-12-13T00:00:00Z:v1",
+    ))
+    assert first["created"] is True
+    assert renamed["created"] is True
+    assert first["event_id"] != renamed["event_id"]
+    assert first["indicator_id"] == renamed["indicator_id"]
+    indicators = sdk._get_proj().g.query(
+        "MATCH (o:Object) WHERE o.objectKind = 'indicator' RETURN count(o)",
+    ).result_set[0][0]
+    assert indicators == 1
 
 
 def test_unregistered_source_kind_is_refused(sdk):
@@ -321,9 +391,91 @@ def test_connector_contract_round_trip(sdk):
     assert "superseded" in statuses
     assert None in statuses
 
+    # The supersession edge is a JOURNALED structural edge, not a prop: without
+    # it a rebuild keeps the retired reading's status but loses WHICH reading
+    # replaced it. Deleting the ``link_entities("aboutEvent", …)`` call left the
+    # status assertions above green, so the edge itself is asserted here.
+    edge = sdk._get_proj().g.query(
+        "MATCH (n:Event)-[:aboutEvent]->(o:Event) WHERE n.id = $new "
+        "RETURN o.id",
+        params={"new": superseded["event_id"]},
+    ).result_set
+    assert [row[0] for row in edge] == [projected["event_id"]]
+
     conn.complete_snapshot_run(run_id=run_id, sync_cursor={"last_event_id": "evt_9"})
     assert cp.tables["connector_snapshot_runs"][0]["status"] == "committed"
     assert cp.tables["connectors"][0]["sync_cursor"]["last_event_id"] == "evt_9"
+
+
+def test_staging_write_is_refused_after_a_mid_pass_rotation(sdk):
+    """The fence is re-checked BEFORE the staging write, not only at BEGIN.
+
+    ``persist_snapshot_rows`` carries no generation predicate (the staging
+    tables have no such column), so this pre-write re-read is the only guard a
+    rotation-during-a-pass gets there. Without it the stale pass staged rows
+    under a configuration that no longer existed and every assertion stayed
+    green — the docstring's "re-checked before every write" was a claim with
+    no code behind it on this surface.
+    """
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                 connector_id=CONN_ID, expected_generation=1)
+    conn.source_type = "stripe"
+    run_id = conn.begin_snapshot_run(
+        provider="stripe", period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-12T00:00:00Z", observed_at="2026-12-12T00:00:00Z",
+        payload_hash="sha256:run1")["run_id"]
+
+    cp.tables["connectors"][0]["config_generation"] = 2  # rotated mid-pass
+    with pytest.raises(StaleConfigGenerationError):
+        conn.persist_snapshot_rows(run_id=run_id, rows=[
+            AnalyticSnapshotRow(
+                entity_kind="stripe_customer",
+                external_coordinate=COORD,
+                effective_at="2026-12-12T00:00:00Z",
+                normalized_payload={"plan_tier": "solo"},
+            )
+        ])
+    assert cp.tables["connector_snapshot_rows"] == []
+
+
+def test_reading_projection_is_refused_after_a_mid_pass_rotation(sdk):
+    """Same fence, on the GRAPH write: a stale pass mints no reading Event."""
+    cp = _cp(gen=1)
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                 connector_id=CONN_ID, expected_generation=1)
+    conn.source_type = "stripe"
+    run_id = conn.begin_snapshot_run(
+        provider="stripe", period_start="2026-12-01T00:00:00Z",
+        period_end="2026-12-12T00:00:00Z", observed_at="2026-12-12T00:00:00Z",
+        payload_hash="sha256:run1")["run_id"]
+
+    cp.tables["connectors"][0]["config_generation"] = 2  # rotated mid-pass
+    with pytest.raises(StaleConfigGenerationError):
+        conn.project_reading_event(reading=_reading(), snapshot_run_id=run_id)
+    events = sdk._get_proj().g.query(
+        "MATCH (e:Event) RETURN count(e)",
+    ).result_set[0][0]
+    assert events == 0
+
+
+def test_begin_refuses_a_connector_that_names_no_graph(sdk):
+    """An empty graph_id is refused, not written into a NOT NULL column.
+
+    ``connector_snapshot_runs.graph_id`` is ``TEXT NOT NULL``, so ``""``
+    satisfied the constraint while naming no graph: the run looked valid and
+    addressed nothing.
+    """
+    cp = _cp(gen=1)
+    cp.tables["connectors"][0]["graph_id"] = None
+    conn = AnalyticFeedConnector(cp=cp, sdk=sdk, org_id=ORG_ID,
+                                 connector_id=CONN_ID, expected_generation=1)
+    with pytest.raises(RuntimeError, match="graph_id"):
+        conn.begin_snapshot_run(
+            provider="stripe", period_start="2026-12-01T00:00:00Z",
+            period_end="2026-12-12T00:00:00Z",
+            observed_at="2026-12-12T00:00:00Z", payload_hash="sha256:run1")
+    assert cp.tables["connector_snapshot_runs"] == []
 
 
 def test_connector_reports_the_ten_bound_instance_methods():
@@ -478,6 +630,120 @@ def test_erasure_is_idempotent():
     assert len(cp.tables["connector_erasure_tombstones"]) == 1
 
 
+OTHER_ORG_ID = "org_analytic_base_2"
+OTHER_CONN_ID = "99999999-8888-7777-6666-555555555555"
+
+
+def test_erasure_is_scoped_to_one_org_and_one_connector():
+    """The WHERE clause is the ONLY tenant boundary the erasure has.
+
+    ``snapshot_rows_delete_by_coordinate`` filters on ``org_id`` AND
+    ``connector_id`` because the service-role key bypasses RLS. The single-tenant
+    fixture that used to stand here left both filters unasserted — dropping
+    either one deleted another tenant's staging rows and every assertion stayed
+    green.
+    """
+    cp = _cp(gen=1)
+    cp.tables["connector_snapshot_rows"] = [
+        {"row_id": str(uuid.uuid4()), "org_id": ORG_ID, "connector_id": CONN_ID,
+         "external_coordinate": COORD},
+        {"row_id": str(uuid.uuid4()), "org_id": ORG_ID,
+         "connector_id": OTHER_CONN_ID, "external_coordinate": COORD},
+        {"row_id": str(uuid.uuid4()), "org_id": OTHER_ORG_ID,
+         "connector_id": CONN_ID, "external_coordinate": COORD},
+    ]
+    report = erase_customer_pii(cp, sdk=None, org_id=ORG_ID,
+                                connector_id=CONN_ID,
+                                external_coordinate=COORD)
+    assert report.snapshot_rows_deleted == 1
+    survivors = [(r["org_id"], r["connector_id"])
+                 for r in cp.tables["connector_snapshot_rows"]]
+    assert survivors == [(ORG_ID, OTHER_CONN_ID), (OTHER_ORG_ID, CONN_ID)]
+
+
+def test_erasure_tombstone_insert_is_arbitrated_by_the_unique_index():
+    """A RACING second erasure must not raise; the index arbitrates.
+
+    Read-then-insert satisfies idempotency only sequentially: two erasures of
+    one coordinate both READ empty, the loser's INSERT hits
+    ``idx_erasure_tombstones_org_conn_coord`` (23505), and that surfaced as a
+    ``RuntimeError`` out of ``erase_customer_pii``. The wrapper below models
+    exactly that read — it answers the tombstone GET with ``[]``, the state the
+    loser observed — so the pre-fix code raises here and the INSERT-arbitrated
+    code returns ``False``.
+    """
+    from tortoise import supabase_control as sc
+
+    cp = _cp(gen=1)
+    assert sc.erasure_tombstone_add(
+        cp, org_id=ORG_ID, connector_id=CONN_ID,
+        external_coordinate=COORD) is True
+
+    live_query = cp.query
+
+    def racing_query(table: str, **kwargs: object) -> list[dict]:
+        if table == "connector_erasure_tombstones" and (
+                kwargs.get("method") or "GET") == "GET":
+            return []  # the loser read BEFORE the winner's row committed
+        return live_query(table, **kwargs)  # type: ignore[arg-type]
+
+    cp.query = racing_query  # type: ignore[method-assign]
+    assert sc.erasure_tombstone_add(
+        cp, org_id=ORG_ID, connector_id=CONN_ID,
+        external_coordinate=COORD) is False
+    assert len(cp.tables["connector_erasure_tombstones"]) == 1
+
+
+def test_erasure_sweep_covers_every_canonical_label():
+    """The STATIC sweep and the canonical label set cannot drift apart.
+
+    The sweep is a literal (so the Cypher census can count it and a reviewer can
+    read it), which means the two lists are tied by this assertion rather than
+    by construction: adding a canonical label and NOT adding its branch here
+    leaves a whole label unerased, and this reddens instead of the erasure
+    quietly missing it.
+    """
+    from tortoise.connectors import analytic_base
+    from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
+
+    sweep = analytic_base._ERASURE_COORDINATE_SWEEP
+    for label in analytic_base._erasure_graph_labels():
+        assert f"MATCH (n:{label})" in sweep, (
+            f"the erasure sweep does not search :{label} — a node of that label "
+            "carrying the erased coordinate would survive the erasure")
+    assert [label for label, _ in _CANONICAL_ENTITY_ID_PROPS] == list(
+        analytic_base._erasure_graph_labels())
+    # No branch beyond the canonical set: an extra label here would be a second
+    # hand-maintained identity list, which is what this test exists to prevent.
+    assert sweep.count("MATCH (n:") == len(analytic_base._erasure_graph_labels())
+
+
+def test_erasure_searches_every_canonical_label(sdk):
+    """The graph sweep is label-anchored per canonical label — and complete.
+
+    The unlabelled ``MATCH (n)`` this replaces bypassed the label index (the
+    pattern ``docs/plans/2026-08-07-327-db-indexes.md §46`` names), while a
+    hand-listed subset would silently leave a whole label unerased. The labels
+    are derived from ``_CANONICAL_ENTITY_ID_PROPS``, and this seeds two
+    DIFFERENT labels so the sweep is proven to cover more than the single
+    ``:Object`` the round-trip fixture creates.
+    """
+    cp = _cp(gen=1)
+    sdk._create_object("cus_erased", objectKind="customer",
+                       externalCoordinate=COORD)
+    sdk._create_event("cus_erased login", "activity",
+                      externalCoordinate=COORD)
+    report = erase_customer_pii(
+        cp, sdk=sdk, org_id=ORG_ID, connector_id=CONN_ID,
+        external_coordinate=COORD)
+    assert report.graph_entities_deleted == 2
+    remaining = sdk._get_proj().g.query(
+        "MATCH (n) WHERE n.externalCoordinate = $c RETURN count(n)",
+        params={"c": COORD},
+    ).result_set[0][0]
+    assert remaining == 0
+
+
 # ── router mounting ────────────────────────────────────────────────────────
 
 class _FakeApp:
@@ -535,3 +801,28 @@ def test_mount_analytic_routers_tolerates_only_the_unshipped_provider_module():
     # mount must still succeed.
     app = _FakeApp()
     mount_analytic_routers(app)
+
+
+def test_mount_propagates_a_provider_dependency_failure(monkeypatch):
+    """A provider whose OWN dependency is missing is NOT inert — it raises.
+
+    The narrow tolerance is ``if exc.name != module_name: raise``. Replacing the
+    handler body with a blanket ``except ModuleNotFoundError: pass`` leaves every
+    assertion above green, while a provider with a missing third-party dep boots
+    as a silently route-less connector — the fail-open ``#15448``'s doctrine
+    forbids. This enters the branch that blanket swallow deletes.
+    """
+    from tortoise.connectors import analytic_base
+
+    target = analytic_base._OPTIONAL_PROVIDER_MODULES[0]
+    real_import = importlib.import_module
+
+    def broken_import(name, package=None):
+        if name == target:
+            raise ModuleNotFoundError(
+                "No module named 'some_provider_sdk'", name="some_provider_sdk")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", broken_import)
+    with pytest.raises(ModuleNotFoundError, match="some_provider_sdk"):
+        mount_analytic_routers(_FakeApp())

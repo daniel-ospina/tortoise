@@ -3596,36 +3596,58 @@ def erasure_tombstones_for_connector(cp, *, org_id: str,
     )
 
 
+def _is_duplicate_key_conflict(exc: BaseException) -> bool:
+    """Was this refusal a UNIQUE violation (PG ``23505`` → PostgREST 409)?
+
+    ``ControlPlane.query`` attaches ``pg_code`` and ``status_code`` to the
+    ``RuntimeError`` it raises, so the structured half is preferred. The message
+    check exists for the doubles and for a transport that carried only text —
+    on ``connector_erasure_tombstones`` a 409 can ONLY be the
+    ``idx_erasure_tombstones_org_conn_coord`` unique index (the other constraint
+    is the ``gen_random_uuid()`` primary key), so the narrow string match is not
+    a guess.
+    """
+    if getattr(exc, "pg_code", None) == "23505":
+        return True
+    if getattr(exc, "status_code", None) == 409:
+        return True
+    text = str(exc).lower()
+    return "23505" in text or "duplicate key value" in text
+
+
 def erasure_tombstone_add(cp, *, org_id: str, connector_id: str,
                           external_coordinate: str,
                           reason: str = "gdpr_erasure") -> bool:
     """Record a durable erasure marker. Idempotent; True when newly written.
 
-    ⛔ IDEMPOTENT BY READ, not by ``ON CONFLICT``: the migration declares a
-    UNIQUE index on ``(org_id, connector_id, external_coordinate)``, so a second
-    INSERT is a 23505 that the real seam raises. An erasure is a retryable
-    operation (the operator clicks twice, or the sweep re-runs), so it must not
-    fail on the second attempt.
+    ⛔ IDEMPOTENT BY THE UNIQUE INDEX (the ``ON CONFLICT DO NOTHING`` shape),
+    NOT by read-then-insert. The migration declares a UNIQUE index on
+    ``(org_id, connector_id, external_coordinate)``, so the INSERT is the
+    arbitration: a duplicate is ``23505`` and that answer means "already
+    recorded", returned as ``False``.
+
+    A read-then-insert satisfied "must not fail on the second attempt" only
+    SEQUENTIALLY. Two erasures of one coordinate racing — the sweep re-runs
+    while the operator's own click is in flight — both READ empty, then the
+    loser's INSERT violates the index and the ``23505`` surfaced as a
+    ``RuntimeError`` out of :func:`erase_customer_pii`: the retry the contract
+    promises failed exactly when it raced.
     """
-    existing = cp.query(
-        "connector_erasure_tombstones",
-        select=["id"],
-        filters=[("org_id", "eq", org_id),
-                 ("connector_id", "eq", connector_id),
-                 ("external_coordinate", "eq", external_coordinate)],
-    )
-    if existing:
-        return False
-    cp.query(
-        "connector_erasure_tombstones",
-        method="POST",
-        json_body={
-            "org_id": org_id,
-            "connector_id": connector_id,
-            "external_coordinate": external_coordinate,
-            "reason": reason,
-        },
-    )
+    try:
+        cp.query(
+            "connector_erasure_tombstones",
+            method="POST",
+            json_body={
+                "org_id": org_id,
+                "connector_id": connector_id,
+                "external_coordinate": external_coordinate,
+                "reason": reason,
+            },
+        )
+    except RuntimeError as exc:
+        if _is_duplicate_key_conflict(exc):
+            return False
+        raise
     return True
 
 
