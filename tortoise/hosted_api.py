@@ -34633,22 +34633,26 @@ async def _apply_graph_auto_inject_override(
             lambda: sb_set_ai(cp, org_id, graph_id, auto_inject),
             op="set_graph_auto_inject")
     else:
-        sdk = _make_sdk(namespace="registry")
-        try:
-            rows = sdk._get_registry().query(
-                "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
-                "coalesce(g.status, 'active')",
-                params={"tid": org_id},
-            ).result_set
-            if graph_id == "default":
-                found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
-            else:
-                found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
-            if not found:
-                raise HTTPException(status_code=404, detail="Unknown graph")
-            written = sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
-        finally:
-            sdk.close()
+        def _apply_registry_auto_inject():
+            sdk = _make_sdk(namespace="registry")
+            try:
+                rows = sdk._get_registry().query(
+                    "MATCH (g:Graph {org_id:$tid}) RETURN g.id, g.kind, "
+                    "coalesce(g.status, 'active')",
+                    params={"tid": org_id},
+                ).result_set
+                if graph_id == "default":
+                    found = any(r[1] == "default" and r[2] != "deleted" for r in rows)
+                else:
+                    found = any(r[0] == graph_id and r[2] != "deleted" for r in rows)
+                if not found:
+                    return False
+                return sdk._set_graph_auto_inject(org_id, graph_id, auto_inject)
+            finally:
+                sdk.close()
+
+        written = await _graph_offload(
+            _apply_registry_auto_inject, op="set_graph_auto_inject")
     if not written:
         raise HTTPException(status_code=404, detail="Unknown graph")
     return {"graph_id": graph_id, "auto_inject": auto_inject}

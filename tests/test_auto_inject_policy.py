@@ -482,3 +482,64 @@ class TestSelfhostContextCeiling:
         assert r_mpost.status_code == 200
         assert r_mpost.json()["pointers"][0]["point_id"] == "sh-1"
         assert fake_sdk.close.call_count == 2
+
+
+def test_apply_graph_auto_inject_override_offloads_registry_io(monkeypatch):
+    """#15922 — Registry branch of `_apply_graph_auto_inject_override` must run off the loop."""
+    from fastapi import HTTPException
+
+    async def _fake_org_node(_oid):
+        return {"org_id": "org-15922", "suspended_at": None}
+
+    monkeypatch.setattr(hosted_api, "_org_node", _fake_org_node)
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: False)
+
+    seen_on_loop: list[tuple[str, bool]] = []
+    written_calls: list[tuple[str, str, bool | None]] = []
+    closed = {"n": 0}
+
+    def _on_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    class _FakeReg:
+        def query(self, _cypher, params=None):
+            seen_on_loop.append(("query", _on_loop()))
+            return MagicMock(result_set=[["g-1", "custom", "active"]])
+
+    class _FakeSDK:
+        def _get_registry(self):
+            return _FakeReg()
+
+        def _set_graph_auto_inject(self, oid, gid, val):
+            seen_on_loop.append(("write", _on_loop()))
+            written_calls.append((oid, gid, val))
+            return True
+
+        def close(self):
+            closed["n"] += 1
+
+    def _fake_make_sdk(*, namespace=None):
+        seen_on_loop.append(("make_sdk", _on_loop()))
+        return _FakeSDK()
+
+    monkeypatch.setattr(hosted_api, "_make_sdk", _fake_make_sdk)
+
+    key_ctx = _make_org(org_id="org-15922", graph_id=None)
+    res = asyncio.run(
+        hosted_api._apply_graph_auto_inject_override("g-1", False, "org-15922", key_ctx)
+    )
+    assert res == {"graph_id": "g-1", "auto_inject": False}
+    assert written_calls == [("org-15922", "g-1", False)]
+    assert closed["n"] == 1
+    assert seen_on_loop == [("make_sdk", False), ("query", False), ("write", False)]
+
+    with pytest.raises(HTTPException) as exc_404:
+        asyncio.run(
+            hosted_api._apply_graph_auto_inject_override("missing", False, "org-15922", key_ctx)
+        )
+    assert exc_404.value.status_code == 404
+    assert closed["n"] == 2
