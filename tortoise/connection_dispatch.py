@@ -3296,37 +3296,51 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         choice = record.get("choice")
         if not isinstance(choice, Mapping):
             continue
-        calls = int(choice.get("calls") or 0)
-        unavail = int(choice.get("unavailable") or 0)
+        calls = max(0, int(choice.get("calls") or 0))
+        unavail = max(0, int(choice.get("unavailable") or 0))
+        failed = max(max(0, int(choice.get("failed") or 0)), unavail)
         # ⛔ A rung whose every call FAILED has `calls: 0` and `attempted: n` (or
         # `unavailable: n` from `s2_decision_seam.classify_tail`) — and dropping it
-        # here reported the spend as NEVER ASKED. Taking `max(calls, ...)` per record
-        # ensures a succeeded decision without an explicit `attempted` key never
-        # cancels a failed decision's attempts when summed across records (#15953).
-        attempted = max(calls, int(choice.get("attempted") or 0) + unavail)
+        # here reported the spend as NEVER ASKED. Taking `max(explicit, calls + failed)`
+        # per record handles partial failures (`calls=1, unavailable=1` -> 2) without
+        # double-counting when `attempted` already includes `unavailable` (#15953).
+        attempted = max(
+            max(0, int(choice.get("attempted") or 0)),
+            calls + failed,
+        )
         if not calls and not attempted:
             continue
         totals["attempted"] += attempted
         totals["calls"] += calls
-        totals["rounds"] += int(choice.get("rounds") or 0)
-        totals["input_tokens"] += int(choice.get("input_tokens") or 0)
-        totals["output_tokens"] += int(choice.get("output_tokens") or 0)
+        totals["rounds"] += max(0, int(choice.get("rounds") or 0))
+        totals["input_tokens"] += max(0, int(choice.get("input_tokens") or 0))
+        totals["output_tokens"] += max(0, int(choice.get("output_tokens") or 0))
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
-        # call. Prefer the producer's exact `calls_without_cost` when present so
+        # call. Prefer the producer's exact `calls_without_cost` when non-None so
         # partial unpriced rounds are never hidden by another round's charge (#15953).
         if choice.get("cost_reported"):
             totals["cost_reported"] = True
-        if "calls_without_cost" in choice:
-            totals["calls_without_cost"] += int(choice.get("calls_without_cost") or 0)
+        if choice.get("calls_without_cost") is not None:
+            totals["calls_without_cost"] += max(
+                0, int(choice.get("calls_without_cost") or 0))
         elif charge == 0.0 and not choice.get("cost_reported"):
             totals["calls_without_cost"] += calls
-        if not totals["provider"] and choice.get("provider"):
-            totals["provider"] = choice["provider"]
-        _choice_model = choice.get("model_served") or choice.get("model")
-        if not totals["model"] and _choice_model:
-            totals["model"] = _choice_model
+        _choice_provider = choice.get("provider")
+        _choice_served = choice.get("model_served")
+        _choice_model = _choice_served or choice.get("model")
+        if _choice_provider and _choice_model:
+            if not (totals["provider"] and totals["model"]):
+                totals["provider"] = _choice_provider
+                totals["model"] = _choice_model
+            elif _choice_served and totals["provider"] == _choice_provider:
+                totals["model"] = _choice_served
+        else:
+            if not totals["provider"] and _choice_provider:
+                totals["provider"] = _choice_provider
+            if not totals["model"] and _choice_model:
+                totals["model"] = _choice_model
     return totals
 
 

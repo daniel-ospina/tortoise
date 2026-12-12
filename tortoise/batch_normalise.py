@@ -570,29 +570,41 @@ def _majority_choice(
             stats["error"] = f"{type(exc).__name__}: {exc}"
             break
         sub = sub or {}
-        round_calls = int(sub.get("calls") or 0)
-        unavail = int(sub.get("unavailable") or 0)
+        round_calls = max(0, int(sub.get("calls") or 0))
+        unavail = max(0, int(sub.get("unavailable") or 0))
+        round_failed = max(max(0, int(sub.get("failed") or 0)), unavail)
         round_attempted = max(
-            round_calls, int(sub.get("attempted") or 0) + unavail)
-        round_failed = int(sub.get("failed") or 0) + unavail
+            max(0, int(sub.get("attempted") or 0)),
+            round_calls + round_failed,
+        )
         round_charge = float(sub.get("cost_usd") or 0.0)
         stats["calls"] += round_calls
         stats["cost_usd"] += round_charge
-        stats["input_tokens"] += int(sub.get("input_tokens") or 0)
-        stats["output_tokens"] += int(sub.get("output_tokens") or 0)
+        stats["input_tokens"] += max(0, int(sub.get("input_tokens") or 0))
+        stats["output_tokens"] += max(0, int(sub.get("output_tokens") or 0))
         stats["attempted"] += round_attempted
         stats["failed"] += round_failed
         if sub.get("cost_reported"):
             stats["cost_reported"] = True
-        if "calls_without_cost" in sub:
-            stats["calls_without_cost"] += int(sub.get("calls_without_cost") or 0)
+        if sub.get("calls_without_cost") is not None:
+            stats["calls_without_cost"] += max(
+                0, int(sub.get("calls_without_cost") or 0))
         elif round_charge == 0.0 and not sub.get("cost_reported"):
             stats["calls_without_cost"] += round_calls
-        if not stats["provider"] and sub.get("provider"):
-            stats["provider"] = sub["provider"]
-        _sub_model = sub.get("model_served") or sub.get("model")
-        if not stats["model"] and _sub_model:
-            stats["model"] = _sub_model
+        _sub_provider = sub.get("provider")
+        _sub_served = sub.get("model_served")
+        _sub_model = _sub_served or sub.get("model")
+        if _sub_provider and _sub_model:
+            if not (stats["provider"] and stats["model"]):
+                stats["provider"] = _sub_provider
+                stats["model"] = _sub_model
+            elif _sub_served and stats["provider"] == _sub_provider:
+                stats["model"] = _sub_served
+        else:
+            if not stats["provider"] and _sub_provider:
+                stats["provider"] = _sub_provider
+            if not stats["model"] and _sub_model:
+                stats["model"] = _sub_model
         picked = (got or {}).get(item_id)
         if picked in offered:
             votes[picked] = votes.get(picked, 0) + 1
