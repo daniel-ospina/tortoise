@@ -625,15 +625,33 @@ test('#2912: the connect step renders a family→surface chooser wired to the le
   assert.ok(delegateAt > 0, 'the family row delegates its open-state decision to nextWizardFamilyOpen (#14907/#15970)')
   const openStateArg = (connect.slice(delegateAt, delegateAt + 200)
     .match(/^nextWizardFamilyOpen\(prev, f, (.+?)\)/)?.[1]) || ''
-  const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // ⛔ THE SCOPE MATTERS: `picked` only exists inside the family `.map` body, so a
+  // hoisted local must be declared AFTER `picked` and before the click handler. Testing
+  // the declaration against the whole file accepted a COMPONENT-scope
+  // `const wasPicked = picked.length > 0`, where `picked` is not in scope at all — a
+  // guaranteed ReferenceError on the first family click, green everywhere (review P2
+  // #15970, round 5, mutation-verified).
+  const pickedDeclAt = connect.indexOf('const picked = leaves.filter(')
+  const hoistedAt = connect.indexOf(`const ${openStateArg} = picked.length > 0`)
   assert.ok(
     openStateArg === 'picked.length > 0'
-      || new RegExp(`const ${ESC(openStateArg)} = picked\\.length > 0\\b`).test(mainJsx),
+      || (pickedDeclAt > 0 && hoistedAt > pickedDeclAt && hoistedAt < delegateAt),
     `the open-state decision must be fed THIS family's own ticked-leaf count, not \`${openStateArg}\` (#15970):
 `
-      + 'the global pick list is the wrong input — ticking Pi while Claude is ticked would stop opening Pi',
+      + 'the global pick list is the wrong input — ticking Pi while Claude is ticked would stop opening Pi — '
+      + 'and a hoisted local must sit inside the family .map body, after `picked` is declared',
   )
-  const familyClick = connect.slice(Math.max(0, delegateAt - 300), delegateAt + 600)
+  // ⛔ EXACTLY ONE WRITER: the handler may set the open state once, through the
+  // delegating call. A second `setWizardFamilyOpen(f.id)` appended after it is a
+  // last-writer-wins REVERT of #15970 that every other assertion here survives (review P2
+  // #15970, round 5, mutation-verified).
+  const clickAt = connect.lastIndexOf('onClick={() => {', delegateAt)
+  const handlerBody = connect.slice(clickAt, connect.indexOf('}}', delegateAt) + 2)
+  assert.equal((handlerBody.match(/setWizardFamilyOpen\(/g) || []).length, 1,
+    'the family click sets the open state EXACTLY once, through the delegating call (#15970)')
+  assert.match(handlerBody, /setWizardFamilyOpen\(\(prev\) => nextWizardFamilyOpen\(prev, f, /,
+    'that single write is the delegated call (#15970)')
+  const familyClick = handlerBody
   const familyTicks = familyClick.match(/toggleWizardHarness\(/g) || []
   assert.equal(familyTicks.length, 1,
     'the family row may tick a leaf ONLY through the single-surface guard, never for a multi-surface family (#14907)')
