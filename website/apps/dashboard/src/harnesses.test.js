@@ -25,7 +25,7 @@ import {
   HARNESS_OAUTH, CANONICAL_MCP_URL, ONBOARDING_INSTRUCTIONS_URL, SKILLS_CLAIM,
   SKILLS_LIST,
   CAPTURE_OPT_IN_ENV, CAPTURE_OPT_IN_LINE, CLAUDE_WEB_FILING, HARNESS_CAPTURE_REQUIRES_OPT_IN,
-  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, preferredSurface,
+  HARNESS_FAMILIES, HARNESS_FAMILY_IDS, harnessFamilyOf, nextWizardFamilyOpen, preferredSurface,
   harnessDisplayName,
   HARNESS_ANALYTICS_ALIASES, analyticsHarnessOf,
   HARNESS_RECORDER,
@@ -189,6 +189,22 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(preferredSurface(cursor, 'pi'), 'cursor')
   assert.equal(harnessDisplayName('codexDesktop'), 'Codex Desktop')
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
+})
+
+test('#15970: nextWizardFamilyOpen preserves multi-surface row and clears stale active when unticking single-surface family', () => {
+  const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
+  const pi = HARNESS_FAMILIES.find((f) => f.id === 'pi')
+  // Multi-surface family click always opens its surfaces
+  assert.equal(nextWizardFamilyOpen(null, claude, false), 'claude')
+  assert.equal(nextWizardFamilyOpen('pi', claude, true), 'claude')
+  // Ticking a single-surface family ON opens it
+  assert.equal(nextWizardFamilyOpen(null, pi, false), 'pi')
+  assert.equal(nextWizardFamilyOpen('claude', pi, false), 'pi')
+  // Unticking a single-surface family OFF when another family is open keeps that family open
+  assert.equal(nextWizardFamilyOpen('claude', pi, true), 'claude')
+  // Unticking a single-surface family OFF when it was open clears to null (fallback to remaining primary or none)
+  assert.equal(nextWizardFamilyOpen('pi', pi, true), null)
+  assert.equal(nextWizardFamilyOpen(null, pi, true), null)
 })
 
 // ── #2936: the copy-attribution vocabulary bridge ──────────────────────────
