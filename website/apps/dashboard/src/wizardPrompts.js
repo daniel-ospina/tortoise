@@ -280,8 +280,9 @@ Then identify competing opportunities, research the evidence, evaluate the trade
 Store the relevant business context, evidence and decision rationale in Tortoise so we can build on them in future sessions.`
 
 // #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12 single-prompt lock):
-// Three starter prompts on Step 5 so code-only repos and different roles get a
-// relevant first decision. Owner copy rule: NO em dashes anywhere in Step 5 copy.
+// Starter prompts on Step 5 so code-only repos and different roles get a
+// relevant first decision (#16018 adds the Day-1 repo seeding chip).
+// Owner copy rule: NO em dashes anywhere in Step 5 copy.
 export const DECIDE_PROMPT_ENGINEERING = `Let's use Tortoise Decide skill to determine whether we should build a capability in-house or adopt an existing tool.
 
 First, inspect our codebase, architecture, and any available context to identify a concrete build-vs-buy candidate (or ask me which capability to evaluate). Identify any important gaps in your understanding and ask me only the questions necessary to fill them.
