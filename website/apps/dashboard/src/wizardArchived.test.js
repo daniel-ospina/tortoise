@@ -1779,6 +1779,7 @@ const COPY_READ_CENSUS = Object.freeze({
   // `harnessDisplayName(keyBlockLeaf)` instead of rendering duplicate key forms.
   harnessDisplayName: [5, 0],
   harnessFamilyOf: [1, 0],
+  nextWizardFamilyOpen: [1, 0],
   // ⛔ #14907 wave 3 DROPPED `knownHarnessName` from this module's imports, and the
   // code-review P2 DELETED the export itself: its only two readers were the done
   // page's harness-name derivations (`doneHarnessName`, `doneHarnessHeadingName`),

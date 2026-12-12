@@ -15,7 +15,7 @@ import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } f
 // unit-tested (nodeUsage.test.js).
 import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
 import {
-  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, skillArchiveUrl,
+  CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, CODEX_DESKTOP_COMMAND, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, harnessDisplayName, harnessFamilyOf, nextWizardFamilyOpen, skillArchiveUrl,
 } from './harnesses.js'
 // #4880/#4365: the wizard's agent-facing copy is a RENDERED value the guards
 // assert — main.jsx is JSX and cannot be imported by `node --test`, so parsing
@@ -11234,12 +11234,12 @@ function claimIntentInFlight() {
                                     data-picked={picked.length > 0 ? 'true' : undefined}
                                     onClick={() => {
                                       setWizardCopied(''); setCopiedStep(''); setWizardDurableError('')
-                                      // #14907: a family click REVEALS its surfaces; it
-                                      // does not select one. The two-click rule is what
-                                      // makes "nothing selected yet" a truthful state on
-                                      // a multi-surface family. A single-surface family
-                                      // IS its surface, so that click toggles it.
-                                      setWizardFamilyOpen(f.id)
+                                      // #14907 / #15970: a multi-surface family click REVEALS
+                                      // its surfaces without selecting one; a single-surface
+                                      // family toggles itself and, when unticked, never steals
+                                      // `wizardFamilyOpen` (keeping any remaining multi-surface
+                                      // family's sub-pills visible and clearing stale `.active`).
+                                      setWizardFamilyOpen((prev) => nextWizardFamilyOpen(prev, f, picked.length > 0))
                                       if (f.surfaces.length === 0) toggleWizardHarness(f.id)
                                     }}>
                                     {f.name}
