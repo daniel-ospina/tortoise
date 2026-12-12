@@ -182,10 +182,12 @@ not mistake it for the others:
 
 1. **Structural impossibility (⭐, NOT implemented here).** One seam that refuses `embedding`
    for a retired label, being the only path that can put a property on a node — the gate would
-then have nothing to prove. `#13826` is its partial form (writers ask a gate at RUNTIME), and
-   until that lands, `#13806`'s population — the writers that never consult ANY gate, measured
-   at Object 2/3, Subject 2/3, Event 9/9 — is **not closed by this tool**, and no amount of
-   scanner quality can close it. That is `#13826`'s wiring, never a relaxation here.
+then have nothing to prove. `#13826` is its partial form (writers ask a gate at RUNTIME).
+   ⚠️ `#13806`'s population — the writers that never consult ANY gate, measured at Object
+   2/3, Subject 2/3, Event 9/9 when this was written — has since gone to ZERO (`#13854`
+   closed the entity writers, `#14552` the `:Point` ones), so what remains unclosed by this
+   tool is `#13826`'s wiring, and no amount of scanner quality closes that either. It was
+   never a relaxation here.
 2. **Fail-closed polarity (✅ IMPLEMENTED).** `gated=True` only for a stop arm the scanner can
    PROVE places nothing: an ALLOW-LIST of key shapes (`_stop_arm_key_values` and the resolvers
    beside it) that each answer with the set of strings they can produce, and **a shape no arm
@@ -620,11 +622,14 @@ FOLD_WRITERS: dict[str, tuple[str, ...]] = {
     # `_allow = self._SOURCE_EXTRA_PROPS`, and that closed surface DECLARES `embedding`
     # (`tortoise/projection/entities.py::_SOURCE_EXTRA_PROPS`, beside `domain`/`summary`;
     # `#12182` cycle 9 corrected the register's entry for the same mistake). So
-    # `create_source(url, props={"embedding": [...]})` lands a vector on `:Source` with no
-    # gate — the `sdk::_update_entity` passthrough class this map exists to cover. Dropping
-    # the name would therefore be a FAIL-OPEN: the day `_upsert_document` learns to ask,
-    # `:Source` would clear while an ungated writer still re-adds the vector on the next
-    # call. A fix may add refusals, never acceptances.
+    # `create_source(url, props={"embedding": [...]})` USED to land a vector on `:Source` with
+    # no gate — the `sdk::_update_entity` passthrough class this map exists to cover — and
+    # dropping the name would have been a FAIL-OPEN: the day `_upsert_document` learned to
+    # ask, `:Source` would clear while an ungated writer still re-added the vector on the next
+    # call. ⚠️ That premise is CLOSED by `#13626`'s WRITE-STOP in `_upsert_source` (the fold
+    # drops a caller-supplied `embedding` unless a mirror is required for `document`/`source`),
+    # so the name stays for the reason above it — the fold PERSISTS the callers' clause —
+    # and not for a residual that no longer exists. A fix may add refusals, never acceptances.
     #
     # ⚠️ THE RESIDUAL THIS PARAGRAPH USED TO STATE IS CLOSED: it said "neither Source writer
     # asks the gate today", so `:Source` was refused for as long as the passthrough stored an

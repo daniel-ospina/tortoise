@@ -1966,7 +1966,7 @@ class _Projection:
     whole-label (`point`/`object`/`subject`/`event`) assertion. A kind-narrowed `operator`
     denominator is NOT representable here — this `FakeGraph` counts by label and discards
     the predicate — so citing one of these tests as evidence about the `operator` conjunct
-    is wrong. That arm is asserted against the real SQL in
+    is wrong. That arm is asserted against the real statements in
     `tests/test_13610_graph_vector_copy.py`'s operator-denominator pin — named in full on the
     plan test's docstring below — and against a real engine in
     `tests/test_14560_operator_vectors.py`. What this double still buys is the
@@ -2117,8 +2117,7 @@ def test_the_plan_is_STRIP_READY_from_a_fresh_process_when_the_record_covers(
         stores, monkeypatch):
     """`strip_ready: True` and a reason an operator can check — acceptance #13796 (a).
 
-    ⛔ IT IS MET WITH THE WRITER HALF DRIVEN CLOSED, AND END-TO-END ON ZERO LABELS ON THIS
-    TREE. The two halves ask different questions: coverage asks *"does the record hold this
+    ⛔ IT IS MET WITH THE WRITER HALF DRIVEN CLOSED. The two halves ask different questions: coverage asks *"does the record hold this
     label's vectors?"* (`#13796`, fixed here) and the writer check asks *"will a writer
     re-add them?"* (`#13647`). The body below stubs `_fold_consults_gate` to a certified
     writer set on purpose: this test is about the coverage half, and the `:Point` census is
@@ -2437,11 +2436,13 @@ def test_the_census_cli_hands_the_gate_its_own_projection_and_tenant(
     `test_13629 + test_13685` at 144 passed, 2 skipped. The probe `census()` receives is
     captured here and asked directly, so the argument expression is what is pinned.
 
-    ⛔ `ready` IS STILL FALSE HERE, AND THAT IS NOT A REGRESSION: the census's gate is the
-    stripper's, so it runs BOTH halves — the coverage half clears (below) and `#13647`'s
-    writer check refuses `:Object` because its writers are ungated on this tree (`#13806`).
-    The discriminator is therefore the MEASUREMENT, not the verdict: an unwired gate answers
-    "not proved" and carries no counts; a wired one carries them. (The two module objects
+    ⛔ `ready` CAN NOW BE TRUE HERE, AND THE DISCRIMINATOR IS STILL THE MEASUREMENT: the
+    census's gate is the stripper's, so it runs BOTH halves — the coverage half clears below,
+    and since `#13806` closed, `#13647`'s writer check no longer refuses `:Object` either
+    (every declared writer asks). What this docstring used to say — that `ready` stayed False
+    because the writers refused — described an earlier tree. The property it pins is
+    unchanged: an unwired gate answers "not proved" and carries no counts, a wired one
+    carries them. (The two module objects
     are also why this test cannot simply force the writer half closed the way the sibling
     does — the census resolves the stripper by its top-level name.)
     """
@@ -2672,13 +2673,14 @@ def test_the_census_write_gate_degrades_to_the_unmeasured_fallback_on_an_old_str
     identity would pin which function came back without pinning what it says.
 
     ⛔ AND THE REFUSAL MUST BE THE COVERAGE ARM'S, or this asserts nothing about
-    measurement: on this tree `#13647`'s writer check refuses `:Object` first (#13806), so
-    an unpatched run answers `ready is False` for the WRITER's reason and a
-    `strip_readiness` that invented a denominator still passes (measured: **112 passed**
-    under `readiness_probe(graph_population=lambda _: 0)` before this correction). Two
-    gates are held open for that: the writers are certified, and an AMBIENT TENANT is
-    installed — without a tenant the verdict refuses at the tenant door and the invented
-    denominator is never consulted either.
+    measurement: when this was written `#13647`'s writer check refused `:Object` first
+    (`#13806`, since CLOSED), so an unpatched run answered `ready is False` for the WRITER's
+    reason and a `strip_readiness` that invented a denominator still passed (measured: **112
+    passed** under `readiness_probe(graph_population=lambda _: 0)` before this correction).
+    The patch below therefore holds the writer half open on purpose — it is no longer the
+    only gate that needs holding — and an AMBIENT TENANT is installed as well, because
+    without a tenant the verdict refuses at the tenant door and the invented denominator is
+    never consulted either.
     """
     graph, record = stores
     graph.add("Object", "obj-1")

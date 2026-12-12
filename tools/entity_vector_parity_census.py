@@ -112,8 +112,13 @@ Exit status — four cases, and the last two are different QUESTIONS:
     `record_only` is the direction the cutover WANTS, so "both stores agree exactly" is a
     different (and stricter) claim this flag does not make.
 ``4`` — `--require-ready`
-    Parity holds, but a strip is still refused: some label's write gate is open, so the
-    next write would re-add what we removed. This is the STRIP precondition.
+    Parity holds, but a strip is still refused. This is the STRIP precondition, and the
+    refusal it reports is the one the run actually met — a measured coverage shortfall
+    (the count compared for `point`/`operator`), a gate that could not be MEASURED (no
+    record leg, no tenant, no verdict taken), the graph-only block, or a key-rendering
+    collision. ⚠️ It used to read "some label's write gate is open, so the next write would
+    re-add what we removed": the writer census is EMPTY for every label now (`#14552`
+    closed the last two), so that is no longer a cause.
 ``4`` — either flag on a NARROWED run
     The run measured a SUBSET of the population (`--label`), so it cannot certify the
     whole retirement. It exits 4 and names the labels it did not look at, rather than
