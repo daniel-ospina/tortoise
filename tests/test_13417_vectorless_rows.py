@@ -755,9 +755,12 @@ def test_a_cold_rewrite_that_does_NOT_move_the_text_keeps_its_vector(
     document re-write, and a document re-emit that carries no text at all (a NULL
     `$st` is the PRESERVE sentinel, never a move).
 
-    MUTATION: clearing on `embedding is None` instead of on an ATTEMPTED encode reds
-    this test and nothing else in the file (measured on the document fold; the event
-    fold reds the `#13610` test instead).
+    MUTATION: clearing UNCONDITIONALLY (or ignoring the text — `moved="true"`) reds
+    this test. The gate itself is pinned elsewhere and per fold: replacing
+    `encode_attempted` with `embedding is None` reds the two `#13610`
+    record-owns-the-vector tests (`…when_the_record_owns_the_vector` for Event,
+    `…does_not_fire_for_a_DOCUMENT_the_record_owns` for the document), NOT this one —
+    on the shapes here the two gates agree, which is why the gate needed its own arms.
     """
     g = proj.db.select_graph(proj.graph_name)
     fake = _FakeEmbed()
@@ -816,8 +819,10 @@ def test_the_stale_clear_does_not_fire_when_the_record_owns_the_vector(
     and destroying a copy `#5004`/`#13610` says to leave alone. The gate is
     "an encode was ATTEMPTED", and this is the test that would red if it slipped.
 
-    MUTATION: replacing either fold's `_encode_attempted` gate with
-    `embedding is None` reds here.
+    MUTATION: replacing THIS fold's `_encode_attempted` gate with `embedding is
+    None` reds here (measured). The document fold's identical mistake is a
+    separate arm, `…does_not_fire_for_a_DOCUMENT_the_record_owns` — the sentence
+    that used to say "either fold's" claimed cover this test never had.
     """
     from tortoise import record_vector
     from tortoise.record_writer import use_record_tenant
@@ -848,3 +853,50 @@ def test_the_stale_clear_does_not_fire_when_the_record_owns_the_vector(
     assert _event_vector(g, "e-owned") is not None, (
         "the record-owns-the-vector arm deleted a graph vector — `#13610` "
         "retires the WRITE, not the property")
+
+
+def test_the_stale_clear_does_not_fire_for_a_DOCUMENT_the_record_owns(
+        proj, monkeypatch):
+    """The document half of the `#13610` exemption, which was UNPINNED (#15942).
+
+    The event half above was pinned and the document half was not: replacing
+    `_upsert_document`'s `if _encode_attempted:` with `if embedding is None:` — the
+    exact mistake the gate exists to prevent — left the whole file green, because
+    every document arm the file exercised either attempted an encode or moved no
+    text. On the record-owns-the-vector arm `embedding` is None BY DESIGN, so a
+    value-gated clear would delete a `:Source` vector that `#13610` says to keep,
+    and nothing would notice. Two labels answer for this fold (`document` and
+    `source`, one `:Source` vector), so the retirement must be simulated for the
+    label the write asks about.
+
+    MUTATION: `if _encode_attempted:` → `if embedding is None:` in
+    `_upsert_document` reds this test and nothing else in the file.
+    """
+    from tortoise import record_vector
+    from tortoise.record_writer import use_record_tenant
+
+    g = proj.db.select_graph(proj.graph_name)
+    monkeypatch.setattr(embeddings, "compute_embedding", _FakeEmbed())
+    monkeypatch.delenv(record_vector.ARMING_ENV, raising=False)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
+    record_vector.reset_coverage_cache()
+
+    _SCOPE = ("org_13451d", "graph_13451d")
+    monkeypatch.setattr(EmbeddingModel, "await_write_ready_reason",
+                        classmethod(lambda cls, budget: None))
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_document({"id": "doc-owned", "title": "Doc",
+                               "summary": "alpha"})
+    assert _stored_vector(g, "Source", "url", "doc-owned") is not None, (
+        "precondition: with coverage UNPROVEN (#13610 option 2) the graph copy "
+        "is still written")
+
+    monkeypatch.setattr(record_vector, "mirror_required",
+                        lambda et, **kw: False, raising=True)
+    with use_record_tenant(*_SCOPE):
+        proj._upsert_document({"id": "doc-owned", "title": "Doc",
+                               "summary": "MOVED"})
+    assert _stored_vector(g, "Source", "url", "doc-owned") is not None, (
+        "the record-owns-the-vector arm DELETED a document `:Source` vector — "
+        "`#13610` retires the WRITE, not the property")
+
