@@ -2517,6 +2517,17 @@ def triage_pairs(
     #: the scopes, and ``triage_pairs`` is in ``__all__``, so a caller can reach it).
     if not isinstance(scopes, Sequence):
         scopes = list(scopes)
+    #: ⛔ AND EACH SCOPE'S `assertions` (#16005 review, measured). The `multi_source`
+    #: derivation below reads every scope's assertions and the triage loop reads them
+    #: AGAIN, so a one-shot `assertions` was drained by the derivation and the loop graded
+    #: nothing: measured on three rows — 3 pairs as a list, 0 as a generator, with
+    #: `pairs_truncated: 0` and NO warning. Same silent-loss class as `scopes`, one level
+    #: down, in the same public function.
+    scopes = [
+        scope if isinstance(scope.get("assertions"), Sequence)
+        else {**scope, "assertions": list(scope.get("assertions") or ())}
+        for scope in scopes
+    ]
     if multi_source is None:
         multi_source = _names_more_than_one_source(
             a for scope in scopes for a in (scope.get("assertions") or ()))

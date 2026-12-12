@@ -16053,6 +16053,18 @@ def stamp_batch_source_identity(
         _excerpt = str(item.get("content") or "")[:40]
         _resolved = ""
         _quote = _normalise_anchor_text(item.get("quote"))
+        #: ⛔ THE CONTENT IS AN ANCHOR TOO, NOT ONLY THE QUOTE (#16005 review, measured).
+        #: `quote` is a field the MODEL emits, so anchoring on it alone lets the model
+        #: decide its item's source: measured, two `doc_id`-labelled turns and an item whose
+        #: CONTENT is document B's claim but whose `quote` is document A's sentence stamped
+        #: `doc-a` with no warning — the same fail-open as before the strip, with no unusual
+        #: key involved (a misaligned model, not an attacker). Matching the content as well
+        #: closes it: the attack item then matches BOTH sources, which the arm below turns
+        #: into AMBIGUOUS → unstated → refused by the `multi_source` arm, while a control
+        #: whose quote and content agree, and a paraphrased item (content verbatim nowhere),
+        #: are unchanged. The union can only GROW `_matched`, so it moves the answer towards
+        #: AMBIGUOUS (fail-safe) and never towards pinning a different source.
+        _content = _normalise_anchor_text(item.get("content"))
         #: ⛔ VERBATIM-AND-UNIQUE, ONCE BOTH SIDES ARE NORMALISED. "Verbatim" here means
         #: the quote is a SUBSTRING of the turn's text after `_normalise_anchor_text`
         #: (whitespace/casefold) on BOTH sides — not a word-boundary match, so a short
@@ -16065,6 +16077,8 @@ def stamp_batch_source_identity(
         _matched: set[str] = set()
         if _quote:
             _matched = {_src for _text, _src in _turn_texts if _quote in _text}
+        if _content:
+            _matched |= {_src for _text, _src in _turn_texts if _content in _text}
         if len(_matched) == 1:
             _resolved = next(iter(_matched))
         elif len(_matched) > 1:
@@ -18994,13 +19008,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # could never fire on the shipped write path. The identity comes from the TURN each
     # point resolved to (`edus`), determined at extraction time. The model is never asked
     # for a source KEY, because a wrong self-report would decide a write — and the one thing
-    # it does contribute is the `quote`, which is the item's EVIDENCE for that turn. ⚠️ NAMED
-    # RESIDUAL: a model that quotes document A's sentence while asserting document B's claim
-    # is anchored to A, so the multi-source arm (a caller that states turn identity) can
-    # still be defeated by a mis-quote; the default one-source capture cannot reach it, and
-    # grounding the item's CONTENT in the matched turn is the follow-up that closes it
-    # (#16040). This strip closes the KEY channel, which needed no new measurement to be a
-    # write the model decided.
+    # it does contribute is the `quote`, which is the item's EVIDENCE for that turn. ⚠️ THAT
+    # RESIDUAL IS NOW CLOSED (#16040, measured): a model that quotes document A's sentence
+    # while asserting document B's claim used to be anchored to A, so the multi-source arm
+    # could be defeated by a mis-quote — the item's CONTENT is now matched alongside its
+    # quote, and a content/quote disagreement matches BOTH sources, which the stamper turns
+    # into AMBIGUOUS (unstated) and the multi-source arm refuses. The union can only GROW
+    # the match set, so it moves towards AMBIGUOUS, never towards a different source. What
+    # REMAINS is narrower and is not closable by grounding: a model that makes the quote AND
+    # the content agree on document A while asserting a claim that belongs to B has left no
+    # textual evidence in the item pointing at B. This strip closes the KEY channel, which
+    # needed no new measurement to be a write the model decided.
     _stamp_warnings: list[str] = []
     if complete_list:
         #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the

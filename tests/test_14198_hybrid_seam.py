@@ -1539,6 +1539,50 @@ class TestCaptureProvenanceThreading15892:
             "a re-cased shared sentence stopped being ambiguous, so the cross-document "
             "replacement landed")
 
+        # ── ⛔ AND THE `quote` ALONE MUST NOT DECIDE THE ANCHOR — it is a MODEL-emitted
+        #: field. Anchoring on it by itself let the model pick its item's source: measured,
+        #: two `doc_id`-labelled turns with an item whose CONTENT is document B's claim but
+        #: whose `quote` is document A's sentence stamped `doc-a` WITH NO WARNING, and the
+        #: cross-document replacement landed — the same fail-open as before the provenance
+        #: strip, with no unusual key involved (a misaligned model, not an attacker). The
+        #: content is now matched alongside the quote, and the union can only GROW the match
+        #: set, so a disagreement becomes AMBIGUOUS (unstated) rather than a different
+        #: source: the `#14924` fail-safe direction, and the residual `#16040` recorded.
+        _port = "The lease is governed by Portuguese law."
+        _spa = "The lease is governed by Spanish law."
+        misquote_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _port, "doc_id": "doc-a"},
+            {"role": "user", "content": _spa, "doc_id": "doc-b"},
+        ])
+
+        def _two_points(second_quote: str) -> dict:
+            return {"points": [{"content": _port, "quote": _port,
+                                "about_entities": ["the lease"]},
+                               {"content": _spa, "quote": second_quote,
+                                "about_entities": ["the lease"]}],
+                    "events": [], "entities": [{"name": "the lease", "kind": ""}],
+                    "operators": [], "relations": []}
+
+        #: The CONTROL — each item quotes its own document — must keep its two stamps, or
+        #: the fix would be "stop anchoring at all".
+        control = v2.stamp_batch_source_identity(
+            _two_points(_spa), misquote_docs, session_id="S1")
+        assert [p.get("source_ref") for p in control["points"]] == ["doc-a", "doc-b"], (
+            f"the honest control lost its anchors: {control['points']}")
+        #: The MIS-QUOTE: document B's claim carrying document A's sentence as its quote.
+        misquote_warnings: list[str] = []
+        misquoted = v2.stamp_batch_source_identity(
+            _two_points(_port), misquote_docs, session_id="S1",
+            warnings=misquote_warnings)
+        assert [p.get("source_ref") for p in misquoted["points"]] == ["doc-a", None], (
+            "a mis-quote pinned document B's claim to document A — the anchor read only "
+            f"the model's `quote`: {misquoted['points']}")
+        assert any("appears in 2 sources" in w for w in misquote_warnings), (
+            f"the ambiguity was not reported: {misquote_warnings}")
+        assert dispatch_connections(
+            misquoted, escalate=stub_label("replacement"))["supersede_pairs"] == [], (
+            "a mis-quoted pair still landed the cross-document replacement")
+
         # ── and the HINT must not tell the model what the gate refuses: the both-unstated
         # sentence in a multi-source batch is not "treat them as one conversation".
         hint = _provenance_line({"content": "a", "about_entities": ["the lease"]},
@@ -1655,6 +1699,24 @@ class TestCaptureProvenanceThreading15892:
             f"generator={len(from_gen[0])} verdicts")
         assert from_gen[1]["pairs"] == from_list[1]["pairs"], (
             f"generator and list disagree on pairs: {from_gen[1]} vs {from_list[1]}")
+
+        # ── ⛔ …AND THE PER-SCOPE `assertions` ARE THE SAME LOSS ONE LEVEL DOWN. The same
+        #: derivation reads each scope's `assertions` before the triage loop reads them, so
+        #: a one-shot there was drained by the derivation: measured on three rows — 3 pairs
+        #: as a list, 0 as a generator, with `pairs_truncated: 0` and no warning. Asserted
+        #: on the `pairs` count the caller reads, since that is what a withheld verdict set
+        #: is reported through.
+        one_shot_scopes = [dict(s) for s in scopes]
+        for _scope in one_shot_scopes:
+            _scope["assertions"] = (_a for _a in _scope["assertions"])
+        drained_verdicts, drained_stats = cd.triage_pairs(
+            one_shot_scopes, escalate=stub_label("replacement"))
+        assert drained_stats["pairs"] > 0, (
+            "a one-shot `assertions` was drained by the `multi_source` derivation, so the "
+            f"triage loop graded nothing: {drained_stats}")
+        assert len(drained_verdicts) == len(from_list[0]), (
+            f"one-shot assertions changed the verdicts: {len(drained_verdicts)} vs "
+            f"{len(from_list[0])}")
 
         # ── ⛔ A ONE-SHOT ITERABLE MUST NOT BUY A CLEAN RECEIPT OVER AN UNEXAMINED BATCH.
         #: `dispatch_connections` walks `points`/`events` once per family and again for the
