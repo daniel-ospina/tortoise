@@ -50,6 +50,7 @@ Two conventions are not optional:
 | [`claim-relations/`](claim-relations/README.md) | 54 | given two statements, is it a conflict, a replacement, or nothing? |
 | [`mcp-surface/`](mcp-surface/README.md) | 28 | does every tool on the MCP surface answer what its contract states? (a contract table, not a labelled judgement set — no bands) |
 | [`mcp-selection/`](mcp-selection/README.md) | 32 items × ≥2 wordings | given a real query and ~30 foreign tools loaded, does an agent pick the right door — and does trimming the description cost accuracy? |
+| [`injection-ax/`](injection-ax/README.md) | 7 E0 + 11 L2 items × ≥2 wordings | does automatic memory injection surface epistemic signal cleanly on clean & CURATION-11469 noisy graphs, preserve continuity/Arm 1, and route pull-vs-abstain accurately? |
 
 `business-mapping/` is the wider instrument (entities, declared relations with
 direction and cardinality, business-logic constraints, and argument weakening).
@@ -74,6 +75,8 @@ python3 evals/claim-relations/run.py --all           # the five-mechanism table 
 python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
 python3 evals/mcp-selection/run.py                   # deterministic ranker, no model, no cost
 python3 evals/mcp-selection/run.py --transport pi     # the graded selection number
+python3 evals/injection-ax/l2_routing.py --check --transport scripted  # deterministic L2 routing proxy, no cost
+python3 evals/injection-ax/l2_routing.py --transport pi --json         # graded L2 live routing
 ```
 
 `claim-relations` runs the PRODUCTION decision path (`triage_pairs`) with the mechanism

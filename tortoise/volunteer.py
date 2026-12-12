@@ -132,7 +132,7 @@ HIGH_VALUE_UNMEASURED_POINT_KINDS = frozenset({
 })
 
 #: Soft time budget (ms) for optional lexical-only `:Object`/`:Event` Stage-3 reads.
-_STRUCTURAL_READ_SOFT_BUDGET_MS = 200.0
+_STRUCTURAL_READ_SOFT_BUDGET_MS = 500.0
 
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
@@ -953,9 +953,20 @@ def run_volunteer_pipeline(
         pool_limit = max(RESOLVE_POOL_MIN, min(RESOLVE_POOL_MAX,
                                                max_pointers * 6))
         t_start = time.monotonic()
-        current_hits = search(
-            stage["query_text"], entity_type="point", limit=pool_limit,
-            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+        def _is_zero_overlap_fallback(hit: dict) -> bool:
+            """Drop zero-overlap `tfidf` / `tfidf_snapshot` fallback noise so unrelated
+            points cannot flood `by_id` or crowd out matching `:Object`/`:Event` hits."""
+            if hit.get("match_source") not in ("tfidf", "tfidf_snapshot"):
+                return False
+            sim = hit.get("similarity")
+            return not isinstance(sim, (int, float)) or isinstance(sim, bool) or float(sim) <= 0.05
+
+        current_hits = [
+            h for h in search(
+                stage["query_text"], entity_type="point", limit=pool_limit,
+                exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+            if not _is_zero_overlap_fallback(h)
+        ]
         live_pool = [
             h for h in current_hits
             if h.get("id") and (h.get("content") or h.get("name"))
@@ -968,10 +979,13 @@ def run_volunteer_pipeline(
             arm_kwargs = dict(kwargs)
             arm_kwargs["leg_trace"] = arm_trace
             try:
-                superseded_hits = search(
-                    stage["query_text"], entity_type="point", limit=pool_limit,
-                    exclude_status=["retracted", DRAFT_STATUS],
-                    include_terminal=True, **arm_kwargs)
+                superseded_hits = [
+                    h for h in search(
+                        stage["query_text"], entity_type="point", limit=pool_limit,
+                        exclude_status=["retracted", DRAFT_STATUS],
+                        include_terminal=True, **arm_kwargs)
+                    if not _is_zero_overlap_fallback(h)
+                ]
             except Exception as e:  # noqa: BLE001, RUF100 — arm fail-open
                 logger.warning("volunteer supersession arm failed: %s", e)
                 superseded_hits = []
@@ -1007,9 +1021,9 @@ def run_volunteer_pipeline(
         elapsed_ms = (time.monotonic() - t_start) * 1000.0
         # Bound ONLY the optional lexical-only structural reads themselves by
         # `_STRUCTURAL_READ_SOFT_BUDGET_MS` (while respecting the hard ceiling
-        # margin `SLO_MS * 6`), so normal/cold Point FTS latency never silently
-        # starves `:Object` goals or `:Event` decisions.
-        if elapsed_ms < (SLO_MS * 6):
+        # margin `SLO_MS * 6`, and always running when `live_pool` is empty so
+        # Object/Event-only topics are never starved by a slow Point miss).
+        if elapsed_ms < (SLO_MS * 6) or not live_pool:
             t_struct = time.monotonic()
             for _idx, (_etype, _target_list, _kinds_arg) in enumerate((
                 ("object", object_hits, tuple(COMMITMENT_OBJECT_KINDS)),
