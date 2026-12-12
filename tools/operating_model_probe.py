@@ -143,11 +143,11 @@ BUCKETS = (
 #: of measuring it.
 NAME_MATCH_MIN_WORDS = 2
 
-#: The endpoint spellings on each side of an OPERATOR, in lookup order. The second
-#: aliases are the legacy/alternative shapes the issue names
-#: (`premises`/`conclusion`/`targets`). Relations need no such table: the probe asks
-#: `_assemble_relations` directly (`_kept_relations`).
-OPERATOR_ENDPOINTS = (("src", "premises"), ("dst", "conclusion", "targets"))
+#: The operator mechanisms the write path admits. `extractor_v2.py` upper-cases
+#: `op_type` and drops anything else outright ("operator with unknown op_type …
+#: dropped"), BEFORE any endpoint is resolved — so an operator carrying an
+#: unrecognised mechanism never reaches the graph and cannot connect a row.
+OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
 
 
 def _as_dicts(value) -> list[dict]:
@@ -195,56 +195,6 @@ def _walk_names(value, into: set[str]) -> None:
 def _fold(name: str) -> str:
     """The comparison key for an endpoint spelling: case and whitespace folded."""
     return " ".join(str(name).split()).casefold()
-
-
-def _spellings(value, into: list[str]) -> None:
-    """Collect the raw endpoint spellings a field carries.
-
-    A string, a list of strings, or a ``{"name": …}`` mapping — the shapes an
-    operator/relation endpoint can take.
-    """
-    if isinstance(value, str):
-        v = value.strip()
-        if v:
-            into.append(v)
-    elif isinstance(value, dict):
-        if isinstance(value.get("name"), str):
-            _spellings(value["name"], into)
-        else:
-            for v in value.values():
-                _spellings(v, into)
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            _spellings(v, into)
-
-
-def _edge_pairs(value, sides) -> list[tuple[list[str], list[str]]]:
-    """Every ``(src names, dst names)`` pair an operators/relations section says.
-
-    Nested edges (a `MITIGATES` operator's `target_edge`) are yielded too, so the
-    mitigated edge's endpoints are judged the same way as the operator's own.
-    """
-    out: list[tuple[list[str], list[str]]] = []
-    if isinstance(value, dict):
-        src: list[str] = []
-        dst: list[str] = []
-        for name in sides[0]:
-            if name in value:
-                _spellings(value[name], src)
-        for name in sides[1]:
-            if name in value:
-                _spellings(value[name], dst)
-        if src or dst:
-            out.append((src, dst))
-        for key, nested in value.items():
-            if key in sides[0] or key in sides[1]:
-                continue
-            if isinstance(nested, (dict, list, tuple)):
-                out.extend(_edge_pairs(nested, sides))
-    elif isinstance(value, (list, tuple)):
-        for v in value:
-            out.extend(_edge_pairs(v, sides))
-    return out
 
 
 def _resolver(names: list[str]):
@@ -298,21 +248,44 @@ def _kept_relations(embed_list: dict, entity_names: list[str]) -> list[dict]:
     return [r for r in kept if isinstance(r, dict)]
 
 
+def _operator_pairs(op: dict) -> list[tuple[str, str]]:
+    """The endpoint PAIRS one operator states.
+
+    Only the fields the writer reads: `src`/`dst`, plus a `MITIGATES` operator's
+    `target`/`target_edge` pair (which the writer wires as its own edge). ⛔ NOT
+    `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
+    path, so reading them can only invent connectivity the graph never receives.
+    """
+    pairs = [(str(op.get("src") or "").strip(), str(op.get("dst") or "").strip())]
+    if str(op.get("op_type") or "").upper() == "MITIGATES":
+        target = op.get("target") or op.get("target_edge")
+        if isinstance(target, dict):
+            pairs.append((str(target.get("src") or "").strip(),
+                          str(target.get("dst") or "").strip()))
+    return pairs
+
+
 def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     """The emitted point/event names an operator names as an endpoint.
 
     The operator path has no pure writer-side predicate to call, so this is a
-    deliberately SIMPLE reading and a stated LOWER BOUND on operator connectivity:
+    deliberately SIMPLE reading with stated residuals in BOTH directions:
 
     * an endpoint counts when it resolves to an emitted point/event;
+    * an operator whose `op_type` is missing or outside `OPERATOR_TYPES` is
+      skipped — the writer drops it before resolving anything;
     * an operator whose endpoint folds to an emitted ENTITY is skipped — the writer
       drops it (an entity is wired through `about_entities`, not through an
       operator);
     * a resolved self-edge is skipped, as the writer skips it;
-    * ⛔ RESIDUAL: the writer additionally MINTS an endpoint it cannot resolve
-      (#2552 mint-before-wire), so an operator that names one emitted claim and one
-      never-emitted claim IS kept by the product — and this probe credits only the
-      emitted side rather than modelling the mint.
+    * ⛔ UNDER-COUNT: the writer MINTS an endpoint it cannot resolve (#2552
+      mint-before-wire), so an operator naming one emitted claim and one
+      never-emitted claim IS kept by the product — this probe credits only the
+      emitted side rather than modelling the mint;
+    * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
+      cannot declare is dropped by the writer (`_mitigation_target_warning`),
+      which needs the whole emitted-edge set — this probe credits the operator's
+      own endpoints regardless.
     """
     atoms = (_as_dicts(embed_list.get("points") or [])
              + _as_dicts(embed_list.get("events") or []))
@@ -320,17 +293,18 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
     entities = {_fold(n) for n in entity_names if n}
 
     out: set[str] = set()
-    for src, dst in _edge_pairs(_as_dicts(embed_list.get("operators") or []),
-                                OPERATOR_ENDPOINTS):
-        if not src or not dst:
+    for op in _as_dicts(embed_list.get("operators") or []):
+        if str(op.get("op_type") or "").upper() not in OPERATOR_TYPES:
             continue
-        if any(_fold(n) in entities for n in src + dst):
-            continue
-        left = {resolve(n) for n in src}
-        right = {resolve(n) for n in dst}
-        if left & right:
-            continue
-        out |= {_fold(n) for n in (left | right) if n}
+        for src, dst in _operator_pairs(op):
+            if not src or not dst:
+                continue
+            if _fold(src) in entities or _fold(dst) in entities:
+                continue
+            left, right = resolve(src), resolve(dst)
+            if left is not None and left == right:
+                continue
+            out |= {_fold(n) for n in (left, right) if n}
     return out
 
 
@@ -385,17 +359,21 @@ def _name_of(item: dict) -> str:
     return ""
 
 
-def _identities(item: dict) -> set[str]:
-    """The spellings a relation/operator may use to NAME this item.
+def _exact_names(item: dict) -> set[str]:
+    """The item's OWN spellings, exactly as emitted.
 
     `name` for an entity, `content` for a point/event (which is what an
     operator's endpoints resolve against), and `id` when the list is id-keyed.
+    Kept EXACT, not folded: a kept relation names its endpoints exactly as the
+    writer resolved them, and two Objects differing only in case are distinct
+    nodes (`execute_embed` dedupes on `(name, kind)`) — folding here would credit
+    an Object the edge does not touch.
     """
     out: set[str] = set()
     for key in ("id", "name", "content"):
         v = item.get(key)
         if isinstance(v, str) and v.strip():
-            out.add(_fold(v))
+            out.add(v.strip())
     return out
 
 
@@ -423,12 +401,14 @@ def _is_linked(p: dict, relations: set[str] | None = None,
     slots = p.get("slots") or {}
     if isinstance(slots, dict) and any(slots.get(k) for k in ("subject", "object", "event")):
         return True
-    ids = _identities(p)
-    if not ids:
+    exact = _exact_names(p)
+    if not exact:
         return False
-    return bool(ids & (referenced or set())
-                or ids & (relations or set())
-                or ids & (operators or set()))
+    # a kept relation names its endpoints EXACTLY, so membership is exact
+    if exact & (relations or set()):
+        return True
+    ids = {_fold(n) for n in exact}
+    return bool(ids & (referenced or set()) or ids & (operators or set()))
 
 
 def _emitted_kind(item: dict, fields: tuple[str, ...]) -> str:
@@ -525,9 +505,10 @@ def score(rows: list[dict], embed_list: dict, threshold: float,
     referenced = _referenced_names(embed_list)
     entity_names = [_name_of(e) for e in _as_dicts(embed_list.get("entities") or [])]
     kept_relations = _kept_relations(embed_list, entity_names)
-    relations: set[str] = set()
-    for rel in kept_relations:
-        relations |= {_fold(rel.get("src") or ""), _fold(rel.get("dst") or "")}
+    # EXACT spellings — the writer resolved these against emitted entity names, and
+    # folding them would credit a case-distinct Object the edge does not touch.
+    relations = {str(rel.get(side) or "").strip()
+                 for rel in kept_relations for side in ("src", "dst")} - {""}
     operators = _operator_endpoints(embed_list, entity_names)
 
     results = []

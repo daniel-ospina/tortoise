@@ -407,6 +407,54 @@ def test_the_preexisting_link_paths_still_count():
         assert res["items"][0]["linked"] is True, (extra, res["items"][0])
 
 
+def test_an_operator_the_writer_never_receives_does_not_connect():
+    """Only the operator fields and mechanisms the writer reads can connect (#15960).
+
+    `extractor_v2.py` upper-cases `op_type` and drops anything outside
+    `IMPL|NAND|COHERENCE|MITIGATES` before resolving an endpoint, and it reads only
+    `src`/`dst` — `premises`/`conclusion`/`targets` appear nowhere in that path. A
+    reader that accepts them reports an edge the graph never receives.
+    """
+    rows = [_row(1, "A", "retention is ninety days", "`agent-ops:rule`")]
+    points = [{"content": "retention is ninety days", "pointKind": "statement"},
+              {"content": "the schema freeze", "pointKind": "statement"}]
+
+    for operator in (
+        {"src": "retention is ninety days", "dst": "the schema freeze"},            # no op_type
+        {"src": "retention is ninety days", "dst": "the schema freeze", "op_type": "SUPPORTS"},
+        {"src": "retention is ninety days", "dst": "the schema freeze", "op_type": None},
+        # the aliases the writer does not read
+        {"premises": "retention is ninety days", "conclusion": "the schema freeze",
+         "op_type": "IMPL"},
+        {"premises": ["retention is ninety days"], "targets": ["the schema freeze"],
+         "op_type": "IMPL"},
+    ):
+        item = probe.score(rows, {"points": points, "operators": [operator]},
+                           0.45, menu=MENU)["items"][0]
+        assert item["matched"], (operator, item)
+        assert item["linked"] is False, (operator, item)
+
+
+def test_a_case_distinct_object_the_edge_does_not_touch_is_not_linked():
+    """A kept relation names its endpoints EXACTLY (#15960 review).
+
+    `apple` and `APPLE` are two Objects, so an edge from `apple` does not touch
+    `APPLE`. Folding the endpoint set would credit `APPLE` with connectivity the
+    writer never gave it — the false-PASS direction.
+    """
+    rows = [_row(1, "A", "apple", "`agent-ops:rule`")]
+    embed = {
+        "entities": [{"name": "apple", "kind": "core:other"},
+                     {"name": "APPLE", "kind": "agent-ops:rule"},
+                     {"name": "Zeta gate", "kind": "core:other"}],
+        "relations": [{"src": "apple", "dst": "Zeta gate", "predicate": "dependsOn"}],
+    }
+
+    item = probe.score(rows, embed, 0.45, menu=MENU)["items"][0]
+
+    assert item["bucket"] == "entity" and item["linked"] is False, item
+
+
 def test_a_case_only_edge_is_a_real_edge_not_a_self_edge():
     """Two Objects differing only in CASE are distinct, so their edge is real.
 
