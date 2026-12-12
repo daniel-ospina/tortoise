@@ -1699,9 +1699,13 @@ def _fault_in_seed(sdk, g, seed: str) -> dict | None:
     # ⛔ THE FETCH IS SCOPED TO THE LABELS THE DOOR MAY SERVE, not to every label
     # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
     # the labels whose record row reproduces the cache node. `Event` and `Source`
-    # are OUT, and not because of an omission — `:Event`'s row loses the fold's
-    # `ON CREATE` defaults (`#9721`, per column), and a `Source`'s contract key is
-    # `url`, so a bare-id seed cannot address it
+    # are OUT, and not because of an omission — `:Event` has writers that leave
+    # five of the fold's create-time props bare (a sixth, `classificationLevel`,
+    # is decidable and only sequenced behind them, #15940), so a record-sourced
+    # read would
+    # disagree with a cache read of the same id (`#15940`), and a `Source`'s
+    # create clauses are undeclared (`#9710`) while its contract key is `url`, so
+    # a bare-id seed cannot address it
     # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring either here would
     # return a node that is NOT the node the cache would have answered — the
     # parity lie `record_serve` exists to refuse. So an `Event`/`Source` seed
@@ -1820,7 +1824,9 @@ def _record_node_entry(label: str, key: str, props: dict) -> dict:
     # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
     # but a parity decision that widened that set would otherwise make the record
     # path grow a key the resident path omits, for exactly the label the carve-out
-    # covers.
+    # covers. (`Event` is the live case: #15940 is the parity work that would
+    # widen it, and the guard below is a truthiness test on the rendered value
+    # rather than a label list precisely so that widening needs no second edit.)
     reported_status = status_as_reported(props.get("status"), label=label)
     if reported_status:
         entry["status"] = reported_status
@@ -14736,6 +14742,28 @@ def _read_stored_number(value, default):
         return default
 
 
+def _sdk_read_tenant_id(sdk: Any) -> str | None:
+    """Tenant partition for usage-signal & read-ledger serve recording.
+
+    Hosted REST routes open throwaway SDKs via `_data_sdk(org)`, which binds
+    `sdk._record_tenant = (org_id, graph_id)` by value without setting the
+    MCP-only `mcp_auth._current_org_id` ContextVar. Passing this value lets
+    REST reads attribute serves to the real `org_id` instead of recording
+    `"tenant": null` (which `usage_signal.refresh(tenant=org_id)` excludes).
+    An explicit `TORTOISE_READ_LEDGER_TENANT` env override keeps precedence
+    by returning `None` here so `read_ledger.tenant()` resolves it.
+
+    Module-level helper so lightweight `SimpleNamespace` stubs passed as
+    `self` to unbound `TortoiseSDK` methods do not raise `AttributeError`.
+    """
+    if os.environ.get("TORTOISE_READ_LEDGER_TENANT"):
+        return None
+    bound = getattr(sdk, "_record_tenant", None)
+    if isinstance(bound, tuple) and bound and isinstance(bound[0], str) and bound[0]:
+        return bound[0]
+    return None
+
+
 def _usage_record(label: str, rows: list[dict] | None, *,
                   tenant_id: str | None = None) -> None:
     """#14011: feed the window-local USAGE counter (a serve, not a measurement).
@@ -17996,22 +18024,7 @@ class TortoiseSDK:
             journal_skipped=journal_skipped)
 
     def _read_tenant_id(self) -> str | None:
-        """Tenant partition for usage-signal & read-ledger serve recording.
-
-        Hosted REST routes open throwaway SDKs via `_data_sdk(org)`, which binds
-        `self._record_tenant = (org_id, graph_id)` by value without setting the
-        MCP-only `mcp_auth._current_org_id` ContextVar. Passing this value lets
-        REST reads attribute serves to the real `org_id` instead of recording
-        `"tenant": null` (which `usage_signal.refresh(tenant=org_id)` excludes).
-        An explicit `TORTOISE_READ_LEDGER_TENANT` env override keeps precedence
-        by returning `None` here so `read_ledger.tenant()` resolves it.
-        """
-        if os.environ.get("TORTOISE_READ_LEDGER_TENANT"):
-            return None
-        bound = getattr(self, "_record_tenant", None)
-        if isinstance(bound, tuple) and bound and isinstance(bound[0], str) and bound[0]:
-            return bound[0]
-        return None
+        return _sdk_read_tenant_id(self)
 
     def _bind_record_tenant(self, org_id: str, graph_id: str) -> None:
         """Bind this SDK's writes to one record tenant (#9188).
@@ -33034,7 +33047,7 @@ class TortoiseSDK:
         # direction that removes the saving the ledger exists to measure.
         if _record_reads:
             _ledger_record("Point", points, kind="lookup",
-                           tenant_id=self._read_tenant_id())
+                           tenant_id=_sdk_read_tenant_id(self))
         return points
 
     def _paginated_query(self, kind: str | None = None,
@@ -33130,7 +33143,7 @@ class TortoiseSDK:
         # keys it serves are reported as never read (the flattering direction for
         # the split's own saving).
         _ledger_record("Point", results, kind="lookup",
-                       tenant_id=self._read_tenant_id())
+                       tenant_id=_sdk_read_tenant_id(self))
 
         # #15429: the record ABOVE runs on the RAW rows on purpose (see
         # `_ROW_VECTOR_PROPS`), and the projection here is what leaves the door.
@@ -33991,7 +34004,7 @@ class TortoiseSDK:
                     stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
             _ledger_record("Point", page, kind="lookup",
-                           tenant_id=self._read_tenant_id())  # #7983: the served page
+                           tenant_id=_sdk_read_tenant_id(self))  # #7983: the served page
             # #15429: the tag rows are `properties(n)` too, so they leak the same
             # vectors the `full_text` arm did. Recorded above on the RAW page, for
             # the reason `_ROW_VECTOR_PROPS` states.
@@ -34756,7 +34769,7 @@ class TortoiseSDK:
         points = [r[0] for r in rows]
         if _record_reads:
             _ledger_record("Point", points, kind="lookup",
-                           tenant_id=self._read_tenant_id())  # #7983: a product read
+                           tenant_id=_sdk_read_tenant_id(self))  # #7983: a product read
         return points
 
     def _list_namespaces(self) -> list[dict]:
@@ -49654,7 +49667,7 @@ class TortoiseSDK:
             r.pop("superseded_by", None)
 
         _ledger_record("Point", results, kind="text",
-                       tenant_id=self._read_tenant_id())  # #7983: rows SERVED
+                       tenant_id=_sdk_read_tenant_id(self))  # #7983: rows SERVED
         return results
 
     # ── Session Context (#6989) ──────────────────────────────
@@ -49925,7 +49938,7 @@ class TortoiseSDK:
         # #7983: the semantic pool opted out above; the hits that SURVIVE the
         # gate are what the caller receives, so record those (this is the read).
         _ledger_record("Point", semantic_hits, kind="vector",
-                       tenant_id=self._read_tenant_id())
+                       tenant_id=_sdk_read_tenant_id(self))
         data_points: list[dict] = []
         for h in semantic_hits:
             dp = {"kind": h.get("point_kind"), "content": (h.get("content") or "")[:200]}
@@ -51395,7 +51408,7 @@ class TortoiseSDK:
                     status_trace)
                 if _caller_trace is not None and _caller_trace is not status_trace:
                     _caller_trace.extend(status_trace or ())
-            _tenant_id = self._read_tenant_id()
+            _tenant_id = _sdk_read_tenant_id(self)
             if (
                 _read_ledger is not None
                 and _read_ledger_enabled
@@ -55642,7 +55655,7 @@ class TortoiseSDK:
         # read of this path means for `f`.
         _ledger_record(
             "Point", [i for i in out if i.get("entity_type") == "point"],
-            kind="traversal", tenant_id=self._read_tenant_id(),
+            kind="traversal", tenant_id=_sdk_read_tenant_id(self),
         )
         # NOT the Object leg — and since #9881 that is a WIRING choice (#8877),
         # not a shape limit. Before the move an Object's key was `name` and these
@@ -56071,7 +56084,7 @@ class TortoiseSDK:
         ranked = _order_served_page(ranked)
         # #7983: the pool above opted out; the rows the caller RECEIVES are a read.
         _ledger_record("Point", ranked, kind="traversal",
-                       tenant_id=self._read_tenant_id())
+                       tenant_id=_sdk_read_tenant_id(self))
         return ranked
 
     def _recall_subgraph(self, seed: str, *,
@@ -56163,7 +56176,7 @@ class TortoiseSDK:
                 # the call served one node, and the mix counts what was served.
                 _ledger_record(faulted["label"], [], kind="traversal",
                                seed=faulted["key"], returned=1,
-                               tenant_id=self._read_tenant_id())
+                               tenant_id=_sdk_read_tenant_id(self))
                 from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
 
                 return {
@@ -56195,7 +56208,7 @@ class TortoiseSDK:
             # and it names no label, because it observed no node.
             if not seeds:
                 _ledger_record(None, [], kind="traversal",
-                               tenant_id=self._read_tenant_id())
+                               tenant_id=_sdk_read_tenant_id(self))
                 return {
                     "nodes": [], "edges": [],
                     "stats": {"node_count": 0, "edge_count": 0,
@@ -56204,7 +56217,7 @@ class TortoiseSDK:
                 }
         if not seeds:  # an EXACT resolve that yielded no key (defensive)
             _ledger_record(None, [], kind="traversal",
-                           tenant_id=self._read_tenant_id())
+                           tenant_id=_sdk_read_tenant_id(self))
             return {
                 "nodes": [], "edges": [],
                 "stats": {"node_count": 0, "edge_count": 0,
@@ -56242,7 +56255,7 @@ class TortoiseSDK:
         _ledger_record(seeds[0][0], [], kind="traversal",
                        seed=seeds[0][1] if exact else None,
                        rows_by_type=by_type,
-                       tenant_id=self._read_tenant_id())
+                       tenant_id=_sdk_read_tenant_id(self))
         return answer
 
     def _resolve_subgraph_seed(
@@ -64827,7 +64840,7 @@ class TortoiseSDK:
             )
             out = [props for _, props in ranked[offset:offset + limit]]
             # #7983: the candidate pool opted out; the page handed back is a read.
-            _ledger_record("Event", out, tenant_id=self._read_tenant_id())
+            _ledger_record("Event", out, tenant_id=_sdk_read_tenant_id(self))
             # #15429: an Event row is `properties(e)` too, and `session_indexer`
             # writes `set_embedding_clause("e")` on it — so the vector family
             # leaves HERE the same way it left every Point container.
@@ -64882,7 +64895,7 @@ class TortoiseSDK:
         ).result_set
         # Fetch a bit extra for scoring headroom, but honor the caller's limit.
         out = [dict(r[0]) for r in rows[:limit]]
-        _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page, not a pool
+        _ledger_record("Event", out, tenant_id=_sdk_read_tenant_id(self))  # #7983: a served page, not a pool
         # #15429: same leak, other branch — see the semantic arm above.
         return [_drop_vector_props(r) for r in out]
 
@@ -64894,13 +64907,13 @@ class TortoiseSDK:
                 "MATCH (e:Event {eventKind: $ek}) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
                 params={"ek": eventKind, "lim": limit}
             ).result_set]
-            _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page (the other branch too)
+            _ledger_record("Event", out, tenant_id=_sdk_read_tenant_id(self))  # #7983: a served page (the other branch too)
             return out
         out = [r[0] for r in proj.g.query(
             "MATCH (e:Event) RETURN properties(e) ORDER BY e.startedAt DESC LIMIT $lim",
             params={"lim": limit}
         ).result_set]
-        _ledger_record("Event", out, tenant_id=self._read_tenant_id())  # #7983: a served page, not a pool
+        _ledger_record("Event", out, tenant_id=_sdk_read_tenant_id(self))  # #7983: a served page, not a pool
         return out
 
     def _get_session(self, session_id: str) -> dict | None:
@@ -68388,8 +68401,9 @@ class TortoiseSDK:
           consulted. That is the case this door answers more often than a
           single-label read does: it resolves across FIVE labels while only
           ``record_serve.ENTITY_UNION_LABELS`` are served at parity, so a
-          record `no row` settles those labels and NOT an ``Event``'s or a
-          ``Source``'s (#9721). The verdict is ``record_serve.entity_absent_wire``'s,
+          record `no row` settles those labels and NOT an ``Event``'s (#15940)
+          or a ``Source``'s (#9710). The verdict is
+          ``record_serve.entity_absent_wire``'s,
           one home for the coverage rule.
 
         ⛔ `cache_only=True` IS THE INTERNAL ACCESSOR MODE, and the internal
@@ -68411,8 +68425,8 @@ class TortoiseSDK:
         byte for byte, which is what ``off`` means and why an empty key there
         behaves exactly as it did before #13093.)
         The coverage rule (`record_serve.entity_coverage_complete`) is `False`
-        while ``Event``/``Source`` lack measured parity (#9721) AND a Source
-        cannot be addressed by a bare ``id`` at all
+        while ``Event`` (#15940) and ``Source`` (#9710) lack measured parity AND
+        a Source cannot be addressed by a bare ``id`` at all
         (``record_serve.ENTITY_UNION_ADDRESS_RESIDUALS``), so the falsy arm above
         is unreachable for a named id and a caller MUST read the ``residency``
         field rather than the truthiness of the answer. That is why the ten
@@ -69755,6 +69769,7 @@ class TortoiseSDK:
     def ingest_knowledge(self, *,
                          text: str | None = None,
                          content_base64: str | None = None,
+                         url: str | None = None,
                          filename: str | None = None,
                          title: str | None = None,
                          source_url: str | None = None,
@@ -69768,11 +69783,11 @@ class TortoiseSDK:
                          threshold: float = 0.95,
                          max_turns: int = MAX_SESSION_TURNS,
                          harness: str | None = None) -> dict:
-        """Ingest and extract knowledge from a document, spreadsheet, session, or distilled batch (row 16, #15761).
+        """Ingest and extract knowledge from a document, spreadsheet, URL, session, or distilled batch (row 16, #15761).
 
         Widens row 16 (`mine_knowledge_from_session` retired forward) into the
         unified extraction/ingestion door. Dispatch is BY ARGUMENT (mutually
-        exclusive — supply exactly one of `text=`, `content_base64=`,
+        exclusive — supply exactly one of `text=`, `content_base64=`, `url=`,
         `conversation=`, or `items=`):
 
           * `text=` — raw plain text, Markdown, or an inline CSV/TSV table
@@ -69781,14 +69796,20 @@ class TortoiseSDK:
             Scrubbed for secrets (#4911), materialized as a `:Source` with
             `contentHash` idempotency, and extracted into Points + IMPL/NAND
             operators with `extractedFrom` provenance.
-          * `content_base64=` + `filename=` — a base64-encoded `.csv`/`.tsv`/
-            `.xlsx` payload (Slice 3). Two-layer tabular ingestion: the
-            spreadsheet is registered as a `:Source` carrying its structure
-            (sheets, dimensions, headers, formula count) and only a bounded
-            brief — explicit assumptions, drivers, constraints, labelled total
-            rows and qualitative tables — reaches the extractor, so a 1,000-row
-            model becomes a handful of Points rather than one per row.
-            `filename=` is REQUIRED and decides the parser.
+          * `content_base64=` + `filename=` — the file's BYTES, base64-encoded.
+            The name selects the pipeline: `.csv`/`.tsv`/`.xlsx` take the
+            two-layer TABULAR route (Slice 3 — the spreadsheet is registered as
+            a `:Source` carrying its structure and only a bounded brief reaches
+            the extractor, so a 1,000-row model yields a handful of Points
+            rather than one per row); anything else goes through the #14718
+            parse layer, so PDF, DOCX and HTML are read as documents (Slice 2)
+            and a scanned/encrypted/corrupt file is refused BY NAME rather than
+            filed as an empty document. `filename=` is REQUIRED.
+          * `url=` — a PUBLIC http(s) URL to fetch and ingest (Slice 2). The
+            fetch is SSRF-guarded (`security.validate_public_url` for the shape,
+            resolve-then-pin for the address, every redirect re-validated and
+            re-pinned), bounded (10 MB, 15 s, 3 redirects), and the bytes go
+            through the same parse layer as `content_base64=`.
           * `conversation=` — a session transcript. The M2 extractor turns the
             turns into epistemic Points (+ IMPL/NAND operators) and links the
             Session to its subject/project entities. `session_id` is the
@@ -69802,7 +69823,7 @@ class TortoiseSDK:
 
         provided = [
             name for name, val in (
-                ("text", text), ("content_base64", content_base64),
+                ("text", text), ("content_base64", content_base64), ("url", url),
                 ("conversation", conversation), ("items", items),
             )
             if val is not None
@@ -69810,18 +69831,47 @@ class TortoiseSDK:
         if len(provided) > 1:
             raise ValueError(
                 f"ingest_knowledge: pass only ONE of `text=`, `content_base64=`, "
-                f"`conversation=`, or `items=` (got {', '.join(provided)}) — "
-                "they are different pipelines"
+                f"`url=`, `conversation=`, or `items=` "
+                f"(got {', '.join(provided)}) — they are different pipelines"
+            )
+        if url is not None:
+            return self._ingest_document_url(
+                url, filename=filename, title=title, source_url=source_url,
+                source_kind=source_kind, date=date, domain=domain,
             )
         if content_base64 is not None:
             if not filename:
                 raise ValueError(
                     "ingest_knowledge: `content_base64=` needs `filename=` — the "
-                    "filename is what selects the parser (.csv, .tsv, .xlsx)")
-            return self._ingest_tabular_payload(
+                    "filename is what selects the parser (.csv, .tsv, .xlsx for "
+                    "spreadsheets; .pdf, .docx, .html or any text file for "
+                    "documents)")
+            from tortoise.tabular_ingest import (
+                is_tabular_filename as _is_tabular,
+            )
+            from tortoise.tabular_ingest import (
+                unsupported_tabular_reason,
+            )
+            if _is_tabular(filename):
+                return self._ingest_tabular_payload(
+                    content_base64, filename=filename, title=title,
+                    source_url=source_url, source_kind=source_kind, date=date,
+                    domain=domain,
+                )
+            unsupported = unsupported_tabular_reason(filename)
+            if unsupported is not None:
+                # A tabular variant we RECOGNISE and cannot read is refused by
+                # name. Falling through to the document parser would report it
+                # as an unsupported document format, which is true and useless:
+                # the caller's problem is "save as .xlsx", and that is the
+                # sentence they get.
+                from tortoise.tabular_ingest import TabularIngestError
+                raise TabularIngestError(
+                    f"ingest_knowledge: cannot ingest {filename!r}: {unsupported}")
+            return self._ingest_document_payload(
                 content_base64, filename=filename, title=title,
                 source_url=source_url, source_kind=source_kind, date=date,
-                domain=domain,
+                domain=domain, is_base64=True,
             )
         if text is not None:
             if is_tabular_filename(filename):
@@ -69849,7 +69899,8 @@ class TortoiseSDK:
                     f"ingest_knowledge: cannot parse {filename!r} — this door "
                     f"reads {', '.join(TABULAR_EXTENSIONS)}"
                     + (f" ({reason})" if reason else
-                       " (PDF/DOCX/HTML binary parsing arrives with #14718)")
+                       " — a PDF, DOCX or HTML file is ingested from its BYTES "
+                       "(`content_base64=`) or from its `url=`, not from text")
                     + ". Pass `text=` WITHOUT `filename=` to ingest it as plain "
                       "text, or use `title=` to name the document"
                 )
@@ -69863,8 +69914,9 @@ class TortoiseSDK:
             # silently ignored — the dropped-argument shape this door refuses.
             raise ValueError(
                 "ingest_knowledge: `filename=` needs the payload it describes — "
-                "pass `content_base64=` (binary/base64, .csv/.tsv/.xlsx) or "
-                "`text=` (inline CSV table)")
+                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.pdf/"
+                ".docx/.html), `url=` (public document URL), or `text=` "
+                "(inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
             return out if isinstance(out, dict) else {"result": out}
@@ -69874,10 +69926,178 @@ class TortoiseSDK:
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
             "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
-            "note, `content_base64=`+`filename=` for a spreadsheet, "
-            "`conversation=` for a session transcript, or `items=` for a "
-            "distilled batch"
+            "note, `content_base64=`+`filename=` for a spreadsheet or document "
+            "(PDF/DOCX/HTML), `url=` for a public document URL, `conversation=` "
+            "for a session transcript, or `items=` for a distilled batch"
         )
+
+    def _ingest_document_payload(
+        self,
+        payload: str | bytes,
+        *,
+        filename: str | None,
+        mime_type: str | None = None,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str | None = None,
+        date: str | None = None,
+        domain: str | None = None,
+        is_base64: bool = False,
+    ) -> dict:
+        """A binary/textual document's BYTES → the extractor — the SDK half of #15761 Slice 2.
+
+        One seam for both byte-shaped arms (``content_base64=`` and a ``url=``
+        fetch), so PDF/DOCX/HTML reach the graph the SAME way for both:
+
+        1. decode under :data:`tortoise.document_ingest.MAX_INGEST_BINARY_BYTES`
+           (bounded on the ENCODED form first when it is base64, because decoding
+           a 100 MB string to then reject it spends the memory the cap protects);
+        2. ``parse_document_bytes`` (the ONE parse layer, #14718) decides the
+           format by CONTENT and refuses by NAME — ``scanned_pdf_no_text``,
+           ``encrypted_pdf``, ``corrupt_document``, ``zip_bomb_refused`` — so a
+           document that cannot be read is never filed as an empty ``:Source``;
+        3. the parsed text is checked against the sync cap and then handed to
+           :meth:`_ingest_document_text`, which inherits `#4911` redaction,
+           `contentHash` idempotency, `#3892` no-provider degradation and §17.1
+           journal durability rather than re-implementing any of them.
+
+        The receipt gains a ``document`` block (``format``/``byte_count``/
+        ``char_count``/``estimated_tokens``/``page_count``/``warnings``) — the
+        numbers a caller needs to know WHAT was distilled, which the text arm
+        cannot report because it never saw a file.
+        """
+        import base64 as _base64
+        import binascii
+
+        from tortoise.document_ingest import (
+            MAX_INGEST_BINARY_BYTES,
+            REASON_TOO_LARGE,
+            DocumentIngestError,
+            parse_document_payload,
+            require_ingestible_text,
+        )
+
+        if is_base64:
+            if not isinstance(payload, str) or not payload.strip():
+                raise DocumentIngestError(
+                    "ingest_knowledge: `content_base64=` must be a non-empty "
+                    "base64 string")
+            # Bound the ENCODED form first — same rule (and same reason) as the
+            # tabular arm's.
+            encoded_bound = MAX_INGEST_BINARY_BYTES * 4 // 3 + 16
+            if len(payload) > encoded_bound:
+                raise DocumentIngestError(
+                    f"ingest_knowledge: the base64 payload is {len(payload):,} "
+                    f"characters, over the {encoded_bound:,}-character bound "
+                    f"implied by the {MAX_INGEST_BINARY_BYTES:,}-byte document "
+                    "cap", code="ERR_QUOTA", reason=REASON_TOO_LARGE)
+            try:
+                raw = _base64.b64decode(payload, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise DocumentIngestError(
+                    f"ingest_knowledge: `content_base64=` is not valid base64 "
+                    f"({exc})") from exc
+        else:
+            raw = payload if isinstance(payload, (bytes, bytearray)) else bytes(payload)
+
+        parsed = parse_document_payload(raw, filename=filename,
+                                        mime_type=mime_type)
+        text = require_ingestible_text(
+            parsed, source=f"document {filename!r}" if filename else "document")
+        result = self._ingest_document_text(
+            text,
+            title=(title or filename),
+            source_url=source_url,
+            # `sourceKind` is set-on-create only, so the inherited "document"
+            # default is the honest one for a parsed file; a caller that named
+            # its own kind keeps it.
+            source_kind=(source_kind or "document"),
+            date=date,
+            domain=domain,
+        )
+        result["document"] = parsed.as_dict()
+        return result
+
+    def _ingest_document_url(
+        self,
+        url: str,
+        *,
+        filename: str | None = None,
+        title: str | None = None,
+        source_url: str | None = None,
+        source_kind: str | None = None,
+        date: str | None = None,
+        domain: str | None = None,
+    ) -> dict:
+        """Fetch a PUBLIC url and ingest what it serves — the ``url=`` arm (#15761 Slice 2).
+
+        The fetch (:func:`tortoise.document_ingest.fetch_document`) owns the SSRF
+        policy, the pin and every bound; this method owns only what the receipt
+        says. Provenance is the URL the bytes actually came from:
+
+        * ``source_url`` defaults to the FINAL hop, so the ``:Source`` identity
+          follows a redirect to the document instead of pinning a URL that only
+          ever answered ``302``;
+        * when the caller supplied ``source_url=`` explicitly, that wins — it is
+          their reference, and the URL register is not the place to argue;
+        * ``title`` falls back to the URL's last path segment, then to the URL,
+          so a document is never filed as "Untitled document" because the
+          caller did not name it.
+
+        The receipt carries ``fetched`` (what was asked for, what answered,
+        content type, redirects) beside ``document`` — a caller that was
+        redirected, or served a different content type than expected, can see it
+        without re-deriving it from the bytes.
+        """
+        from tortoise.document_ingest import (
+            fetch_document,
+            filename_from_url,
+            parse_document_payload,
+            require_ingestible_text,
+        )
+        from tortoise.security import redact_secrets
+
+        fetched = fetch_document(url)
+        scrubbed_url, url_redactions = redact_secrets(fetched.url)
+        scrubbed_requested, req_redactions = redact_secrets(fetched.requested_url)
+        scrubbed_redirects: list[str] = []
+        redir_redaction_count = 0
+        for hop_url in fetched.redirects:
+            clean_hop, hop_redactions = redact_secrets(hop_url)
+            scrubbed_redirects.append(clean_hop)
+            redir_redaction_count += sum(hop_redactions.values())
+        fetched_redactions = (
+            sum(url_redactions.values())
+            + sum(req_redactions.values())
+            + redir_redaction_count
+        )
+
+        hint_name = filename or filename_from_url(scrubbed_url)
+        parsed = parse_document_payload(
+            fetched.content, filename=hint_name,
+            mime_type=fetched.content_type)
+        text = require_ingestible_text(
+            parsed, source=f"document from {scrubbed_url}")
+        result = self._ingest_document_text(
+            text,
+            title=(title or hint_name or scrubbed_url),
+            source_url=(source_url or scrubbed_url),
+            source_kind=(source_kind or "document"),
+            date=date,
+            domain=domain,
+        )
+        result["document"] = parsed.as_dict()
+        result["fetched"] = {
+            "url": scrubbed_url,
+            "requested_url": scrubbed_requested,
+            "content_type": fetched.content_type,
+            "redirects": scrubbed_redirects,
+        }
+        if fetched_redactions:
+            result["capture_redactions"] = (
+                int(result.get("capture_redactions") or 0) + fetched_redactions
+            )
+        return result
 
     def _ingest_tabular_payload(
         self,

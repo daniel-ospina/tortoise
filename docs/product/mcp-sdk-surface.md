@@ -269,7 +269,7 @@ not recorded here has no approval behind it, and the carve-out does not cover it
 
 | Tool | Does | Reaches | Used by | Recomm. | Status and rationale |
 |---|---|---|---|---|---|
-| `tortoise_ingest_knowledge` | Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=` (CSV/TSV/XLSX), `conversation=` (turns), or `items=` (distilled bat… | ingest_knowledge | never called, tooling, docs | **keep** | never called — not called over MCP, but used by tooling — removing it would break that |
+| `tortoise_ingest_knowledge` | Ingest & extract knowledge (#15761 row 16). Pass ONE of: `text=` (text/md/CSV), `content_base64=`+`filename=` (CSV/TSV/XLSX/PDF/DOCX/HTML), `url=` (public doc), `conversation=`… | ingest_knowledge | never called, tooling, docs | **keep** | never called — not called over MCP, but used by tooling — removing it would break that |
 | `tortoise_graph_set_recording` | Set or clear a graph's session-recording override (#2302) — the MCP twin of PATCH /v1/graphs/{graph_id} (recording), sharing the same hosted_api core so the surfaces never drift… | handler-served | agents, tooling, docs | **keep** | in use — called by agents |
 | `tortoise_poll_events` | Poll graph/claim events after an opaque cursor (at-least-once). Returns {events, next_cursor}. Event types: 12 registered claim types (PointAdded, OperatorAdded, PointRetracted,… | poll_events | never called, tooling, docs | **keep** | never called — not called over MCP, but used by tooling — removing it would break that |
 
