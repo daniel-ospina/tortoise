@@ -118,8 +118,12 @@ safety property:
 1. **`hard_never_across_difference`** — the unbypassable guard. It keeps every
    dimension D12/O4 names (numbers, names, negations, conditions, dates, scopes,
    role inversions, language, possessive/connective/polarity substitutions) and
-   drops only the generic two-way content arm, which is the arm that made a
-   re-wording indistinguishable from a substitution.
+   narrows only three paraphrase-neutral arms: the generic two-way content arm
+   (which made re-wordings indistinguishable from substitutions), one-sided
+   authorial/demonstrative pronouns (`_FOLD_NEUTRAL_PRONOUNS`: first-person
+   `i`/`we`/possessives and bare `this`/`that`/`these`/`those`), and the
+   present-frame word `_FOLD_DATE_FRAME = {"today"}` (absolute dates are never
+   dropped).
 2. **`value_anchored_paraphrase`** — the deterministic high-confidence arm: same
    value **sequence**, same absolute dates, a shared content anchor. This is the
    "deterministic semantic-threshold auto-fold" the issue names as the

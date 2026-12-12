@@ -23145,12 +23145,37 @@ class TortoiseSDK:
             except Exception:  # additive: never fails the capture
                 _fingerprint_hit = None
         if _fingerprint_hit and _fingerprint_hit.get("points"):
+            _fp_point_ids = [
+                str(row.get("id") or "")
+                for row in _fingerprint_hit["points"]
+                if row.get("id")
+            ]
+            _fp_present_sources: dict[str, set[str]] = {}
+            _fp_sources_ok = True
+            if _fp_point_ids:
+                try:
+                    _srows = self._get_proj().g.ro_query(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "WITH n "
+                        "MATCH (n)-[:extractedFrom]->(s:Source) "
+                        "RETURN n.id, s.url",
+                        params={"ids": _fp_point_ids},
+                    ).result_set
+                    for _pid, _url in _srows:
+                        if _pid and _url:
+                            _fp_present_sources.setdefault(
+                                str(_pid), set()).add(str(_url))
+                except Exception:
+                    _fp_sources_ok = False
+        else:
+            _fp_sources_ok = False
+        if _fp_sources_ok and _fingerprint_hit and _fingerprint_hit.get("points"):
             _folded = apply_document_fingerprint_hit(
                 _fingerprint_hit,
                 new_source_key=f"session:{session_id}",
                 link_source=lambda pid, src: self._fold_source_evidence(
                     pid,
-                    sorted(_fingerprint_hit.get("source_keys") or ()),
+                    sorted(_fp_present_sources.get(str(pid), ())),
                     [src]),
                 # `_query` is the vendor's own write verb (both the projection
                 # handle and `cypher_guard`'s handles implement it with the same

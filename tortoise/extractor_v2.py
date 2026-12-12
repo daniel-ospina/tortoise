@@ -10682,6 +10682,9 @@ def _pure_single_slot_substitution(a: str, b: str) -> bool:
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if not sa or not sb or sa == sb:
         return False
+    if len(sa) > 256 or len(sb) > 256:
+        # Fail-closed length bound: avoid quadratic SequenceMatcher on giant texts.
+        return True
     matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
     replaced_a = replaced_b = inserted = deleted = 0
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -10730,6 +10733,9 @@ def _pure_block_substitution(a: str, b: str) -> bool:
     sa, sb = _content_token_seq(a), _content_token_seq(b)
     if not sa or not sb or sa == sb:
         return False
+    if len(sa) > 256 or len(sb) > 256:
+        # Fail-closed length bound: avoid quadratic SequenceMatcher on giant texts.
+        return True
     matcher = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
     replaced_a = replaced_b = inserted = deleted = 0
     replace_blocks = 0

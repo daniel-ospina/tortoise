@@ -965,3 +965,91 @@ def test_the_claim_write_lock_serializes_one_identity_without_blocking_others():
         for t in threads:
             t.join(2.0)
     assert len(acquired) == 8, acquired
+
+
+
+
+def test_rung0_second_fingerprint_hit_preserves_all_prior_sources_across_rebuild(
+    tmp_path, monkeypatch
+):
+    """P2 regression (#15934 review): a second Rung-0 hit (A -> B -> C) must read
+    each surviving point's own extractedFrom edges rather than the fingerprint's
+    source set, so B is never dropped from extractedFromAll or lost on rebuild_all."""
+    import os
+
+    import tortoise.extractor_v2 as ev2
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    calls: list[int] = []
+
+    def _counting_extract(*args, **kwargs):
+        calls.append(1)
+        return {
+            "payload": {
+                "points": [{
+                    "id": "pt_fp_3doc",
+                    "content": "our Q4 target is 40 restaurant accounts by December",
+                    "pointKind": "statement",
+                    "about_entities": [],
+                    "search_keys": [],
+                    "quote": "",
+                }],
+                "entities": [],
+                "events": [],
+                "operators": [],
+                "supersessions": [],
+            },
+            "noops": [],
+            "errors": [],
+            "warnings": [],
+            "minted_kinds": [],
+            "chain_notes": [],
+            "link_before_create": [],
+            "supersessions": [],
+            "story_arc": "",
+            "search": {},
+            "stats": {},
+        }
+
+    monkeypatch.setattr(ev2, "extract_session_v2", _counting_extract)
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "t.db"),
+        event_log_path=str(events / "events.jsonl"),
+        namespace=f"test_suite_{os.urandom(4).hex()}")
+    try:
+        conversation = [{"role": "user", "content": "Q4 target is 40 restaurant accounts"}]
+        r1 = sdk._capture_session(conversation, document_fingerprint=True)
+        r2 = sdk._capture_session(conversation, document_fingerprint=True)
+        r3 = sdk._capture_session(conversation, document_fingerprint=True)
+        assert len(calls) == 1, f"expected 1 extraction + 2 Rung-0 hits, got {len(calls)}"
+
+        expected_sources = {
+            f"session:{r1['session_id']}",
+            f"session:{r2['session_id']}",
+            f"session:{r3['session_id']}",
+        }
+        pid = r1["points"][0]["id"]
+
+        live_edges = {
+            r[0]
+            for r in sdk._get_proj().g.ro_query(
+                "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) RETURN s.url",
+                params={"pid": pid},
+            ).result_set
+        }
+        assert expected_sources.issubset(live_edges), (expected_sources, live_edges)
+
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rebuilt_edges = {
+            r[0]
+            for r in sdk._get_proj().g.ro_query(
+                "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) RETURN s.url",
+                params={"pid": pid},
+            ).result_set
+        }
+        assert expected_sources.issubset(rebuilt_edges), (expected_sources, rebuilt_edges)
+    finally:
+        sdk.close()
