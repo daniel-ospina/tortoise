@@ -50,14 +50,16 @@ Supported stores:
   - ``antigravity``: Google Antigravity's per-conversation transcript
     (``<app_data_dir>/brain/<conversationId>/.system_generated/logs/
     transcript.jsonl``, the path its hook payload hands us as
-    ``transcriptPath``). ⛔ THE RECORD SHAPE IS UNVERIFIED (#15607 unknown 1):
-    Antigravity's docs name the file and its location but not its schema, and
-    no live install exists on the machine this was written on. The reader is
-    therefore deliberately TOLERANT rather than shape-claiming — it accepts the
-    two shapes every other harness in this family uses (a record-level
-    ``role`` + ``content``, and a nested ``{"message": {"role", "content"}}``)
-    and skips anything else. A schema this cannot read yields 0 turns and a
-    recorded parse failure, never a wrong transcript.
+    ``transcriptPath``). The record shape is VERIFIED against real transcripts
+    (#16011, resolving #15607 unknown 1): records carry a ``type``
+    discriminator — ``USER_INPUT`` → user, ``PLANNER_RESPONSE`` → assistant
+    (tool-only steps carry ``content: null`` or omit it and are skipped), and
+    ``GENERIC`` / ``SYSTEM_MESSAGE`` / ``CHECKPOINT`` are skipped as noise. The
+    reader is ALSO deliberately TOLERANT: it still accepts the two shapes every
+    other harness in this family uses (a record-level ``role`` + ``content``,
+    and a nested ``{"message": {"role", "content"}}``) as fallback, so a
+    transcript from another release is not lost. A schema this cannot read
+    yields 0 turns and a recorded parse failure, never a wrong transcript.
   - ``hermes``: Hermes (NousResearch/hermes-agent) ``$HERMES_HOME/state.db``
     — SQLite ``sessions`` + ``messages`` tables, MANY sessions per file (the
     only many-per-file store here).  ``<state.db>`` selects the most recent

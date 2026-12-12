@@ -24,16 +24,19 @@ CAPTURE half:
 4. **Fail-open.** Nothing resolved, no transcript, a non-idle Stop, a refused
    document: the hook still exits 0, files nothing, and leaves evidence in the
    capture-errors breadcrumb rather than silence.
-5. **The parser.** ``parse_antigravity`` is deliberately TOLERANT (the real
-   transcript schema is #15607 unknown 1), so what is pinned is that tolerance:
-   it reads the union of the shapes the sibling parsers read, skips noise, and
-   returns an empty list — never a wrong transcript — for a shape it cannot.
+5. **The parser.** ``parse_antigravity`` reads the live ``type`` shape
+   (``USER_INPUT`` / ``PLANNER_RESPONSE``; #16011 resolved the record-schema
+   unknown) and keeps the union of the sibling shapes as fallback. What is
+   pinned is that behaviour: it reads the live shape AND the union, skips
+   noise, and returns an empty list — never a wrong transcript — for a shape
+   it cannot.
 
 ⛔ WHAT IS NOT PROVEN HERE, AND MUST NOT BE READ AS PROVEN: no Antigravity
 binary or account exists on the machine this was written on, so nothing below
 shows that a live client loads ``hooks.json`` from that path, delivers that
-payload, or accepts our OAuth against the hosted endpoint. Those stay the four
-unverified unknowns on #15607.
+payload, or accepts our OAuth against the hosted endpoint. The transcript
+record schema is the one unknown #16011 resolved; those remain the unverified
+unknowns on #15607.
 """
 from __future__ import annotations
 
@@ -1136,12 +1139,12 @@ def test_removal_leaves_the_document_as_it_found_it(tmp_path):
 
 
 def test_the_parser_reads_the_union_of_the_sibling_shapes(tmp_path):
-    """`parse_antigravity` is TOLERANT on purpose (#15607 unknown 1): the real
-    transcript schema is undocumented, so it accepts the shapes the sibling
-    parsers already read and skips everything else.
+    """`parse_antigravity` keeps the sibling shapes as FALLBACK (#16011 resolved
+    the live record schema): a transcript from another release must still parse
+    rather than silently filing nothing.
 
-    Mutation: tighten it to one shape — a real Antigravity transcript of the
-    other shape then parses to 0 turns and every capture silently files nothing.
+    Mutation: drop the fallback — a real Antigravity transcript of the other
+    shape then parses to 0 turns and every capture silently files nothing.
     """
     path = tmp_path / "t.jsonl"
     path.write_text("\n".join([
