@@ -56,7 +56,8 @@ relation leg does not multiply (17 rows written → 13), but the Point layer **d
 +101.8 %) — **36 of the 53** pass-2 point rows re-state a pass-1 Point, and while the **26** byte-identical
 ones **fold onto the node they matched** (`content_hash_hit`, no duplicate minted) the other **10 restate a
 pass-1 Point and are minted anyway** (**10 of 27** `new` rows = 37.0 %, with `rephrase_linked` **0** in every
-capture) — every event-kind Point is minted twice again (40 → 80), the restatement pair still resolves to
+capture) — the event-kind Point count **doubles** (40 → 80; ⛔ a count, not 40 proven re-mints — the artifact
+cannot pair an Event with its twin, §3.3), the restatement pair still resolves to
 **nothing shared**, and the one failing orphan and the whole claim layer are still named in the extractor's
 words rather than the business's.**
 
@@ -294,7 +295,12 @@ cause attributed to any commit (§10.1).
   `222 = 174 + 48` and `112 = 83 + 29` — so the graph agrees with itself and the receipt does not agree with
   either. Unreconciled, recorded.
 - **D9 — T3 grades ENTITIES, so the orphan share of POINTS is unmeasured.** The population is the 24
-  resolvable entities against 222 Points. The Point layer is where T1 fails worst, so this is the largest
+  resolvable entities against 222 Points. `t1-t5-score.json` → `tests.T3.population.note` records it, and ⛔
+  that note reads *"recorded as a gap (REPORT §8)"*, which is **the bundle root's numbering**
+  (`../REPORT.md` §8 is "Gaps — what this bundle does NOT measure", and its item 2 is exactly this gap) —
+  in *this* report the gaps are §9. **Do not re-point the string to §9:** it is one shared string emitted by
+  `score_t1_t5.py` for every bundle, so patching it here breaks the root, whose §9 is a different section.
+  The Point layer is where T1 fails worst, so this is the largest
   unmeasured axis in the bundle, not a footnote.
 - **NEW · `namespace_scan_pairs` is empty (`[]`).** The readback's namespace-qualification probe produced no
   pair to compare, so the bare-kind-versus-qualified-kind question the bundle root raised as D3 has **no

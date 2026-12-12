@@ -573,7 +573,7 @@
       "rule": "Reported as a share, with an explicit population. PASS iff the majority of created entities are NOT orphans AND every orphan named is standalone in the corpus text \u2014 graded as: its NAME is stated in one document, verbatim or at >= 0.8 content-token overlap with that document (content tokens are lowercased alphanumeric tokens of >2 characters with common English function words removed; the same near-match band T1 uses for a restatement); otherwise FAIL, with the door's own answer reported beside the write receipt's so a door defect cannot be laundered as an extractor defect. An EMPTY population reports NO-DATA: neither conjunct holds when there is nothing to count, so a vacuous clean is refused.",
       "population": {
         "entities_enumerated_by_full_scan": 24,
-        "note": "population is every ENTITY the typed full scan resolves; Points are excluded because a Point's edges are epistemic bindings the write receipt does not enumerate \u2014 recorded as a gap in the report's gaps section"
+        "note": "population is every ENTITY the typed full scan resolves; Points are excluded because a Point's edges are epistemic bindings the write receipt does not enumerate \u2014 recorded as a gap (REPORT \u00a78)"
       },
       "orphans_by_write_receipt": {
         "count": 8,

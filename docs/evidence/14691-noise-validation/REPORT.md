@@ -67,9 +67,9 @@ Two different layers behave in two different ways, and the difference is the fin
 
 * **Entity identity holds.** `Subject +0`, `Object +4`, and **0** names that resolve to two ids. The
   dedup that exists works at the *entity/name* layer.
-* **The Point layer does not.** 61 Points were created on pass 2; **40 of them re-state a pass-1
-  Point** at ≥ 0.80 content-token overlap — **31 of the 40 at 1.00** — and **28 of those 40 carry
-  `dedup: "new"`** (not recognised at all) and were **minted**; the other **12 took the
+* **The Point layer does not.** Pass 2's write receipt returns **61 point rows — 49 minted and 12 folded**;
+  **40 of the 61 re-state a pass-1 Point** at ≥ 0.80 content-token overlap — **31 of the 40 at 1.00** — and
+  **28 of those 40 carry `dedup: "new"`** (not recognised at all) and were **minted**; the other **12 took the
   `content_hash_hit` path, which FOLDS onto the node it matched and mints nothing**, so those 12 are
   not growth (`merges: 0`, `deletions: 0` on every document in both passes). Every one of the 12 hash
   hits in the run is a restatement. Examples (full list in `out/t1-t5-score.json` → `tests.T1.restated_points_pass_2`):
