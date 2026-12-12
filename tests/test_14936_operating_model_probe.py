@@ -1774,7 +1774,7 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
         "operators": [
             {"op_type": "IMPL", "src": 0, "dst": "beta claim"},
             {"op_type": "MITIGATES", "src": "alpha claim", "dst": "beta claim",
-             "target": {"src": "0", "dst": "beta claim"}}]}, 0.45, menu=MENU)
+             "target": {"src": 0, "dst": "beta claim"}}]}, 0.45, menu=MENU)
     # the IMPL already covers the target pair, so only the MITIGATES joins it
     assert over["emitted_operators"] == 2, over
     # …and a falsy TARGET ref the pre-pass never minted names a DIFFERENT pair, so the
@@ -1798,6 +1798,40 @@ def test_the_entity_kind_name_and_target_pair_use_the_writers_own_rules():
         0.45, menu=MENU)
     # the materialised target IMPL + the MITIGATES
     assert falsy_target["emitted_operators"] == 2, falsy_target
+
+    # ── a target side that resolves to NOTHING drops the operator WHOLE ────────
+    # `_mitigation_target_warning` refuses a pair with an unresolved side ("target edge
+    # not emitted … dropped"), so the MITIGATES and the src/dst edge it would have
+    # wired are not there — the leg must credit neither side.
+    unresolved_target = probe.score([_row(6, "A", "alpha claim", "`core:target`")], {
+        "points": [{"content": "alpha claim", "pointKind": "statement"},
+                   {"content": "beta claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "MITIGATES", "src": "alpha claim",
+                       "dst": "beta claim",
+                       "target": {"src": False, "dst": "beta claim"}}]},
+        0.45, menu=MENU)
+    assert unresolved_target["emitted_operators"] == 0, unresolved_target
+    assert unresolved_target["items"][0]["linked"] is False, \
+        unresolved_target["items"][0]
+
+    # ── identity is a TOKEN, not a content prefix ─────────────────────────────
+    # A minted node lives in the SAME `point_ids` map as emitted content, so `"mint:"`
+    # is a legal content prefix. A string sentinel made a point spelled that way look
+    # like the mint of another ref — a self-edge that dropped a real operator.
+    mint_prefix = probe.score([_row(7, "A", "ghost one", "`core:target`")], {
+        "points": [{"content": "mint:ghost one", "pointKind": "statement"},
+                   {"content": "beta claim", "pointKind": "statement"}],
+        "operators": [{"op_type": "IMPL", "src": "ghost one",
+                       "dst": "mint:ghost one"}]}, 0.45, menu=MENU)
+    assert mint_prefix["emitted_operators"] == 1, mint_prefix
+    # …and an EVENT spelled that way is bucketed by what it RESOLVES to, not its text
+    ev_prefix = probe.score([_row(8, "A", "mint:ev claim", "`core:decision`")], {
+        "points": [{"content": "beta claim", "pointKind": "statement"}],
+        "events": [{"content": "mint:ev claim", "eventKind": "core:decision"}],
+        "operators": [{"op_type": "IMPL", "src": "beta claim",
+                       "dst": "mint:ev claim"}]}, 0.45, menu=MENU)
+    assert ev_prefix["items"][0]["bucket"] == "event", ev_prefix["items"][0]
+    assert ev_prefix["items"][0]["linked"] is True, ev_prefix["items"][0]
 
     # ── the entity guard keys on the writer's OWN truncated spellings ──────────
     # `_endpoint_keys(ref)` = the ref's truncated/collapsed windows, and the guard set

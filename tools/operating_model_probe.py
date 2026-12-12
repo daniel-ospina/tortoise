@@ -265,6 +265,13 @@ NAME_MATCH_MIN_WORDS = 2
 #: unrecognised mechanism never reaches the graph and cannot connect a row.
 OPERATOR_TYPES = frozenset({"IMPL", "NAND", "COHERENCE", "MITIGATES"})
 
+#: Identity namespaces for nodes an operator ref can address. A ref resolves to an
+#: emitted atom (identified by its folded name) or to a MINTED node (a token). The
+#: writer keeps both in ONE `point_ids` map, so a string prefix would collide with a
+#: real content spelling; a tuple cannot (#15960 round-24 review).
+_MINT_TOKEN = "minted"
+_UNRESOLVED_TOKEN = "unminted"
+
 
 def _writer_population() -> dict:
     """The writer's OWN rules `_payload_items` applies — imported once, no copies.
@@ -908,7 +915,7 @@ def _ref_forms(ref: str) -> list[str]:
 
 _EMIT_IDENTITY = collections.namedtuple(
     "_EMIT_IDENTITY",
-    "atoms points resolve_ref ident canonical_pair names_entity")
+    "atoms points resolve_ref ident canonical_pair")
 
 
 def _op_ref(entry: dict, side: str) -> str:
@@ -1024,7 +1031,7 @@ def _emit_identity(embed_list: dict,
         """Would `_mint_endpoint`'s entity guard REFUSE to mint this ref?"""
         return bool(_endpoint_keys(str(ref or "")) & entity_keys)
 
-    minted: dict[str, str] = {}
+    minted: dict[str, tuple[str, str]] = {}
     for ref in _operator_refs(embed_list):
         text = ref.strip()
         if not text or _resolves_to_atom(text) or names_entity(text):
@@ -1033,25 +1040,40 @@ def _emit_identity(embed_list: dict,
         if not content:
             continue
         key = _fold(content)
-        node = minted.get(key) or f"mint:{key}"
+        # ⛔ a minted node is a TOKEN, not a string carrying a content prefix: the
+        # writer keys minted and emitted nodes in ONE `point_ids` map, so `"mint:"` is a
+        # legal content prefix — a point whose text began with it was mis-read as a
+        # mint, dropping a real operator (false BLOCK) and filing an event under the
+        # point bucket (#15960 round-24 review).
+        node = minted.get(key) or (_MINT_TOKEN, key)
         minted.setdefault(key, node)
         minted.setdefault(_fold(text), node)
 
     def resolve_ref(ref: str):
-        """`_resolve`: the writer's three spellings, over the atoms THEN the mints."""
+        """`_resolve`: the writer's three spellings, over the atoms THEN the mints.
+
+        Returns an emitted atom's NAME (a `str`) or a minted node's TOKEN (a tuple).
+        """
         for form in _ref_forms(str(ref or "")):
             hit = atoms_resolve(form)
             if hit:
                 return hit
             node = minted.get(_fold(form))
-            if node:
+            if node is not None:
                 return node
         return None
 
-    def ident(ref: str) -> str:
-        """The node's identity: the node `_resolve` reaches, else the mint's own key."""
+    def ident(ref: str):
+        """The node's identity: the resolved node, else the ref's own (never minted) key.
+
+        Tokens are comparable and hashable, and a `str` (an emitted atom) can never equal
+        a tuple (a minted node) — which is what makes the two identities distinct even
+        when one node's content textually resembles the other's token.
+        """
         hit = resolve_ref(ref)
-        return _fold(hit) if hit else _mint_key(ref)
+        if hit is not None:
+            return _fold(hit) if isinstance(hit, str) else hit
+        return (_UNRESOLVED_TOKEN, _mint_key(ref))
 
     # the NAND-direction canonicalizer's input — the writer's OWN derivation, not the
     # emission's `source_turn_id`.
@@ -1093,14 +1115,14 @@ def _emit_identity(embed_list: dict,
         if not content:
             continue
         node = minted.get(_fold(content))
-        if not node or _fold(node) in turns:
+        if node is None or node in turns:
             continue
         quote = W["write_span"](content, W["MAX_QUOTE"],
                                 hard_cut_single_token=False)
         turn = _resolve_source_turn({"content": content, "quote": quote},
                                     edus, warnings=[])
         if type(turn) is int:
-            turns[_fold(node)] = turn
+            turns[node] = turn
 
     def canonical_pair(src: str, dst: str, op_type) -> tuple[str, str]:
         """The pair as `emitted_edges` records it: resolved, and NAND-canonicalized."""
@@ -1110,8 +1132,7 @@ def _emit_identity(embed_list: dict,
         from tortoise.extractor_v2 import _canonicalize_nand_direction
         return _canonicalize_nand_direction(a, b, turns) or (a, b)
 
-    return _EMIT_IDENTITY(atoms, points, resolve_ref, ident, canonical_pair,
-                          names_entity)
+    return _EMIT_IDENTITY(atoms, points, resolve_ref, ident, canonical_pair)
 
 
 def _operator_admitted(op: dict, ID) -> bool:
@@ -1225,11 +1246,16 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
       `target_edge` pair (which the writer wires as its own edge). ⛔ NOT
       `premises`/`conclusion`/`targets`: those names appear nowhere in the operator
       path, so reading them can only invent connectivity;
-    * an operator whose endpoint folds to an emitted ENTITY **and does not resolve to
-      an emitted point/event** is skipped — the writer resolves first
-      (`_resolve`, which consults `point_ids`/`event_ids`) and its entity guard
-      lives in the mint, reached only when the ref did NOT resolve, so an endpoint
-      that names an emitted claim is wired even when it also folds to an entity;
+    * ⛔ an operator with a side that resolves to NOTHING is skipped WHOLE, at any
+      bucket: the writer's `if not src or not dst: continue` emits nothing, so nothing
+      it names is wired and its resolvable side must not be credited. That covers the
+      ENTITY-named side (the mint index refuses to mint it, which is what makes it
+      resolve to nothing) and the falsy ref the pre-pass never minted while the
+      operator pass coerced it (#15960 rounds 23-24);
+    * an endpoint that names an emitted claim is wired even when it also folds to an
+      entity: the writer resolves FIRST (`_resolve`, which consults `point_ids`/
+      `event_ids`) and its entity guard lives in the mint, reached only when the ref
+      did NOT resolve;
     * a resolved self-edge is skipped, as the writer skips it;
     * a `MITIGATES` whose target pair is ABSENT is skipped ENTIRELY — with nothing
       to mint, the writer drops the whole operator, its own edge included
@@ -1289,11 +1315,12 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
     point_names = {_fold(_name_of(a, "point")) for a in points}
     out: dict[str, set[str]] = {"point": set(), "event": set()}
 
+    def _node_key(node):
+        """Comparable identity of a resolved node: a folded atom name, or the token."""
+        return _fold(node) if isinstance(node, str) else node
+
     def _bucket_of(resolved: str) -> str:
         """Which bucket the writer resolved this ref into (point wins, then event)."""
-        if str(resolved).startswith("mint:"):
-            # the #2552 mint creates a statement POINT, never an event
-            return "point"
         return "point" if _fold(resolved) in point_names else "event"
     for op in _as_dicts(embed_list.get("operators") or [], mapping_ok=False):
         op_type = str(op.get("op_type") or "").upper()
@@ -1304,12 +1331,6 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
         if not src or not dst:
             continue
         left, right = resolve_ref(src), resolve_ref(dst)
-        # the writer resolves FIRST and refuses an entity only through the mint,
-        # which a resolved ref never reaches — so the entity test keys on the
-        # UNRESOLVED side (#15960 review)
-        if ((left is None and ID.names_entity(src))
-                or (right is None and ID.names_entity(dst))):
-            continue
         # ⛔ THE WRITER'S GATE, applied to the leg too: a side that resolves to nothing
         # makes the operator drop WHOLE (`if not src or not dst: continue`), so nothing
         # it names is wired. Crediting the resolvable side of a half-resolved operator
@@ -1323,7 +1344,8 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
         # on it), so two RESOLVED spellings that fold together are ONE node too and the
         # operator is dropped — comparing the resolved spellings exactly missed that
         # and credited an edge the graph does not carry
-        if left is not None and right is not None and _fold(left) == _fold(right):
+        if left is not None and right is not None \
+                and _node_key(left) == _node_key(right):
             continue
         if op_type == "MITIGATES":
             target = op.get("target") or op.get("target_edge") or {}
@@ -1338,11 +1360,6 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
                 continue
             t_src = resolve_ref(raw_src)
             t_dst = resolve_ref(raw_dst)
-            # the entity refusal keys on the UNRESOLVED side, exactly as for the
-            # operator's own endpoints: a resolved name never reaches the mint.
-            if ((t_src is None and ID.names_entity(raw_src))
-                    or (t_dst is None and ID.names_entity(raw_dst))):
-                continue
             # ⛔ and the same whole-operator drop: `_mitigation_target_warning` refuses
             # a pair with an unresolved side ("target edge not emitted … dropped"), so
             # the MITIGATES — and the endpoints it would have wired — are not there.
@@ -1352,13 +1369,14 @@ def _operator_endpoints(embed_list: dict, ID) -> dict[str, set[str]]:
             # compared by id. Two emitted spellings that fold together are ONE node, so
             # the pair is never in `emitted_edges` and `_mitigation_target_warning`
             # drops the WHOLE operator — its own edge included (#15960 review).
-            if t_src is not None and t_dst is not None and _fold(t_src) == _fold(t_dst):
+            if t_src is not None and t_dst is not None \
+                    and _node_key(t_src) == _node_key(t_dst):
                 continue
             for n in (t_src, t_dst):
-                if n:
+                if isinstance(n, str) and n:
                     out[_bucket_of(n)].add(_fold(n))
         for n in (left, right):
-            if n:
+            if isinstance(n, str) and n:
                 out[_bucket_of(n)].add(_fold(n))
     return out
 
