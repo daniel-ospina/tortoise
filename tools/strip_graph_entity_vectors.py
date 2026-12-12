@@ -82,8 +82,8 @@ raises MID-RUN cannot be refused — earlier batches are already stripped. That 
     label's coverage verdict and was reverted on review: that verdict is
     `record_vectors >= graph_vectors` over a LABEL, so blanking on it wrote those turns'
     vectors to NEITHER store. ⛔ `#14552` CLOSED THE WRITER ARM WITHOUT REVERSING THAT
-    FINDING — per ROW, never by the label aggregate, because the aggregate is still never the
-    whole answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
+    FINDING: each writer asks per ROW instead of only per LABEL, because the aggregate is
+    still never the whole answer — the pass-1b SNAPSHOT RESTORE asks the record about the ids it is about to write
     (`record_read.point_vector_keys`, one bounded read) and asks the label predicate
     (`mirror_required("point")`) only about an id the record ANSWERS, while the capture asks
     the label predicate per row on the lane where the record is
@@ -412,11 +412,13 @@ WRITER census and the `point` conjunct, never the `operator` one. The sibling ce
 header carried the same stale sentence and was corrected
 with this one.
 
-What refuses `:Point` on ANY GIVEN RUN is that run's own measured counts — and the plan says
-which, naming both the record and graph figures per entity type (`readiness_reason` on the
-ready side, `blocked_reason` on the refused one). That is a measurement an operator can act
-on (a backfill, or a `--label`-scoped plan that leaves the blocked labels out), not a
-structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
+What refuses `:Point` on ANY GIVEN RUN is that run's own measurement, not a property of the
+label — and the coverage verdict says which, naming both the record and graph figures per
+entity type (`readiness_reason` on the ready side; on the refused side `blocked_reason`
+carries that coverage sentence beside the other arms' own blocks, which are the graph-only
+block, a key-rendering collision, or a write gate that was not evaluated). That is a
+measurement an operator can act on (a backfill, or a `--label`-scoped plan that leaves the
+blocked labels out), not a structural impossibility. The tool's refusals are otherwise unchanged: it will not strip
 `:Point` unless the record's coverage for `point`/`operator` MEASURES true in this process.
 The population remains
 `entity_vector_parity_census.RETIRED` and nothing else.

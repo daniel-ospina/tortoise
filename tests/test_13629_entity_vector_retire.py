@@ -1715,7 +1715,7 @@ def test_a_writer_whose_labels_are_only_known_at_runtime_stays_in_the_population
 def test_the_gate_OPENS_when_every_declared_writer_asks(monkeypatch, tmp_path):
     """⛔ THE ANTI-INERT-ENFORCER TEST, and it needed a real verdict to be possible.
 
-    The gate refuses every label today, and once the writer population became the UNION of
+    The gate refused every label when this test was written, and once the writer population became the UNION of
     the fold map and `embed_writer_register`, a reviewer reasonably asked whether its firing
     condition can hold at ALL — an enforcer that can never open is a defect, not a guard.
     It can: one label, a population whose every writer asks the gate, and the coverage
@@ -2059,10 +2059,10 @@ def test_the_gate_is_measured_from_a_fresh_process_when_the_population_is_suppli
     The second half supplies what a caller holding the graph handle always could — the
     denominator — plus the tenant this run declared on its command line, and the answer
     becomes the MEASUREMENT: the coverage half clears and the gate reaches `answers False`.
-    ⚠️ What refuses after that is a DIFFERENT question, `#13647`'s writer check, and on
-    this tree it refuses every label because the writers are not gated (`#13806`). This
-    test pins the coverage half being measured and its counts reported; it does not claim
-    the label is strippable.
+    ⚠️ What refuses after that is a DIFFERENT question, `#13647`'s writer check, which
+    refused every label when this test was written because the writers were not gated
+    (`#13806`, since CLOSED). This test pins the coverage half being measured and its counts
+    reported; it does not claim the label is strippable.
     """
     supply = _fresh_record_leg(monkeypatch, record_vectors=9200, graph_vectors=9200)
 
@@ -2117,20 +2117,21 @@ def test_the_plan_is_STRIP_READY_from_a_fresh_process_when_the_record_covers(
         stores, monkeypatch):
     """`strip_ready: True` and a reason an operator can check — acceptance #13796 (a).
 
-    ⛔ IT IS MET WITH BOTH HALVES ASKED FOR REAL. The two halves ask different questions:
-    coverage asks *"does the record hold this label's vectors?"* (`#13796`, fixed here) and
-    the writer check asks *"will a writer re-add them?"* (`#13647`). ⚠️ This docstring used
-    to say the second still refused every label, because `hosted_backup::restore_graph` and
-    `sdk::_update_entity` (and, for `:Event`/`:Source`, several more) stored an `embedding`
-    without asking the gate. That was true when it was written and `#13806` has since closed:
-    every declared writer of every label now asks, and `_fold_consults_gate` answers ready for
-    all five (`:Point`'s four included — the census pin is
-    `test_the_gate_OPENS_when_every_declared_writer_asks` in this file). Nothing is driven
-    closed on the writer side here.
+    ⛔ IT IS MET WITH THE WRITER HALF DRIVEN CLOSED, AND END-TO-END ON ZERO LABELS ON THIS
+    TREE. The two halves ask different questions: coverage asks *"does the record hold this
+    label's vectors?"* (`#13796`, fixed here) and the writer check asks *"will a writer
+    re-add them?"* (`#13647`). The body below stubs `_fold_consults_gate` to a certified
+    writer set on purpose: this test is about the coverage half, and the `:Point` census is
+    pinned separately by `test_the_plan_ACCEPTS_POINT_now_that_all_four_writers_ask` below.
+    ⚠️ This docstring used to say the real check still refused every label, because
+    `hosted_backup::restore_graph` and `sdk::_update_entity` (and, for `:Event`/`:Source`,
+    several more) stored an `embedding` without asking the gate; that was true when it was
+    written and `#13806` has since CLOSED, so the census answers ready for all five labels at
+    this head. The stub is a shortcut for THIS test's subject, not a claim about the tree.
 
-    What this test pins is the half this issue is about: a covering record makes the plan
-    ready IN A FRESH PROCESS and the reason beside `strip_ready` is the measurement, not the
-    bare word "ready".
+    What this test pins is the half this issue is about: with writers certified, a covering
+    record makes the plan ready IN A FRESH PROCESS and the reason beside `strip_ready` is the
+    measurement, not the bare word "ready".
     """
     graph, record = stores
     graph.add("Object", "obj-1")

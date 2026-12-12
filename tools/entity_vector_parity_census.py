@@ -195,10 +195,12 @@ CensusError = census_mod.CensusError
 #: reason naming why there is nothing to copy, and BOTH of `:Point`'s conjuncts can answer
 #: stop. The stripper's header carried the same stale sentence and was corrected with this
 #: one. ⚠️ The measured 59-vector shortfall above is a 2026-11-19 figure, NOT a standing
-#: verdict: `#14552`'s 2026-11-24 production run read the record far AHEAD of the graph
-#: (record 94,937 vs graph 39,662), i.e. coverage satisfied — that run was refused on the
-#: WRITER arm alone, which `#14552`'s PR `#14567` then closed. Read the counts off your own run; a
-#: `strip_ready: True` is only ever this process's measurement.
+#: verdict: `#14552`'s 2026-11-24 production run measured `point` far AHEAD of the graph
+#: (record 94,937 vs graph 39,662) and `operator` at 0 against that same 39,662 — the operator
+#: conjunct was REFUSING on that run, and that is what `#14560` fixed by making the
+#: denominator kind-aware (so an empty slice verifies as ``trivial``). That run was also
+#: refused on the writer arm, which `#14552`'s PR `#14567` then closed. Read the counts off
+#: your own run; a `strip_ready: True` is only ever this process's measurement.
 #:
 #: ⛔ AND THE WRITER HALF IS CLOSED (`#14552`), WITHOUT REVERSING THE FINDING THAT CLOSED IT
 #: TWICE: a label aggregate may not gate a writer whose copy is the sole one on its lane. The
@@ -211,8 +213,10 @@ CensusError = census_mod.CensusError
 #: turn for any turn the record then REFUSES, while the PASS-1B restore asks the RECORD per ID
 #: (does it SERVE a vector for THIS id). Their sole-copy branches are stated and tested. The
 #: `:Point` writer census is therefore
-#: EMPTY, and NEITHER arm refuses this label structurally: what refuses it on a given run is
-#: that run's measured coverage counts, named per entity type in the plan. The tool
+#: EMPTY, and NEITHER arm refuses this label structurally: what the coverage arm refuses on a
+#: given run is that run's measured counts, named per entity type in the plan (the other
+#: blocks it can carry are the graph-only block, a key-rendering collision, and a write gate
+#: that was not evaluated). The tool
 #: still refuses any label whose record coverage does not
 #: measure true in its own process (`strip_readiness`), so nothing can delete a
 #: vector the record cannot answer with.
