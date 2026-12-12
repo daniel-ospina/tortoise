@@ -64,7 +64,7 @@ ALTER TABLE public.node_identity
         'Point', 'Event', 'Subject', 'Object', 'Source', 'Session', 'Concept'
     ));
 
-ALTER TABLE ONLY public.node_identity
+ALTER TABLE public.node_identity
     DROP COLUMN IF EXISTS key_property,
     ADD COLUMN key_property text NOT NULL GENERATED ALWAYS AS (
         CASE node_label
@@ -131,7 +131,7 @@ BEGIN
        AND to_regprocedure('public.record_embedding_vector(jsonb)') IS NOT NULL
     THEN
         ALTER TABLE public.concept
-            ADD COLUMN IF NOT EXISTS embedding_vec public.vector(384)
+            ADD COLUMN IF NOT EXISTS embedding_vec vector(384)
             GENERATED ALWAYS AS (public.record_embedding_vector(embedding)) STORED;
         CREATE INDEX IF NOT EXISTS idx_concept_embedding_vec_hnsw
             ON public.concept

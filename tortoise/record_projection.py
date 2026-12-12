@@ -414,6 +414,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `key_property` re-declaration IS read (`key_properties()` takes the LAST
     # declaration, which is what `cache_projection.KEY_PROPERTY` projects).
     "20261212000001_record_source_id_key.sql",
+    # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation: creates
+    # `public.concept_scheme` and `public.concept` (with guarded pgvector
+    # `embedding_vec`), extends `node_identity` with `'Concept' -> 'id'`, and
+    # enforces DAG acyclicity on `BROADER` relations via `prevent_broader_cycle()`.
+    "20261212000010_record_skos_concept_foundation.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -558,6 +563,9 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # shape one level over: a backup would return a tenant's record rows with the
     # feed's home silently absent, and no reader would say so.
     "graph_event",
+    # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation tables.
+    "concept_scheme",
+    "concept",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -7474,6 +7482,10 @@ def _skos_mutation_statements(
             "supersededBy", "superseded_at", "supersededAt",
         }
         tail = {k: v for k, v in record.items() if k not in known_keys}
+        _coalesce_assigns = ", ".join(
+            f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
+            for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
+        )
         return [
             Statement(
                 "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -7490,13 +7502,9 @@ def _skos_mutation_statements(
                 "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
                 "scheme_id = EXCLUDED.scheme_id, slug = EXCLUDED.slug, "
                 "pref_label = EXCLUDED.pref_label, alt_labels = EXCLUDED.alt_labels, "
-                "definition = COALESCE(EXCLUDED.definition, public.concept.definition), "
                 "status = EXCLUDED.status, origin = EXCLUDED.origin, "
-                "pack_id = COALESCE(EXCLUDED.pack_id, public.concept.pack_id), "
                 "behavior = EXCLUDED.behavior, "
-                "embedding = COALESCE(EXCLUDED.embedding, public.concept.embedding), "
-                "superseded_by = COALESCE(EXCLUDED.superseded_by, public.concept.superseded_by), "
-                "superseded_at = COALESCE(EXCLUDED.superseded_at, public.concept.superseded_at), "
+                f"{_coalesce_assigns}, "
                 "props = EXCLUDED.props, updated_at = now()",
                 (
                     org_id, graph_id, cid, cid, scheme_id, slug, pref_label,

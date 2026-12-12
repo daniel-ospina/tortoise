@@ -534,12 +534,15 @@ def test_key_properties_are_the_interface_e_contract_read_from_the_ddl():
         # mutable lookup property (`20261212000001_record_source_id_key.sql`).
         "Source": "id",
         "Session": "id",
+        # #15781 — SKOS Concept keys on its immutable `id` (`20261212000010_record_skos_concept_foundation.sql`).
+        "Concept": "id",
     }
     assert expected == cp.KEY_PROPERTY
     for name in ("20261012000001_record_event_stream.sql",
                  "20261027000001_record_semantic_id_key.sql",
                  "20261210000005_record_event_id_key.sql",
-                 "20261212000001_record_source_id_key.sql"):
+                 "20261212000001_record_source_id_key.sql",
+                 "20261212000010_record_skos_concept_foundation.sql"):
         sql = (MIGRATIONS / name).read_text()
         assert "key_property" in sql, "the DDL moved — re-read the parser"
     # The pre-move declaration is still ON DISK (append-only history) and the

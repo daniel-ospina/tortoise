@@ -66,7 +66,10 @@ from tortoise.projection import (  # noqa: E402
 from tortoise.security import KNOWN_REL_TYPES  # noqa: E402
 
 MIGRATION_PATH = (
-    REPO_ROOT / "supabase" / "migrations" / "20261212000010_skos_concept_foundation.sql"
+    REPO_ROOT
+    / "supabase"
+    / "migrations"
+    / "20261212000010_record_skos_concept_foundation.sql"
 )
 
 
