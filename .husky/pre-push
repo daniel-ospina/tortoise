@@ -69,14 +69,39 @@ if [ -z "$BASE" ]; then
   exit 0
 fi
 
-# ONE invocation, because `--semantic` runs the DETERMINISTIC layer first and adds the
-# semantic pass after it (`main()` in the tool) — so this line is both layers, and the
-# deterministic refusal arrives whether or not a key is configured.
+# ONE invocation per pushed ref, because `--semantic` runs the DETERMINISTIC layer first
+# and adds the semantic pass after it (`main()` in the tool) — so each line is both layers,
+# and the deterministic refusal arrives whether or not a key is configured.
+#
+# ⛔ THE REFS COME FROM STDIN, and reading them is not optional. git hands a pre-push hook
+# `<local ref> <local sha> <remote ref> <remote sha>` on stdin, one line per ref it is about
+# to publish, and `--diff` grades `--at HEAD` by default. Without this loop, `git push
+# origin other-branch` (or `git push --all`) from a checkout on a different branch published
+# commits this layer never looked at — a fail-open on the only check that can refuse before
+# the object leaves the machine (#15921 review). A deletion publishes no new content (its
+# local sha is all zeros) and is skipped.
+#
+# A manual run (`sh .husky/pre-push` from a terminal) has no refs on stdin; stdin is then a
+# TTY, which the `-t 0` guard checks so the hook cannot block waiting for input — it falls
+# through to grading this checkout (HEAD), which is the right answer for a manual run.
 #
 # The exit code is propagated verbatim, and every non-zero it can carry is a real answer:
 # 1 is a refusal (from either layer — the semantic arm only returns 1 on
 # `private_strategy_or_commercial`, because every failure inside it prints a warning and
-# returns 0), 2 is "the check could not be run at all" (a bad `--diff` ref, git absent).
-# Neither may be swallowed: a hook that exits 0 on a refusal is decoration.
-# shellcheck disable=SC2086  # $PY is a two-word command on purpose (see the resolution above)
-$PY "$TOOL" --diff "$BASE" --semantic
+# returns 0), 2 is "the check could not be run at all" (a bad `--diff`/`--at` ref, git
+# absent). Neither may be swallowed: a hook that exits 0 on a refusal is decoration.
+GRADED=0
+if [ ! -t 0 ]; then
+  while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA; do
+    [ -n "$LOCAL_SHA" ] || continue
+    case "$LOCAL_SHA" in *[!0]*) ;; *) continue ;; esac   # an all-zero sha is a deletion
+    GRADED=1
+    # shellcheck disable=SC2086  # $PY is a two-word command on purpose (see above)
+    $PY "$TOOL" --diff "$BASE" --at "$LOCAL_SHA" --semantic || exit $?
+  done
+fi
+if [ "$GRADED" -eq 0 ]; then
+  # No refs on stdin (a manual run, or a deletion-only push): grade this checkout.
+  # shellcheck disable=SC2086  # $PY is a two-word command on purpose (see above)
+  $PY "$TOOL" --diff "$BASE" --semantic || exit $?
+fi

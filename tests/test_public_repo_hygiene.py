@@ -100,6 +100,14 @@ def test_a_private_location_or_declaration_is_refused_with_advice(
         # One leading blank line hid the block from the parser and the file was ALLOWED
         # before #15921 review — the same silent bypass a BOM was, one character class over.
         _write(repo, "docs/notes/blank-first.md", "\n---\naudience: private\n---\n\n# Notes\n"),
+        # An inline YAML comment is ordinary YAML; leaving it in the scalar made the
+        # comparison miss and the file was ALLOWED before #15921 review.
+        _write(repo, "docs/notes/commented.md", "---\nconfidential: true  # NDA terms\n---\n"),
+        _write(repo, "docs/notes/commented-type.md", "---\ntype: strategy # commercial\n---\n"),
+        # A DIRECTORY named for the class is the same private location as a file, and the
+        # trailing `*` of the file rule does not cross a separator (measured: allowed).
+        _write(repo, "docs/misc/cost-basis/q3.md", "# Q3 cost basis\n"),
+        _write(repo, "docs/misc/unit-economics/q3.md", "# Q3 unit economics\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
@@ -491,6 +499,40 @@ def test_the_git_modes_grade_the_bytes_git_will_ship(
     code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
     assert code == 1, out
     assert "audience: private" in out
+
+
+def test_diff_at_grades_the_ref_being_pushed_not_this_checkout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--diff --at <sha>` grades the ref git is publishing, not this checkout's HEAD.
+
+    git hands a pre-push hook the refs it is about to publish on stdin. Without `--at`, the
+    hook graded `HEAD`, so `git push origin other-branch` from a checkout on a different
+    branch published commits the local layer never looked at — a fail-open in the only
+    check that can refuse before the object leaves the machine (#15921 review).
+
+    Two answers from ONE repository: the pushed branch is refused, and this checkout (which
+    is clean) still reports clean. A test that only asserted the refusal would pass for a
+    guard that graded every commit it could reach."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+
+    _git(repo, "checkout", "-q", "-b", "side")
+    _write(repo, "product/strategy/launch.md", "# Sequencing\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "side")
+    pushed = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "checkout", "-q", "main")
+
+    # This checkout is clean, so a HEAD-graded run says nothing about `side`.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 0, out
+
+    # The ref being pushed is graded, and it carries a private document.
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base, "--at", pushed)
+    assert code == 1, out
+    assert "product/strategy/launch.md" in out
 
 
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(

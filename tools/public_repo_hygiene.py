@@ -137,6 +137,20 @@ PRIVATE_PATH_RULES: tuple[tuple[str, str], ...] = (
         "**/*unit-economics*",
         "unit economics — per-unit cost, margin and the comparables a price was anchored to",
     ),
+    # ⛔ The DIRECTORY spelling of the same two classes. `**/*cost-basis*` translates its
+    # trailing `*` to `[^/]*`, so it names the final path segment only, and a directory
+    # named for the class (`docs/misc/cost-basis/q3.md`) is a private LOCATION no rule
+    # reached — measured at #15921 review: `_private_path_reason("docs/misc/cost-basis/q3.md")`
+    # was `None` while `docs/misc/cost-basis-unit-economics.md` was refused. A directory
+    # name is as much a disclosure as a filename.
+    (
+        "**/*cost-basis*/**",
+        "a directory named for cost basis — every document under it is that class",
+    ),
+    (
+        "**/*unit-economics*/**",
+        "a directory named for unit economics — every document under it is that class",
+    ),
 )
 
 #: Fixture corpora. These trees hold test data and synthetic corpora BY
@@ -337,6 +351,25 @@ def _head_text(path: Path) -> str | None:
     return _decode(head)
 
 
+def _scalar(value: str) -> str:
+    """A YAML scalar as its author meant it, without a trailing `#` comment.
+
+    Inline comments are ordinary YAML (`confidential: true  # do not publish`) and this
+    parser has no grammar, so an UNQUOTED value is cut at the first whitespace-preceded
+    `#`. A QUOTED value keeps its content verbatim — `audience: "public # really"` is one
+    string, and cutting inside it would invent an override the file does not have.
+
+    Measured before this (#15921 review): `confidential: true  # do not publish, NDA terms`
+    was ALLOWED while the same line without the comment was refused — a fail-open on the
+    only check that catches a private document at a public path."""
+    value = value.strip()
+    if value[:1] in {'"', "'"}:
+        quote = value[0]
+        end = value.find(quote, 1)
+        return value[1:end] if end > 0 else value[1:]
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
+
+
 def frontmatter(text: str) -> dict[str, str]:
     """Top-level `key: value` pairs from a leading YAML frontmatter block.
 
@@ -345,7 +378,9 @@ def frontmatter(text: str) -> dict[str, str]:
     dependency on a real YAML parser would put a C extension on the pre-commit hot
     path. Lines that are indented, blank, `#` comments or `-` items are skipped, so
     a nested `audience:` under some other key can never be misread as the
-    document's own.
+    document's own. A trailing `#` comment on a scalar IS understood (:func:`_scalar`),
+    because it is ordinary YAML and leaving it in silently disarmed the
+    private-declaration arm.
 
     Leading blank lines are tolerated out of FAIL-CLOSED asymmetry, not laxity: an
     unambiguous private declaration that a stray blank line hid from the parser is a
@@ -366,7 +401,7 @@ def frontmatter(text: str) -> dict[str, str]:
         key, sep, value = line.partition(":")
         if not sep:
             continue
-        fields[key.strip().lower()] = value.strip().strip("\"'")
+        fields[key.strip().lower()] = _scalar(value)
     return fields
 
 
@@ -539,7 +574,7 @@ def paths_staged(root: Path = ROOT) -> list[str]:
     return [line for line in out.split("\0") if line]
 
 
-def paths_diff(ref: str, root: Path = ROOT) -> list[str]:
+def paths_diff(ref: str, root: Path = ROOT, at: str = "HEAD") -> list[str]:
     """Files this PUSH publishes: the branch's divergence from `ref`, plus history.
 
     Two properties, and the second is the one that matters:
@@ -573,18 +608,24 @@ def paths_diff(ref: str, root: Path = ROOT) -> list[str]:
     unresolvable base that silently checked nothing is the false pass this guard
     exists to prevent. A repository where `ref` is not an ancestor (a force-push,
     an orphan base) makes `merge-base` fail; that degrades to `ref` itself, which
-    is a wider population, never a narrower one."""
+    is a wider population, never a narrower one.
+
+    `at` is the commit being published — `HEAD` for an ordinary run, and the ref git
+    hands the pre-push hook for `git push origin other-branch` (#15921 review). The
+    population is `base..at` and NOT `base` vs the working tree: a push publishes
+    commits, so an uncommitted edit is neither graded nor counted."""
     _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    _git(root, "rev-parse", "--verify", f"{at}^{{commit}}")
     try:
-        base = _git(root, "merge-base", ref, "HEAD").strip() or ref
+        base = _git(root, "merge-base", ref, at).strip() or ref
     except UsageError:
         base = ref
-    out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base)
+    out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", "-z", base, at)
     changed = [line for line in out.split("\0") if line]
     # `--pretty=format:` keeps the sha/date noise out; every path here was ADDED in
-    # `base..HEAD`, so a file removed later in the same range is still listed.
+    # `base..at`, so a file removed later in the same range is still listed.
     added_out = _git(
-        root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..HEAD"
+        root, "log", "--diff-filter=A", "--name-only", "--pretty=format:", "-z", f"{base}..{at}"
     )
     added = [line for line in added_out.split("\0") if line.strip()]
     return sorted(set(changed) | set(added))
@@ -918,6 +959,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="explicit repo-relative paths to check instead of a git-derived set",
     )
     parser.add_argument(
+        "--at",
+        metavar="REF",
+        default="HEAD",
+        help=(
+            "with --diff: the commit being PUBLISHED, whose bytes are graded (default HEAD). "
+            "The pre-push hook passes the ref git is pushing, so `git push origin "
+            "other-branch` grades that branch instead of this checkout's HEAD"
+        ),
+    )
+    parser.add_argument(
         "--semantic",
         action="store_true",
         help=(
@@ -953,6 +1004,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             "pass would be one billed call per tracked document"
         )
 
+    if args.at != "HEAD" and not args.diff:
+        parser.error(
+            "--at only means something with --diff: it names the commit that --diff grades. A "
+            "--staged/--all run that silently ignored it would grade the wrong object while "
+            "looking like it honoured the request"
+        )
+
     try:
         if args.paths:
             targets = list(args.paths)
@@ -961,10 +1019,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             targets = paths_all(root)
             reader = _filesystem_reader(root)
         elif args.diff:
-            targets = paths_diff(args.diff, root)
-            # `HEAD` — the commit a push publishes. NOT the working tree: pre-push runs
+            targets = paths_diff(args.diff, root, args.at)
+            # `at` — the commit a push publishes (`HEAD` for an ordinary run, the pushed
+            # ref for `git push origin other-branch`). NOT the working tree: pre-push runs
             # after the commit, so an unstaged edit is not what leaves the machine.
-            reader = _git_blob_reader(root, "HEAD:")
+            reader = _git_blob_reader(root, f"{args.at}:")
         else:
             targets = paths_staged(root)
             # The index — the tree the commit will record, which may differ from disk.
