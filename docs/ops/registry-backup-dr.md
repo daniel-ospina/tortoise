@@ -1385,8 +1385,10 @@ is that the driver is entitled to act on it.
   whose failure this signal must not depend on, and a per-poll write would put a
   write path inside the channel being measured. Multi-process would miss a deaf
   peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
-  over a single-attach volume), and a rolling deploy reports `age_s: null`,
-  which is exactly the "unmeasured, change nothing" case above.
+  over a single-attach volume), and a rolling deploy reports `age_s: null`.
+  That is the null-age case above, and it clears nothing until THAT process has
+  been up past the bound (`window_s` plus one observation cycle) having deferred
+  nothing, so a deploy does not resolve a live incident on its own.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
