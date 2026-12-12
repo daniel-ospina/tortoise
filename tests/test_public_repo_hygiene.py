@@ -96,6 +96,9 @@ def test_a_private_location_or_declaration_is_refused_with_advice(
         _write(repo, "docs/notes/nda.md", "---\nconfidential: true\n---\n\n# NDA\n"),
         _write(repo, "docs/notes/gtm.md", "---\ntype: gtm\n---\n\n# Motion\n"),
         _write(repo, "docs/notes/commercial.md", "---\ntype: commercial\n---\n\n# Terms\n"),
+        # One leading blank line hid the block from the parser and the file was ALLOWED
+        # before #15921 review — the same silent bypass a BOM was, one character class over.
+        _write(repo, "docs/notes/blank-first.md", "\n---\naudience: private\n---\n\n# Notes\n"),
     ]
 
     code, out, _ = _run(capsys, "--root", str(repo), *refused)
@@ -423,6 +426,43 @@ def test_each_target_mode_grades_the_file_set_it_claims(
     # 3. The tree itself is clean now — same repository, different question.
     code, out, _ = _run(capsys, "--root", str(repo), "--all")
     assert code == 0, out
+
+
+def test_the_git_modes_grade_the_bytes_git_will_ship(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--staged` grades the INDEX and `--diff` grades HEAD — never the working tree.
+
+    `test_each_target_mode_grades_the_file_set_it_claims` pins WHICH files each mode
+    grades; this pins WHICH BYTES of them, and the second half is where the false PASS
+    lived: the working tree is a THIRD state, so a private declaration in the index plus a
+    scrubbed on-disk copy read as clean while the commit recorded the private blob
+    (measured before this fix: `--staged` printed `OK — 1 file(s) checked` and exited 0).
+    Same shape on pre-push, where HEAD is what leaves the machine.
+
+    One behaviour across both wired modes, so one test — the assertion is "the bytes that
+    ship decide", not "this mode has an `if`"."""
+    repo = tmp_path / "scratch"
+    _git_repo(repo)
+    base = _git(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+    path = "docs/notes/private.md"
+
+    # --staged: the declaration is in the INDEX; the disk copy no longer has it.
+    _write(repo, path, "---\naudience: private\n---\n\n# Notes\n")
+    _git(repo, "add", path)
+    _write(repo, path, "# Notes\n")
+    code, out, _ = _run(capsys, "--root", str(repo), "--staged")
+    assert code == 1, out
+    assert "audience: private" in out
+
+    # --diff: the declaration is in HEAD (the commit records the INDEX, still private),
+    # the working tree diverges again, so HEAD's bytes are what must be graded.
+    _git(repo, "commit", "-qm", "private")
+    assert "audience: private" in _git(repo, "show", f"HEAD:{path}")
+    _write(repo, path, "# Notes\n")
+    code, out, _ = _run(capsys, "--root", str(repo), "--diff", base)
+    assert code == 1, out
+    assert "audience: private" in out
 
 
 def test_a_target_set_that_cannot_be_derived_is_an_error_not_a_pass(

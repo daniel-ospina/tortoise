@@ -22,6 +22,16 @@ That is Layer 1 (default mode): deterministic, stdlib-only, no network, no parse
 cost worth measuring. It is wired into CI (`security.yml`), `.husky/pre-commit`
 and `.pre-commit-config.yaml`, so it must stay fast and must never fail open.
 
+⛔ EACH MODE GRADES THE BYTES THE MODE NAMES, never the working tree by accident.
+`--staged` reads the INDEX blob (`git show :<path>`) because that is what the commit
+records; `--diff REF` reads `HEAD` because that is what a push publishes; `--all` and
+explicit paths read the checkout, which is the artifact CI and an author's own run grade.
+The working tree is a THIRD state: reading it in the git-derived modes grades something
+that is not being committed, so a private declaration still in the index but removed in
+the editor reads as clean — a false PASS on the one failure this guard exists to prevent
+(tortoise#15921 review: `--staged` printed `OK — 1 file(s) checked` over an index blob
+that said `audience: private`).
+
 Layer 1.5 (`--semantic`) is the half a regex cannot do, so it is deliberately NOT
 in CI: it asks a third-party decision model (`jev`, the same vendor/endpoint/payload
 contract `tortoise/s2_decision_seam.py` uses) whether a NEW or MODIFIED markdown
@@ -72,7 +82,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -290,18 +300,13 @@ def _private_path_reason(path: str) -> tuple[str, str] | None:
 # ── file head: frontmatter + override marker ───────────────────────────────
 
 
-def _head_text(path: Path) -> str | None:
-    """The first :data:`HEAD_BYTES` as text, or None when it is not text.
+def _decode(raw: bytes) -> str | None:
+    """A file head as text, or None when it is not text.
 
     A NUL in the first 8 KiB (git's own heuristic) is what makes an image, a wheel
     or a database binary — and a binary has no frontmatter and no override marker,
     so there is nothing to read and nothing to decode."""
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(HEAD_BYTES)
-    except OSError:
-        return None
-    if b"\x00" in head[:8192]:
+    if b"\x00" in raw[:8192]:
         return None
     # ⛔ "utf-8-sig", NOT "utf-8": a leading BOM decodes to U+FEFF under plain utf-8,
     # so `frontmatter()`'s `lines[0].strip() == "---"` test fails on a file that
@@ -311,7 +316,17 @@ def _head_text(path: Path) -> str | None:
     # Windows editor or a generator had touched, and the two escapes the refusal
     # block prints did not work on it either. A BOM is an encoding artifact, not an
     # evasion, which is exactly why it must not be able to disarm a security check.
-    return head.decode("utf-8-sig", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _head_text(path: Path) -> str | None:
+    """The first :data:`HEAD_BYTES` of a file as text, or None when it is not text."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(HEAD_BYTES)
+    except OSError:
+        return None
+    return _decode(head)
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -322,12 +337,20 @@ def frontmatter(text: str) -> dict[str, str]:
     dependency on a real YAML parser would put a C extension on the pre-commit hot
     path. Lines that are indented, blank, `#` comments or `-` items are skipped, so
     a nested `audience:` under some other key can never be misread as the
-    document's own."""
+    document's own.
+
+    Leading blank lines are tolerated out of FAIL-CLOSED asymmetry, not laxity: an
+    unambiguous private declaration that a stray blank line hid from the parser is a
+    silent bypass, while the worst case of reading a later `: ` line is a refusal the
+    author overrides — and refusal is the direction this guard must err in."""
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines) or lines[start].strip() != "---":
         return {}
     fields: dict[str, str] = {}
-    for line in lines[1:]:
+    for line in lines[start + 1 :]:
         if line.strip() in {"---", "..."}:
             break
         if not line.strip() or line[:1] in {" ", "\t", "#", "-"}:
@@ -381,7 +404,7 @@ def _declares_public(fields: dict[str, str]) -> bool:
 # ── Layer 1: the deterministic evaluation ──────────────────────────────────
 
 
-def evaluate(path: str, root: Path = ROOT) -> Finding | None:
+def evaluate(path: str, root: Path = ROOT, read: Reader | None = None) -> Finding | None:
     """Layer 1 for one repo-relative path: a Finding when it must not publish.
 
     The order of the checks IS the policy, and it is written out here so a
@@ -393,8 +416,7 @@ def evaluate(path: str, root: Path = ROOT) -> Finding | None:
     4. a private-only path              → refuse (fixtures exempt, see FIXTURE_ROOTS)
     5. a commercial `type:`             → refuse
     """
-    full = root / path
-    text = _head_text(full) if full.is_file() else None
+    text = (read or _filesystem_reader(root))(path)
     fields = frontmatter(text) if text is not None else {}
 
     declared = _hard_private_declaration(fields)
@@ -438,6 +460,43 @@ def evaluate(path: str, root: Path = ROOT) -> Finding | None:
 
 
 # ── target sets ────────────────────────────────────────────────────────────
+
+
+#: What the guard reads for one repo-relative path: its text, or None when it is not
+#: text. The MODE chooses it (see the module docstring) — the working tree is only the
+#: source for the modes that grade the working tree.
+Reader = Callable[[str], str | None]
+
+
+def _filesystem_reader(root: Path) -> Reader:
+    def read(path: str) -> str | None:
+        full = root / path
+        return _head_text(full) if full.is_file() else None
+
+    return read
+
+
+def _git_blob_reader(root: Path, spec: str) -> Reader:
+    """Read `git show <spec><path>` — `:` is the index, `HEAD:` is the last commit.
+
+    A path absent from that object (a file that exists only in the working tree) is
+    None: it is not part of the artifact this mode grades, so there is nothing to grade.
+    """
+
+    def read(path: str) -> str | None:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "show", f"{spec}{path}"],
+                capture_output=True,
+                check=False,
+            )
+        except OSError as exc:  # git absent
+            raise UsageError(f"cannot run git: {exc}") from exc
+        if proc.returncode != 0:
+            return None
+        return _decode(proc.stdout[:HEAD_BYTES])
+
+    return read
 
 
 class UsageError(RuntimeError):
@@ -607,17 +666,21 @@ def semantic_key() -> str | None:
     return value or None
 
 
-def excerpt(path: str, root: Path = ROOT) -> str:
+def excerpt(path: str, root: Path = ROOT, text: str | None = None) -> str:
     """A bounded, structure-first excerpt of a markdown document.
 
     Structure first (path, title, headings) because the question is about the
     document's AUDIENCE, and a title plus a heading list answers that far more
     often than the opening paragraphs do. The body is appended only with what fits
-    inside :data:`SEMANTIC_EXCERPT_MAX`."""
-    try:
-        text = (root / path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return path
+    inside :data:`SEMANTIC_EXCERPT_MAX`.
+
+    `text` is the already-read artifact when the caller has it (the git-derived modes
+    do), so the excerpt is taken from the same bytes that were graded."""
+    if text is None:
+        try:
+            text = (root / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return path
     lines = text.splitlines()
     title = ""
     headings: list[str] = []
@@ -717,21 +780,25 @@ def semantic_findings(
     deterministic: dict[str, Finding],
     timeout: float,
     root: Path = ROOT,
+    read: Reader | None = None,
 ) -> list[Finding]:
     """Layer 1.5 over the candidate set, failing open on every failure.
 
     The candidate set is deliberately narrow: `.md` only, not a fixture, not
     already refused by Layer 1 (that refusal is the finding), and not carrying
     `audience: public` (the author already answered the question)."""
-    candidates: list[str] = []
+    read_one = read or _filesystem_reader(root)
+    candidates: list[tuple[str, str]] = []
     for path in paths:
         if not path.lower().endswith(".md") or path in deterministic or _is_fixture(path):
             continue
-        full = root / path
-        text = _head_text(full) if full.is_file() else None
+        text = read_one(path)
         if text is None:
             continue
-        if _declares_public(frontmatter(text)):
+        fields = frontmatter(text)
+        if _hard_private_declaration(fields) is not None:
+            continue  # a refusal Layer 1 already produced; never silently skipped
+        if _declares_public(fields):
             continue
         # ⛔ The SAME override Layer 1 honours, or a Layer 1.5 refusal would tell an
         # author to add a marker that does not clear the layer that refused them —
@@ -740,7 +807,7 @@ def semantic_findings(
         # to re-litigate it is a billed call against a decision the author made.
         if override_reason(text) is not None:
             continue
-        candidates.append(path)
+        candidates.append((path, text))
 
     if not candidates:
         return []
@@ -763,9 +830,9 @@ def semantic_findings(
         candidates = candidates[:SEMANTIC_MAX_FILES]
 
     findings: list[Finding] = []
-    for path in candidates:
+    for path, text in candidates:
         try:
-            verdict = semantic_verdict(excerpt(path, root), key=key, timeout=timeout)
+            verdict = semantic_verdict(excerpt(path, root, text), key=key, timeout=timeout)
         except urllib.error.HTTPError as exc:
             _warn(f"semantic layer SKIPPED for {path} (http {exc.code}) — FAILING OPEN")
             continue
@@ -881,19 +948,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.paths:
             targets = list(args.paths)
+            reader: Reader = _filesystem_reader(root)
         elif args.all:
             targets = paths_all(root)
+            reader = _filesystem_reader(root)
         elif args.diff:
             targets = paths_diff(args.diff, root)
+            # `HEAD` — the commit a push publishes. NOT the working tree: pre-push runs
+            # after the commit, so an unstaged edit is not what leaves the machine.
+            reader = _git_blob_reader(root, "HEAD:")
         else:
             targets = paths_staged(root)
+            # The index — the tree the commit will record, which may differ from disk.
+            reader = _git_blob_reader(root, ":")
     except UsageError as exc:
         _warn(f"cannot determine the file set: {exc}")
         return 2
 
     deterministic: dict[str, Finding] = {}
     for path in targets:
-        finding = evaluate(path, root)
+        finding = evaluate(path, root, reader)
         if finding is not None:
             deterministic[path] = finding
 
@@ -905,6 +979,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 deterministic=deterministic,
                 timeout=args.semantic_timeout,
                 root=root,
+                read=reader,
             )
         )
 
