@@ -1670,13 +1670,13 @@ Two residuals are known and tracked, not silently absorbed:
 > surface, but **no code in either language emits it**, so an operator reading
 > the triage table believes a condition will page when it will not.
 
-> **#3412 removed the other member of this list.** `ALERTER_DOWN` used to sit
-> here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
-> reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
-> tracking existed, so the driver had nothing to read. It now HAS a real
-> app-side signal (`.alert_deferred`, the deferred-filing counter the #3029
-> fail-closed branch writes) and a driver writer, so it left this list on its
-> own evidence rather than by declaration. What remains:
+**#3412 removed the other member of this list.** `ALERTER_DOWN` used to sit
+here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
+reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
+tracking existed, so the driver had nothing to read. It now HAS a real app-side
+signal (`.alert_deferred`, the deferred-filing counter the #3029 fail-closed
+branch writes) and a driver writer, so it left this list on its own evidence
+rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |
 |---|---|---|
