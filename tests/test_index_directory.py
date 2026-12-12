@@ -1101,9 +1101,16 @@ def test_e2e13_special_char_filenames_round_trip(tmp_path):
         # list_sources shows every file
         assert len(sdk.list_knowledge("source")) == 5
         # recall_subgraph seeded with the ENCODED url resolves the node
+        # ⛔ #15735 — the surfaced `id` is the node's CANONICAL id; the encoded
+        # url is the LOOKUP property the seed addresses. The claim under test is
+        # unchanged: the ENCODED url resolves the node.
         seed = "corpus://my%20corpus%231/my%20notes.md"
+        from tortoise.source_identity import resolve_source
+        resolved = resolve_source(g, seed)
+        assert resolved.exists, f"no :Source at {seed!r}"
+        seed_id = resolved.id
         sub = sdk._recall_subgraph(seed=seed, completeness="full")
-        assert any(n.get("id") == seed and n.get("type") == "source"
+        assert any(n.get("id") == seed_id and n.get("type") == "source"
                    for n in sub.get("nodes", []))
         assert _required_sweep(g) == 0
     finally:

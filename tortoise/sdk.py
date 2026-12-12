@@ -13121,7 +13121,7 @@ _INDEX_DB_RETRY_BUDGET = 3
 # instances) — an in-process lock suffices; the bolt:// subprocess leg's stats
 # are honest (and the __runId marker backstops cross-process ambiguity).
 _source_merge_lock_guard = threading.Lock()
-_source_merge_locks: dict[str, threading.Lock] = {}
+_source_merge_locks: dict[str, threading.RLock] = {}
 
 # T6 (issue #1042): eventKind → Source sourceKind mapping for the legacy
 # backfill reconciliation (CYCLE-25 v3.6 #6 spelling: agentSession).
@@ -13273,12 +13273,14 @@ def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
     }
 
 
-def _source_merge_lock_for(url: str) -> threading.Lock:
+def _source_merge_lock_for(url: str) -> threading.RLock:
+    from tortoise.source_identity import normalize_source_url
+    key = normalize_source_url(url) or url
     with _source_merge_lock_guard:
-        lock = _source_merge_locks.get(url)
+        lock = _source_merge_locks.get(key)
         if lock is None:
-            lock = threading.Lock()
-            _source_merge_locks[url] = lock
+            lock = threading.RLock()
+            _source_merge_locks[key] = lock
         return lock
 
 
@@ -24130,6 +24132,10 @@ class TortoiseSDK:
             "now": now,
         }
         set_clauses = [
+            # #15702 slice 2: `url` is the LOOKUP property and must exist on
+            # every `:Source` this door addresses, including the degenerate arm
+            # where `_mint_source_stub` returned None and minted nothing.
+            "s.url=coalesce(s.url, $url)",
             "s.sourceKind=$sk",
             "s.sessionId=$sid",
             "s.capturedAt=$cap",
@@ -24266,8 +24272,15 @@ class TortoiseSDK:
         source_key = _mint_source_stub(
             proj.g, url, "agentSession", now=now) or url
         params["url"] = source_key
+        # #15702 slice 2: the MERGE keys on the canonical ID; `source_key` (the
+        # mutable `url` lookup property) is unchanged and still what this
+        # method's callers, the journal record below and `link_source_to_event`
+        # name the node by. The mint above already resolved AND created the
+        # node, so this resolve is a hit, never a second node.
+        from tortoise.source_identity import resolve_source_id
+        params["src_id"] = resolve_source_id(proj.g, source_key)
         _rows = proj.g.query(
-            "MERGE (s:Source {url:$url}) SET " + ", ".join(set_clauses)
+            "MERGE (s:Source {id:$src_id}) SET " + ", ".join(set_clauses)
             # `s.ingestedAt` is the THIRD read-back, for the same reason as the
             # other two: #9451 — the record must state the instant this write
             # STORED, which is the earlier writer's when the stub pre-existed
@@ -24330,7 +24343,14 @@ class TortoiseSDK:
         # "precedes both writes" wording literally would file this door under
         # the journal-first lane, which its order does not earn.
         self._emit_event(
-            "SourceCreated", id=source_key,
+            # ⛔ #15702 slice 2 — the record's key is the canonical ID this
+            # write MERGEd the node under (`params["src_id"]`, resolved from the
+            # mint above), NOT the url. `url` stays on the payload as the lookup
+            # property. Emitting `id=source_key` here would key the record on the
+            # url while the graph keys the node on its id, and a replay of the
+            # same line would then derive a THIRD identity — the exact
+            # live != replay class this record exists to close (`#9451`).
+            "SourceCreated", id=params["src_id"],
             url=source_key,
             sourceKind="agentSession",
             contentHash=content_hash,
@@ -35757,13 +35777,20 @@ class TortoiseSDK:
             "OR n.eventId IN $vals "
             "RETURN coalesce(n.id, n.url, n.eventId) AS key, "
             "head(labels(n)) AS label, n.name, n.is_operator, n.status, "
-            "coalesce(n.outdated, false) AS outdated, n.id, n.eventId",
+            "coalesce(n.outdated, false) AS outdated, n.id, n.eventId, n.url",
             params={"vals": sorted(values)},
         ).result_set
         # Key the result so a lookup by the raw endpoint value finds the
         # node. The coalesce key covers the primary identifier; an Event may
         # additionally be addressed by its eventId (its other canonical key,
-        # equal to id on SDK-created Events). A Point's provenance eventId
+        # equal to id on SDK-created Events), and ⛔ a `:Source` MUST also be
+        # addressed by its `url` — `#15735` (`#15702` slice 2) made `id` opaque,
+        # so the coalesce key is `src_…` and a bundle naming a source the way
+        # every caller does (`connections[].to = <url>`) found nothing. That is
+        # not a new identity: `url` is the LOOKUP property, and this map's job is
+        # exactly "what does this spelling resolve to" (measured: the external
+        # `:Source` endpoint was reported `does not exist` instead of
+        # "got a Source endpoint"). A Point's provenance eventId
         # (#1417 capture_session stamp) is NEVER registered as a resolvable
         # endpoint key — a Point addressed by its eventId would pass the
         # Point branch of the endpoint checks (which has no id-guard), then
@@ -35772,14 +35799,18 @@ class TortoiseSDK:
         # key resolve deterministically: an id-owner row (node_id == key)
         # wins over a row matched by another property.
         out: dict[str, dict] = {}
-        for key, label, name, is_op, status, outdated, node_id, event_id in rows:
+        for (key, label, name, is_op, status, outdated, node_id, event_id,
+             url) in rows:
             entry = {"label": label, "name": name, "is_operator": bool(is_op),
                      "status": status, "outdated": bool(outdated),
                      "id": node_id}
-            if key not in out or node_id == key:
-                out[key] = entry
-            if label == "Event" and event_id:
-                out[event_id] = entry
+            # ONE rule for every spelling the node answers to: a row whose
+            # canonical id IS the key wins, otherwise the first row keeps it.
+            for alias in (key, url, event_id if label == "Event" else None):
+                if not alias:
+                    continue
+                if alias not in out or node_id == alias:
+                    out[alias] = entry
         return out
 
     def _terminal_holder_among(self, ids: list[str] | None) -> str | None:
@@ -39714,10 +39745,18 @@ class TortoiseSDK:
                     # set amended to many→many.
                     first_existed = None
                     for dst in dsts:
+                        # ⛔ #15702 slice 2 — the bundle resolves a `sources[]`
+                        # ref to the record's canonical `id`, so this probe has
+                        # to accept EITHER key: matching `{url: $url}` alone
+                        # misses every edge to a door-written `:Source` (whose
+                        # url is the lookup property, not the id), and a
+                        # re-ingest then reported the connection as CREATED
+                        # while `_link_source` MERGEd the identical edge.
                         existed = proj.g.query(
                             "MATCH (n:Point {id:$pid})-[:extractedFrom]->"
-                            "(s:Source {url:$url}) RETURN count(*)",
-                            params={"pid": src, "url": dst},
+                            "(s:Source) WHERE s.id = $key OR s.url = $key "
+                            "RETURN count(*)",
+                            params={"pid": src, "key": dst},
                         ).result_set
                         hit = bool(existed and existed[0][0])
                         if hit:
@@ -58952,7 +58991,15 @@ class TortoiseSDK:
             if "eventId" not in event:
                 event["eventId"] = id_val
         if label == "Source":
-            event["url"] = id_val
+            # #15702 slice 2 — `url` is a LOOKUP PROPERTY, not the identity.
+            # `id_val` is the canonical `id` now, so overwriting the caller's
+            # `url` with it would key the node's lookup property to its opaque
+            # id and make every by-url reader miss the node entirely (measured:
+            # `register_source('https://example.test/doc/x')` left
+            # `url == 'src_<ulid>'`, and `MATCH (s:Source {url: …})` returned
+            # nothing). The default still covers the `Document` alias, whose
+            # event carries no `url` at all — there the document id IS the url.
+            event["url"] = event.get("url") or id_val
         if label in ("Event", "Object", "Subject"):
             # #2061: 'point'/'payload' are JSONL-envelope-reserved names (the
             # rebuild journal uses 'point' for full point snapshots, and
@@ -62795,8 +62842,43 @@ class TortoiseSDK:
                             "state arity mismatch for %s %r: %d keys vs %d values "
                             "— journalling the shorter of the two",
                             label, id_val, len(keys), len(vals))
+                    # ⛔ #15735 review (P0) — the RECORD must carry the node's
+                    # CANONICAL id, not the spelling the caller used. This loop
+                    # tries the primary key first and the label's SECONDARY keys
+                    # only on a miss, so a `:Source` addressed by its `url`
+                    # matches on `url` while the row is filed under its `id` — and
+                    # the record's patch then matches `(id = <url> OR node_key =
+                    # <url>)`, i.e. ZERO rows, and nothing checks the rowcount, so
+                    # the record kept the OLD value for ever while the graph and
+                    # `rebuild_all` held the new one (measured against a real
+                    # Postgres: `affected 0`). `_delete_entity` was given this
+                    # same pre-read in this branch; the update door is its twin.
+                    _journal_id = id_val
+                    if match_prop != id_keys[0]:
+                        # The node was addressed by a SECONDARY key, so the
+                        # record's coordinate has to be re-read from the node —
+                        # and the value to read it BY is the one the match column
+                        # holds NOW: a patch that MOVED that column (the URL
+                        # rename, the headline mutation of #15735) leaves the
+                        # caller's spelling matching nothing.
+                        # ⛔ NOT `post_write_id`: that is the value the WRITE left
+                        # on the match column (the new url), and journaling it
+                        # files the record under a url while the node -- and every
+                        # other record for it -- is keyed on its canonical `id`.
+                        # `coalesce(n.id, n.<match_prop>)` keeps a pre-#15735
+                        # id-less node addressable by the spelling it does carry.
+                        _new_key = props.get(match_prop)
+                        _probe = (_new_key if isinstance(_new_key, str) and _new_key
+                                  else id_val)
+                        _row = proj.g.query(
+                            f"MATCH (n:{label} {{{match_prop}:$key}}) "
+                            f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
+                            params={"key": _probe},
+                        ).result_set
+                        if _row and _row[0] and _row[0][0]:
+                            _journal_id = _row[0][0]
                     self._journal_entity_mutation(
-                        label, id_val, classify_entity_mutation_op(props),
+                        label, _journal_id, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
                     )
         # ── #15691: mark the belief network, through the ONE mechanism ──
@@ -62836,7 +62918,26 @@ class TortoiseSDK:
         total = 0
         for label, prop in _CANONICAL_ENTITY_ID_PROPS:
             deleted = 0
+            journal_id = id_val
             for match_prop in (prop, *secondary_entity_id_props(label)):
+                # ⛔ #15702 slice 2 — the RECORD must carry the node's CANONICAL
+                # id, not the spelling the caller happened to use. A `:Source`
+                # is reachable by its `url` (a secondary key) while its id is an
+                # opaque `src_…`, so `_delete(url)` would otherwise journal
+                # `id=<url>` and the replay fold's `MATCH {id:$id}` would delete
+                # NOTHING — a delete that silently un-happens on every rebuild,
+                # and an about-link staleness filter that no longer matches the
+                # endpoint the descriptor carries. Only the secondary arms need
+                # the extra read: on the primary arm the matched value IS the id.
+                if match_prop != prop:
+                    rows = proj.g.query(
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        "RETURN n.id LIMIT 1",
+                        params={"id": id_val},
+                    ).result_set
+                    if not rows or not rows[0]:
+                        continue
+                    journal_id = rows[0][0] or id_val
                 r = proj.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) DETACH DELETE n "
                     "RETURN count(n)",
@@ -62856,7 +62957,7 @@ class TortoiseSDK:
                 # instead of resurrecting it from the creation line. Ontology
                 # §5: delete hard-deletes, retract tombstones — `op:delete`
                 # replays `_delete_entity_by_id`, `op:retract` would tombstone.
-                self._journal_entity_mutation(label, id_val, "delete")
+                self._journal_entity_mutation(label, journal_id, "delete")
         return bool(total)
 
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
@@ -63434,9 +63535,17 @@ class TortoiseSDK:
                     continue
                 _tlabel = _REL_LABELS.get(_rel)
                 if isinstance(_val, str) and _tlabel is not None:
+                    # ⛔ #15702 slice 2 — `by_url` joins this probe. A `:Source`
+                    # used to be reachable by `by_id` alone because its `id` WAS
+                    # its `url`; the id is opaque now, so an
+                    # `aboutDocument=<url>` would resolve to nothing, fall into
+                    # the name/cascade path below, and wire an `aboutSubject`
+                    # stub instead of the document. `url` exists on `:Source`
+                    # only, and the hits are then filtered to the rel's own
+                    # target label, so no other label's resolution widens.
                     _hits = [
                         _h for _h in proj._resolve_entity(
-                            _val, by_id=True, by_eventId=True)
+                            _val, by_id=True, by_eventId=True, by_url=True)
                         if _h["label"] == _tlabel
                     ]
                 else:
@@ -63446,10 +63555,16 @@ class TortoiseSDK:
                     # to the rel's target label NOW. Replay repeats an exact
                     # endpoint instead of re-running the id-or-name cascade
                     # against a graph whose answers may differ.
+                    # The journaled target is the node's canonical ID — its
+                    # identity — even when the lookup that found it was `url`.
+                    # A descriptor carrying the url would name a property the
+                    # record's row no longer keys on.
                     about_links.append({
                         "rel": _rel,
                         "how": "id",
-                        "targets": [_h["value"] for _h in _hits],
+                        "targets": [
+                            (_h["properties"] or {}).get("id") or _h["value"]
+                            for _h in _hits],
                     })
                     _about_writes.append((_rel, _val))
                 elif isinstance(_val, str) and not _is_entity_id(_val):
@@ -67656,13 +67771,48 @@ class TortoiseSDK:
         _version_instant = _mint_source_window_instant()
         ev["updatedAt"] = _version_instant
         ev["validFrom"] = _version_instant
+        # ── #15702 slice 2 (D2): the canonical `id` ──────────────────────────
+        # THIS DOOR MINTS THE IDENTITY (`url` is no longer one). The rules, in
+        # the order they bind:
+        #
+        #   * a Source that ALREADY holds this identity KEEPS its id — the id is
+        #     immutable, so this is a lookup, never a mint. Resolving here (one
+        #     query) rather than inside `_upsert_source` is what makes the
+        #     journal RECORD and the graph NODE agree: the fold keys the node on
+        #     the record's id, so a door that minted a fresh one on every call
+        #     would plan a second `public.source` row for one node.
+        #   * otherwise mint an OPAQUE `src_<ulid>`. Opaque, not derived: the
+        #     value must survive a `url` rename, and a ULID carries no relation
+        #     to the spelling at all (this is D2's whole point — the identity is
+        #     minted once, not a function of a mutable key).
+        #   * a FOLD never mints this (#3590 D9): see
+        #     `source_identity.deterministic_source_id`, which is what an
+        #     id-less legacy journal line and a fold-time stub get instead.
+        # ⛔ #15735 (review, P2): serialize first-write resolve → mint → MERGE →
+        # journal per canonical URL. Without this lock, two concurrent
+        # first-writes for one URL both resolve `exists=False`, mint distinct
+        # `src_<ulid>`s, and create duplicate `:Source` nodes + `public.source`
+        # rows. `RLock` lets `_index_source_merge` hold the same lock around its
+        # call here without deadlocking.
+        with _source_merge_lock_for(url):
+            result = self._create_source_locked(url, ev)
+        # Write events invalidate the inheritance gate + reliability cache
+        self._invalidate_inheritance_gate_for_source(url)
+        self._clear_reliability_cache(url)
+        return result
+
+    def _create_source_locked(self, url: str, ev: dict) -> dict:
+        from tortoise.source_identity import mint_source_id, resolve_source
+        _resolved_src = resolve_source(self._get_proj().g, url)
+        source_id = _resolved_src.id if _resolved_src.exists else mint_source_id()
+        ev["id"] = source_id
         # #5024 P2-2: the pre-state rides THIS CALL's own return value, not a
         # projection-level slot. A slot is shared by every call on the SDK, so
         # two threads sharing one SDK on DIFFERENT urls (different per-url
         # locks, so they can interleave) could swap each other's
         # `previousProps` and lose a real transition.
         result, _written = self._create_entity(
-            "Source", url, ev, "SourceCreated",
+            "Source", source_id, ev, "SourceCreated",
             _skip_sanitize=True, _return_apply_result=True)
         # ── #5024 P1-A: the pre-write state the RECORD DECISION needs ──────
         # Taken from the WRITE'S OWN statement (`_upsert_source` captures it
@@ -67700,6 +67850,15 @@ class TortoiseSDK:
         try:
             payload = {k: v for k, v in ev.items()
                        if k not in ("_merge_run_id", "__runId")}
+            # ⛔ #15702 slice 2 — the RECORD is keyed on the source's canonical
+            # ID, and that is now what `payload["id"]` carries: the value this
+            # door minted (or looked up) above, and the value `_upsert_source`
+            # MERGEd the node under. The three emits below therefore pass the
+            # payload THROUGH and name no `id=` of their own — the pre-slice-2
+            # `id=url` was both a duplicate-keyword `TypeError` against
+            # `payload["id"]` (swallowed by the `except` below, so the record
+            # silently stopped being written at all) and the shape that would
+            # plan a SECOND `public.source` row per write.
             _new_hash = payload.get("contentHash")
             _old_hash = (_stored_before or {}).get("contentHash")
             if _stored_before is None or (not _old_hash and _new_hash):
@@ -67721,7 +67880,7 @@ class TortoiseSDK:
                 # `test_a_stub_completion_still_emits_a_create`); a hashless
                 # re-check now falls through to the no-op test, which suppresses
                 # it only if the write really does leave the node unchanged.
-                self._emit_event("SourceCreated", id=url, **payload)
+                self._emit_event("SourceCreated", **payload)
             elif _new_hash and _new_hash != _old_hash:
                 # The version transition. `previousContentHash` is the whole
                 # point: it is what makes the PRIOR version addressable after
@@ -67733,7 +67892,7 @@ class TortoiseSDK:
                 # the SAME hash-diff gate the live write used, so recording it
                 # as well would be a second derivation that can disagree.
                 self._emit_event(
-                    "SourceVersioned", id=url,
+                    "SourceVersioned", **payload,
                     previousContentHash=_old_hash,
                     # #3644: the PRIOR window's close, named as a recorded act.
                     # Equal to the payload's `validFrom` BY CONSTRUCTION (the
@@ -67744,7 +67903,6 @@ class TortoiseSDK:
                     # the fold must not write it (`_SOURCE_HANDLED` skips it,
                     # like `previousContentHash`).
                     previousValidTo=payload["validFrom"],
-                    **payload,
                 )
             elif self._source_payload_is_noop(payload, _stored_before):
                 # Genuine re-check: the caller re-sent what we already hold.
@@ -67754,12 +67912,9 @@ class TortoiseSDK:
                 # Same hash, but the payload carries something new (a retitled
                 # summary, a new topic list). Record it so the extras survive a
                 # rebuild — the pre-#5024 behaviour.
-                self._emit_event("SourceCreated", id=url, **payload)
+                self._emit_event("SourceCreated", **payload)
         except Exception:  # noqa: BLE001, RUF100
             _logger.warning("source journal emission failed for %s — continuing", url)
-        # Write events invalidate the inheritance gate + reliability cache
-        self._invalidate_inheritance_gate_for_source(url)
-        self._clear_reliability_cache(url)
         return result
 
     # #5024 (T6): payload keys the node stores under another spelling. A key
@@ -69491,7 +69646,11 @@ class TortoiseSDK:
                         raw_state: str | None = None,
                         is_episodic: bool | None = None,
                         **props) -> dict:
-        """Declare a source exists (row 14). **The URL is its identity.**
+        """Declare a source exists (row 14).
+
+        ⛔ **The `url` is NOT its identity since #15702 slice 2** — the source
+        gets an immutable canonical `id` and `url` is a lookup property. See
+        `_create_source` for the minting rule.
 
         Absorbs `create_source` (bridge-table Part A: `register_source` <- 1
         tool, no discriminator), which is why it takes that method's signature

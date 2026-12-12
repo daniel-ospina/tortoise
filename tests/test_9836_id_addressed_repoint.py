@@ -173,30 +173,38 @@ def test_a_SOURCE_targeted_edge_MOVES_and_both_routes_agree(edge_sdk, rel):
         aboutAction    -> Source : LIVE [(new, url)]  JREBUILD []   AGREE False
         wasDerivedFrom -> Source : LIVE [(new, url)]  JREBUILD []   AGREE False
 
-    Both routes DO address a `:Source`: the graph through
-    `resolve_structural_target(..., by_url=True)` (an exact
-    `MATCH (s:Source {url:$url})`), the record through `node_key`, which IS a
-    Source's url — the same identity `extractedFrom`/`aboutDocument` already
-    resolve by. So the descriptor carries `(target_label='Source', tgt=url)` and
-    the rebuild agrees with live.
+    Both routes DO address a `:Source`, and since #15702 slice 2 they address it
+    the SAME WAY every other label is: by its immutable `id`
+    (`ID_ADDRESSED_TARGET_ADDRESSING['Source'] == 'id'`). The graph resolves it
+    through `resolve_structural_target(..., by_id=True)` and the record through
+    `node_key`, which IS that `id` (`chk_source_node_key_is_contract_key`). So
+    the descriptor carries `(target_label='Source', tgt=<source id>)` and the
+    rebuild agrees with live.
+
+    ⛔ The LIVE call still names the Source by its `url`, deliberately: `url` is
+    the lookup property the public surface has always accepted, and
+    `link_source_to_entity` resolves it to the id. That is the property this
+    test is really pinning — a caller keeps addressing a Source the old way and
+    the journal records the key the node actually has.
     """
     sdk, journal, tmp_path = edge_sdk
     ids = _world(sdk)
-    url = sdk.register_source("https://9836.test/doc",
-                            sourceKind="document").get("url")
-    assert url, "the Source must carry the url the edge is keyed by"
+    src = sdk.register_source("https://9836.test/doc", sourceKind="document")
+    url, sid = src.get("url"), src.get("id")
+    assert url and sid, "the Source must carry a url and a canonical id"
+    assert sid.startswith("src_"), sid
     assert sdk._create_edge(rel, ids["old"], url)["created"] is True
     sdk._supersede_point(ids["old"], ids["new"])
 
     live = _edges(sdk._proj, rel)
-    assert live == {(ids["new"], url)}, live
+    assert live == {(ids["new"], sid)}, live
     reps = [r for r in _repoints(journal) if r.get("edge_type") == rel]
     assert len(reps) == 1, (
         f"{rel}: a `:Source`-targeted edge moved live ({live}) and journalled "
-        f"{len(reps)} repoints — a Source is addressable by its url, so the "
+        f"{len(reps)} repoints — a Source is addressable by its id, so the "
         "emission must journal the move, not decline it")
     assert reps[0]["target_label"] == "Source", reps[0]
-    assert reps[0]["tgt"] == url, reps[0]
+    assert reps[0]["tgt"] == sid, reps[0]
 
     rebuilt = FalkorProjection(str(tmp_path / "rebuilt.db"))
     try:
@@ -227,7 +235,11 @@ def test_an_unaddressable_target_is_not_half_journaled():
     that edge while both rebuild routes hold nothing.
     """
     assert id_addressed_target(["Tag"], {"id": "x"}) is None
-    assert id_addressed_target(["Source"], {"id": "no-url-here"}) is None
+    # #15702 slice 2 — a `:Source` is addressed by its ID now, so an id-only
+    # target IS addressable. A target with NEITHER is still refused.
+    assert id_addressed_target(["Source"], {"id": "no-url-here"}) == (
+        "Source", "no-url-here")
+    assert id_addressed_target(["Source"], {}) is None
     # The residual: an Event an older build minted with no `id`.
     assert id_addressed_target(["Event"], {"eventId": "evt-1"}) is None
     # …and once it HAS an `id` (every node the heal has visited, and every node

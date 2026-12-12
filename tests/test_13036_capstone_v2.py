@@ -575,7 +575,16 @@ def seeded(tmp_path, monkeypatch):
     s["rank_options"] = _ranked["option_ids"]
     s["object"] = sdk._create_object("Widget", objectKind="core:thing")["id"]
     s["subject"] = sdk._create_subject("Alice")["id"]
-    s["source"] = sdk.register_source("https://example.test/a", "web")["id"]
+    # ⛔ #15735 — TWO values, because they are two different things now: `id` is
+    # the node's immutable canonical identity, `url` is the mutable LOOKUP
+    # property. Every source door on this surface takes a `url` (a caller names a
+    # source the way it always has), so the arms below address `source` (the url)
+    # — `id == url` was the pre-slice-2 coincidence that let one value stand for
+    # both. `source_id` is the canonical id, for the assertions that name an
+    # identity.
+    _src = sdk.register_source("https://example.test/a", "web")
+    s["source"] = _src["url"]
+    s["source_id"] = _src["id"]
     s["event"] = sdk._create_event("Deploy", eventKind="core:action")["id"]
     s["operator"] = sdk._create_operator("IMPL", s["claim"], [s["claim2"]])["id"]
     # ── the `review_link_candidates` seed ─────────────────────────────────

@@ -28660,25 +28660,41 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
     # producer below (2b) is the `SessionNarrated` carrier — unchanged, and the
     # only PRODUCER this path contributes. `summary`/`title` stay: they are §4.6
     # metadata, not the prose.
-    proj.g.query(
-        "MERGE (s:Source {url:$did}) "
-        "SET s.id=coalesce(s.id, $did), "
-        "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-        "    s.documentKind=CASE "
-        "        WHEN s.documentKind IS NOT NULL "
-        "             AND s.documentKind <> 'transcript' "
-        "        THEN s.documentKind "
-        "        ELSE 'transcript' END, "
-        "    s.title=$title, s.summary=$summary, "
-        "    s.sessionId=$sid, s.eventId=$eid, "
-        "    s.sourcePath=$srcpath, s.is_episodic=true, "
-        "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
-        "    s.updatedAt=$now",
-        params={"did": doc_id, "title": payload.summary or session_id,
-                "summary": payload.summary,
-                "sid": session_id, "eid": event_id,
-                "srcpath": document_basename, "now": now},
-    )
+    # #15702 slice 2: keyed on the canonical ID; `did` is the `url` LOOKUP
+    # property. ⛔ THE ID IS RESOLVED, NEVER ASSUMED (measured on #15735's
+    # `tests/test_quota.py::TestDocumentsQuota`): keying this MERGE on `$did`
+    # directly minted a SECOND `:Source` beside any node an authoritative writer
+    # had already registered at that url — the duplicate-`:Source` class #5012
+    # closed for url variants, reopened from the id side — and the visible
+    # symptom was the commit's `s.title` landing on the new node while
+    # `MATCH (s:Source {url:$did})` returned the registered one first. The
+    # resolver hands back the EXISTING node's identity when there is one, so
+    # this stays a MINT only for a session whose transcript is genuinely new (it
+    # also heals an id-less pre-#15735 node instead of minting beside it).
+    from tortoise.sdk import _source_merge_lock_for
+    from tortoise.source_identity import resolve_source
+    with _source_merge_lock_for(doc_id):
+        _doc_src = resolve_source(proj.g, doc_id)
+        proj.g.query(
+            "MERGE (s:Source {id:$src_id}) "
+            "SET s.url=coalesce(s.url, $url), "
+            "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
+            "    s.documentKind=CASE "
+            "        WHEN s.documentKind IS NOT NULL "
+            "             AND s.documentKind <> 'transcript' "
+            "        THEN s.documentKind "
+            "        ELSE 'transcript' END, "
+            "    s.title=$title, s.summary=$summary, "
+            "    s.sessionId=$sid, s.eventId=$eid, "
+            "    s.sourcePath=$srcpath, s.is_episodic=true, "
+            "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
+            "    s.updatedAt=$now",
+            params={"src_id": _doc_src.id, "url": _doc_src.url or doc_id,
+                    "title": payload.summary or session_id,
+                    "summary": payload.summary,
+                    "sid": session_id, "eid": event_id,
+                    "srcpath": document_basename, "now": now},
+        )
 
     # ── 2b. THE NARRATIVE'S JOURNAL CARRIER (#9555 / R7, §9.1). ──────────────
     # This carrier is now the narrative's only PRODUCER on the commit path
@@ -28785,9 +28801,9 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
                 "kw": [session_id], "now": now},
     )
     proj.g.query(
-        "MATCH (e:Event {eventId:$eid}), (s:Source {url:$did}) "
+        "MATCH (e:Event {eventId:$eid}), (s:Source {id:$src_id}) "
         "MERGE (e)-[:produces]->(s)",
-        params={"eid": event_id, "did": doc_id},
+        params={"eid": event_id, "src_id": _doc_src.id},
     )
 
     # ── 3b. Extracted occurrences — Event NODES (issue #1013: never points

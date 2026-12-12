@@ -295,7 +295,12 @@ def test_the_schema_makes_a_null_join_key_UNREACHABLE(schema):
     ⛔ Measured, not assumed: this asserts the three constraints on the REAL
     schema, which is the guarantee the Python filter can only approximate.
     """
-    expected = {"point": "id", "source": "url", "event": "id"}
+    # ⛔ #15735 (`#15702` slice 2) — `:Source` keys on its immutable `id`; `url`
+    # is the LOOKUP property, and the pin now requires BOTH NOT NULL with
+    # `node_key = id`. The row's claim is unchanged: the key column a
+    # `vector_search` row joins back on is NOT NULL, so a NULL key is
+    # unreachable rather than merely filtered.
+    expected = {"point": "id", "source": "id", "event": "id"}
     with schema.cursor() as cur:
         for table, column in expected.items():
             cur.execute(

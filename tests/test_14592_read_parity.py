@@ -1013,12 +1013,13 @@ def test_the_belief_routes_provenance_chain_also_honours_the_source_rule(
         sdk = _sdk(ha)
         try:
             subj = sdk._create_subject("Reviewer", "person")
-            # `_create_source`, not the `extractedFrom` auto-mint: the auto-minted
-            # node is keyed by `url` with no `id`, so `create_edge` cannot resolve
-            # it and silently answers `created: false` (measured while writing this
-            # row — the fixture, not the route, would have been the failure).
+            # `_create_source`, not the `extractedFrom` auto-mint: it is the door
+            # that takes the url explicitly, so the fixture states the address the
+            # route is then asked to resolve. ⛔ #15735: the node's `id` is its
+            # opaque canonical id; `url` is the LOOKUP property, and `create_edge`
+            # resolves it through the Source/url branch.
             src = sdk._create_source(url, "web")
-            assert src["id"] == url, src
+            assert src["url"] == url and src["id"] != url, src
             # Below the door on purpose: `_create_source` refuses a caller-supplied
             # `text`, and the route must not hand back what the write door would
             # not accept (same construction as the `/v1/sources` sibling above).
@@ -1522,7 +1523,7 @@ def test_relations_never_puts_a_Sources_payload_in_the_name_field(tmp_path):
         sdk = _sdk(ha)
         try:
             src = sdk._create_source(url, "web")
-            assert src["id"] == url, src
+            assert src["url"] == url and src["id"] != url, src
             # ⛔ `content`, deliberately — NOT `text`. This asserts the property
             # the blanket coalesce actually READ, and the distinction was
             # measured: `text` is filtered by `filter_source_props` and the old
@@ -2325,7 +2326,11 @@ def test_belief_never_puts_a_sources_body_in_entity_name(tmp_path):
     with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
         sdk = _sdk(ha)
         try:
-            assert sdk._create_source(url, "web")["id"] == url
+            # ⛔ #15735: the id is the opaque canonical `src_…`; the url is the
+            # LOOKUP property, and it is what the `/v1/entities/{id}` segment
+            # below addresses (the route resolves by url).
+            created = sdk._create_source(url, "web")
+            assert created["url"] == url and created["id"] != url, created
             sdk._get_proj().g._query(
                 "MATCH (s:Source {url:$u}) SET s.content = $c",
                 params={"u": url, "c": secret}, read_only=False)

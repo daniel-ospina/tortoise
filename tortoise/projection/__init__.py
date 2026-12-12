@@ -9028,12 +9028,16 @@ _CANONICAL_ENTITY_ID_PROPS: tuple[tuple[str, str], ...] = (
 #: write paths agree with the read path on what an entity's identity is. Two
 #: labels have one:
 #:
-#: * ``Source`` → ``url``: ``url`` is a Source's canonical identity (``#5012``),
-#:   and ``_link_source``/``_mint_source_stub`` mint url-only stubs with NO
-#:   ``id`` — yet ``_CANONICAL_ENTITY_ID_PROPS`` matches them by ``id``, so every
-#:   write to one matched nothing and ``_update_entity``'s
-#:   ``return self._get_entity(...)`` handed the caller the UNCHANGED node with
-#:   no error (a silent write loss).
+#: * ``Source`` → ``url``: since ``#15702`` slice 2 every ``:Source`` carries an
+#:   immutable ``id`` (the writers MERGE on it, ``_mint_source_stub`` stamps it
+#:   deterministically), so the PRIMARY key resolves. The ``url`` row stays as
+#:   the lookup/fallback arm for two populations it is the only key of: a node
+#:   written by a build that predates the id (healed on touch by
+#:   ``source_identity.resolve_source``, but reachable by url in the window
+#:   before), and a caller that names a Source the way the public surface always
+#:   has — ``update_knowledge(<url>, …)``. Without it those writes matched
+#:   nothing and ``_update_entity``'s ``return self._get_entity(...)`` handed the
+#:   caller the UNCHANGED node with no error (a silent write loss).
 #: * ``Event`` → ``eventId``: ``id`` became the Event's canonical key in #15734,
 #:   and ``eventId`` became its mirrored READ ALIAS — the property every caller
 #:   and every legacy node still names it by. Without this row a
@@ -12127,6 +12131,20 @@ _SOURCE_MINT_RE = re.compile(
     r"(?:MERGE|CREATE)\s*\(\s*[A-Za-z_]\w*\s*:\s*Source\s*\{([^{}]*)\}\s*\)",
     re.I)
 _SOURCE_MINT_URL_KEY_RE = re.compile(r"\burl\s*:\s*\$([A-Za-z_]\w*)")
+#: ⛔ #15735 — the URL is the LOOKUP PROPERTY since `#15702` slice 2, so a mint
+#: no longer carries it in the MERGE pattern: the node is keyed on its immutable
+#: `id` and the url is written in the statement's SET list (`s.url=$url`,
+#: `SET s.url=coalesce(s.url, $did)`). The anchor asks "did a later record
+#: re-materialise `session:<id>`?", so it must read the url from the WRITE'S OWN
+#: assignment — the same structural rule as `_SOURCE_MINT_RE`, never an
+#: enumerated list of shapes. Missing this silently DISARMED the anchor:
+#: `_replay_mint_seq` stayed empty, every deferred `SessionDeleted` re-apply ran
+#: with `remove_source=True`, and a Source a later PointAdded had re-materialised
+#: was deleted again (measured: five #7951 failures).
+_SOURCE_MINT_URL_SET_RE = re.compile(
+    r"\.\s*url\s*=\s*(?:coalesce\s*\(\s*[A-Za-z_]\w*\s*\.\s*url\s*,\s*)?"
+    r"\$([A-Za-z_]\w*)",
+    re.I)
 # #7951 round 3: the same write-chokepoint observation for the `:Session`
 # container. The container anchor was still a PRE-SCAN type list (SessionRecorded
 # + `PointAdded`/`OperatorAdded` `contains_session`), which is the same
@@ -15201,24 +15219,43 @@ class FalkorProjection(
             return
         self._record_replay_mint(
             self._replay_mint_seq, cypher, params,
-            _SOURCE_MINT_RE, _SOURCE_MINT_URL_KEY_RE)
+            _SOURCE_MINT_RE,
+            # #15735: the url is in the MERGE pattern on a pre-slice-2 mint, and
+            # in the statement's SET list on an id-keyed one. The BLOCK is tried
+            # first and the statement-wide arm only when the block yields
+            # nothing, so a `url:` belonging to some other node pattern in the
+            # same statement can never shadow the mint's own key.
+            ((_SOURCE_MINT_URL_KEY_RE, False), (_SOURCE_MINT_URL_SET_RE, True)))
         self._record_replay_mint(
             self._replay_session_mint_seq, cypher, params,
-            _SESSION_MINT_RE, _SESSION_MINT_ID_KEY_RE)
+            _SESSION_MINT_RE, ((_SESSION_MINT_ID_KEY_RE, False),))
 
-    def _record_replay_mint(self, mints, cypher, params, stmt_re, key_re) -> None:
+    def _record_replay_mint(self, mints, cypher, params, stmt_re, key_res):
         """Record `{key: seq}` for one observed mint of `stmt_re`; no-op when
-        the anchor is disarmed (`mints is None` = not rebuilding)."""
+        the anchor is disarmed (`mints is None` = not rebuilding).
+
+        `key_res` is a sequence of `(pattern, whole_statement)` pairs, tried in
+        order: the same mint names its identity key in the node PATTERN on one
+        slice and as a `SET` assignment on another (#15735), and the anchor must
+        read either without enumerating shapes. The first pattern that resolves
+        to a non-empty string param wins.
+        """
         if mints is None:
             return
         m = stmt_re.search(cypher)
         if m is None:
             return
-        km = key_re.search(m.group(1))
-        if km is None:
-            return
-        key = params.get(km.group(1))
-        if not isinstance(key, str) or not key:
+        block = m.group(1)
+        key = None
+        for pattern, whole_statement in key_res:
+            km = pattern.search(cypher if whole_statement else block)
+            if km is None:
+                continue
+            candidate = params.get(km.group(1))
+            if isinstance(candidate, str) and candidate:
+                key = candidate
+                break
+        if key is None:
             return
         # Keep the LATEST seq per key. `max` (not assignment) so a mint issued
         # outside a numbered replay loop can never lower an already-observed

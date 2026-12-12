@@ -212,6 +212,8 @@ MIGRATIONS = [
     # Listed for the registry reason every entry above is: the list is
     # `RECORD_MIGRATIONS` in EQUALITY (#9550).
     "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) — `Source` keys on the immutable `id`.
+    "20261212000001_record_source_id_key.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

@@ -673,6 +673,9 @@ def test_the_point_props_tail_is_not_a_record_home_for_the_prose():
 _NARRATIVE_DOOR_ROW = {
     # The RECORD row, not a graph node: every column a `:Source` row carries
     # that this probe needs to prove the column SET is still projected.
+    # ⛔ #15735 — `id` is the row's CONTRACT key (`url` is the lookup property),
+    # and a row without one is `UnprojectableRecord` by the schema's own CHECK.
+    "id": "src_1a2b3c4d5e-0ddc0ffee000",
     "url": "docs/door-2-record-restore.md",
     "title": "door 2",
     "summary": "a summary (must still land)",
@@ -764,7 +767,8 @@ def test_the_record_restore_writes_no_story_arc_on_any_node():
     # same rule ("a guard that stops guarding without reddening is worse than no
     # guard").
     tailed = cp.node_from_row(
-        "Source", {"url": "docs/door-2-tail.md",
+        "Source", {"id": "src_1a2b3c4d5e-000000000001",
+                   "url": "docs/door-2-tail.md",
                    "props": {"story_arc": NARRATIVE, "openSetProp": "kept"}})
     assert "story_arc" not in tailed.props, (
         "§9.1's narrative reached the node through the `props` TAIL — the tail "
@@ -797,7 +801,8 @@ def test_the_record_restore_writes_no_story_arc_on_any_node():
             frozenset(original.get("source", frozenset())) | {"session_id"})
         _cp.projected_columns.cache_clear()
         ambiguous = cp.node_from_row(
-            "Source", {"url": "docs/door-2-ambiguous.md",
+            "Source", {"id": "src_1a2b3c4d5e-000000000002",
+                       "url": "docs/door-2-ambiguous.md",
                        "props": {"sessionId": "S", "session_id": "S",
                                  "openSetProp": "kept"}})
         assert "sessionId" not in ambiguous.props and "session_id" not in ambiguous.props, (
@@ -882,12 +887,18 @@ def test_the_reconciler_reads_a_pre_purge_cache_copy_as_graph_only_not_divergenc
     from tortoise import cache_projection as cp
     from tortoise.record_reconcile import reconcile_record_and_cache
 
-    key = cp.declared_key("Source", "docs/door-2.md")
+    # ⛔ #15735 — a `Source` row's CONTRACT key is its canonical `id`; `url` is
+    # the lookup property. A row without an `id` is `UnprojectableRecord` (the
+    # schema's own CHECK would refuse it), so the fixture carries both — the
+    # shape `read_record_view` actually builds from `public.source`.
+    src_id = "src_1a2b3c4d5e-67890abcdef0"
+    key = cp.declared_key("Source", src_id)
     # The RECORD side as `read_record_view` builds it: through the same
     # projector, so `story_arc` is absent by construction (that is what makes
     # the pair disagree in one direction only).
     record_props = dict(cp.node_from_row(
-        "Source", {"url": "docs/door-2.md", "title": "door 2"}).props)
+        "Source", {"id": src_id, "url": "docs/door-2.md",
+                   "title": "door 2"}).props)
     assert "story_arc" not in record_props, (
         "the record side of this probe carries the narrative, so the partition "
         "below would be comparing a record-held name — this arm would then "
@@ -898,7 +909,7 @@ def test_the_reconciler_reads_a_pre_purge_cache_copy_as_graph_only_not_divergenc
     cache_props = dict(record_props)
     cache_props["story_arc"] = NARRATIVE
 
-    placed = {key: frozenset(cp.projected_properties("source")) | {"url"}}
+    placed = {key: frozenset(cp.projected_properties("source")) | {"url", "id"}}
     result = reconcile_record_and_cache({key: record_props}, {key: cache_props},
                                        placed=placed)
 

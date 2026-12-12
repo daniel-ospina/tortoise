@@ -522,10 +522,16 @@ def test_the_stub_completion_discriminator_is_not_caller_settable(tmp_path):
         props = _source_props(sdk._get_proj(), clean)
         assert props.get("sessionId") is None, (
             "a caller-created :Source gained the capture writer's provenance")
-        assert props.get("id") == clean, (
-            "a caller-created :Source must keep its `id` (the ON CREATE arm's "
-            "creator-only default) — a caller-settable `_stub_completion` "
-            "suppressed it")
+        # ⛔ #15702 slice 2 — the ON CREATE arm's `id` is now the MERGE KEY
+        # itself (the door mints it and journals it), so the value is an opaque
+        # `src_…`, not the url it used to default to. What this assertion pins
+        # is unchanged: a caller-created `:Source` CARRIES a canonical id, i.e.
+        # the ON CREATE suppression a forged `_stub_completion` would trigger is
+        # unreachable from the tenant surface.
+        assert isinstance(props.get("id"), str) and props["id"].startswith("src_"), (
+            "a caller-created :Source must carry its canonical `id` (the ON "
+            "CREATE arm's creator-only default) — a caller-settable "
+            f"`_stub_completion` suppressed it: {props.get('id')!r}")
         assert props.get("version") == 1
         assert "externalId" in props
     finally:

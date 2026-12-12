@@ -547,7 +547,8 @@ def row_key(label: str, row: Mapping[str, Any]) -> str | None:
 
     ⛔ **Delegated to the ledger's own resolver, deliberately.** The identity
     contract (``Point``/``Subject``/``Object`` -> ``id`` since ``#9881``,
-    ``Event -> eventId``, ``Source -> url``) is the record's, and a second
+    ``Event -> eventId``, ``Source -> id`` since ``#15702`` slice 2) is the
+    record's, and a second
     implementation of it here would drift — the ledger's own docstring names a
     pair of readers that "could drift and nothing here would notice". Sharing it
     is also what makes the equivalence test meaningful: both artifacts key rows

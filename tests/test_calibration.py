@@ -1228,15 +1228,18 @@ def test_id_less_point_does_not_break_the_whole_graph_query(sdk):
 def test_set_point_baseline_refuses_a_non_epistemic_node(sdk):
     """#9063: the refusal covers EVERY existing node, not just the four labels.
 
-    A ``:Source`` is addressed by its url (``id`` = url) and can carry no
-    baseline; before the fallback probe it fell through to the historical
-    "phantom prior + success dict" — the same false PASS, one label over.
+    A ``:Source`` can carry no baseline; before the fallback probe it fell
+    through to the historical "phantom prior + success dict" — the same false
+    PASS, one label over. ⛔ `#15735` — the door takes an ID, and a `:Source`'s
+    id is its canonical `src_…` now (it was the url), so the fixture addresses
+    the node by that id: the claim under test is "an existing NON-`:Point` node
+    is refused with its label named", not the spelling of a Source's key.
     """
-    sdk.register_source("https://example.org/9063", "web", tier="T1")
+    src = sdk.register_source("https://example.org/9063", "web", tier="T1")
 
     with pytest.raises(ValueError, match=r":Source"):
-        sdk._set_point_baseline("https://example.org/9063", 4.0, 2.0)
-    assert "https://example.org/9063" not in sdk._evidence
+        sdk._set_point_baseline(src["id"], 4.0, 2.0)
+    assert src["id"] not in sdk._evidence
 
 
 def test_set_point_baseline_refuses_an_id_that_names_no_node(sdk):
@@ -1461,8 +1464,8 @@ def test_guidance_prefers_the_advice_that_can_actually_clear_a_frozen_id(sdk):
     advice can never clear it (measured). ``set_point_baseline`` binds EVERY
     node of the fan-out, so it must win.
     """
-    src = "https://example.org/9063-frozen-fanout"
-    sdk.register_source(src, "web", tier="T1")
+    src = sdk.register_source("https://example.org/9063-frozen-fanout", "web",
+                              tier="T1")["id"]
     sdk._get_proj().g.query(
         "MATCH (s:Source {id:$src}) "
         "CREATE (n:Point {id:'frozen-fan-9063', pointKind:'statement', "
@@ -1559,8 +1562,9 @@ def test_refusal_never_claims_a_point_is_not_a_point(sdk):
     assert sdk._set_point_baseline("", 2.0, 1.0)["claim_id"] == ""
     with pytest.raises(ValueError, match=r":Source, not a :Point"):
         # Control: the guard still fires on a real label mismatch.
-        sdk.register_source("https://example.org/9063-refuse", "web", tier="T1")
-        sdk._set_point_baseline("https://example.org/9063-refuse", 2.0, 1.0)
+        _src = sdk.register_source("https://example.org/9063-refuse", "web",
+                                   tier="T1")
+        sdk._set_point_baseline(_src["id"], 2.0, 1.0)
 
 
 def test_the_declared_prior_refusal_names_no_closed_issue(sdk):
@@ -1580,10 +1584,12 @@ def test_the_declared_prior_refusal_names_no_closed_issue(sdk):
     Rescued rather than deleted for that reason — see the same reasoning in
     ``tests/test_http_fixture_seam.py``'s docstring.
     """
-    sdk.register_source("https://example.org/13634-declared-prior", "web", tier="T1")
+    _src = sdk.register_source("https://example.org/13634-declared-prior", "web",
+                               tier="T1")
 
+    # ⛔ `#15735` — addressed by its canonical id; see the `#9063` arm above.
     with pytest.raises(ValueError) as excinfo:
-        sdk._set_point_baseline("https://example.org/13634-declared-prior", 2.0, 1.0)
+        sdk._set_point_baseline(_src["id"], 2.0, 1.0)
     msg = str(excinfo.value)
 
     # The sibling pin's half (#9063): name the label that was FOUND, never ":Point".

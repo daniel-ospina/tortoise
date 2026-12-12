@@ -105,9 +105,11 @@ INSERT INTO public.subject (org_id, graph_id, node_key, id, name) VALUES
     ('org_r6_a','g_r6_a','s_r6_a','s_r6_a','s_r6_a'),
     ('org_r6_b','g_r6_b','s_r6_b','s_r6_b','s_r6_b')
 ON CONFLICT DO NOTHING;
-INSERT INTO public.source (org_id, graph_id, node_key, url) VALUES
-    ('org_r6_a','g_r6_a','https://example.test/r6a','https://example.test/r6a'),
-    ('org_r6_b','g_r6_b','https://example.test/r6b','https://example.test/r6b')
+-- #15702 slice 2 — `public.source` pins `node_key = id`, so every fixture row
+-- carries the id it is keyed by (the url rides beside it as a lookup property).
+INSERT INTO public.source (org_id, graph_id, node_key, id, url) VALUES
+    ('org_r6_a','g_r6_a','https://example.test/r6a','https://example.test/r6a','https://example.test/r6a'),
+    ('org_r6_b','g_r6_b','https://example.test/r6b','https://example.test/r6b','https://example.test/r6b')
 ON CONFLICT DO NOTHING;
 INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_kind, content) VALUES
     ('org_r6_a','g_r6_a','e_r6_a','e_r6_a','e_r6_a','decision','an occurrence from A'),

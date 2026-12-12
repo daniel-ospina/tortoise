@@ -610,7 +610,10 @@ def test_a_not_projectable_column_is_EXPLAINED_and_not_a_projection_gap():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     # The map the serve path returns for that row.
     served = dict(node_from_row("Source", row).props)
 
@@ -693,7 +696,10 @@ def test_a_not_projectable_column_in_the_RECORD_is_NOT_an_invention():
     from tortoise.cache_projection import cache_forbidden_columns, node_from_row
 
     prose = "the S1 narrative"
-    row = {"url": "docs/door-2.md", "title": "door 2", "story_arc": prose}
+    # #15702 slice 2 — a `:Source` row's contract key is its `id`; the url is
+    # the lookup property beside it.
+    row = {"id": "src_door2", "url": "docs/door-2.md", "title": "door 2",
+           "story_arc": prose}
     served = dict(node_from_row("Source", row).props)
 
     diff = rs.parity_difference(served, dict(row), label="Source")
@@ -759,7 +765,8 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # `node_from_row`'s map). A raw row's COLUMN spelling (`source_kind`) would
     # differ from the property's (`sourceKind`) on the five ambiguous columns and
     # the arm would then be testing the placement table, not this rule.
-    episodic_row = {"url": "session:s-1", "source_kind": "agentSession",
+    episodic_row = {"id": "src_s1", "url": "session:s-1",
+                   "source_kind": "agentSession",
                    "summary": "the captured turns", "_search_text": "a, b"}
     served = dict(node_from_row("Source", episodic_row).props)
     assert "summary" not in served, sorted(served)   # the decline, pre-condition
@@ -780,7 +787,7 @@ def test_the_DECLINED_prose_in_the_RECORD_is_not_an_invention():
     # node's OWN identity, so on a DOCUMENT Source the same name is not declared
     # at all — a record that claims one there has genuinely invented it.
     doc_served = dict(node_from_row(
-        "Source", {"url": "docs/transcript.md",
+        "Source", {"id": "src_transcript", "url": "docs/transcript.md",
                    "source_kind": "document"}).props)
     assert "summary" not in doc_served, sorted(doc_served)
     doc_diff = rs.parity_difference(doc_served, {**doc_served, "summary": "a label"},

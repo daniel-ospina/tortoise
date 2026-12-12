@@ -332,16 +332,30 @@ def test_e2e6_recall_subgraph_seed_by_url(corpus):
         meeting = f"corpus://{corpus.name}/meeting-2026-08-05.md"
         doc = f"corpus://{corpus.name}/strategy.md"
 
+        # ⛔ #15735 — the surfaced `id` is the node's CANONICAL id, not the
+        # url: `url` is the LOOKUP property a caller SEEDS with, and the
+        # answer names the node by its identity (the same key its edges use).
+        # The claim under test is unchanged — seeding by url resolves the
+        # Source — so the id is compared with the id the graph holds for that
+        # url rather than with the url itself.
+        def _source_id(url: str) -> str:
+            from tortoise.source_identity import resolve_source
+            resolved = resolve_source(g, url)
+            assert resolved.exists, f"no :Source at {url!r}"
+            return resolved.id
+
+        meeting_id = _source_id(meeting)
+
         # Meeting Source seed → Source + its Event, references edge present.
         sub = sdk._recall_subgraph(seed=meeting, completeness="full")
         nodes = sub.get("nodes", [])
-        assert any(n.get("id") == meeting and n.get("type") == "source"
+        assert any(n.get("id") == meeting_id and n.get("type") == "source"
                    for n in nodes)
         assert any(n.get("type") == "event"
                    and n.get("id") == "meeting_2026-08-05-team-sync"
                    for n in nodes)
         assert any(
-            e.get("source") == meeting
+            e.get("source") == meeting_id
             and e.get("type") == "references"
             and e.get("target") == "meeting_2026-08-05-team-sync"
             for e in sub.get("edges", []))
@@ -351,7 +365,7 @@ def test_e2e6_recall_subgraph_seed_by_url(corpus):
         # label) — its genre rides the `kind` field (documentKind).
         sub2 = sdk._recall_subgraph(seed=doc, completeness="full")
         nodes2 = sub2.get("nodes", [])
-        assert any(n.get("id") == doc and n.get("type") == "source"
+        assert any(n.get("id") == _source_id(doc) and n.get("type") == "source"
                    for n in nodes2)
         assert any(n.get("type") == "source"
                    and n.get("id") == "doc_strategy.md" for n in nodes2)
@@ -378,13 +392,19 @@ def test_e2e6_recall_subgraph_encoded_url_seed(tmp_path):
         sdk.index_sources_from_directory(str(c), extract_metadata=False)
         g = sdk._get_proj().g
         seed = "corpus://my%20corpus%231/my%20notes.md"
+        # ⛔ #15735 — the surfaced `id` is the canonical id; see the sibling
+        # test above. The seed is still the encoded url, and it still resolves.
+        from tortoise.source_identity import resolve_source
+        resolved = resolve_source(g, seed)
+        assert resolved.exists, f"no :Source at {seed!r}"
+        seed_id = resolved.id
         sub = sdk._recall_subgraph(seed=seed, completeness="full")
         nodes = sub.get("nodes", [])
-        assert any(n.get("id") == seed and n.get("type") == "source"
+        assert any(n.get("id") == seed_id and n.get("type") == "source"
                    for n in nodes)
         # Session Source carries its Event neighbor via references.
         assert any(
-            e.get("source") == seed and e.get("type") == "references"
+            e.get("source") == seed_id and e.get("type") == "references"
             for e in sub.get("edges", []))
         assert _required_sweep(g) == 0
     finally:

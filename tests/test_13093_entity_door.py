@@ -519,13 +519,18 @@ def test_TODAYs_two_blockers_and_the_direction_they_must_move():
         "#13351 address) — if either has "
         "CLOSED, update this row — the union must have GROWN, not the "
         "jurisdiction shrunk")
+    # ⛔ #15702 slice 2 INVERTED the residual's direction rather than retiring
+    # it: the record's key for a `:Source` is its `id` now, so the coordinate it
+    # cannot reproduce is the URL the cache still resolves. The row's subject —
+    # coverage must not be completed by a partial repair — is unchanged, and
+    # BOTH blockers still stand.
     assert rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
         "#15940/#9710 landing alone must NOT complete coverage: the cache "
-        "resolves a Source from a bare `id` that the record can only address by "
-        "url")
+        "resolves a Source from a bare url the record can only address by id")
     assert rs.entity_coverage_complete() is False, (
-        "coverage cannot be complete while either blocker stands — the `{}` "
-        "arm must stay unreachable rather than be fabricated")
+        "coverage cannot be complete while the union gap stands (Event/Source "
+        "are not served) — the `{}` arm must stay unreachable rather than be "
+        "fabricated")
 
     answer = rs.ServedAnswer(read=rs.READ_ENTITY_UNION_BY_ID, coordinate="c",
                              served_from="record", props=None)
@@ -593,9 +598,14 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
     assert KEY_PROPERTY.get("Event") == "id", (
         "Event's contract key is `id` (#15734, mirrored as `eventId`) — if this "
         "moves, re-measure whether a bare id still addresses an Event")
-    assert KEY_PROPERTY.get("Source") == "url", (
-        "Source's contract key is url (#5012), the identity a bare id cannot "
-        "be assumed to carry")
+    # ⛔ #15702 slice 2 MOVED THIS: a `:Source` keys on its immutable `id`, and
+    # the url became a lookup property (`20261212000001_record_source_id_key
+    # .sql`). The row stays because its SUBJECT — "the record contract key is
+    # the identity a bare id must carry" — is what makes the residual list
+    # honest one line below; the value it pins changed with the schema.
+    assert KEY_PROPERTY.get("Source") == "id", (
+        "Source's contract key is its immutable `id` since #15735 — if this "
+        "moves back to `url`, a url rename is a key move again")
     assert "Event" not in rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
         "Event is ADDRESSABLE — its gap is parity (#9721). Putting it here "
         "would duplicate the parity list in the address map and tell the next "
@@ -607,9 +617,16 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
     # coverage False for ever on a stale entry.
     from tortoise.projection import FalkorProjection
 
-    # `Event.eventId` is a mirrored read alias of `Event.id` (#15734: id == eventId
-    # by contract, unlike `Source.id` vs `Source.url` which are distinct values),
-    # so it does not create an unaddressable second-identity residual.
+    # A branch that is not the contract key is only a RESIDUAL when the record
+    # cannot reproduce it. Two kinds do not:
+    #   * `Event.eventId` is a mirrored read alias of `Event.id` (#15734: id ==
+    #     eventId by contract), not a second identity;
+    #   * `Source.url` (#15702 slice 2) is the LOOKUP property, and the record
+    #     carries it in its own `url`/`canonical_url` columns — `_source_key_
+    #     resolution` matches exactly those, so a `{url:$v}` resolve lands the row
+    #     the cache names.  (Before the slice the record's KEY was the url while
+    #     the cache also had an `{id:$v}` branch it could not reproduce; that
+    #     direction is what the residual map recorded, and it is closed.)
     _mirrored_aliases = {"Event": {"eventId"}}
     derived = {
         label for label in rs.ENTITY_UNION_JURISDICTION
@@ -619,8 +636,8 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
         f"the residual set drifted from what the resolvers imply: declared "
         f"{sorted(rs.ENTITY_UNION_ADDRESS_RESIDUALS)}, derived {sorted(derived)}")
     assert "Source" in derived, (
-        "if the resolver ever stops resolving a Source by `id`, revisit the "
-        "residual AND the docstring that says a bare Source id is unaddressable")
+        "if the resolver ever stops resolving a Source by a property that is "
+        "not its contract key, revisit the residual AND the docstring")
 
     # ⛔ THE PIN THAT #9721 ALONE DOES NOT COMPLETE COVERAGE: with every label
     # served, the residual still blocks the absence verdict.
@@ -630,7 +647,7 @@ def test_the_two_coverage_facts_are_SEPARATE_and_Event_is_not_a_residual():
         assert rs.entity_coverage_complete() is False, (
             "with every label served and the Source residual standing, coverage "
             "must still be False — otherwise the door claims an absence for a "
-            "Source id it never asked about")
+            "Source url it never asked about")
 
     # ⛔ THE OTHER HALF, WHICH NOTHING ELSE PINS (#13353 review cycle 3, finding
     # 1, MEASURED: deleting the completeness conjunct left the suite 29/29 green).
@@ -662,14 +679,17 @@ def test_read_entity_addresses_each_label_by_its_OWN_contract_key():
     bind params are, so "the row came back" alone cannot tell `key=id_val` from
     `key=<some property>`. A wrong address value would have stayed green.
     """
-    conn = _TableConn({"source": [{"url": "url-1", "name": "a source"}],
+    # #15702 slice 2 — a `:Source` is addressed by its immutable `id`, so the
+    # fake row carries one and the door is handed it.
+    conn = _TableConn({"source": [{"id": "src_1", "url": "url-1",
+                                   "name": "a source"}],
                        "event": [{"id": "ev-1", "event_id": "ev-1", "name": "decided"}]})
 
     source = rs.read_entity(conn, org_id=TENANT[0], graph_id=TENANT[1],
-                            id_val="url-1", labels=("Source",))
+                            id_val="src_1", labels=("Source",))
     assert source is not None and source.get("name") == "a source", (
-        f"a Source is addressed by its own contract key (url) — got {source!r}")
-    assert conn.row_statements()[0][1][-1] == "url-1", (
+        f"a Source is addressed by its own contract key (id) — got {source!r}")
+    assert conn.row_statements()[0][1][-1] == "src_1", (
         f"the Source row was anchored on {conn.row_statements()[0][1]!r}, not "
         f"on the bare value the door was handed")
 
@@ -1513,14 +1533,15 @@ def test_an_EVENT_is_addressable_by_the_bare_id_that_IS_its_eventId():
         "Event's record coordinate is the eventId, and the bare id handed to "
         "this door IS that value — putting it in the residual map tells the "
         "next lane the wrong repair (parity, #9721, not re-addressing)")
-    # ⚠️ TODAY's state, not a rule: when #13351 lands (a Source-by-id read, or a
-    # decision that a bare Source id should never have resolved) this residual is
-    # deleted and this arm goes with it. `Event`'s addressability is unaffected
-    # by that change — which is the point of separating the two facts at all.
+    # ⛔ #15702 slice 2 LANDED the change this arm was waiting for: the record's
+    # coordinate for a `:Source` is its `id` (`20261212000001_record_source_id
+    # _key.sql`) the residual is INVERTED rather than gone: the cache still
+    # resolves a Source by `url`, and the record's key is the `id` now, so a bare
+    # url is the coordinate it cannot reproduce. `Event`'s addressability is
+    # unaffected — which is the point of separating the two facts at all.
     assert "Source" in rs.ENTITY_UNION_ADDRESS_RESIDUALS, (
-        "a Source's record coordinate is `url` — a bare Source id names nothing "
-        "in the record, which is why that residual stands TODAY (#13351 closes "
-        "it; delete this arm then)")
+        "a Source's record key is its `id` since #15735 — a bare Source URL names "
+        "nothing in the record, which is why that residual stands")
 
     from tortoise import record_projection as _rp
 
@@ -1844,11 +1865,14 @@ def test_the_addressability_guard_does_NOT_prohibit_the_13351_repair():
     source_branches = {prop for lab, prop in FalkorProjection._RESOLVE_BRANCHES
                        if lab == "Source"}
     assert source_branches == {"id", "url"}, (
-        f"this row's premise: a Source is resolved by two properties, only one of "
-        f"which is its record key — got {sorted(source_branches)}")
-    assert KEY_PROPERTY["Source"] == "url", (
-        "and that one is `url`: the generated `node_identity` CASE, which no code "
-        "change moves (#5012)")
+        f"this row's premise: a Source is resolved by two properties — got "
+        f"{sorted(source_branches)}")
+    # ⛔ #15702 slice 2 — the record contract key is now the `id`, i.e. ONE of
+    # the two branches, so the residual's premise ("a branch the record cannot
+    # reproduce") no longer holds for `Source` and the entry is retired below.
+    assert KEY_PROPERTY["Source"] == "id", (
+        "and that one is `id` since #15735 (`20261212000001_record_source_id_key"
+        ".sql`); the `url` branch is the lookup, not the key")
 
     _assert_labels_are_ADDRESSABLE(rs.ENTITY_UNION_JURISDICTION,
                                    "the #9721 + #13351 repair state")

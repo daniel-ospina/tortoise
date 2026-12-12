@@ -65,8 +65,12 @@ def _view() -> RecordView:
     return RecordView(nodes=(
         RecordNode(label="Point", key="p1",
                    props={"id": "p1", "text": "hello", "version": 3}),
-        RecordNode(label="Source", key="https://x.example",
-                   props={"url": "https://x.example"}),
+        # #15702 slice 2 — a `:Source`'s declared key is its immutable `id`
+        # (`record_projection.KEY_PROPERTY`), so a row the probe can address
+        # carries one. The `url` rides beside it as the lookup property.
+        RecordNode(label="Source", key="src_abc123",
+                   props={"id": "src_abc123",
+                          "url": "https://x.example"}),
     ))
 
 
@@ -77,7 +81,8 @@ def test_record_key_map_carries_the_actual_property_maps():
     mapped = _PROBE_MODULE.record_key_map(_view())
     assert mapped == {
         "Point:p1": {"id": "p1", "text": "hello", "version": 3},
-        "Source:https://x.example": {"url": "https://x.example"},
+        "Source:src_abc123": {"id": "src_abc123",
+                              "url": "https://x.example"},
     }
 
 
@@ -92,12 +97,13 @@ def test_record_key_map_values_are_never_placeholders():
 def test_cache_key_map_carries_the_actual_property_maps():
     mapped = _PROBE_MODULE.cache_key_map({
         "Point": [{"id": "p1", "text": "hello", "version": 3}],
-        "Source": [{"url": "https://x.example"}],
+        "Source": [{"id": "src_abc123", "url": "https://x.example"}],
         "Session": [],  # a label with no rows contributes nothing
     })
     assert mapped == {
         "Point:p1": {"id": "p1", "text": "hello", "version": 3},
-        "Source:https://x.example": {"url": "https://x.example"},
+        "Source:src_abc123": {"id": "src_abc123",
+                              "url": "https://x.example"},
     }
 
 
@@ -120,7 +126,7 @@ def test_a_property_value_change_is_a_field_mismatch():
     truth = _PROBE_MODULE.record_key_map(_view())
     cache = _PROBE_MODULE.cache_key_map({
         "Point": [{"id": "p1", "text": "MUTATED", "version": 3}],
-        "Source": [{"url": "https://x.example"}],
+        "Source": [{"id": "src_abc123", "url": "https://x.example"}],
     })
     report = reconcile_views(truth, cache)
     assert report.field_mismatches == 1

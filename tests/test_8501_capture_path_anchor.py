@@ -45,6 +45,11 @@ CONV = [
 #: to reproduce that stub's create-time shape (`title=url`, `canonicalUrl`,
 #: `urlAliases`, `is_episodic=true` for `session:` refs, ...) exactly.
 _PRE_FIX_SOURCE_KEYS = {
+    # #15702 slice 2 — `id` joins the shape: every `:Source` now carries its
+    # immutable canonical id, including one this capture path MINTS (the
+    # `_mint_source_stub` it calls stamps the deterministic derivation, so the
+    # live node and a replay of the same journal land the same value).
+    "id",
     "_searchText", "canonicalUrl", "capturedAt", "contentHash", "eventId",
     "ingestedAt", "is_episodic", "sessionId", "sourceKind", "summary", "title",
     "topics", "updatedAt", "url", "urlAliases",

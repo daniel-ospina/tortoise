@@ -296,8 +296,12 @@ def test_the_fts_hit_shape_is_addressable_for_object_and_subject(ledger):
         `Object/Subject → name` contract EVERY such row was unresolved while
         under the id contract they all resolve.
 
-    So the unaddressable label is `Source` (its key is `url`; a hit carries
-    `sourcePath`), i.e. a wiring gap (#8877), not a property of the labels.
+    ⛔ #15702 slice 2 moved the unaddressable example one property over: every
+    canonical label keys on `id` now, `Source` included, and a funnel hit
+    carries one — so the label that is genuinely not addressable in this shape
+    is a `:Source` row carrying only its `url` (the pre-slice-2 identity, which
+    a door-written node still has but which no longer keys the record). That is
+    a wiring gap (#8877), not a property of the labels.
 
     Non-vacuity: with the pre-fix map (`Object`/`Subject → name`) the two
     `row_key` assertions return `None` and the fold counts 2 unresolved — this
@@ -325,7 +329,11 @@ def test_the_fts_hit_shape_is_addressable_for_object_and_subject(ledger):
 
     # …and the label that genuinely is not addressable in this shape, so the
     # report's remaining warning keeps a true example.
-    assert row_key("Source", hit("d1")) is None
+    assert row_key("Source", hit("d1")) == "d1", (
+        "a funnel hit's `id` IS the Source's contract key since #15702 slice 2")
+    # …and the shape that is genuinely unaddressable: a Source row with only
+    # the lookup property and no identity.
+    assert row_key("Source", {"url": "https://x/y"}) is None
 
 
 def test_the_ledger_file_is_created_unreadable_to_others(ledger):
@@ -687,7 +695,10 @@ def test_row_key_resolves_each_label_and_reports_the_unaddressable():
     assert row_key("Event", {"id": "e1", "eventId": "e1"}) == "e1"
     # #9881: a Subject's contract key is its id, not its (mutable) name.
     assert row_key("Subject", {"id": "s1", "name": "acme"}) == "s1"
-    assert row_key("Source", {"url": "https://x/y"}) == "https://x/y"
+    # #15702 slice 2: a Source's contract key is its immutable `id`; `url` is
+    # the mutable lookup property, so a url-only row is NOT addressable.
+    assert row_key("Source", {"id": "src_1", "url": "https://x/y"}) == "src_1"
+    assert row_key("Source", {"url": "https://x/y"}) is None
     # A row carrying no key at all is not silently dropped: it is `None`, which
     # the fold counts as unresolved rather than as a read of nothing.
     assert row_key("Point", {"content": "no key here"}) is None

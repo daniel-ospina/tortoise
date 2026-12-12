@@ -201,6 +201,8 @@ MIGRATIONS = [
     # record whose text leg has NO index at all. Listed for the registry reason
     # every entry above is: the list is `RECORD_MIGRATIONS` in EQUALITY (#9550).
     "20261211000001_record_text_aliases.sql",
+    # #15735 (parent #15702 slice 2) — `Source` keys on the immutable `id`.
+    "20261212000001_record_source_id_key.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

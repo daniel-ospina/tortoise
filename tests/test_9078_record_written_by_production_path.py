@@ -476,6 +476,19 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # without the alias the row still holds.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261211000001_record_text_aliases.sql", None),
+    # #15735 — `Source` keys on `id`, not `url`. Same class as #15734's entry
+    # above, one label over: a container migrated before it keeps
+    # `chk_source_node_key_is_contract_key` as `node_key = url` and a
+    # `key_property` of `url` on Source, while `key_properties()` reads the FILES
+    # and binds `id` — so the armed write would emit a Source row whose `id` and
+    # `node_key` differ from its `url`, against a CHECK the file says no longer
+    # exists. Re-apply safe by construction: the backfill is scoped to
+    # `id IS NULL OR id = ''` (a second apply finds none), the pre-flight `DO`
+    # block raises only on shapes a previous apply already repaired or refused,
+    # and the constraint and the generated column are re-declared with
+    # `DROP … IF EXISTS` + `ADD` in one statement.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261212000001_record_source_id_key.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

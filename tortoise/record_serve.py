@@ -25,7 +25,8 @@ the reason and (for a served read) the parity rule that keeps it honest.
 
 **Served** (the anchored class: the read NAMES one node, so the record can answer
 it by its own interface-E coordinate — `Point → id`, `Subject`/`Object` → `id`
-(they keyed `name` until #9881), `Source → url`, `Event → id` (until
+(they keyed `name` until #9881), `Source → id` (until #15735 it was `url`,
+which is now the lookup property), `Event → id` (until
 #15734 it was `eventId`, which is now the mirrored read alias),
 `Session → id`; `public.node_identity` is the contract, and
 `record_projection.key_properties` is the reader that decides it — a
@@ -471,9 +472,17 @@ ENTITY_UNION_JURISDICTION: tuple[str, ...] = (
 #: (filed for exactly this residual; #13347 owns the addressability half being
 #: unobserved, and the ``Event`` mis-classification that preceded this split).
 ENTITY_UNION_ADDRESS_RESIDUALS: dict[str, str] = {
+    # ⛔ #15702 slice 2 INVERTED WHICH COORDINATE IS UNREPRODUCIBLE for `Source`,
+    # and inverted is still unreproducible: the cache resolves a Source by `id`
+    # AND by `url` (`_RESOLVE_BRANCHES`), while the record's `node_key` is now
+    # the `id` — so a bare value that is a URL addresses the cache and misses the
+    # record. Before the slice it was the other way round, and a cut of this
+    # branch retired the entry outright on the reading that "the record
+    # reproduces `{id:$v}` now". That was half true and the half it dropped is
+    # the one this map exists for; the entry stays, with the direction corrected.
     "Source": "the cache resolves a Source by `id` and by `url`; the record's "
-              "key for it is `node_key = url`, so a bare Source id names a node "
-              "this read would miss",
+              "key for it is `node_key = id` since #15735, so a bare Source URL "
+              "names a node this read would miss",
 }
 
 ANCHORED_READS: dict[str, AnchoredRead] = {
@@ -1414,16 +1423,17 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     ⛔ THE KEY IS THE LABEL'S OWN, READ FROM THE CONTRACT — never a hard-coded
     ``id`` and never a skip list. ``cache_projection.KEY_PROPERTY`` is the
     label→key-property reader (#9881 moved ``Object``/``Subject`` from ``name`` to
-    ``id``; ``Source`` is ``url``; #15734 moved ``Event`` from ``eventId`` to
+    ``id``; ``Source`` is ``id`` since #15735, which moved it from ``url`` and
+    made the url a lookup property; #15734 moved ``Event`` from ``eventId`` to
     ``id``), and :func:`read_node`
     anchors on the record's ``node_key`` column, which the schema pins to that
     property by CHECK. So the bare value is handed to each label exactly as the
     cache resolver's branch WHOSE PROPERTY IS THAT CONTRACT KEY is handed it —
-    ``{id:$v}`` for Point/Subject/Object/Event, a
-    ``Source {url:$v}`` for a url. ⛔ A label with a SECOND cache branch the record
-    cannot reproduce (``Source {id:$v}``) is what
-    :data:`ENTITY_UNION_ADDRESS_RESIDUALS` exists to keep honest — this sentence
-    must not be quoted to retire that entry.
+    ``{id:$v}`` for Point/Subject/Object/Event/Source. ⛔ `Source` still carries
+    a mismatch in the OTHER direction (see :data:`ENTITY_UNION_ADDRESS_RESIDUALS`):
+    the cache resolves a Source by ``id`` and by ``url``, whereas the record's
+    ``node_key`` is ``id`` now — so a bare value that is a Source *url* misses
+    the record read.
 
     ⛔ THE PREVIOUS SPELLING SKIPPED ANY LABEL WHOSE KEY WAS NOT THE LITERAL
     ``"id"``, AND THAT WAS TWO DEFECTS IN ONE LINE (#13322 review, F2): it threw
@@ -1434,10 +1444,10 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     "served" and "readable" were two different questions. A label with no
     declared key now RAISES instead of being skipped, because a declaration this
     reader cannot honour is a broken declaration, not a quiet exclusion.
-    ⚠️ The residual that remains is ``Source``: its contract key is ``url``, so a
-    bare value that is a Source *id* is addressed to the wrong column — named in
-    :data:`ENTITY_UNION_ADDRESS_RESIDUALS`, which is what keeps the absence
-    verdict conservative, not a skip in here.
+    ⚠️ The residual that remains is ``Source`` in :data:`ENTITY_UNION_ADDRESS_RESIDUALS`
+    (bare URL values are unaddressed on the record until ``#13351`` adds a
+    Source-by-URL probe), which is what keeps the absence verdict conservative,
+    not a skip in here.
 
     ``None`` is an ANSWER about THESE labels only, and it is reachable only
     after the record was successfully read; a failure to read raises. What that

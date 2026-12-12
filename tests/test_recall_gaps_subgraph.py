@@ -858,6 +858,14 @@ def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
         # seed question joins on.
         read_ledger.record_stock("Point", g["c1"], path=ledger)
         read_ledger.record_rows("Point", [{"id": g["c1"]}], path=ledger)
+        # ⛔ #15702 slice 2 CHANGED THE EXPECTATION HERE, and in the direction the
+        # slice is for. `read_ledger.KEY_FIELDS["Source"]` was `url`; it is `id`
+        # now, and every Source a door writes CARRIES one — so a served
+        # `:Source` row is an ADDRESSABLE read under its own label, not a
+        # counted hole. Before this the row was unresolvable against the ledger
+        # coordinate by construction. The unresolved-hole class itself is
+        # unchanged and still pinned by `tests/test_read_ledger.py`, where the
+        # row genuinely lacks its contract key.
         # A RESIDENT seed → a trial. `completeness="full"` on purpose: the answer
         # then spans LABELS (a Point seed reaches its `:Object` and `:Source`),
         # which is the shape the per-row label grouping exists for.
@@ -884,17 +892,18 @@ def test_a_cold_seed_is_repaired_by_the_router_and_the_census_can_see_it(
             "the :Object node's read must be recorded under `Object`")
         assert ("Point", g["obj"]) not in reads, (
             "the seed's label must not be applied to a row carrying another one")
-        # ⛔ AND A LABEL WHOSE CONTRACT KEY THE NODE SHAPE LACKS STAYS A NAMED HOLE.
-        # `read_ledger.KEY_FIELDS["Source"]` is `url` and a served `:Source` node
-        # carries only `id`, so the row is counted UNRESOLVED under its own label
-        # — never written as a fabricated `("Source", <id>)` coordinate, which a
-        # stock line could not join and which would read as a READ of a key that
-        # was not read.
-        assert any(e.get("event") == "unresolved" and e.get("label") == "Source"
-                   for e in events), (
-            "an unaddressable `:Source` row is a COUNTED hole, not a silent drop")
-        assert not any(label == "Source" for label, _key in reads), (
-            "a Source row must not be recorded under a fabricated key")
+        # ⛔ AND A SERVED `:Source` ROW IS RECORDED UNDER ITS OWN LABEL AND ITS
+        # CONTRACT KEY — `read_ledger.KEY_FIELDS["Source"]` is `id` since #15702
+        # slice 2, and every door-written `:Source` carries one. The coordinate
+        # must therefore be the node's `id` (not its url, which no longer keys
+        # `node_identity`), and it must join: a fabricated coordinate would read
+        # as a READ of a key that was not read.
+        assert any(label == "Source" for label, _key in reads), (
+            "a served `:Source` row is an addressable read, not a silent drop")
+        assert all(
+            isinstance(_key, str) and _key.startswith("src_")
+            for label, _key in reads if label == "Source"), (
+            "the Source read must be filed under its canonical `id`")
         # …and the mixed answer is still ONE question: a per-group query event
         # would inflate the mix's denominator.
         queries = [e for e in events if e.get("event") == "query"
