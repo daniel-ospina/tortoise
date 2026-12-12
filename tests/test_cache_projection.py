@@ -779,23 +779,14 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
         ("Object", "title"): (
             r"o\.title=coalesce\(\$title, ''\)",
         ),
-        # #9721: `_upsert_event`'s `props` dict, written UNCONDITIONALLY by
-        # `e += $props` on both arms — so each entry is a create-time default.
+        # #9721: `_upsert_event`'s §4.5-REQUIRED `eventKind`, written
+        # UNCONDITIONALLY by `e += $props` on both arms — so the entry is a
+        # create-time default. ⛔ THE OTHER SIX ENTRIES OF THAT `props` MAP ARE
+        # NOT DECLARED and are pinned ABSENT below: `:Event` has other writers
+        # that never set them, so a NULL column cannot decide which writer made
+        # the row (#15940).
         ("Event", "eventKind"): (
             r'"eventKind":\s*inner\.get\("eventKind", ""\)',),
-        ("Event", "subject"): (
-            r'"subject":\s*inner\.get\("subject", ""\)',),
-        ("Event", "object"): (
-            r'"object":\s*inner\.get\("object", ""\)',),
-        ("Event", "startedAt"): (
-            r'"startedAt":\s*inner\.get\("startedAt", ""\)',),
-        ("Event", "participants"): (
-            r'"participants":\s*inner\.get\("participants", \[\]\)',),
-        ("Event", "classificationLevel"): (
-            r'"classificationLevel":\s*inner\.get\("classificationLevel", '
-            r'"internal"\)',),
-        ("Event", "format"): (
-            r'"format":\s*inner\.get\("format", "jsonl"\)',),
     }
     declared = {
         (label, prop): value
@@ -850,21 +841,23 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
     assert declared[("Object", "objectKind")] == "other"
     assert declared[("Object", "title")] == ""
     assert declared[("Event", "eventKind")] == ""
-    assert declared[("Event", "classificationLevel")] == "internal"
-    assert declared[("Event", "format")] == "jsonl"
-    assert declared[("Event", "participants")] == []
     # ⛔ `:Event` is the one label whose create clause is a `$props` MAP, so the
-    # dict entries above are only DEFAULTS because a clause applies the whole
-    # map unconditionally. Both arms of `_upsert_event` must still do it: the
-    # plain merge and the meeting guard (#9721).
+    # dict entry above is only a DEFAULT because a clause applies the whole map
+    # unconditionally. BOTH arms of `_upsert_event` must still do it, and the
+    # guarded arm has TWO such statements — the candidate MERGE and the
+    # guard-rejected SUFFIX MERGE — so a `re.search` here would let a mutation
+    # that drops the second one stay green (#15937 review finding 2: the suffix
+    # statement is *"the only statement that carries them on a first write"*).
     assert re.search(r'"ON CREATE SET e \+= \$props, "', fold), (
         "`_event_plain_merge` no longer writes the Event `$props` map "
         "unconditionally on create — every Event default in "
         "FOLD_ON_CREATE_DEFAULTS claims a value that clause supplies")
-    assert re.search(r'"MERGE \(e:Event \{id: \$eid\}\) ON CREATE SET '
-                     r'e \+= \$props"', fold), (
-        "`_event_guarded_merge` (the meeting arm) no longer writes the Event "
-        "`$props` map on create")
+    guarded = re.findall(r'"MERGE \(e:Event \{id: \$eid\}\) ON CREATE SET '
+                         r'e \+= \$props"', fold)
+    assert len(guarded) == 2, (
+        "`_event_guarded_merge` must write the Event `$props` map on create in "
+        f"BOTH of its MERGEs (candidate + guard-rejected suffix); found "
+        f"{len(guarded)}")
     # ⛔ AND THE TWO KEYS THAT ARE DELIBERATELY ABSENT (#9721). `endedAt` /
     # `parentEvent` are read with NO default, so they ride the map as Cypher
     # `null` — which `SET e += $props` REMOVES. They are therefore already at
@@ -881,79 +874,96 @@ def test_the_declared_fold_defaults_are_the_folds_own_constants():
             f"the fold no longer emits `{absent}` as a DEFAULT-FREE entry — if "
             "it grew a fallback, the table must grow the matching default and "
             "this negative pin must move (#9721)")
+    # ⛔ THE SIX THE FOLD WRITES AND THIS TABLE MAY NOT (#15940 / #15937 review
+    # finding 1). Each is a `props` default of `_upsert_event`, and each is left
+    # BARE by another `:Event` writer (the session capture, the corpus
+    # `DocumentCreated`), so a NULL column cannot decide which writer produced
+    # the row. Declaring them would put the value on a node the LIVE writer left
+    # bare — a warm/cold disagreement — so the pin is NEGATIVE and carries the
+    # repair's address. Making one of them decidable (a write-side change that
+    # gives every writer the same create-time props) is what moves this pin.
+    for undecidable in ("subject", "object", "startedAt", "participants",
+                        "classificationLevel", "format"):
+        assert ("Event", undecidable) not in declared, (
+            f"FOLD_ON_CREATE_DEFAULTS declares `Event.{undecidable}`, but a NULL "
+            "column cannot tell `_upsert_event` apart from the session capture / "
+            "corpus writers, which leave the name BARE — filling it would "
+            "fabricate on their nodes and make a record-sourced read disagree "
+            "with a cache read of the same id (#15940)")
+        assert re.search(rf'"{undecidable}":\s*inner\.get\("{undecidable}"',
+                         fold), (
+            f"the fold no longer reads `{undecidable}` from the payload — "
+            "re-derive the residual (#15940) before moving this pin")
+    # ⛔ AND EVERY `:Event` WRITER MUST STILL SUPPLY `eventKind`, or the one
+    # declared name stops being decidable: a writer that omitted it would make a
+    # NULL column mean "absent on the live node" instead of "the fold wrote ''".
+    for writer_file, pattern in (
+            ("sdk.py", r'"eventKind":\s*"AgentSession"'),
+            ("session_indexer.py", r'"eventKind":\s*"AgentSession"'),
+    ):
+        src = (REPO_ROOT / "tortoise" / writer_file).read_text()
+        assert re.search(pattern, src), (
+            f"{writer_file} no longer supplies an `eventKind` the fold did not "
+            "write — then `event_kind IS NULL` no longer means 'the fold wrote "
+            "its own default', and FOLD_ON_CREATE_DEFAULTS['Event'] must not "
+            "declare it (#9721)")
+    # ⛔ AND NO DECLARED DEFAULT MAY BE MUTABLE (#9721 review finding 1/3). The
+    # table is held once and applied to every node built from a row, so a mutable
+    # value would be shared BY IDENTITY between nodes; nothing deep-copies it, and
+    # the copy rule was withdrawn with `participants` when that name turned out
+    # not to be decidable. A label that ever needs one owes the copy rule, the
+    # test and the declaration together.
+    for key, value in declared.items():
+        assert isinstance(value, (str, int, float, bool, tuple,
+                                  type(None), frozenset)), (
+            f"{key[0]}.{key[1]} is MUTABLE ({type(value).__name__}) — the table's "
+            "value is shared by every node built from a row, so a list/dict here "
+            "is one object two nodes can mutate (#9721)")
 
 
-def test_a_record_sourced_event_carries_the_folds_own_create_defaults():
-    """LIVE ≠ RECORD closed for `:Event`'s fold-written create values (#9721).
+def test_a_record_sourced_event_carries_the_one_name_the_record_can_decide():
+    """LIVE ≠ RECORD closed for `:Event`'s `eventKind` — and ONLY that (#9721).
 
-    `_upsert_event` builds its `props` dict of defaults and writes ALL of it with
-    `e += $props`, so the LIVE node carries seven properties a record row can be
-    silent about — and before #9721 a record-sourced rebuild materialized the
-    node WITHOUT every one of them. `FOLD_ON_CREATE_DEFAULTS` supplies them now,
-    so the two doors build the same node.
+    `_upsert_event` builds a `props` dict of DEFAULTS and writes ALL of it with
+    `e += $props`, so the LIVE node of a fold-created event carries seven
+    properties a record row can be silent about. Only ONE of them is decidable
+    from the row: `eventKind` is ONTOLOGY §4.5-REQUIRED, every `:Event` writer
+    supplies it, and `''` is written by the fold alone — so `event_kind IS NULL`
+    means "the fold's own default" and the fill reproduces the fold.
 
-    ⚠️ THE COUNT FOLLOWS THE ROW, and the shape below is the one the issue
-    measured (a producer that supplied `event_kind`): SIX lost. `eventKind`
-    joins them when that column is NULL too, and a row that carries them all
-    loses none — asserted here so the claim can never be read as "a record Event
-    always loses seven".
+    The other six are asserted ABSENT (the declaration pin above) and their
+    consequence is measured HERE: a row shaped like another writer's node gets
+    NOTHING added, because the record cannot tell it apart from a fold node. That
+    is the honest outcome — the alternative is a property on a node the live
+    writer left bare (#15940).
     """
     event_row = {
-        "id": "e-2", "event_id": "e-2", "event_kind": "deployment",
-        "event_status": "completed", "name": "probe",
-        "subject": None, "object": None, "started_at": None,
-        "ended_at": None, "parent_event": None, "participants": None,
-        "classification_level": None, "format": None, "props": {},
+        "id": "e-2", "event_id": "e-2", "event_status": "completed",
+        "name": "probe", "props": {},
     }
-    node = _node("Event", dict(event_row))
-    # The fold's own defaults, on the record side.
-    assert node.props["subject"] == ""
-    assert node.props["object"] == ""
-    assert node.props["startedAt"] == ""
-    assert node.props["participants"] == []
-    assert node.props["classificationLevel"] == "internal"
-    assert node.props["format"] == "jsonl"
-    # `id` was in the issue's list and is NOT lost: #15734 made it the Event's
-    # contract key AND a NOT-NULL column, so the row always carries it.
-    assert node.props["id"] == node.props["eventId"] == "e-2"
-    # The DEFAULT-FREE pair stays absent, exactly as the fold leaves it.
-    assert "endedAt" not in node.props and "parentEvent" not in node.props
-
-    # Every declared default, on the shape where `event_kind` is NULL too.
-    silent = _node("Event", dict(event_row, event_kind=None))
+    # The fold's ONE declared default, on the record side.
+    silent = _node("Event", dict(event_row))
     assert silent.props["eventKind"] == "", (
         "a record-sourced :Event lost the ONTOLOGY §4.5-REQUIRED `eventKind` "
         "the fold writes as `''` when a producer omits it")
+    # ⛔ AND NOTHING ELSE IS INVENTED on the same row — the six undecidable
+    # names stay absent, exactly as the session capture's live node has them.
+    for undecidable in ("subject", "object", "startedAt", "participants",
+                        "classificationLevel", "format"):
+        assert undecidable not in silent.props, (
+            f"a record-sourced :Event gained `{undecidable}`, which the record "
+            "cannot decide belongs there — the live session/corpus node has no "
+            f"such property, so a cold read would disagree with a warm one "
+            "(#15940)")
+    # `id` was in the issue's list and is NOT lost: #15734 made it the Event's
+    # contract key AND a NOT-NULL column, so the row always carries it.
+    assert silent.props["id"] == silent.props["eventId"] == "e-2"
+    # The DEFAULT-FREE pair stays absent, exactly as the fold leaves it.
+    assert "endedAt" not in silent.props and "parentEvent" not in silent.props
 
-    # A row that CARRIES them all keeps its own values — the default is a
-    # FALLBACK, never a write.
-    carried = _node("Event", dict(
-        event_row, event_kind="meeting", subject="alice", object="deploy",
-        started_at="2026-01-01T00:00:00Z", participants=["alice"],
-        classification_level="public", format="md"))
-    assert (carried.props["eventKind"], carried.props["subject"],
-            carried.props["object"], carried.props["startedAt"],
-            carried.props["participants"],
-            carried.props["classificationLevel"],
-            carried.props["format"]) == (
-        "meeting", "alice", "deploy", "2026-01-01T00:00:00Z", ["alice"],
-        "public", "md")
-
-    # ⛔ COPY, NEVER SHARE. `participants` is a list held once in the table, so a
-    # loader that handed it out by identity would give every record-sourced
-    # `:Event` ONE list — two nodes that cannot disagree, and a mutation on one
-    # visible on the other. Pinned on BOTH identities that matter: the table's own
-    # object, and the sibling node's.
-    first, second = (_node("Event", dict(event_row)) for _ in range(2))
-    default_list = cp.FOLD_ON_CREATE_DEFAULTS["Event"]["participants"]
-    assert first.props["participants"] == []
-    assert first.props["participants"] is not default_list, (
-        "a record-sourced :Event shares the table's own `participants` list — "
-        "the shared-mutable-default hazard #9721 named")
-    assert first.props["participants"] is not second.props["participants"], (
-        "two record-sourced :Events share ONE `participants` list")
-    assert default_list == [], (
-        "a node mutated the table's declared default — the copy is not deep")
+    # A row that CARRIES a kind keeps its own value — the default is a FALLBACK.
+    carried = _node("Event", dict(event_row, event_kind="meeting"))
+    assert carried.props["eventKind"] == "meeting"
 
 
 #: The fold's OWN table, derived from the label its defaults are keyed by — never a

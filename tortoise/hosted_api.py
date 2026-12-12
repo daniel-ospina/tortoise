@@ -16334,8 +16334,9 @@ async def get_point(point_id: str, org: dict = Depends(get_current_org_gated)): 
     ⛔ And coverage is a TWO-FACT conjunction, so no single
     repair clears it: every label a bare id can NAME must be SERVED at parity
     (`record_serve.ENTITY_UNION_JURISDICTION` is the resolver's five labels and
-    this union serves four of them; `Source` is the one it does not, for want of
-    the create-clause parity #9710 owns), AND none of those five may sit in
+    this union serves three of them; `Event` and `Source` are the two it does not,
+    for want of the writer-class gap #15940 and the create-clause parity #9710
+    respectively), AND none of those five may sit in
     `record_serve.ENTITY_UNION_ADDRESS_RESIDUALS` (`Source` does: the record keys
     it `url`, so a bare id does not address it — #13351, a residual that is not
     itself a parity gap but sits on top of one). Nor is the name chosen per label:

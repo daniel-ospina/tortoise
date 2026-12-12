@@ -1370,39 +1370,47 @@ def test_node_by_key_parity_is_declared_measured_for_point_only():
     WRITES a value for a key a producer omitted, while the record stores the
     ABSENCE — and `cache_projection.FOLD_ON_CREATE_DEFAULTS` is the ONE
     declaration that turns that difference from an UNEXPLAINED projection gap
-    into an explained one. It covers `Subject`/`Object` (#9634) and, since #9721,
-    `Event`; the `:Source` create clauses are still undeclared (#9710). The
-    registry must say so, and the rule must still redden where nothing is
-    declared, or "served" would be read as "parity proven for every label".
+    into an explained one, for the names the record can DECIDE. `Subject`/`Object`
+    are decided (#9634); for `:Event` only `eventKind` is (#9721), because the
+    label has other writers that leave the remaining six bare — so the rule must
+    explain the first and still redden on the others, or "served" would be read
+    as "parity proven for every label" (#15940).
     """
     reason = rs.ANCHORED_READS[rs.READ_NODE_BY_KEY].reason
-    assert "Point" in reason and "9710" in reason
-    assert "9721" in reason, (
-        "the disclosure must name the change that closed Event's half — a "
-        "reader who sees only #9710 cannot tell that Event is covered now")
+    assert "Point" in reason and "9710" in reason, reason
+    assert "15940" in reason, (
+        "the disclosure must name the `:Event` writer-class gap by issue — a "
+        "reader told only #9710 cannot tell why `Event` is still unserved")
 
-    # The claim is about the fold's `ON CREATE` DEFAULT, not about a field the
-    # row cannot carry: the record DOES map `event_kind`. What it does not do is
-    # invent `''` for a key the producer omitted — and now that IS explained.
-    diff = rs.parity_difference(
-        {"eventId": "e-1", "eventKind": "", "startedAt": "",
+    # The DECIDABLE half: `eventKind` is the name every `:Event` writer supplies
+    # and only the fold writes as `''`, so a silent row's value is explained.
+    decided = rs.parity_difference(
+        {"eventId": "e-1", "eventKind": ""}, {"eventId": "e-1"}, label="Event")
+    assert decided.clean is True, (
+        "a DECLARED fold default still read as a projection gap — #9721's "
+        f"declaration is not reaching parity_difference: {decided.as_dict()}")
+    assert "eventKind" in decided.explained_missing, decided.as_dict()
+
+    # ⛔ AND THE UNDECIDABLE HALF STILL REDDENS, on the same label: these are
+    # `_upsert_event`'s own defaults, but another `:Event` writer leaves them
+    # bare, so the table may not declare them and this rule must not forgive
+    # them (#15940).
+    undecided = rs.parity_difference(
+        {"eventId": "e-1", "subject": "", "startedAt": "",
          "participants": []},
         {"eventId": "e-1"}, label="Event")
-    assert diff.clean is True, (
-        "a declared fold default still read as a projection gap — #9721's "
-        f"declaration is not reaching parity_difference: {diff.as_dict()}")
-    assert {"eventKind", "startedAt", "participants"} <= set(
-        diff.explained_missing), diff.as_dict()
-
-    # ⛔ AND THE RULE IS NOT VACUOUS: a name the table does NOT declare still
-    # reddens on the same label. `eventStatus` is a real fold-written value with
-    # no declared default, so it is the control for the arm above.
-    undeclared = rs.parity_difference(
-        {"eventId": "e-1", "eventStatus": "completed"},
-        {"eventId": "e-1"}, label="Event")
-    assert undeclared.clean is False and "eventStatus" in undeclared.unexplained_missing, (
+    assert undecided.clean is False, (
         "parity_difference forgave a name FOLD_ON_CREATE_DEFAULTS does not "
-        f"declare — the explanation is too wide to be a signal: {undeclared.as_dict()}")
+        f"declare — the explanation is too wide to be a signal: "
+        f"{undecided.as_dict()}")
+    assert {"subject", "startedAt", "participants"} <= set(
+        undecided.unexplained_missing), undecided.as_dict()
+
+    # A name NEITHER side declares is a plain control: the rule is not vacuous.
+    control = rs.parity_difference(
+        {"eventId": "e-1", "eventStatus": "completed"}, {"eventId": "e-1"},
+        label="Event")
+    assert control.clean is False and "eventStatus" in control.unexplained_missing
 
     carried = rs.parity_difference(
         {"eventId": "e-1", "eventKind": "AgentSession"},

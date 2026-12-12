@@ -212,7 +212,6 @@ WHAT THIS MODULE DELIBERATELY IS NOT
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import re
@@ -718,29 +717,45 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   the only test: the value must be DECIDABLE FROM THE ROW.
 #:   Both residuals are tracked in #9710, not silently absorbed here.
 #:
-#: ✅ `:Event` IS DECLARED HERE NOW (#9721). `_upsert_event`
+#: ✅ `:Event` IS DECLARED HERE — ONE NAME OF SEVEN (#9721). `_upsert_event`
 #: (`projection/entities.py`) builds a `props` dict of DEFAULTS — `eventKind`
 #: `''`, `subject`/`object` `''`, `startedAt` `''`, `participants` `[]`,
 #: `classificationLevel` `'internal'`, `format` `'jsonl'` — and writes ALL of it
 #: unconditionally with `e += $props` on BOTH arms (the plain merge and the
-#: meeting guard). Every one is a column `public.event` CARRIES, so supplying the
-#: value is the same value-filling class as Subject/Object and widens nothing.
-#: The two shapes the issue said a table of constants could not express each have
-#: a stated home instead of a special case: `participants` is a LIST, so a
-#: declared value is COPIED per node (:func:`_fold_default_value` — an identity
-#: shared between two nodes is one list two nodes can mutate); and `id` needed NO
-#: entry at all — see the re-measurement below.
+#: meeting guard). Only `eventKind` is declared, and the reason is the
+#: DECIDABILITY rule this very block states for `Source`: the value must be
+#: DECIDABLE FROM THE ROW.
 #:
-#: ⛔ RE-MEASURED AT LANDING, because the issue's count predates #15734. It listed
-#: `id` among the lost properties; `id` is now the Event's MERGE KEY *and* a
-#: NOT-NULL column (`chk_event_node_key_is_contract_key`,
-#: `20261210000005_record_event_id_key`), so `node_from_row` cannot lose it. The
-#: measured loss is SEVEN declared defaults, of which SIX are lost for the shape
-#: the issue probed (a producer that supplied `event_kind`: `subject`, `object`,
-#: `startedAt`, `participants`, `classificationLevel`, `format`), all SEVEN when
-#: `event_kind` is NULL too (including the ONTOLOGY §4.5-REQUIRED `eventKind`),
-#: and NONE for a row that carries them all. Stated PER COLUMN, never as a
-#: property of every `:Event` (#13392 review cycle 2).
+#: ⛔ `:Event` HAS MORE THAN ONE WRITER, and they do not agree on their
+#: create-time props. `_upsert_event` is ONE of them; the others write a
+#: `:Event` and journal an `EventRecorded` record (so a `public.event` row
+#: exists with the column NULL) while never writing the name at all:
+#:
+#:   | writer | declares `subject`/`object`/`participants` | `startedAt` |
+#:   |---|---|---|
+#:   | `_upsert_event` (the fold) | yes (`''`/`''`/`[]`) | `''` |
+#:   | `sdk._session_event_write` | no | the write instant |
+#:   | `sdk`'s corpus `DocumentCreated` | no | no |
+#:   | `session_indexer` (+ `hosted_api`'s capture) | no | the write instant |
+#:
+#:   (`classificationLevel`/`format` divide the same way: the capture writer
+#:   omits both.) So a NULL `subject` column names EITHER "the fold wrote `''`"
+#:   OR "another writer wrote nothing", and the row cannot tell them apart.
+#:   Filling `''` there would put a property on a node the LIVE writer left
+#:   bare — the fabrication this block forbids — and it would make a
+#:   record-sourced read disagree with a cache read of the same id, which is
+#:   the one thing `record_serve` exists to prevent. Those six are therefore a
+#:   DECLARED RESIDUAL, and their repair is on the WRITE side (make every
+#:   writer emit the same create-time props, or teach the fold to stop emitting
+#:   them), not in this table: `#15937` review finding 1 / `#15940`.
+#:
+#: ⛔ `eventKind` IS decidable, and it is the one the issue was opened for. It
+#: is ONTOLOGY §4.5-REQUIRED, EVERY writer above supplies it, and the only
+#: resource that can leave `public.event.event_kind` NULL is a bare
+#: `_upsert_event` — whose live node carries `''`. So a NULL column means the
+#: fold's own default, and the fill reproduces the fold instead of overriding
+#: it. `tests/test_cache_projection.py` pins that premise: it asserts every
+#: other `:Event` writer still supplies a kind.
 #:
 #: `endedAt` / `parentEvent` are deliberately NOT in the table, and that is
 #: measured rather than forgotten: `_upsert_event` sets them from
@@ -749,11 +764,12 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #: value is `null` are removed"*). A record row silent about them is therefore
 #: already AT PARITY — filling one would be the fabrication this table forbids.
 #:
-#: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** The
-#: `:Source` create clauses stay undeclared (`_materialize_connector_source`,
-#: `_upsert_document`, `_mint_source_stub`: the prefix-conditional `sourceKind`,
-#: `documentKind`, `title=$url`, `contentHash=''`, and the `_stub` adoption
-#: marker the fold clears) — #9710, not this table (see the exclusions above).
+#: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** Besides
+#: the six `:Event` names above, the `:Source` create clauses stay undeclared
+#: (`_materialize_connector_source`, `_upsert_document`, `_mint_source_stub`:
+#: the prefix-conditional `sourceKind`, `documentKind`, `title=$url`,
+#: `contentHash=''`, and the `_stub` adoption marker the fold clears) — #9710,
+#: not this table (see the exclusions above).
 #:
 #: So: the table plus the exclusions above are what the pin below covers. It is
 #: not a census of every `ON CREATE` value in the fold, and it must not be read
@@ -767,18 +783,11 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 FOLD_ON_CREATE_DEFAULTS: dict[str, dict[str, Any]] = {
     "Subject": {"subjectKind": "other"},
     "Object": {"objectKind": "other", "title": ""},
-    # #9721 — `_upsert_event`'s `props` dict, written with `e += $props`. The
-    # values are the fold's own literals; `participants` is a LIST and is
-    # COPIED per node by `_fold_default_value` (never shared).
-    "Event": {
-        "eventKind": "",
-        "subject": "",
-        "object": "",
-        "startedAt": "",
-        "participants": [],
-        "classificationLevel": "internal",
-        "format": "jsonl",
-    },
+    # #9721 — the ONE `:Event` create value the record can DECIDE: §4.5-REQUIRED,
+    # supplied by every `:Event` writer, and `''` only ever written by
+    # `_upsert_event`. The other six `props` defaults are the declared residual
+    # above (`#15940`) — filling them would fabricate on another writer's node.
+    "Event": {"eventKind": ""},
 }
 
 #: The CACHE-owned lifecycle properties, DERIVED from record COLUMNS — the
@@ -2903,20 +2912,6 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
     return out
 
 
-def _fold_default_value(value: Any) -> Any:
-    """A PER-NODE copy of a declared fold default (#9721).
-
-    The table's values are held once and applied to every node built from a row,
-    so a MUTABLE one — ``Event.participants`` is ``[]`` — must never be handed to
-    two nodes by identity: one list that two nodes can mutate is the
-    shared-mutable-default hazard, moved from a function signature into a table.
-    ``deepcopy`` is unconditional rather than type-sniffed on purpose: a branch on
-    ``list``/``dict`` would silently share the first container shape a later
-    default uses (a tuple of lists, a set), and copying a scalar is free.
-    """
-    return copy.deepcopy(value)
-
-
 def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
     """One record row → one `RecordNode`, keyed by the label's contract key."""
     table = NODE_TABLES.get(label)
@@ -2955,12 +2950,17 @@ def node_from_row(label: str, row: Mapping[str, Any]) -> RecordNode:
     # them either. (Before #9572 the SUBJECT clause did not coalesce, so this
     # fill WAS the loader's decision for the null case; that residual is
     # discharged, see the note where the table is declared.)
+    # ⛔ EVERY DECLARED DEFAULT IS IMMUTABLE, and that is a REQUIREMENT rather
+    # than an observation (#9721 review finding 1): the table is held once and
+    # applied to every node built from a row, so a MUTABLE value would be handed
+    # to two nodes by identity — one list two nodes can mutate — and
+    # `FOLD_ON_CREATE_DEFAULTS['Event']` deliberately carries NO list because
+    # `participants` is not decidable from the row (see its declaration block).
+    # A label that ever needs one owes the copy rule with it;
+    # `tests/test_cache_projection.py` reds if a mutable default appears here.
     for prop, default in FOLD_ON_CREATE_DEFAULTS.get(label, {}).items():
         if props.get(prop) is None:
-            # A COPY, never the table's own object (#9721): `Event.participants`
-            # is a list, and two nodes sharing ONE list is two nodes that cannot
-            # disagree. See `_fold_default_value`.
-            props[prop] = _fold_default_value(default)
+            props[prop] = default
     # §2.6's DERIVED half (#9974): the cache COMPUTES a projection-owned
     # property from the columns the record does carry. Applied AFTER the
     # defaults and only where the record is silent about the target, so a record

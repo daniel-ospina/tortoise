@@ -1698,16 +1698,17 @@ def _fault_in_seed(sdk, g, seed: str) -> dict | None:
         return None
     # ⛔ THE FETCH IS SCOPED TO THE LABELS THE DOOR MAY SERVE, not to every label
     # a seed can NAME. `record_serve.ENTITY_UNION_LABELS` is that set's ONE home:
-    # the labels whose record row reproduces the cache node. `Source` is OUT, and
-    # not because of an omission — its create clauses are undeclared (`#9710`) and
-    # its contract key is `url`, so a bare-id seed cannot address it
-    # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring it here would
+    # the labels whose record row reproduces the cache node. `Event` and `Source`
+    # are OUT, and not because of an omission — `:Event` has writers that leave
+    # six of the fold's create-time props bare, so a record-sourced read would
+    # disagree with a cache read of the same id (`#15940`), and a `Source`'s
+    # create clauses are undeclared (`#9710`) while its contract key is `url`, so
+    # a bare-id seed cannot address it
+    # (`record_serve.ENTITY_UNION_ADDRESS_RESIDUALS`). Wiring either here would
     # return a node that is NOT the node the cache would have answered — the
-    # parity lie `record_serve` exists to refuse. So a `Source` seed keeps today's
-    # answer, and the marker is coalesced over the SAME set so the
+    # parity lie `record_serve` exists to refuse. So an `Event`/`Source` seed
+    # keeps today's answer, and the marker is coalesced over the SAME set so the
     # route cannot say "fetch" for a label the repair cannot reach.
-    # (`Event` used to be on that list too; #9721 declared its fold `ON CREATE`
-    # defaults, so it is served now and a `:Event` seed faults in like any other.)
     labels = tuple(ENTITY_UNION_LABELS)
     declaration = read_declaration(g)
     # ⛔ THE ALTERNATIVE RULE (`combine_alternative_residency`), NOT the composite
@@ -1818,11 +1819,12 @@ def _record_node_entry(label: str, key: str, props: dict) -> dict:
     # keeps `status`'s PRESENCE identical on both paths — a key the two stores
     # cannot differ by, which is NOT the retracted claim that they are
     # indistinguishable: `_fault_in_seed` is scoped
-    # to `ENTITY_UNION_LABELS` — which since #9721 INCLUDES `Event`, so this
-    # carve-out is now REACHABLE: exactly why the guard below is a truthiness
-    # test on the rendered value rather than a label list. (`Source` is still
-    # out — #9710's create clauses — so its half of the carve-out stays
-    # unreachable from here.)
+    # to `ENTITY_UNION_LABELS` today, so the carve-out is unreachable from here —
+    # but a parity decision that widened that set would otherwise make the record
+    # path grow a key the resident path omits, for exactly the label the carve-out
+    # covers. (`Event` is the live case: #15940 is the parity work that would
+    # widen it, and the guard below is a truthiness test on the rendered value
+    # rather than a label list precisely so that widening needs no second edit.)
     reported_status = status_as_reported(props.get("status"), label=label)
     if reported_status:
         entry["status"] = reported_status
@@ -68212,8 +68214,8 @@ class TortoiseSDK:
           consulted. That is the case this door answers more often than a
           single-label read does: it resolves across FIVE labels while only
           ``record_serve.ENTITY_UNION_LABELS`` are served at parity, so a
-          record `no row` settles those labels and NOT a ``Source``'s (#9710's
-          undeclared create clauses). The verdict is
+          record `no row` settles those labels and NOT an ``Event``'s (#15940)
+          or a ``Source``'s (#9710). The verdict is
           ``record_serve.entity_absent_wire``'s,
           one home for the coverage rule.
 
@@ -68236,8 +68238,8 @@ class TortoiseSDK:
         byte for byte, which is what ``off`` means and why an empty key there
         behaves exactly as it did before #13093.)
         The coverage rule (`record_serve.entity_coverage_complete`) is `False`
-        while ``Source`` lacks measured parity (#9710) AND a Source
-        cannot be addressed by a bare ``id`` at all
+        while ``Event`` (#15940) and ``Source`` (#9710) lack measured parity AND
+        a Source cannot be addressed by a bare ``id`` at all
         (``record_serve.ENTITY_UNION_ADDRESS_RESIDUALS``), so the falsy arm above
         is unreachable for a named id and a caller MUST read the ``residency``
         field rather than the truthiness of the answer. That is why the ten
