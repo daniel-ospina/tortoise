@@ -301,6 +301,14 @@ def _operator_endpoints(embed_list: dict, entity_names: list[str]) -> set[str]:
       product — this credits only the emitted side rather than modelling the mint
       (a minted name is not an emitted item, so it could not be credited as a row
       anyway);
+    * ⛔ OVER-COUNT in the opposite LOOKUP state, which the mint bullet above does
+      not cover: the mint is gated on the identity lookup RESOLVING — `_mint_endpoint`
+      HOLDS on an `unresolved`/`partial` lookup ("operator endpoint HELD not minted
+      (#10997 S3 HOLD): … held with its edge") and the operator then DROPS (measured
+      on the writer: 0 payload operators). A store-less measurement cannot establish
+      that state, so in it this credits a claim the graph does not wire. The mint's
+      entity guard also reads the graph's entity rows (#4716), which one emission
+      does not carry;
     * ⛔ OVER-COUNT: a `MITIGATES` whose target pair carries a mechanism a target
       cannot declare is ALSO dropped (`_mitigation_target_warning`'s second arm),
       and deciding that needs the whole `emitted_edges` set — so such an operator's
