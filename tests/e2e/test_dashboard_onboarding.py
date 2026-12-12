@@ -760,7 +760,13 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     done.get_by_role("button", name="Engineering: Build vs. buy").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
+    assert done.locator(".wizard-prompt-text").evaluate(
+        "el => el.scrollHeight <= el.clientHeight + 1"
+    ), "#15970: Step 5 Engineering prompt must render unclipped without vertical scroll"
     done.get_by_role("button", name="Product: Prioritize next 2 weeks").click()
+    assert done.locator(".wizard-prompt-text").evaluate(
+        "el => el.scrollHeight <= el.clientHeight + 1"
+    ), "#15970: Step 5 Product prompt must render unclipped without vertical scroll"
     expect(done.locator(".done-payoff")).to_contain_text(
         "Your context, evidence, and decision are saved to Tortoise.", timeout=5_000)
     # and none of the deleted reporting (and no em dashes on Step 5)
