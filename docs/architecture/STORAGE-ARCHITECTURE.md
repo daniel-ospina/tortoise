@@ -1,4 +1,5 @@
 ---
+audience: public
 title: Storage Architecture — the physical layout of the record
 type: engineering
 domain: platform
