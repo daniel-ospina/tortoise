@@ -1723,9 +1723,11 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
     still traceback on this input through `Path.home()` sites this PR does not
     own — filed separately rather than claimed here.)
 
-    `Path.home()` / `expanduser()` raise on a literal or relative `$HOME`, and
-    the workspace-scope work added several resolution sites on that path — each
-    one, uncaught, turned a refusal into a traceback (the raise-set
+    `Path.home()` / `expanduser()` raise on a literal `$HOME` (`HOME='~'`) and on a
+    `~user` that cannot be resolved — NOT on a relative one (that writes a
+    cwd-relative tree and reports success; #16110, a different failure mode).
+    The workspace-scope work added several resolution sites on the raising path,
+    and each one, uncaught, turned a refusal into a traceback (the raise-set
     `hook_install.default_root` documents and `capture_install`'s catch-all
     exists for). `hooks status|upgrade` already pins this; the scope-aware verbs
     are pinned here — INCLUDING the `~/…` `--dir` form (the `expanduser()` raise
@@ -1774,6 +1776,13 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
     # around it, `record on|off` died with a raw traceback here while
     # `install antigravity` refused on the identical `--dir` (#16102 review
     # round 4, P2) — so this half is pinned with the box's real `$HOME`.
+    # ⛔ `HOME` is set EXPLICITLY (and exists) rather than inherited: on a box
+    # whose own `$HOME` is unresolvable the home boundary fires before the `--dir`
+    # expansion is ever reached, so an inherited `HOME` makes every assertion
+    # below pass with the regression installed — the half would be vacuous on
+    # exactly the box class this file exists for (round 5 review, P2).
+    resolvable_home = tmp_path / "home"
+    resolvable_home.mkdir()
     for argv in [
         ("record", "on", "--harness", "antigravity",
          "--scope", "workspace", "--dir", "~nosuchuser/repo"),
@@ -1783,8 +1792,8 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
          "--dir", "~nosuchuser/repo"),
     ]:
         p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
-                           env={**os.environ}, capture_output=True, text=True,
-                           check=False)
+                           env={**os.environ, "HOME": str(resolvable_home)},
+                           capture_output=True, text=True, check=False)
         combined = p.stdout + p.stderr
         assert "Traceback" not in combined, (
             f"{argv} crashed on an unresolvable `--dir` user: " + combined[-400:])
