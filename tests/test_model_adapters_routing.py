@@ -3,8 +3,10 @@
 Pins the D2 resolution table (TORTOISE_EXTRACTOR_PROVIDER + key inference,
 explicit-keyless fail-closed, invalid value), the D6 model-id wire
 normalization (direct = bare id, openrouter = family-prefixed), and the
-RoutingModel failover contract (D4/D5): failover on transient, NO failover on
-fatal 4xx, sticky forward-only per extraction, in-process cooldown flap guard.
+RoutingModel failover contract (D4/D5): failover on transient AND on the full
+billing-exhaustion class (bare 402 + key-limit 403, #16050), NO failover on
+auth/config 4xx, sticky forward-only per extraction, in-process cooldown flap
+guard.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from tortoise.model_adapters import (
     MODELS,
     RotatingModel,
     RoutingModel,
+    _note_failure,
     _primary_in_cooldown,
     _reset_failover_cooldown,
     build_extractor_model,
@@ -380,8 +383,15 @@ def test_failover_on_transient_uses_fallback(monkeypatch):
 
 
 def test_fatal_4xx_no_failover(monkeypatch):
-    """FATAL (401/402/403) → exception propagates, fallback NEVER called."""
-    for status in (401, 402, 403):
+    """FATAL auth (401, and a 403 with no key-limit body) → the exception
+    propagates and the fallback is NEVER called.
+
+    402 is deliberately NOT in this loop: since #16050 the full billing class
+    (bare 402 + key-limit 403) FAILS OVER — see
+    ``test_routing_402_fails_over_to_openrouter_16050``. What stays fatal here
+    is the class where the bug is the same on every lane.
+    """
+    for status in (401, 403):
         _reset_failover_cooldown()
         err = requests.HTTPError(f"HTTP {status}")
         err.response = type("R", (), {"status_code": status})()
@@ -395,87 +405,157 @@ def test_fatal_4xx_no_failover(monkeypatch):
 
 
 def test_billing_exhausted_fails_over_to_fallback(monkeypatch):
-    """#4960: the NARROW carve-out — a 403 carrying the provider's key-limit
-    body (#4860) fails over to the fallback on the 1-2-provider
-    ``RoutingModel`` shape. The issue's own scenario: keyed deepseek +
-    openrouter, the openrouter leg's key budget spent.
+    """The FULL billing class fails over on the 1-2-provider ``RoutingModel``.
 
-    402 is deliberately NOT included: it stays FATAL on ``RoutingModel`` by
-    the recorded #1987/#1509 decision (see
-    ``test_routing_402_fatal_is_a_recorded_decision_1987_1509`` and its
-    negative control). FAILS on the pre-fix code (the gate consulted only
-    ``is_fatal``, so the fallback was never tried)."""
+    Both legs are #16050's subject: the bare HTTP 402 (the owner ruling of
+    2026-12-12 — OpenRouter is the automatic backup when DeepSeek's credits run
+    out; ⛔ OVERRIDES #1987/#1509/#4960) and the 403 carrying the provider's
+    key-limit body (#4960/#4860, unchanged). The issue's own scenario: keyed
+    deepseek + openrouter, the deepseek leg's balance spent.
+
+    REDs on pre-#16050 code for the 402 leg (the gate consulted only the narrow
+    ``is_key_limit_403``, so the fallback was never tried)."""
+    for status, body in ((402, None), (403, OR_KEY_LIMIT_BODY)):
+        _reset_failover_cooldown()
+        err = _http_error(status) if body is None else _http_error_body(status, body)
+        primary = _StubAdapter("deepseek-direct").fail_with(err)
+        fallback = _StubAdapter("openrouter")
+        model = RoutingModel(primary, fallback, cooldown_s=0)
+        out = model.complete(system="s", user="u")
+        assert out.startswith("openrouter:"), (status, out)
+        assert primary.calls == 1
+        assert fallback.calls == 1, f"fallback must be called on {status}"
+        assert model.last_route == "openrouter"
+        assert model.route == "openrouter"
+        assert model.failover_used is True
+
+
+def test_routing_402_fails_over_to_openrouter_16050():
+    """#16050 (⛔ OVERRIDES #1987/#1509/#4960): a bare HTTP 402 on the primary
+    FAILS OVER to the configured fallback.
+
+    Owner ruling 2026-12-12 (@daniel-ospina): hosted production provisions
+    DEEPSEEK_API_KEY + OPENROUTER_API_KEY, so OpenRouter must act as the
+    automatic backup when DeepSeek answers 402 (credits exhausted). Raising a
+    dead primary while a funded backup sits configured is an outage, not
+    policy.
+
+    What did NOT widen, and is pinned elsewhere in this file: 401 and a
+    signature-less 403 stay fatal with no failover
+    (``test_fatal_credential_error_reraises_without_failover``), a 402 with NO
+    fallback still raises (``test_failover_policy_pin``), and
+    ``is_fatal(402)`` / ``FATAL_STATUS_CODES`` are untouched, so the M2/M3
+    retry-abort TAXONOMY still classifies 402 as FATAL.
+
+    ⛔ What that last clause does NOT buy, stated because the difference was
+    measured in review: a consumer that probes THROUGH a failover-capable
+    wrapper no longer OBSERVES the 402 — the wrapper serves it from the backup
+    first. `tools/longmem_eval/preflight.py` is such a consumer, so its
+    extractor probe now returns ok with `route` naming the serving lane rather
+    than aborting; pinned by
+    ``test_longmem_preflight.py::test_preflight_probe_through_the_router_absorbs_a_primary_402``.
+    Preserving the taxonomy does not preserve a wrapper-grained contract."""
+    from tortoise.model_adapters import is_fatal
+
     _reset_failover_cooldown()
-    err = _http_error_body(403, OR_KEY_LIMIT_BODY)
+    err = _http_error(402)
     primary = _StubAdapter("deepseek-direct").fail_with(err)
     fallback = _StubAdapter("openrouter")
     model = RoutingModel(primary, fallback, cooldown_s=0)
     out = model.complete(system="s", user="u")
-    assert out.startswith("openrouter:")
+    assert out.startswith("openrouter:"), out
     assert primary.calls == 1
-    assert fallback.calls == 1, "fallback must be called on the key-limit 403"
-    assert model.last_route == "openrouter"
+    assert fallback.calls == 1, "a 402 must fail over to the backup lane (#16050)"
+    assert model.failover_used is True
     assert model.route == "openrouter"
+    # The taxonomy is NOT the routing gate: 402 still classifies FATAL for M2/M3.
+    assert is_fatal(err) is True
+
+
+def _half_open_probe_state(model, cooldown_s: float = 300.0) -> None:
+    """Put ``model`` in Site 1's state — the half-open probe branch (#2384
+    option A): sticky failover is set, the PRIMARY's cooldown has lapsed (it
+    may be healthy again), and the FALLBACK is still cooling from its own
+    deadline abort. Exactly one probe call may go back to the primary.
+    """
+    _reset_failover_cooldown()
+    model._failed_over = True
+    _note_failure(model.fallback.provider, cooldown_s)
+    assert _primary_in_cooldown(model.primary.provider, cooldown_s) is False
+    assert _primary_in_cooldown(model.fallback.provider, cooldown_s) is True
+
+
+def test_half_open_probe_402_recools_primary_and_falls_back():
+    """#16050 SITE 1: the half-open probe is a real call on a primary that has
+    ALREADY failed once, so its failure must be CLASSIFIED rather than escape
+    raw. A 402 on the probe re-cools the primary and falls through to Site 2.
+
+    The fallback is NOT "healthy" in this branch — it is cooling from its own
+    abort, which is why the probe was attempted at all — it is simply the only
+    lane left.
+
+    REDs on the pre-#16050 tree, where Site 1 had no ``try/except``: the 402
+    escaped to the caller and ``fallback.calls`` stayed 0, stranding a session
+    whose primary was demonstrably out of credits on a lane it never tried."""
+    primary = _StubAdapter("deepseek-direct").fail_with(_http_error(402))
+    fallback = _StubAdapter("openrouter")
+    model = RoutingModel(primary, fallback, cooldown_s=300)
+    _half_open_probe_state(model)
+
+    out = model.complete(system="s", user="u")
+    assert out.startswith("openrouter:"), out
+    assert primary.calls == 1, "the probe must actually reach the primary"
+    assert fallback.calls == 1, "a refused probe must fall through to Site 2"
+    assert _primary_in_cooldown("deepseek-direct", 300) is True, (
+        "a refused probe must RE-COOL the primary — otherwise every later "
+        "call probes the same dead lane again")
+    assert any("HTTPError" in e for e in model.errors), model.errors
     assert model.failover_used is True
 
 
-def test_routing_402_billing_does_not_fail_over():
-    """#4960 split-off negative control: the provider billing class is NOT
-    adopted wholesale on ``RoutingModel``. A bare HTTP 402 stays FATAL and
-    must re-raise WITHOUT calling the fallback — the #1987/#1509 reader-lane
-    decision. (``RotatingModel`` still rotates on 402 — #1951; that contract
-    is pinned by ``test_billing_exhausted_402_unchanged`` and the rotation
-    tests.)"""
-    _reset_failover_cooldown()
-    primary = _StubAdapter("deepseek-direct").fail_with(_http_error(402))
+def test_half_open_probe_fatal_401_raises_without_calling_fallback():
+    """#16050 SITE 1: a non-billing FATAL re-raises; the call does not fail over.
+
+    The classifier is ``is_fatal(e) and not is_billing_exhausted(e)``, so this
+    branch suppresses EVERYTHING else — billing exhaustion AND the transient
+    class (see ``test_half_open_probe_transient_also_falls_through``). A 401 on
+    the probe means the primary's credential is wrong — the same bug would be
+    the same on the fallback, so the exception re-raises untouched, the fallback
+    is never called, and the primary is not re-cooled for a fault that is not a
+    provider-load signal."""
+    primary = _StubAdapter("deepseek-direct").fail_with(_http_error(401))
     fallback = _StubAdapter("openrouter")
-    model = RoutingModel(primary, fallback, cooldown_s=0)
+    model = RoutingModel(primary, fallback, cooldown_s=300)
+    _half_open_probe_state(model)
+
     with pytest.raises(requests.HTTPError):
         model.complete(system="s", user="u")
     assert primary.calls == 1
-    assert fallback.calls == 0, "402 on RoutingModel must stay fatal (recorded decision)"
-    assert model.failover_used is False
+    assert fallback.calls == 0, "a 401 must never fail over"
+    assert _primary_in_cooldown("deepseek-direct", 300) is False, (
+        "a non-billing fatal is not a cooldown-worthy failure")
+    assert any("HTTPError" in e for e in model.errors), model.errors
 
 
-def test_routing_402_fatal_is_a_recorded_decision_1987_1509():
-    """DECISION MARKER — a 402 on ``RoutingModel`` stays fatal ON PURPOSE.
+def test_half_open_probe_transient_also_falls_through():
+    """#16050 SITE 1's OTHER arm, which the fatal-negative above does not cover:
+    the classifier suppresses every non-billing error, not only billing ones.
 
-    This is not a behaviour that merely happens to hold; it is a recorded
-    decision with an owning doc, and it POST-DATES #1951 (which changed
-    ``RotatingModel`` only). Re-applying the broad ``is_billing_exhausted``
-    to this gate to "restore symmetry" with ``RotatingModel`` would reverse
-    it silently — that requires a REOPEN in the decision's own home, argued
-    in front of the owner, not a code change.
-
-      * #1987 — ``docs/plans/2026-08-29-1987-ask-reader.md``: "Reader-lane
-        failover policy (pinned): … RoutingModel re-raises 401/402/403 as
-        fatal … no failover → 502 reader_unavailable" (Task 3 Step 1 (f) and
-        Task 7 (c) pin the same).
-      * #1509 — ``docs/epics/2026-08-20-1509-extractor-v3/05-detailed-e2e.md``
-        line 69, E2E-8 owned negative: "fatal 4xx (401/402/403) → must NOT
-        trigger failover".
-
-    The asymmetry is carried explicitly by the two predicates: the broad
-    ``is_billing_exhausted`` still classifies 402 for ``RotatingModel``
-    (#1951), while ``RoutingModel`` consults only ``is_key_limit_403``. The
-    #4960 fix is scoped to the key-limit 403 alone."""
-    from tortoise.model_adapters import is_billing_exhausted, is_key_limit_403
-
-    err = _http_error(402)
-    # The broad billing predicate still classifies 402 as billing-exhausted —
-    # RotatingModel's contract (#1951), unchanged.
-    assert is_billing_exhausted(err) is True
-    # …and the narrow predicate RoutingModel consults deliberately does not.
-    assert is_key_limit_403(err) is False
-    # RoutingModel therefore keeps 402 fatal by decision:
-    _reset_failover_cooldown()
-    primary = _StubAdapter("deepseek-direct").fail_with(err)
+    A transient on the probe (connection reset, 5xx, 429) must reach the
+    fallback too — a maintainer who tightened the gate to billing-only would
+    strand the session on a refused primary, which is the very defect Site 1's
+    guard removes. REDs on that tightening (``fallback.calls`` stays 0)."""
+    primary = _StubAdapter("deepseek-direct").fail_with(
+        requests.ConnectionError("reset"))
     fallback = _StubAdapter("openrouter")
-    model = RoutingModel(primary, fallback, cooldown_s=0)
-    with pytest.raises(requests.HTTPError):
-        model.complete(system="s", user="u")
-    assert fallback.calls == 0
-    assert model.failover_used is False
+    model = RoutingModel(primary, fallback, cooldown_s=300)
+    _half_open_probe_state(model)
+
+    out = model.complete(system="s", user="u")
+    assert out.startswith("openrouter:"), out
+    assert primary.calls == 1
+    assert fallback.calls == 1, "a transient probe failure must reach Site 2"
+    assert _primary_in_cooldown("deepseek-direct", 300) is True
 
 
 def test_fatal_credential_error_reraises_without_failover():
@@ -1518,18 +1598,30 @@ def _http_err(status: int):
 
 
 def test_failover_policy_pin(monkeypatch):
-    """(f) 402 on RoutingModel → re-raised (fatal, no failover — the recorded
-    #1987/#1509 decision, restored unchanged); 403 + key-limit body on
-    RoutingModel → FAILS OVER (the #4960 carve-out); 402 on RotatingModel
-    with >=2 providers → rotates; 429 on RoutingModel WITH a fallback →
-    FAILS OVER (transient); 429 without fallback → re-raised."""
+    """(f) The whole failover policy in one place, post-#16050:
+
+    * 402 on RoutingModel WITH a fallback → FAILS OVER (owner ruling
+      2026-12-12; ⛔ OVERRIDES #1987/#1509/#4960);
+    * 402 on RoutingModel with ``fallback=None`` → re-raised (nowhere to go:
+      fail loud, mirrors the rotation pool's n==1 guard);
+    * 403 + key-limit body on RoutingModel → FAILS OVER (the #4960/#4860
+      carve-out, unchanged);
+    * 402 on RotatingModel with >=2 providers → rotates (#1951);
+    * 429 on RoutingModel WITH a fallback → FAILS OVER (transient);
+    * 429 without fallback → re-raised."""
     from tortoise.model_adapters import RotatingModel, RoutingModel
-    # 402 fatal on RoutingModel — the recorded #1987/#1509 reader-lane
-    # decision, NOT the #4960 carve-out (that is the 403-key-limit leg below).
-    primary = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
-    m = RoutingModel(primary, _StubAdapter("openrouter"))
+    _reset_failover_cooldown()
+    # 402 + a fallback → fail over (#16050)
+    p402 = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
+    fb402 = _StubAdapter("openrouter")
+    m402 = RoutingModel(p402, fb402, cooldown_s=0)
+    assert m402.complete(system="s", user="u").startswith("openrouter:")
+    assert fb402.calls == 1, "a 402 must fail over (#16050)"
+    # 402 with NO fallback → re-raised (nothing to continue on)
+    p402n = _StubAdapter("deepseek-direct").fail_with(_http_err(402))
+    m402n = RoutingModel(p402n, None, cooldown_s=0)
     with pytest.raises(requests.HTTPError):
-        m.complete(system="s", user="u")
+        m402n.complete(system="s", user="u")
     # 403 + key-limit body → failover (the #4960/#4860 carve-out)
     p403 = _StubAdapter("deepseek-direct").fail_with(
         _http_error_body(403, OR_KEY_LIMIT_BODY))
@@ -1958,12 +2050,13 @@ def test_rotating_model_rotation_survives_an_alert_plane_failure(monkeypatch):
 # providers. Hosted production configures 2 keys and therefore runs
 # ``RoutingModel``, so the one deployment the record was written for filed ZERO
 # incidents on the cliff it was built to report. These pin the parity AND the
-# thing parity must not break: the #1987/#1509 bare-402 fatal/no-failover
-# decision, and the truthful ``has_alternative`` on every call site.
+# truthful ``has_alternative`` on every call site — which, since #16050, means
+# "was there a lane to CONTINUE ON" for the FULL billing class (the 402 leg
+# fails over too; ⛔ OVERRIDES #1987/#1509/#4960).
 #
 # Patched at ``operator_alert.alert_operator`` (the same seam the RotatingModel
 # tests above use) rather than ``model_adapters._alert_provider_billing_exhausted``:
-# two of the four call sites are worth pinning END TO END — the wrapper's own
+# every call site is worth pinning END TO END — the wrapper's own
 # classification and ``has_alternative`` decision are the subject.
 
 
@@ -1971,9 +2064,10 @@ def _urllib_http_error(status: int, body: str):
     """A ``urllib.error.HTTPError`` — the OTHER shape a lane can raise.
 
     It matters here for one reason: it is file-like, so ``.read()`` DRAINS it.
-    Two predicates ask about the same exception on the same pass
-    (``is_billing_exhausted``, then ``is_key_limit_403``), and without the body
-    cache in ``_http_response_body`` the second question sees no body.
+    The SAME exception is classified more than once on one pass — ``_call`` asks
+    ``is_billing_exhausted`` (alert), then ``complete`` asks it again (routing
+    gate), each asking ``is_key_limit_403`` for the 403 leg — and without the body
+    cache in ``_http_response_body`` the later question sees no body.
     """
     import io
     import urllib.error
@@ -1995,17 +2089,22 @@ def _capture_alerts(monkeypatch) -> list[tuple]:
 
 def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
         monkeypatch):
-    """The four ``_call`` sites, one alert each, ``has_alternative`` correct.
+    """Every ``_call`` site, one alert each, ``has_alternative`` correct.
 
-    Truth table (the ONLY thing ``has_alternative`` may mean):
+    Truth table (the ONLY thing ``has_alternative`` may mean — "did another lane
+    remain for this call"):
 
-      * primary, bare 402, fallback configured → alert, ``False`` — the refusal
-        is raised: a 402 does NOT fail over (#1987/#1509), and the call did not
-        continue anywhere.
-      * primary, key-limit 403, fallback configured → alert, ``True`` — this one
-        DOES fail over, so the call continued on another lane.
-      * primary, key-limit 403, no fallback → alert, ``False`` — nothing to
-        continue to.
+      * primary, bare 402, fallback configured → alert, ``True``, and the call
+        CONTINUES on the fallback — #16050 made the 402 leg fail over too
+        (⛔ OVERRIDES #1987/#1509/#4960), so it is no longer the end of the line.
+      * primary, bare 402, NO fallback → alert, ``False`` — nothing to continue
+        to; the refusal is raised.
+      * primary, key-limit 403, fallback configured → alert, ``True`` — the
+        #4960/#4860 carve-out, unchanged.
+      * primary, key-limit 403, no fallback → alert, ``False``.
+      * primary 402 → fallback 402 on Site 1's half-open probe → TWO alerts,
+        ``True`` then ``False``: the probe had a lane to continue on, the lane it
+        continued to did not.
       * the failover target itself refusing → alert, ``False`` — the end of the
         line (there is no third lane).
       * a cold/sticky route straight to the fallback that refuses → alert,
@@ -2014,18 +2113,27 @@ def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
     from tortoise.model_adapters import RoutingModel
     from tortoise.operator_alert import PROVIDER_BILLING_EXHAUSTED_KIND
 
-    # 1. bare 402 with a fallback: alert, no failover, has_alternative False.
+    def _alert(leg: str, status: int, has_alternative: bool) -> tuple:
+        return (PROVIDER_BILLING_EXHAUSTED_KIND, leg, {
+            "provider": leg, "error_type": "HTTPError",
+            "status": status, "has_alternative": has_alternative})
+
+    # 1. bare 402 with a fallback: alert, then FAIL OVER (True) — #16050.
     seen = _capture_alerts(monkeypatch)
     model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(_http_err(402)),
                          _StubAdapter("openrouter"), cooldown_s=0)
+    assert model.complete(system="s", user="u").startswith("openrouter:")
+    assert model.failover_used is True, "a 402 must fail over (#16050)"
+    assert seen == [_alert("deepseek-direct", 402, True)]
+
+    # 2. bare 402 with NO fallback: alert, False (the cliff for this call).
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(_http_err(402)))
     with pytest.raises(requests.HTTPError):
         model.complete(system="s", user="u")
-    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "deepseek-direct", {
-        "provider": "deepseek-direct", "error_type": "HTTPError",
-        "status": 402, "has_alternative": False})]
-    assert model.failover_used is False, "a 402 must NOT fail over (#1987/#1509)"
+    assert seen == [_alert("deepseek-direct", 402, False)]
 
-    # 2. key-limit 403 with a fallback: alert, failover happens, True.
+    # 3. key-limit 403 with a fallback: alert, failover happens, True.
     seen = _capture_alerts(monkeypatch)
     model = RoutingModel(
         _StubAdapter("deepseek-direct").fail_with(
@@ -2033,11 +2141,9 @@ def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
         _StubAdapter("openrouter"), cooldown_s=0)
     assert model.complete(system="s", user="u").startswith("openrouter:")
     assert model.failover_used is True
-    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "deepseek-direct", {
-        "provider": "deepseek-direct", "error_type": "HTTPError",
-        "status": 403, "has_alternative": True})]
+    assert seen == [_alert("deepseek-direct", 403, True)]
 
-    # 3. key-limit 403 with NO fallback: alert, False (the cliff).
+    # 4. key-limit 403 with NO fallback: alert, False (the cliff).
     seen = _capture_alerts(monkeypatch)
     model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(
         _urllib_http_error(403, OR_KEY_LIMIT_BODY)))
@@ -2045,19 +2151,32 @@ def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
         model.complete(system="s", user="u")
     assert [entry[2]["has_alternative"] for entry in seen] == [False]
 
-    # 4. the FAILOVER TARGET refuses: one alert (for the fallback lane only —
+    # 5. Site 1's half-open probe: primary 402 → fallback 402 = TWO alerts,
+    #    True then False. The probe had a lane to continue on; the lane it
+    #    continued to did not.
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(
+        _StubAdapter("deepseek-direct").fail_with(_http_err(402)),
+        _StubAdapter("openrouter").fail_with(_http_err(402)), cooldown_s=300)
+    model._failed_over = True                       # sticky failover
+    _note_failure("openrouter", 300)                # fallback still cooling
+    with pytest.raises(requests.HTTPError):
+        model.complete(system="s", user="u")
+    assert seen == [_alert("deepseek-direct", 402, True),
+                    _alert("openrouter", 402, False)], seen
+
+    # 6. the FAILOVER TARGET refuses: one alert (for the fallback lane only —
     #    the primary succeeded the transient it failed over on), False.
+    _reset_failover_cooldown()
     seen = _capture_alerts(monkeypatch)
     model = RoutingModel(
         _StubAdapter("deepseek-direct").fail_with(requests.ConnectionError("down")),
         _StubAdapter("openrouter").fail_with(_http_err(402)), cooldown_s=0)
     with pytest.raises(requests.HTTPError):
         model.complete(system="s", user="u")
-    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "openrouter", {
-        "provider": "openrouter", "error_type": "HTTPError",
-        "status": 402, "has_alternative": False})]
+    assert seen == [_alert("openrouter", 402, False)]
 
-    # 5. a route that goes STRAIGHT to the fallback (primary in cooldown) and is
+    # 7. a route that goes STRAIGHT to the fallback (primary in cooldown) and is
     #    refused there: alert, False.
     _reset_failover_cooldown()
     model = RoutingModel(
@@ -2068,9 +2187,7 @@ def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
     seen = _capture_alerts(monkeypatch)
     with pytest.raises(requests.HTTPError):          # this call starts cooled
         model.complete(system="s", user="u")
-    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "openrouter", {
-        "provider": "openrouter", "error_type": "HTTPError",
-        "status": 402, "has_alternative": False})]
+    assert seen == [_alert("openrouter", 402, False)]
 
 
 def test_routing_model_alert_ignores_non_billing_errors(monkeypatch):
@@ -2094,12 +2211,15 @@ def test_routing_model_alert_ignores_non_billing_errors(monkeypatch):
 
 
 def test_http_response_body_is_idempotent_across_the_two_predicates():
-    """A drained ``urllib.error.HTTPError`` still answers both questions.
+    """A drained ``urllib.error.HTTPError`` still answers every later question.
 
-    ``is_billing_exhausted`` asks for the 403 body, then ``is_key_limit_403``
-    asks for it again — and ``HTTPError.read()`` empties the stream. Before the
-    cache the second answer was ``False`` for a body the first had just read,
-    which is how a failover ended up reported as ``has_alternative=False``.
+    ``_call`` asks ``is_billing_exhausted`` (for the operator alert) on a
+    key-limit 403 and ``complete`` asks it again (for the routing gate), and
+    ``HTTPError.read()`` empties the stream on the first read. Before the cache
+    the second answer was ``False`` for a body the first had just read, which is
+    how a failover ended up reported as ``has_alternative=False`` — and, since
+    #16050 gates routing on the same predicate, how a key-limit 403 would be
+    re-raised as FATAL instead of failing over.
     """
     from tortoise.model_adapters import _http_response_body, is_billing_exhausted, is_key_limit_403
 
