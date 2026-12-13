@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import inspect
 import ipaddress
@@ -1869,14 +1870,46 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # cache-hit and cache-miss alike, so an IP-rotation burst cannot ride
         # the 60s LRU past detection. Best-effort; in-process seen-cache makes
         # the hot path allocation-free (durable lookup once/org/24h).
+        #
+        # #10720: THIS HOP RIDES THE BOUNDED ``abuse`` LANE, NOT THE LOOP'S
+        # SHARED DEFAULT EXECUTOR. It was ``await asyncio.to_thread(...)`` — the
+        # exact mechanism #10618 removed from the REST side — and `/mcp` is
+        # mounted in the SAME hosted process and the SAME event loop, so the
+        # hook was awaited BEFORE ``call_next`` on a pool of ``min(32, cpu+4)``
+        # (**6** on prod's 2 vCPU) whose queue is UNBOUNDED and shared with ~180
+        # other ``to_thread`` sites: a stalled pool parked every authenticated
+        # `/mcp` request before its handler, which is the #10602 shape ("the
+        # endpoint accepted the request, then missed its own wait budget") and
+        # is visible from outside as ``-32009`` on a verb that reads no data at
+        # all (``tools/list`` breached at 13.4 s in this issue's record).
+        #
+        # ``monitoring.run_abuse_hook_off_loop`` is the ONE implementation both
+        # surfaces share (this module may not import ``hosted_api`` — see the
+        # module docstring — so the seam could not stay there). It is bounded,
+        # DELIVERY-preserving (``cancel_on_timeout=False``: the bound abandons
+        # the AWAIT, so a queued geo record still lands), it reports a REFUSED
+        # submission on a named rate-limited ERROR line instead of dropping it
+        # silently, and it wraps the callable in ``confine_context`` so the
+        # request's ContextVars (the tenant/record scope installed just above,
+        # #9192) are still visible inside the hook and nothing the hook sets can
+        # leak into the next request the worker serves.
+        #
+        # ⛔ R4 is NOT dropped for the hop: the check still runs on every
+        # request (that is what makes an IP-rotation burst unable to ride the
+        # 60 s LRU past detection — #308 delta 10); only its EXECUTOR changed.
         try:
             from tortoise import abuse as _abuse
+            from tortoise.monitoring import run_abuse_hook_off_loop
             if not _abuse.abuse_disabled():
                 country = _abuse.resolve_country(request.headers)
                 if country and org.get("org_id"):
-                    await asyncio.to_thread(
-                        _abuse.check_new_country, org["org_id"], country,
-                        _abuse.get_engine().store)
+                    # ``request`` is not thread-safe and a worker must not touch
+                    # it: read what the hook needs HERE, on the loop.
+                    await run_abuse_hook_off_loop(
+                        functools.partial(
+                            _abuse.check_new_country, org["org_id"], country,
+                            _abuse.get_engine().store),
+                        op="abuse.mcp_post_auth")
         except Exception:
             pass  # best-effort — geo telemetry never breaks the request
         # No .reset() needed for the ContextVars above: Starlette creates a

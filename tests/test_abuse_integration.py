@@ -2697,7 +2697,7 @@ class TestPerRequestHooksLeaveTheSharedPool:
 
     def test_the_hook_seam_is_bounded_delivery_preserving_and_contextconfined(
             self, monkeypatch):
-        """#10618: the SHAPE of the hand-off, pinned.
+        """#10618/#10720: the SHAPE of the hand-off, pinned.
 
         ``cancel_on_timeout=False`` is what makes the short bound
         DELIVERY-preserving (the bound abandons the AWAIT; a queued submission
@@ -2706,8 +2706,12 @@ class TestPerRequestHooksLeaveTheSharedPool:
         needs), and every invocation is wrapped in ``monitoring.confine_context``
         so a pool thread's process-lifetime context cannot leak into the next
         request's hook.
+
+        #10720: the seam itself lives in ``monitoring`` (``mcp_auth`` may not
+        import ``hosted_api``, and ``/mcp`` carries the SAME per-request hook),
+        so BOTH surfaces are pinned here rather than one copy each.
         """
-        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
 
         calls: list[dict] = []
 
@@ -2715,10 +2719,11 @@ class TestPerRequestHooksLeaveTheSharedPool:
             calls.append({"fn": fn, **kwargs})
             return None
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _record)
-        monkeypatch.setattr(ha, "confine_context",
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+        monkeypatch.setattr(mon, "confine_context",
                             lambda fn: ("CONFINED", fn))
-        asyncio.run(ha._telemetry_hook_off_loop(lambda: None, op="abuse.post_auth"))
+        asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
+                                                op="abuse.post_auth"))
         assert len(calls) == 1, calls
         kwargs = calls[0]
         assert kwargs["op"] == "abuse.post_auth"
@@ -2730,7 +2735,7 @@ class TestPerRequestHooksLeaveTheSharedPool:
             "without cancel_on_timeout=False the bound DROPS a queued "
             "submission instead of abandoning only the await — the abuse "
             "record would vanish rather than land late (#10618)")
-        assert kwargs["timeout"] == ha._ABUSE_OFFLOAD_TIMEOUT_S
+        assert kwargs["timeout"] == mon.ABUSE_HOOK_OFFLOAD_TIMEOUT_S
         assert calls[0]["fn"][0] == "CONFINED", (
             "the callable must be wrapped in confine_context PER SUBMISSION — "
             "a pool thread is process-lifetime, so an unwrapped callable runs "
@@ -2754,17 +2759,16 @@ class TestPerRequestHooksLeaveTheSharedPool:
         """
         import logging
 
-        import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
 
         async def _bound_miss(fn, **kwargs):
             raise mon.ControlPlaneOffloadError("hook missed its bound",
                                                refused=False)
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _bound_miss)
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
+        monkeypatch.setattr(mon, "run_control_plane_call", _bound_miss)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
         with caplog.at_level(logging.DEBUG):
-            asyncio.run(ha._telemetry_hook_off_loop(lambda: None,
+            asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
         noisy = [r.getMessage() for r in caplog.records
                  if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()
@@ -2786,16 +2790,15 @@ class TestPerRequestHooksLeaveTheSharedPool:
         """
         import logging
 
-        import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
 
         async def _refuse(fn, **kwargs):
             raise mon.ControlPlaneOffloadError("hook refused", refused=True)
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _refuse)
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
-        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
-            asyncio.run(ha._telemetry_hook_off_loop(lambda: None,
+        monkeypatch.setattr(mon, "run_control_plane_call", _refuse)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
+        with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
+            asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
         hits = [r for r in caplog.records
                 if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()]
@@ -2810,13 +2813,13 @@ class TestPerRequestHooksLeaveTheSharedPool:
         billing floor already follows)."""
         import logging
 
-        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
 
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
-        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
-            ha._log_abuse_offload_refused("abuse.post_auth")
-            ha._log_abuse_offload_refused("abuse.post_auth")
-            ha._log_abuse_offload_refused("abuse.record_points")
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", None)
+        with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
+            mon.log_abuse_hook_refused("abuse.post_auth")
+            mon.log_abuse_hook_refused("abuse.post_auth")
+            mon.log_abuse_hook_refused("abuse.record_points")
         hits = [r for r in caplog.records
                 if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()]
         assert len(hits) == 1, (

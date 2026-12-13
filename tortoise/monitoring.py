@@ -4384,14 +4384,11 @@ CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 #: They are not on ``telemetry`` because that pool also carries the
 #: **unrecoverable** ``billing_notify`` (its ``WebhookEvent`` marker is already
 #: committed, so a refused submission is a notification lost for good — see
-#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` holds a
-#: PROCESS-GLOBAL lock across a PostgREST round trip (``abuse.py``, a
-#: pre-existing defect), so a cold geo cache — i.e. the first request after
-#: every process restart, which #10602's own evidence shows happens every
-#: ~5–20 min in production — can stall every worker of whichever pool it rides.
-#: Putting the hooks on ``telemetry`` would have offered that stall the
-#: capacity a permanently-lost billing notify needs; on their OWN pool they can
-#: only ever starve themselves (#3060's rule).
+#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` does a
+#: PostgREST round trip on a cold geo cache (``abuse.py``; the lookup used to
+#: span a PROCESS-GLOBAL lock, fixed in #10720), so a cold geo stall could have
+#: offered that round trip the capacity a permanently-lost billing notify needs;
+#: on their OWN pool the hooks can only ever starve themselves (#3060's rule).
 CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 
 #: Hook pool size. Each call is microseconds of accounting plus, on a cold geo
@@ -5423,6 +5420,131 @@ def _log_abandoned_outcome(op: str):
                     "control-plane call %r abandoned at the wait bound then "
                     "FAILED: %r", op, exc)
     return _cb
+
+
+# ── #10618/#10720: the per-request abuse hook's ONE bounded lane ───────────
+# EVERY authenticated request on BOTH serving surfaces — REST
+# (``hosted_api._abuse_post_auth``, ``first_api_call``, ``record_points``,
+# ``evaluate_keys``) and `/mcp` (``mcp_auth.OrgResolutionMiddleware.dispatch``'s
+# R4 geo check) — awaits one of these hooks BEFORE its handler runs. They all
+# ride this seam or they ride the loop's SHARED default executor
+# (``asyncio.to_thread``, ``min(32, cpu+4)`` = **6** on prod's 2 vCPU) with an
+# UNBOUNDED wait and ~180 other ``to_thread`` tenants, so a few stalled tenants
+# park every worker and the request that cannot get one never reaches its
+# handler at all — the #10602 shape ("a 40–80 ms store behind a 3.7–14.6 s
+# answer").
+#
+# WHY IT LIVES HERE, IN ``monitoring``, AND NOT IN EITHER CALLER (#10720):
+# ``mcp_auth`` may not import ``hosted_api`` (cycle, and its *presence* in
+# ``sys.modules`` is the self-host deployment discriminator) and ``hosted_api``
+# imports ``mcp_auth``, so neither can own the seam the other calls. This module
+# imports neither, so it is the only home that gives the two surfaces ONE
+# implementation instead of two copies that drift — the same reason
+# ``mcp_auth.await_under_wait_bound`` is shared by both bound seams.
+#
+# The pool is ``abuse``, NOT ``telemetry``: ``telemetry`` also carries the
+# UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent`` marker is already
+# committed, so a refused submission is a notification lost for good), and
+# ``check_new_country`` does a PostgREST round trip on a cold geo cache, so a
+# cold geo stall could otherwise consume the capacity a billing notify needs.
+# On its own pool a hook can only ever starve itself.
+#
+# Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
+# the bound abandon only the AWAIT, so a submission still QUEUED when the bound
+# expires STILL RUNS and the record lands later instead of vanishing. The only
+# real drop left is a genuinely REFUSED submission (the pool's backlog is
+# full), escalated to a rate-limited ERROR line so a suppression is
+# ATTRIBUTABLE rather than silent.
+
+#: Bound on the per-request abuse hook's AWAIT (#10618). Short on purpose:
+#: this is bookkeeping a request must not pay seconds for, and the bound is
+#: delivery-preserving, so a short one costs LATENCY of the record, never the
+#: record itself.
+ABUSE_HOOK_OFFLOAD_TIMEOUT_S = 1.0
+
+#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor. ONE saturation
+#: refuses a hook per request for EVERY tenant, and the repo has already ruled
+#: against per-drop alert amplification (``operator_alert._log_shed``), so the
+#: line is shed-logged: one per window is enough to see it.
+ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
+#: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference point
+#: is undefined, so a fresh-boot clock would suppress every line).
+_LAST_ABUSE_REFUSED_LOG: float | None = None
+_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
+
+
+def log_abuse_hook_refused(op: str) -> None:
+    """The rate-limited ERROR floor for a REFUSED abuse hook.
+
+    Without it a refused submission is indistinguishable from routine
+    best-effort telemetry noise — a WARNING at most, and
+    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
+    outcome, neither of which says an abuse record was LOST for a request the
+    caller got a 200 for. Never raises (a reporting path must not become the
+    failure it reports).
+    """
+    global _LAST_ABUSE_REFUSED_LOG
+    with contextlib.suppress(Exception):
+        now = time.monotonic()
+        with _ABUSE_REFUSED_LOG_LOCK:
+            if (_LAST_ABUSE_REFUSED_LOG is not None
+                    and now - _LAST_ABUSE_REFUSED_LOG
+                    < ABUSE_REFUSED_LOG_INTERVAL_S):
+                return
+            _LAST_ABUSE_REFUSED_LOG = now
+        logger.error(
+            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
+            "offload seam — the abuse/activation record for this request was "
+            "DROPPED (the abuse pool's backlog is full), so velocity "
+            "accounting is missing a request it served. One line per %.0fs "
+            "window.",
+            op, ABUSE_REFUSED_LOG_INTERVAL_S)
+
+
+async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
+    """Run ONE per-request abuse hook on the BOUNDED ``abuse`` lane.
+
+    Never the loop's shared default executor (#10618, #10720). Three
+    properties are deliberate:
+
+    * ``cancel_on_timeout=False`` (#4456) makes the short bound
+      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
+      still QUEUED when it expires STILL RUNS. A saturated pool delays the
+      record; it does not drop it.
+    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
+      and it is reported through :func:`log_abuse_hook_refused` (rate-limited)
+      instead of being swallowed.
+    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
+      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
+      authenticated request — under saturation that would be one WARNING per
+      request, exactly the per-drop amplification the refusal line sheds, and
+      it would bury the one line worth reading. ``run_control_plane_call``
+      still records the miss on the ``bound_miss_running`` outcome and
+      attributes the abandoned work's eventual result (#4456), so nothing is
+      invisible — it is simply metered instead of shouted.
+
+    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
+    under a FRESH COPY of the submitting context (``confine_context``, wrapped
+    per submission because the wrapper binds the context it was created with —
+    #10612/#10642). That reproduces the ``asyncio.to_thread`` copy these hooks
+    relied on (a request's ContextVars, e.g. the #9192 tenant scope, are still
+    visible inside the hook) and guarantees a ContextVar set there cannot leak
+    into the NEXT request the worker serves.
+
+    A raise from the callable ITSELF still propagates to the caller's own guard
+    — same as the direct ``to_thread``/``await`` it replaces.
+    ``CancelledError`` is a ``BaseException`` and is untouched.
+    """
+    try:
+        await run_control_plane_call(
+            confine_context(fn), op=op, pool="abuse",
+            timeout=ABUSE_HOOK_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
+    except ControlPlaneOffloadError as exc:
+        if exc.refused:
+            log_abuse_hook_refused(op)
+        # A bound miss is not a drop: the queued submission still runs and the
+        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
+        # callback). Deliberately no per-call line (#10618 review P2).
 
 
 async def run_control_plane_call(fn, *, op: str,
