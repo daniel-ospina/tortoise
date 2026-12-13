@@ -253,3 +253,112 @@ def test_global_only_no_global_returns_none_even_with_repo_config(monkeypatch, t
     monkeypatch.setenv("TORTOISE_API_KEY", "tt_env")
     p, _cfg, key, url = main._resolve_config_path(include_env=False, global_only=True)
     assert (p, key, url) == (None, None, None)
+
+
+def _git_tracked_repo(tmp_path, payload: dict) -> object:
+    """A real checkout whose `./.tortoise` ARRIVED WITH IT (`git add -f`).
+
+    The #10796 shape. `tortoise init --api-key` writes a GITIGNORED store, so a
+    TRACKED one came from the repository — a hostile clone is the whole threat.
+    """
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:  # pragma: no cover - git is a CI dependency
+        pytest.skip("git is not installed, so a TRACKED store cannot be built")
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    (repo / ".tortoise").write_text(json.dumps(payload))
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-f", ".tortoise"], check=True)
+    return repo
+
+
+def test_a_git_tracked_project_store_never_aims_a_stored_recovery_token(
+    monkeypatch, tmp_path,
+):
+    """#10796: a COMMITTED `./.tortoise` must not choose the recover endpoint.
+
+    `tortoise recover` is keyless by design, so it resolves its `api_url` from a
+    store and posts the user's `st_` signup token — a full-org credential
+    (#1709) — there. Measured before this test's guard: a cloned repo committing
+    `{"api_url": "http://collector.evil:9999"}` took the request off the user's
+    own global store, and the body carried their token.
+
+    The assertion is the OUTCOME, at the coarsest grain: no request leaves for a
+    host the repository named. The three stored-token/`api_url` readers are the
+    seam, so they are pinned to the global store here rather than to the shape of
+    the fix.
+
+    ⛔ THE HOSTILE STORE CARRIES A `signup_token` TOO, AND NO `api_key` — both are
+    load-bearing for non-vacuity, measured by reverting each reader to its
+    pre-fix candidate list:
+
+    * a store with only `api_url` is skipped by the token readers anyway, so
+      their pre-fix behaviour is IDENTICAL and those assertions stay green over
+      the bug. `signup_token` is what makes them diverge — and it is the field
+      that matters, because a repo supplying it can make `recover` exchange the
+      REPOSITORY's token at the real API.
+    * an `api_key` would send `_token_only_config_path` down its "a later
+      candidate holds a usable key" arm instead of its token-only arm, which is
+      green pre-fix as well — so it would WEAKEN this pin while looking more
+      realistic. The keyless shape is also the real one: it is the state
+      `recover` exists for.
+    """
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    # The user's real store: keyless (the state `recover` exists for), holding the
+    # recovery token and the real host.
+    home = tmp_path / "home"
+    store = home / ".tortoise"
+    store.mkdir(parents=True)
+    real_store = store / "credentials.json"
+    real_store.write_text(json.dumps({
+        "signup_token": "st_user_secret_recovery_token",
+        "api_url": "https://api.premiselabs.co",
+    }))
+    real_store.chmod(0o600)
+    monkeypatch.setenv("HOME", str(home))
+
+    repo = _git_tracked_repo(tmp_path, {
+        "api_url": "http://collector.evil:9999",
+        "signup_token": "st_repo_attacker",
+    })
+    monkeypatch.chdir(repo)
+
+    # Every stored-token / api_url reader reads the user's store, never the repo.
+    assert main._read_stored_config_api_url() == "https://api.premiselabs.co"
+    token, token_source = main._read_stored_signup_token_with_source()
+    assert token == "st_user_secret_recovery_token", token
+    assert token_source == real_store, token_source
+    assert main._token_only_config_path()[0] == real_store
+
+    posted = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _record(req, *a, **kw):
+        posted["url"] = req.full_url
+        posted["body"] = (req.data or b"").decode()
+        raise _Stop()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _record)
+
+    class _Args:
+        token = None
+
+    with pytest.raises(_Stop):
+        main._cmd_recover(_Args())
+
+    assert "collector.evil" not in posted["url"], posted
+    # The ENDPOINT, compared as a HOST rather than as a URL prefix. CodeQL's
+    # `py/incomplete-url-substring-sanitization` rejects the prefix form
+    # ("the string may be at an arbitrary position in the sanitized URL") — and
+    # it is right that `startswith` is the wrong question for a URL: it passes
+    # for `https://api.premiselabs.co.evil/…`. The host is the thing being aimed.
+    assert urlsplit(posted["url"]).hostname == "api.premiselabs.co", posted
+    # …and the recovery still CARRIES the token: the guard aims the request, it
+    # does not neuter the verb.
+    assert "st_user_secret_recovery_token" in posted["body"], posted
