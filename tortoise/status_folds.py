@@ -1199,13 +1199,24 @@ def build_status_fold_index(
     # Phase 3 (#15783): SKOS Concept inheritance — walk ConceptCache so subtypes
     # (e.g., acme:securityBug BROADER -> dev:bug) inherit parent statuses/pipeline/folds.
     if concept_cache is not None:
+        from tortoise.concept_cache import BehaviorConflictError
+
         for rec in concept_cache._concepts.values():
             if rec.status in ("draft", "superseded"):
                 continue
-            eff = concept_cache.effective_behavior(rec.id)
+            try:
+                eff = concept_cache.effective_behavior(rec.id)
+                eff_sources = concept_cache.effective_behavior_sources(rec.id)
+            except BehaviorConflictError as exc:
+                log.warning(
+                    "status_folds: concept %r (%s) has conflicting BROADER "
+                    "behaviors (%s) — falling back to own behavior only",
+                    rec.id, rec.slug, exc,
+                )
+                eff = dict(rec.behavior)
+                eff_sources = {k: rec.id for k in eff}
             if not _spec_declares_state(eff):
                 continue
-            eff_sources = concept_cache.effective_behavior_sources(rec.id)
             folds_src_cid = eff_sources.get("folds")
             folds_src = concept_cache.get_concept(folds_src_cid) if folds_src_cid else None
             ns_for_events = (

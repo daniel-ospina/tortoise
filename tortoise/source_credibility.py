@@ -28,9 +28,12 @@ This module is pure (no graph I/O) — the SDK adapter in sdk.py owns the querie
 """
 from __future__ import annotations
 
+import logging
 import math
 from datetime import datetime, timezone
 from typing import Iterable  # noqa: UP035
+
+_log = logging.getLogger(__name__)
 
 # ── Tier model (validated — experiment doc §1.1, test_ep_sources.py TIER_MAP) ──
 TIER_PRIORS: dict[str, tuple[float, float]] = {
@@ -263,7 +266,17 @@ def resolve_tier(
         if cid:
             rec = concept_cache.get_concept(cid)
             if rec is not None and rec.slug != "core:agentSession":
-                eff = concept_cache.effective_behavior(cid)
+                from tortoise.concept_cache import BehaviorConflictError
+
+                try:
+                    eff = concept_cache.effective_behavior(cid)
+                except BehaviorConflictError as exc:
+                    _log.warning(
+                        "source_credibility: concept %r (%s) has conflicting BROADER "
+                        "behaviors (%s) — falling back to own behavior only",
+                        rec.id, rec.slug, exc,
+                    )
+                    eff = dict(rec.behavior)
                 inherited = eff.get("credibilityTier")
                 if inherited in _TIER_FORM:
                     return inherited

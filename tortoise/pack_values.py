@@ -67,7 +67,10 @@ re-implemented beside it.
 """
 from __future__ import annotations
 
+import logging
 import re
+
+_log = logging.getLogger(__name__)
 
 #: A declared value field's name is a BARE property identifier: it is rendered
 #: raw into the extraction prompt, and it becomes a node property / index key
@@ -308,7 +311,20 @@ def effective_value_fields(
             )
         if hits:
             cid = hits[0].id
-    if not cid or concept_cache.get_concept(cid) is None:
+    if not cid:
         return []
-    eff = concept_cache.effective_behavior(cid)
+    rec = concept_cache.get_concept(cid)
+    if rec is None:
+        return []
+    from tortoise.concept_cache import BehaviorConflictError
+
+    try:
+        eff = concept_cache.effective_behavior(cid)
+    except BehaviorConflictError as exc:
+        _log.warning(
+            "pack_values: concept %r (%s) has conflicting BROADER behaviors "
+            "(%s) — falling back to own behavior only",
+            rec.id, rec.slug, exc,
+        )
+        eff = dict(rec.behavior)
     return declared_value_fields({"values": eff.get("values")})

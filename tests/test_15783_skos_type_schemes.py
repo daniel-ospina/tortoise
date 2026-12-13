@@ -868,3 +868,124 @@ ontology:
         cc._broader = orig_broader
         cc._narrower = orig_narrower
         sdk.close()
+
+
+def test_behavior_conflict_degrades_in_aggregators_while_cache_stays_fail_closed(caplog):
+    """ConceptCache.effective_behavior still raises BehaviorConflictError; aggregators degrade with warning."""
+    import logging
+
+    import pytest
+
+    from tortoise.concept_cache import BehaviorConflictError
+    from tortoise.source_credibility import resolve_tier
+
+    cache = seed_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    src_scheme = SCHEME_IDS["core:sourceTypes"]
+
+    # Create two Object concepts with conflicting behavior keys + child without override
+    p1_id = _cid("core:objectTypes", "acme:parentOne")
+    p2_id = _cid("core:objectTypes", "acme:parentTwo")
+    child_id = _cid("core:objectTypes", "acme:conflictedChild")
+    tranche_id = _cid("core:objectTypes", "venture:tranche")
+    for cid, slug, behavior in (
+        (
+            p1_id,
+            "acme:parentOne",
+            {
+                "statuses": ["open", "closed"],
+                "values": [{"name": "budget", "valueKind": "money"}],
+            },
+        ),
+        (
+            p2_id,
+            "acme:parentTwo",
+            {
+                "statuses": ["draft", "final"],
+                "values": [{"name": "pct", "valueKind": "percent"}],
+            },
+        ),
+        (
+            child_id,
+            "acme:conflictedChild",
+            {"values": [{"name": "localFee", "valueKind": "money"}]},
+        ),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": obj_scheme,
+            "slug": slug,
+            "pref_label": slug.split(":", 1)[-1],
+            "alt_labels": [slug, slug.split(":", 1)[-1]],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": behavior,
+        })
+    for pid in (p1_id, p2_id):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": child_id,
+            "tgt_id": pid,
+            "rel_type": "BROADER",
+        })
+
+    # 1. ConceptCache.effective_behavior remains strictly fail-closed
+    with pytest.raises(BehaviorConflictError):
+        cache.effective_behavior(child_id)
+
+    # 2. build_status_fold_index degrades with warning & continues serving healthy kinds
+    base_reg = PackRegistry(default_packs_dir())
+    base_reg.load_all()
+    with caplog.at_level(logging.WARNING):
+        idx = build_status_fold_index(base_reg.packs, concept_cache=cache)
+    assert tranche_id in idx.pipelines_by_concept
+    assert child_id not in idx.statuses_by_concept
+    assert any(
+        child_id in rec.message and "acme:conflictedChild" in rec.message
+        for rec in caplog.records
+    )
+
+    # 3. effective_value_fields logs warning & falls back to child's own behavior values
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        eff_vals = effective_value_fields(
+            "acme:conflictedChild", concept_cache=cache, concept_id=child_id,
+        )
+    assert [v["name"] for v in eff_vals] == ["localFee"]
+    assert any(child_id in rec.message for rec in caplog.records)
+
+    # 4. resolve_tier logs warning & falls back to child's own credibilityTier
+    s_p1 = _cid("core:sourceTypes", "acme:srcOne")
+    s_p2 = _cid("core:sourceTypes", "acme:srcTwo")
+    s_child = _cid("core:sourceTypes", "acme:srcConflicted")
+    for cid, slug, tier in (
+        (s_p1, "acme:srcOne", "T1"),
+        (s_p2, "acme:srcTwo", "T3"),
+        (s_child, "acme:srcConflicted", None),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": src_scheme,
+            "slug": slug,
+            "pref_label": slug.split(":", 1)[-1],
+            "alt_labels": [slug],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": {"credibilityTier": tier} if tier else {},
+        })
+    for pid in (s_p1, s_p2):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": s_child,
+            "tgt_id": pid,
+            "rel_type": "BROADER",
+        })
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        resolved = resolve_tier(None, "document", concept_cache=cache, kind_concept_id=s_child)
+    assert resolved is None
+    assert any(s_child in rec.message for rec in caplog.records)
