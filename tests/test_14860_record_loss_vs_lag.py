@@ -496,12 +496,17 @@ def test_health_seeds_the_new_keys_NULL_on_a_failed_snapshot(monkeypatch):
 # six turns blocked on one `flyctl logs` grep, and #15094's own suggested scope is
 # this field. These legs pin the channel, not the diagnosis.
 
-class OperationalError(Exception):
-    """The DRIVER's class, by name — the token the cause map must carry.
+class AdminShutdown(Exception):
+    """The DRIVER's class for ``57P01``, by name — the token the map must carry.
 
-    Named as the driver names it (``psycopg2``'s class is exactly this), because
-    the whole point of the channel is that an operator reads the name they would
-    grep for in the platform's log.
+    ⛔ Named the way ``psycopg2`` names it, which is NOT ``OperationalError``.
+    psycopg2 maps every SQLSTATE to its CamelCase POSTGRES CONDITION name
+    (``psycopg2.errors.lookup("57P01")`` → ``AdminShutdown``, a subclass of
+    ``OperationalError``), and raises THAT for a coded error; the bare
+    ``OperationalError`` is what a CONNECT-side failure raises, with no
+    ``pgcode`` at all. A fake called ``OperationalError`` carrying a
+    ``pgcode`` would have confirmed a token the driver never emits — and the
+    runbook's own example named exactly that impossible pair.
     """
 
     def __init__(self, message: str, pgcode: str) -> None:
@@ -521,9 +526,9 @@ def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts)
 
     def _seam(*_a, **_kw):
         try:
-            raise OperationalError("server closed the connection unexpectedly",
+            raise AdminShutdown("server closed the connection unexpectedly",
                                    "57P01")
-        except OperationalError as driver_exc:
+        except AdminShutdown as driver_exc:
             try:
                 raise rp.RecordStatementError("statement 1/3 failed") from driver_exc
             except rp.RecordStatementError as statement_exc:
@@ -536,12 +541,12 @@ def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts)
                                   allocate=True, journal_skipped=True)
 
     assert result is not None and result.refusal == "write_failed", result
-    assert monitoring.record_refusing()["cause"] == "OperationalError/57P01", (
+    assert monitoring.record_refusing()["cause"] == "AdminShutdown/57P01", (
         "the refusal does not name the failing class + SQLSTATE, so the counter "
         f"still cannot be asked: {monitoring.record_refusing()}")
     assert counts()["failures"] == {"write_failed": 1}
     causes = monitoring.record_write_failure_cause_counts()
-    assert causes.get("OperationalError/57P01"), (
+    assert causes.get("AdminShutdown/57P01"), (
         f"the cause map did not record the class: {causes}")
 
 
@@ -565,7 +570,7 @@ def test_the_INNERMOST_coded_frame_wins_over_an_outer_wrap_carrying_a_code(
     from tortoise import record_projection as rp
 
     def _seam(*_a, **_kw):
-        driver_exc = OperationalError(
+        driver_exc = AdminShutdown(
             "server closed the connection unexpectedly", "57P01")
         statement_exc = rp.RecordStatementError("statement 1/3 failed")
         # The OUTER wrap carries a code too, so "first coded frame" is no longer
@@ -585,11 +590,11 @@ def test_the_INNERMOST_coded_frame_wins_over_an_outer_wrap_carrying_a_code(
 
     assert result is not None and result.refusal == "write_failed", result
     cause = monitoring.record_refusing()["cause"]
-    assert cause == "OperationalError/57P01", (
+    assert cause == "AdminShutdown/57P01", (
         "the cause came from the outer WRAP rather than the innermost coded "
         f"frame — the frame walk is not innermost-first: {cause!r}")
     causes = monitoring.record_write_failure_cause_counts()
-    assert causes.get("OperationalError/57P01"), causes
+    assert causes.get("AdminShutdown/57P01"), causes
     assert "RecordStatementError/XX000" not in causes, (
         "the wrap's own SQLSTATE was counted as a cause class: "
         f"{causes}")
@@ -634,7 +639,8 @@ def test_an_arm_holding_no_exception_names_NO_cause(armed):
 
 
 def test_the_cause_map_is_BOUNDED_and_never_drops_a_refusal(armed):
-    """The cap folds into ``other``; the counts still sum to the refusals.
+    """The cap folds into ``other``; the counts still sum to the refusals
+    that STATED a cause.
 
     A cause set is open-ended (it is a driver's class names), so the map is
     bounded — but a bounded map that DROPS the overflow would under-report the
@@ -781,7 +787,7 @@ def test_the_cause_map_SUMS_under_concurrent_writers(monkeypatch):
         def _worker():
             for _ in range(per_writer):
                 monitoring.record_record_write_failure(
-                    "write_failed", lost=True, cause="OperationalError/57P01")
+                    "write_failed", lost=True, cause="AdminShutdown/57P01")
 
         threads = [threading.Thread(target=_worker) for _ in range(writers)]
         for thread in threads:
@@ -793,7 +799,7 @@ def test_the_cause_map_SUMS_under_concurrent_writers(monkeypatch):
         assert sum(causes.values()) == writers * per_writer, (
             "a concurrent increment was LOST, so the map under-reports the "
             f"refusals it exists to explain: {causes}")
-        assert causes.get("OperationalError/57P01") == writers * per_writer, causes
+        assert causes.get("AdminShutdown/57P01") == writers * per_writer, causes
     finally:
         with monitoring._RECORD_FAILURE_CAUSE_LOCK:
             monitoring.RECORD_FAILURE_CAUSES.clear()
@@ -814,7 +820,7 @@ def test_EVERY_exception_bearing_arm_names_its_class(armed):
     from tortoise import record_projection as rp
 
     def _plan_arm(*_a, **_kw):
-        driver_exc = OperationalError("column does not exist", "42703")
+        driver_exc = AdminShutdown("column does not exist", "42703")
         plan_exc = rp.RecordProjectionError("the plan could not be built")
         # The phase marker `_plan_refusal_cause` requires (it classifies the
         # PHASE, never the class — see its docstring).
@@ -831,7 +837,7 @@ def test_EVERY_exception_bearing_arm_names_its_class(armed):
             raise rw.RecordWriteError("the record write failed") from inactive
 
     for refusal, seam, cause in (
-            ("plan_refused", _plan_arm, "OperationalError/42703"),
+            ("plan_refused", _plan_arm, "AdminShutdown/42703"),
             ("write_failed", _allocator_arm, "CursorNotActive")):
         monitoring.clear_record_write_failure_counters()
         monitoring.clear_record_last_refusal()

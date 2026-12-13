@@ -2893,7 +2893,7 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     platform's log — which is the datum six turns of #12822 were blocked on.
 
     Cause tokens are the failing driver exception's class plus its SQLSTATE
-    (``OperationalError/57P01``, ``QueryCanceled/57014``), or just the class when
+    (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or just the class when
     the exception carries no SQLSTATE. Bounded to
     :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
@@ -10026,7 +10026,7 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
         # #12822: WHY the refused writes failed — the failing driver class plus its
-        # SQLSTATE (``OperationalError/57P01``), or ``None``-less ``{}`` when no
+        # SQLSTATE (``AdminShutdown/57P01``), or ``None``-less ``{}`` when no
         # arm that holds an exception has fired. Beside the reason and the class,
         # never instead of them: ``write_failed`` is one token over a connect, a
         # statement and a commit fault, whose remedies are three different things
