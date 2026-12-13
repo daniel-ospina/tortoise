@@ -789,94 +789,45 @@ def test_edges_preserved_is_verified_not_assumed():
     assert any("999" in p for p in exc.value.problems)
 
 
-# ── invariant 6 (uniqueness): one name is one identity ──────────────────────
+# ── invariant 6 (id identity): distinct nodes may share a display name ───────
 
 
-def test_two_moves_that_would_share_a_merge_name_are_refused():
-    """``:Object``/``:Subject`` MERGE on ``name`` (#7369): two nodes sharing one
-    name are ONE identity to the write path. Requiring a name per node is not
-    enough — the requirement has to be that no two nodes share it."""
+def test_two_moves_sharing_a_name_succeed_with_distinct_ids():
+    """#15736: ``:Object``/``:Subject`` MERGE on immutable ``id`` (never ``name``),
+    so re-typing two distinct Points into Objects/Subjects sharing a display name
+    preserves both nodes as distinct identities."""
     dump = _dump()
     overrides = {
         "pt-goal-1": {"label": "Object", "kind": "goal", "name": "Alpha 2"},
         "pt-stmt-1": {"label": "Object", "kind": "goal", "name": "Alpha 2"},
     }
-    with pytest.raises(RetypeError) as exc:
-        build_plan(dump, _all_keep(dump, overrides=overrides))
-    joined = " ".join(exc.value.problems)
-    assert "pt-goal-1" in joined and "pt-stmt-1" in joined
-    assert "MERGEs on its name" in joined
+    out, _report = retype(dump, _all_keep(dump, overrides=overrides))
+    alphas = [n for n in out["nodes"] if n["props"].get("name") == "Alpha 2"]
+    assert {n["props"]["id"] for n in alphas} == {"pt-goal-1", "pt-stmt-1"}
 
 
-def test_a_move_whose_name_collides_with_a_kept_object_is_refused():
-    """The collision can be with a node the plan never touches — the fixture
-    already carries ``:Object {name: 'Alpha'}``."""
-    dump = _dump()
-    with pytest.raises(RetypeError) as exc:
-        build_plan(
-            dump,
-            _all_keep(
-                dump, overrides={"pt-goal-1": {"label": "Object", "kind": "goal", "name": "Alpha"}}
-            ),
-        )
-    joined = " ".join(exc.value.problems)
-    assert "pt-goal-1" in joined and "obj-1" in joined
-
-
-def test_a_KEPT_multi_label_object_is_checked_for_a_name_collision():
-    """Invariant 3 forbids MOVING a multi-label node, so ``keep`` is its only
-    legal decision — and a keep preserves the label set verbatim, so a
-    ``["Point", "Object"]`` node is STILL an ``:Object`` after the plan and the
-    write path still MERGEs on its name (#7369). Grouping kept nodes by "the
-    single epistemic label" took ``_current_label(node)[0]``, which is ``None``
-    for a multi-label node, so exactly the nodes invariant 3 forces us to keep
-    were dropped from the collision check."""
-    dump = _dump()
-    multi = dump["nodes"][7]
-    assert multi["labels"] == ["Point", "Object"] and multi["props"]["id"] == "pt-multi-1"
-    multi["props"]["name"] = "Multi Alpha"
-    with pytest.raises(RetypeError) as exc:
-        build_plan(
-            dump,
-            _all_keep(
-                dump,
-                overrides={"pt-goal-1": {"label": "Object", "kind": "goal", "name": "Multi Alpha"}},
-            ),
-        )
-    joined = " ".join(exc.value.problems)
-    assert "pt-multi-1" in joined and "pt-goal-1" in joined
-    assert "MERGEs on its name" in joined
-
-
-def test_two_kept_objects_sharing_a_name_are_refused():
-    """A dump that ALREADY holds two same-named Objects cannot be handed to a
-    loader that MERGEs on name — the refusal names both."""
+def test_two_kept_objects_sharing_a_name_are_preserved():
+    """A dump holding two same-named :Object nodes with distinct ids is valid."""
     dump = _dump()
     dump["nodes"].append(_node(14, ["Object"], id="obj-2", objectKind="goal", name="Alpha"))
     dump["node_count"] = len(dump["nodes"])
-    with pytest.raises(RetypeError) as exc:
-        build_plan(dump, _all_keep(dump))
-    assert any("obj-1" in p and "obj-2" in p for p in exc.value.problems)
+    plan = build_plan(dump, _all_keep(dump))
+    assert "obj-2" in plan.keeps
 
 
-def test_a_name_collision_is_reported_together_with_every_other_problem():
-    """The invariants each raise with the FULL problem list, but the collision
-    check was gated on ``if not problems`` — so a run holding one off-vocabulary
-    kind AND a collision reported only the kind, and the collision surfaced only
-    after the first was fixed. On a large snapshot that is an
-    iterate-until-quiet loop instead of one reviewable pass."""
+def test_multiple_problems_are_reported_together():
+    """The invariants each raise with the FULL problem list (off-vocabulary kind
+    and missing required name both surface in one pass)."""
     dump = _dump()
     overrides = {
-        "pt-goal-1": {"label": "Object", "kind": "goal", "name": "Alpha 2"},
-        "pt-stmt-1": {"label": "Object", "kind": "goal", "name": "Alpha 2"},
+        "pt-goal-1": {"label": "Object", "kind": "goal", "name": ""},
         "pt-obs-1": {"label": "Object", "kind": "notAGoalKind", "name": "Unrelated"},
     }
     with pytest.raises(RetypeError) as exc:
         build_plan(dump, _all_keep(dump, overrides=overrides))
     joined = " ".join(exc.value.problems)
-    assert "notAGoalKind" in joined  # the kind problem
-    assert "MERGEs on its name" in joined  # AND the collision, in the same raise
-    assert "pt-goal-1" in joined and "pt-stmt-1" in joined
+    assert "notAGoalKind" in joined
+    assert "pt-goal-1" in joined
 
 
 # ── the loader's own container contract, enforced at the door ───────────────

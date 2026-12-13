@@ -116,15 +116,10 @@ EXPECTED_REL_LABELS = {
     "extractedFrom": "Source",
 }
 EXPECTED_KEY_PROP = {
-    "aboutSubject": "name",
-    "aboutObject": "name",
-    "aboutEvent": "name",
-    "aboutPoint": "name",
-    # ⛔ #15735 (`#15702` slice 2) — a `:Source` is ID-ADDRESSED. Its `url` is
-    # the mutable LOOKUP property (a rename moves it and nothing else), so a
-    # descriptor keyed on it names a value that may no longer address the node;
-    # the canonical `id` is minted once, recorded in the journal, and reproduced
-    # by a replay.
+    "aboutSubject": "id",
+    "aboutObject": "id",
+    "aboutEvent": "id",
+    "aboutPoint": "id",
     "aboutDocument": "id",
     "extractedFrom": "id",
 }
@@ -138,19 +133,9 @@ def test_structural_rel_labels_is_the_pinned_map():
     assert STRUCTURAL_REL_LABELS == EXPECTED_REL_LABELS
 
 
-def test_the_name_keyed_family_resolves_by_name_never_id():
-    """The load-bearing pin for the NAME-KEYED family: the key is the stable
-    name, NEVER ``target.id``.
-
-    A resolver that preferred ``id`` would return an OPAQUE per-store id here —
-    a value the journal never recorded — and resolve to nothing at rebuild
-    (#2489 / #5086). Those labels mint their id at creation, so the id is not
-    the stable thing a descriptor may carry; the name is.
-
-    ⛔ The SOURCE-KEYED family is the opposite case since ``#15735`` and is
-    pinned by its own test below: a ``:Source``'s canonical id IS the recorded,
-    replay-reproducible identity, and its url is the value that MOVES.
-    """
+def test_structural_rels_prefer_canonical_id_with_legacy_fallbacks():
+    """#15736: every structural rel addresses its target by immutable ``id``,
+    falling back to legacy natural keys only when ``id`` is absent."""
     opaque = "1a121bfbe39-5a056891dd27"
     for rel, label, key in (
         ("aboutSubject", "Subject", "acme"),
@@ -159,21 +144,18 @@ def test_the_name_keyed_family_resolves_by_name_never_id():
         ("aboutPoint", "Point", "claim-1"),
     ):
         target = {"id": opaque, "name": key, "url": "wrong"}
-        assert stub_key(rel, target) == (label, key), rel
-        assert stub_key(rel, target)[1] != opaque
-        assert EXPECTED_KEY_PROP[rel] == "name"
+        assert stub_key(rel, target) == (label, opaque), rel
+        # Legacy name-only targets still replay when id is absent.
+        assert stub_key(rel, {"name": key}) == (label, key), rel
+        assert EXPECTED_KEY_PROP[rel] == "id"
+    assert stub_key("aboutEvent", {"eventId": "ev-legacy", "name": "deploy"}) == (
+        "Event", "ev-legacy")
 
 
 def test_the_source_keyed_family_resolves_by_its_canonical_id():
     """``#15735``: a ``:Source``'s identity is its IMMUTABLE canonical ``id``,
-    and ``url`` is the mutable lookup property — the reverse of the name-keyed
-    family, because the id is minted once and journalled while the url is
-    exactly what a rename moves.
-
-    Both halves matter: preferring the id is what keeps a renamed source
-    addressable, and falling back to the url is what keeps a descriptor written
-    BEFORE the slice replayable (``id == url`` for every pre-slice-2 node).
-    """
+    and ``url`` is the mutable lookup property — because the id is minted once
+    and journalled while the url is what a rename moves."""
     canonical = "src_1a121bfbe39-5a056891dd27"
     for rel, label in (("aboutDocument", "Source"),
                        ("extractedFrom", "Source")):
@@ -189,12 +171,12 @@ def test_the_source_keyed_family_resolves_by_its_canonical_id():
         assert EXPECTED_KEY_PROP[rel] == "id"
 
 
-def test_stub_key_id_only_target_is_unresolvable():
-    # an id-targeted edge (create_about_edge by id) has no stable name: the
-    # caller MUST SKIP emission — a null-key descriptor is un-replayable.
-    assert stub_key("aboutSubject", {"id": "abc"}) is None
-    assert stub_key("aboutSubject", {"id": "abc", "name": ""}) is None
-    assert stub_key("aboutSubject", {"id": "abc", "name": 42}) is None
+def test_stub_key_empty_and_id_targets():
+    # Since #15736 an id-bearing target IS addressable by its canonical id;
+    # only targets lacking both a valid string id and a legacy fallback return None.
+    assert stub_key("aboutSubject", {"id": "abc"}) == ("Subject", "abc")
+    assert stub_key("aboutSubject", {"id": "", "name": ""}) is None
+    assert stub_key("aboutSubject", {"id": 42, "name": 42}) is None
 
 
 def test_about_document_key_is_url_not_coalesce_title():
@@ -213,19 +195,15 @@ def test_about_document_key_is_url_not_coalesce_title():
 def test_every_derivable_rel_is_keyed_by_its_pinned_property():
     for rel in DERIVABLE_STRUCTURAL_RELS:
         label = EXPECTED_REL_LABELS[rel]
-        prop = EXPECTED_KEY_PROP[rel]
-        if prop == "id":
-            # the ID-ADDRESSED (Source) family: the target's own canonical id
-            # is the key, and a `name`/`url` beside it must not shadow it.
-            target = {"id": f"k-{rel}", "url": "url-of-another-spelling"}
-            assert stub_key(rel, target) == (label, f"k-{rel}"), rel
-            # with no id, the url lookup is the (pre-#15735) arm — never `name`
+        assert EXPECTED_KEY_PROP[rel] == "id"
+        # Every derivable rel prefers target.id, unaffected by name/url siblings.
+        target = {"id": f"k-{rel}", "name": "other", "url": "url-of-another-spelling"}
+        assert stub_key(rel, target) == (label, f"k-{rel}"), rel
+        if rel in ("aboutDocument", "extractedFrom"):
             assert stub_key(rel, {"url": "u-1", "name": "wrong"}) == (
                 label, "u-1"), rel
             assert stub_key(rel, {"name": "wrong"}) is None, rel
-            continue
-        target = {"id": "opaque", prop: f"k-{rel}"}
-        assert stub_key(rel, target) == (label, f"k-{rel}"), rel
-        # the OTHER name/url spelling must not be consulted for this rel
-        other = "url" if prop == "name" else "name"
-        assert stub_key(rel, {"id": "opaque", other: "wrong"}) is None, rel
+        else:
+            assert stub_key(rel, {"name": "n-1", "url": "wrong"}) == (
+                label, "n-1"), rel
+            assert stub_key(rel, {"url": "wrong"}) is None, rel

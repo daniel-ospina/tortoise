@@ -1126,14 +1126,6 @@ _ALLOWED_KEYED = {
         # ADDRESSED (over the folded union) and this read is not reached. It still
         # refuses a spelling that its own key holds twice.
         'rows = g.query( "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2", params={"name": key}).result_set': 1,
-        # #12120 finding 1: the READ-BACK of the stub `_mint_subject_stub` has just
-        # MERGE'd — it cannot name two carriers, because the mint is guarded by a
-        # folded-union holder probe that returns BEFORE this write when any live
-        # holder exists. It returns the identity of the node the call wrote (the
-        # caller wires by that internal id), and a 2-row answer here is REFUSED
-        # rather than picked. The minted stub is the last name-keyed WRITE in the
-        # tree, migration-gated (owner: S3 identity/resolver).
-        'rows = g.query( "MATCH (s:Subject {name:$name}) RETURN ID(s), s.id LIMIT 2", params={"name": name}).result_set': 1,
         # E: the cascade's Subject-stub FALLBACK anchor (#8398 P1-2). Reached
         # only when no label matched by name — including no `:Subject`, raw OR
         # folded (`_resolve_subject_fold_target` runs first) — so the mint above

@@ -5779,9 +5779,15 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
         )
     column = "props ->> 'name'" if label == "Point" else "name"
     return (
-        f"(SELECT min(t.node_key) AS node_key FROM public.{table} t "
-        f"WHERE t.org_id = %s AND t.graph_id = %s AND t.{column} = %s "
-        "HAVING count(*) = 1)"
+        f"(SELECT COALESCE("
+        f"(SELECT t.node_key FROM public.{table} t "
+        f"WHERE t.org_id = v.org_id AND t.graph_id = v.graph_id "
+        f"AND t.node_key = v.key), "
+        f"(SELECT min(t.node_key) FROM public.{table} t "
+        f"WHERE t.org_id = v.org_id AND t.graph_id = v.graph_id "
+        f"AND t.{column} = v.key HAVING count(*) = 1)"
+        f") AS node_key "
+        f"FROM (VALUES (%s, %s, %s)) AS v(org_id, graph_id, key))"
         f"{' ' + alias if alias else ''}",
         [org_id, graph_id, key],
     )

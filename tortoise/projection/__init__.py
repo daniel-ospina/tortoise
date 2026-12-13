@@ -10396,8 +10396,13 @@ def journal_object_surviving_keys(
             # `consistency._fold_journal_entities` already carries the same
             # add-never-evict rule for its own carrier index; this is the third
             # model of one fold and it must agree with them.
-            name_to_ids.setdefault(name, set()).add(oid)
-            id_to_name[oid] = name
+            # #12047 F-A: `_upsert_object` fills `o.name` only when absent
+            # (`coalesce(o.name, $name)`), so a re-registration or alias mention
+            # carrying an existing `oid` never re-keys `id_to_name` off a
+            # renamed/merged survivor; only `EntityMutated(op="rename")` moves it.
+            if oid not in id_to_name:
+                name_to_ids.setdefault(name, set()).add(oid)
+                id_to_name[oid] = name
         elif t == "EventRecorded":
             # #3590: `_event_plain_merge` no longer MINTS Object/Subject name
             # stubs for a mention — the fold RESOLVES the name and, when it
@@ -14330,10 +14335,11 @@ class FalkorProjection(
                 # the sweep re-wires the edge, so the only residue is a spurious
                 # ``failed`` count plus a warning that teaches readers to ignore
                 # the warning. It does NOT corrupt anything: the stub mint is
-                # ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name``,
-                # which cannot create a second same-name ``:Subject`` and lands
-                # on whatever node carries that name — the same node the live
-                # write addressed. So this is a structural fix (the sweep is the
+                # ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name``
+                # (with ``id := name``, #15736) preceded by
+                # ``_live_holders_same_entity``, which lands on any existing
+                # carrier for that name — the same node the live write
+                # addressed. So this is a structural fix (the sweep is the
                 # one faithful order), not a repair for an unreachable
                 # corrupting bug.
                 pass
@@ -23175,6 +23181,14 @@ class FalkorProjection(
     #: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
     #: Versioned because the heal is a SHAPE repair: a future shape change ships
     #: a new key rather than editing this one, exactly as the FTS watermarks do.
+    # KNOWN ONE-SHOT WATERMARK RESIDUAL (#15734 / #15736 P3-5): when colliding
+    # canonical `id` values are skipped in `_heal_event_identity`, this flag is
+    # still set so non-colliding `:Event` nodes heal once and healthy graphs do
+    # not re-scan on every open (`tests/test_15734_event_canonical_id.py` pins
+    # this). Operator recovery after deduplicating the logged colliding `:Event`
+    # nodes: delete the `:Meta` watermark node (`MATCH (m:Meta {key:$k}) DELETE m`
+    # with `k = EVENT_ID_IDENTITY_HEAL_META_KEY`, or `proj._clear_fts_flag(...)`)
+    # and reopen the projection so `_heal_event_identity` re-runs.
     _EVENT_ID_HEAL_FLAG = EVENT_ID_IDENTITY_HEAL_META_KEY
 
     def _heal_event_identity(self) -> None:
@@ -23229,16 +23243,21 @@ class FalkorProjection(
         correct for every node that already has an `id`. The watermark is set
         ONLY on success, so a failed pass simply retries on the next
         construction — an error is logged naming the duplicate risk, never
-        swallowed into a false success.
+        swallowed into a false success. When colliding `:Event` canonical IDs are
+        detected, the ``logger.error`` naming those skipped IDs fires once on
+        the first open before ``_EVENT_ID_HEAL_FLAG`` seals; subsequent opens
+        stay silent until the `:Meta` watermark is cleared.
         """
+        colliding_ids: list[str] = []
         try:
             if self._fts_flag(self._EVENT_ID_HEAL_FLAG):
                 return
             # Pre-flight collision check (mirrors migration `20261210000005`'s
             # `dup_ids` gate): if two distinct `:Event` nodes would converge
             # onto the SAME canonical `id` (e.g. a legacy `{id:'X'}` node beside
-            # `{eventId:'X'}`), REFUSE rather than minting a duplicate canonical
-            # `id` and sealing the watermark over it.
+            # `{eventId:'X'}`), skip ONLY those colliding target ids so all
+            # non-colliding legacy `:Event` nodes still heal and the watermark
+            # can advance (#15734 / #15736).
             collisions = self._ro_query(
                 "MATCH (e:Event) "
                 "WITH CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
@@ -23246,18 +23265,16 @@ class FalkorProjection(
                 "WHERE target_id IS NOT NULL AND target_id <> '' "
                 "WITH target_id, count(*) AS cnt "
                 "WHERE cnt > 1 "
-                "RETURN target_id, cnt "
-                "LIMIT 10"
+                "RETURN target_id, cnt"
             ).result_set
             if collisions:
+                colliding_ids = [str(row[0]) for row in collisions if row and row[0]]
                 logger.error(
-                    "event-identity heal REFUSED: %d target canonical id(s) "
-                    "would collide across distinct `:Event` nodes (sample: %r); "
-                    "leaving `:Event` nodes untouched and `%s` watermark unset "
-                    "so no duplicate canonical `id` is minted (#15734).",
-                    len(collisions), collisions, self._EVENT_ID_HEAL_FLAG,
+                    "event-identity heal SKIPPED %d colliding canonical id(s) "
+                    "(sample: %r); non-colliding `:Event` nodes will still "
+                    "be healed (#15734).",
+                    len(colliding_ids), collisions[:10],
                 )
-                return
         except Exception as exc:  # noqa: BLE001, RUF100
             logger.warning(
                 "event-identity heal: could not check the %s watermark/collisions, "
@@ -23268,21 +23285,23 @@ class FalkorProjection(
             with _replay_write_scope():
                 # ONE statement, TWO directions: `eventId` is canonical where it is
                 # present (the key the node was written under), and an `id`-only
-                # node gets the alias stamped. Both arms are expressed in the SET
-                # itself so the pass is a single scan — `e.eventId` is read before
-                # either target is compared and the CASEs resolve to the value the
-                # other arm already agrees on, so the assignment ORDER cannot matter.
+                # node gets the alias stamped. Colliding target ids are excluded
+                # so distinct Events never converge onto one `id`.
                 res = self.g.query(
                     "MATCH (e:Event) "
-                    "WHERE (e.eventId IS NOT NULL AND e.eventId <> '' "
-                    "       AND (e.id IS NULL OR e.id <> e.eventId)) "
-                    "   OR ((e.eventId IS NULL OR e.eventId = '') "
-                    "       AND e.id IS NOT NULL AND e.id <> '') "
-                    "SET e.id = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
-                    "                THEN e.eventId ELSE e.id END, "
-                    "    e.eventId = CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
-                    "                   THEN e.eventId ELSE e.id END "
-                    "RETURN count(e)")
+                    "WITH e, CASE WHEN e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "             THEN e.eventId ELSE e.id END AS target_id "
+                    "WHERE target_id IS NOT NULL AND target_id <> '' "
+                    "  AND NOT target_id IN $skip_ids "
+                    "  AND ((e.eventId IS NOT NULL AND e.eventId <> '' "
+                    "        AND (e.id IS NULL OR e.id <> e.eventId)) "
+                    "       OR ((e.eventId IS NULL OR e.eventId = '') "
+                    "           AND e.id IS NOT NULL AND e.id <> '')) "
+                    "SET e.id = target_id, "
+                    "    e.eventId = target_id "
+                    "RETURN count(e)",
+                    params={"skip_ids": colliding_ids},
+                )
                 healed_count = (
                     int(res.result_set[0][0])
                     if getattr(res, "result_set", None) else 0
@@ -23297,7 +23316,10 @@ class FalkorProjection(
             # write, so it rides `_graph_metadata_write_scope("schema-ddl")`
             # rather than `_replay_write_scope()`. Still minted ONLY on success:
             # a refused or failed heal returns/raises before here, so the pass
-            # simply retries on the next construction.
+            # simply retries on the next construction. Intentionally set even
+            # when `colliding_ids` is non-empty (see `_EVENT_ID_HEAL_FLAG` note:
+            # operators deduplicate collisions, delete the `:Meta` watermark
+            # node, and reopen to heal the previously skipped rows).
             with _graph_metadata_write_scope("schema-ddl"):
                 self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
         except Exception as exc:  # noqa: BLE001, RUF100
