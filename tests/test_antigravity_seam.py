@@ -1717,7 +1717,11 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
 
 
 def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
-    """#16017/#16098/#16102: every Antigravity verb reports an unresolvable `$HOME`.
+    """#16017/#16098/#16102: the scope-aware verbs REFUSE an unresolvable `$HOME`.
+
+    (Not every verb in the CLI: `install <h> --uninstall` and `session verify`
+    still traceback on this input through `Path.home()` sites this PR does not
+    own — filed separately rather than claimed here.)
 
     `Path.home()` / `expanduser()` raise on a literal or relative `$HOME`, and
     the workspace-scope work added several resolution sites on that path — each
@@ -1747,8 +1751,10 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
          "--dir", str(repo)),
         ("install", "antigravity", "--uninstall", "--scope", "global"),
         # The `--api-key` handoff writes `~/.tortoise/credentials.json` BEFORE
-        # the verb's own boundaries.
+        # the verb's own boundaries — BOTH call sites (the antigravity arm and
+        # the generic one every other harness uses).
         ("install", "antigravity", "--api-key", "tt_test", "--scope", "global"),
+        ("install", "claude", "--api-key", "tt_test"),
     ]
     for argv in verbs:
         p = subprocess.run([sys.executable, "-m", "tortoise", *argv],

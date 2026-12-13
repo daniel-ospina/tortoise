@@ -7596,7 +7596,8 @@ def _cmd_install_hooks(args) -> int:
                 raise
             except Exception as e:
                 # Same boundary as the antigravity arm above: an unresolvable
-                # `$HOME` is a refusal, not a traceback (#16102 review).
+                # `$HOME` is a refusal, not a traceback (#16102 review). This
+                # is the arm every OTHER harness takes, so it is pinned too.
                 print(f"install {harness}: could not save the API key: "
                       f"{e.__class__.__name__}: {e}", file=sys.stderr)
                 return 1
