@@ -118,8 +118,9 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     "INFORMED_BY", "PRODUCES",
     # Onboarding state machine (#2001 W5): OnboardingState → OnboardingStep
     "COMPLETED_STEP",
-    # Unified SKOS taxonomy (#15781, #15705 Phase 1)
+    # Unified SKOS taxonomy (#15781, #15705 Phase 1 & Phase 3)
     "BROADER", "RELATED", "EXACT_MATCH",
+    "HAS_KIND", "HAS_GENRE",
 })
 
 

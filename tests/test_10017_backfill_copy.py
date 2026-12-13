@@ -717,6 +717,36 @@ def test_the_returned_emit_is_where_the_first_journal_line_appears(
         "the returned `emit` did not append to the journal at all")
 
 
+def test_copy_retries_seed_after_failed_commit_and_reuses_committed_seed(monkeypatch, tmp_path):
+    from tortoise import record_writer as rw
+    from tortoise import skos_type_seeder as seeder
+
+    _patch_journal(monkeypatch, [1, 2, 3])
+    monkeypatch.setattr(seeder, "_SEEDED_RECORD_TENANTS", set())
+    monkeypatch.setattr(seeder, "seed_type_schemes_to_store", lambda **kw: {"applied": 1})
+    tenant = dict(org_id="org", graph_id="graph", cache_key="dsn")
+    seeded = []
+
+    class FailedCommit(_Conn):
+        def commit(self):
+            raise RuntimeError("commit failed")
+
+    def write_batch(events, **kwargs):
+        conn = FailedCommit() if not seeded else _Conn()
+        seeded.append(seeder.ensure_record_type_schemes_seeded(conn, defer_mark=True, **tenant))
+        write = _Write(_outcome().APPLIED, len(events), conn)
+        write.seed_cache_key = tenant["cache_key"]
+        return write
+
+    monkeypatch.setattr(rw, "write_records", write_batch)
+    emit = copy_mod._journal_emit(_journal(tmp_path), "dsn", "org", "graph")
+    with pytest.raises(copy_mod.CopyRefused, match="commit failed"):
+        emit("s1", [{"a": 1}])
+    emit("s2", [{"a": 2}])
+    emit("s3", [{"a": 3}])
+    assert seeded == [{"applied": 1}, {"applied": 1}, None]
+
+
 def test_contiguous_positions_anchor_the_rows_at_the_first_one(
         monkeypatch, tmp_path) -> None:
     calls, built = _patch_journal(monkeypatch, [7, 8, 9])

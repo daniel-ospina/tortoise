@@ -9098,6 +9098,7 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     "ConceptUpdated",
     "ConceptSuperseded",
     "ConceptLinked",
+    "EntityKindSet",
     "EntityTagged",
     "EntityUntagged",
 })
@@ -11223,6 +11224,33 @@ def _apply_one(points: dict[str, dict], ev: dict,
                      or not _store_holds_prop_value(ev["embeddingText"])))
             if _content_edit or _caller_vector_clear:
                 p.pop("embeddingText", None)
+            _rev_pk = ev.get("pointKind")
+            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            _pk_changed = False
+            if (isinstance(_rev_pk, str) and _rev_pk.strip()
+                    and _store_holds_prop_value(_rev_pk)):
+                p["pointKind"] = _rev_pk
+                _pk_changed = True
+            if (isinstance(_rev_kcid, str) and _rev_kcid.strip()
+                    and _store_holds_prop_value(_rev_kcid)):
+                p["kindConceptId"] = _rev_kcid
+            elif _pk_changed:
+                from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+                _cc = None
+                try:
+                    from tortoise.domain_loader import _get_registry
+
+                    _reg = _get_registry()
+                    if _reg is not None:
+                        _cc = _reg.concept_cache
+                except Exception:
+                    _cc = None
+                _resolved_kcid = resolve_kind_concept_id(
+                    _rev_pk, table="point", concept_cache=_cc, fallback_to_other=False,
+                )
+                if _resolved_kcid:
+                    p["kindConceptId"] = _resolved_kcid
     elif t == "OperatorAnnotated":
         # #3689: the explicit annotation record — parity with apply() /
         # rebuild_all pass-1b. A plain property write on the operator's
@@ -11664,6 +11692,24 @@ def split(points: dict[str, dict]) -> tuple[list[dict], list[dict]]:
 
 @runtime_checkable
 class Projection(Protocol):
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
+
     def apply(self, event: dict) -> None: ...
 
     def rebuild(self, log, *, confirm_destructive: bool = False) -> None:
@@ -11686,6 +11732,24 @@ class InMemoryProjection:
         # ``{id: point}`` index cannot hold. ``rebuild`` fills it from the
         # journal; ``apply`` is bounded (see its comment).
         self.entities: dict = {}
+
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
 
     def apply(self, event: dict) -> None:
         # #7936 BOUND: a one-record fold has no journal, so it cannot say which
@@ -12449,6 +12513,68 @@ class FalkorProjection(
     ) -> None:
         _REPLAY_TAG_CONCEPT_HINTS.set(value)
 
+    def _preload_replay_types(self, events: list[dict]) -> None:
+        """Load type hierarchies for status folds without exposing future topic aliases."""
+        from tortoise.ids import concept_id_for_origin, deterministic_scheme_id
+        from tortoise.skos_type_seeder import (
+            SCHEME_IDS,
+            _shipped_vocabulary_ids,
+            ensure_graph_type_schemes_seeded,
+        )
+
+        taxonomy = []
+        schemes = set(SCHEME_IDS.values())
+        concepts = set(_shipped_vocabulary_ids()) - schemes
+        for raw in events:
+            if not isinstance(raw, dict):
+                continue
+            if not str(raw.get("type", "")).startswith("Concept"):
+                point = raw.get("point")
+                if not isinstance(point, dict) or not str(point.get("type", "")).startswith("Concept"):
+                    continue
+            ev = self._norm(raw)
+            slug = ev.get("slug")
+            if not ev.get("id") and isinstance(slug, str) and slug.strip():
+                # Mirror the upsert defaults, but never mint a second runtime ID.
+                if ev.get("type") == "ConceptSchemeUpserted":
+                    ev = {**ev, "id": deterministic_scheme_id(slug)}
+                elif ev.get("type") == "ConceptCreated" and ev.get("origin") in ("core", "pack"):
+                    scheme_slug = ev.get("scheme_slug") or ev.get("schemeSlug")
+                    if isinstance(scheme_slug, str) and scheme_slug.strip():
+                        ev = {**ev, "id": concept_id_for_origin(ev["origin"], scheme_slug, slug)}
+            taxonomy.append(ev)
+            if (ev.get("type") == "ConceptSchemeUpserted" and ev.get("role") == "kind"
+                    and isinstance(ev.get("id"), str)):
+                schemes.add(ev["id"])
+        if not taxonomy:
+            return
+
+        links = []
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(self)
+            for ev in taxonomy:
+                t = ev.get("type")
+                cid = ev.get("id")
+                if t != "ConceptLinked" and not isinstance(cid, str):
+                    continue
+                if t == "ConceptSchemeUpserted" and cid in schemes:
+                    self._upsert_concept_scheme(ev)
+                elif t == "ConceptCreated":
+                    scheme = ev.get("scheme_id") or ev.get("schemeId")
+                    if isinstance(scheme, str) and scheme in schemes and self._upsert_concept(ev):
+                        concepts.add(cid)
+                elif t == "ConceptUpdated" and cid in concepts:
+                    self._update_concept(ev)
+                elif t == "ConceptSuperseded" and cid in concepts:
+                    self._fold_concept_superseded(ev)
+                elif t == "ConceptLinked":
+                    links.append(ev)
+            for ev in links:
+                src = ev.get("src_id") or ev.get("srcId") or ev.get("src")
+                tgt = ev.get("tgt_id") or ev.get("tgtId") or ev.get("tgt")
+                if isinstance(src, str) and isinstance(tgt, str) and src in concepts and tgt in concepts:
+                    self._fold_concept_linked(ev)
+
     def _build_replay_tag_concept_hints(
         self, events: list[dict]
     ) -> dict[str, list[tuple[int, str, Any]]]:
@@ -13109,6 +13235,7 @@ class FalkorProjection(
         #   the dead referent itself.
         # - NO per-instance signal handlers (atexit suffices; avoids leaks)
         self._closed = False
+        self._type_schemes_seeded = False
         # #1371: route the atexit seam through the fast-close wrapper — see
         # FalkorDB._atexit_close. close()/__exit__ are unchanged.
         register_atexit_close(self)
@@ -13876,6 +14003,24 @@ class FalkorProjection(
             return {**ev, **ev["point"]}
         return ev
 
+    def _ensure_entity_type_schemes_for_apply(self) -> None:
+        """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
+            return
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
+
     @tolerates_altered_numbers
     def apply(self, event: dict, *, journal_object_surviving=None,
               journal_object_deleted=None, journal_first_materialized=None,
@@ -14116,6 +14261,12 @@ class FalkorProjection(
                     event_id=raw.get("event_id"),
                     where="FalkorProjection.apply")
             return _skip()
+        if t in (
+            "PointAdded", "OperatorAdded", "ObjectRegistered", "SubjectAdded",
+            "EventRecorded", "SourceCreated", "DocumentCreated",
+            "EntityMutated", "EntityKindSet",
+        ):
+            self._ensure_entity_type_schemes_for_apply()
         if t in ("PointAdded", "OperatorAdded"):
             # #331 (review r3): ev.get — missing 'point' key handled by the
             # isinstance guard, not KeyError.
@@ -14760,6 +14911,9 @@ class FalkorProjection(
             matched, _reason = self._fold_concept_linked(ev)
             if matched == 0:
                 _skip()
+        elif t == "EntityKindSet":
+            if self._fold_entity_kind_set(ev) == 0:
+                _skip()
         elif t == "EntityTagged":
             matched, _reason = self._fold_entity_tagged(ev)
             if matched == 0:
@@ -15003,6 +15157,7 @@ class FalkorProjection(
         implementation stays extracted.
         """
         with _replay_write_scope():
+            self._invalidate_graph_concept_cache()
             self._replay_log(log, confirm_destructive=confirm_destructive)
 
     @_clears_replay_anchors
@@ -15138,41 +15293,53 @@ class FalkorProjection(
         # Buffer the endpoints and re-apply them after the pass — the same
         # forward-reference treatment ``EntityLinked`` gets below.
         deferred_corrects: list[tuple[int, str, str]] = []
+        from tortoise.skos_type_seeder import (
+            ensure_graph_type_schemes_seeded,
+            journal_needs_shipped_type_schemes,
+        )
+
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _needs_shipped:
+            self._preload_replay_types(events)
         self._replay_tag_concept_hints = self._build_replay_tag_concept_hints(events)
-        for seq, ev in enumerate(events):
-            self._replay_seq = seq
-            if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
-                entity_link_events.append((seq, ev))
-                continue
-            # Key the dispatch on the PLAN, not the raw envelope type: the plan
-            # selects by the NORMALIZED type (``_norm`` splices a nested
-            # payload), so a ``type``-in-``point`` record is planned here but
-            # would miss a raw-type guard and fall through to ``apply()``'s
-            # inline branch — which folds EVERY terminalizer, skipping this
-            # engine's selection (#325/#3722's raw-vs-normalized class).
-            if seq in restamp_plan:
-                edge = self.apply_journal_point_restamp(
-                    ev, seq, restamp_plan, hard_deleted=hard_deleted)
-                if edge is not None:
-                    deferred_corrects.append(edge)
-                continue
-            _is_evrec = isinstance(ev, dict) and (
-                ev.get("type") == "EventRecorded"
-                or _norm(ev).get("type") == "EventRecorded")
-            self.apply(ev, journal_object_surviving=journal_object_surviving,
-                       journal_object_deleted=journal_object_deleted,
-                       journal_first_materialized=first_materialized,
-                       journal_existence=epistemic_existence,
-                       journal_object_established=object_established,
-                       journal_seq=seq,
-                       about_links_deferred=_is_evrec)
-            # #8398: buffer the record so its about* links are re-wired once
-            # every endpoint exists — deferred above, wired in the sweep below.
-            if _is_evrec:
-                # NORMALIZED, matching the edge-message sweep: a nested-payload
-                # record must be replayed through its inner dict, or the sweep
-                # reads a shape with no ``aboutLinks`` and drops the link.
-                about_link_events.append((seq, _norm(ev)))
+        self._in_replay_log = True
+        try:
+            for seq, ev in enumerate(events):
+                self._replay_seq = seq
+                if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
+                    entity_link_events.append((seq, ev))
+                    continue
+                # Key the dispatch on the PLAN, not the raw envelope type: the plan
+                # selects by the NORMALIZED type (``_norm`` splices a nested
+                # payload), so a ``type``-in-``point`` record is planned here but
+                # would miss a raw-type guard and fall through to ``apply()``'s
+                # inline branch — which folds EVERY terminalizer, skipping this
+                # engine's selection (#325/#3722's raw-vs-normalized class).
+                if seq in restamp_plan:
+                    edge = self.apply_journal_point_restamp(
+                        ev, seq, restamp_plan, hard_deleted=hard_deleted)
+                    if edge is not None:
+                        deferred_corrects.append(edge)
+                    continue
+                _is_evrec = isinstance(ev, dict) and (
+                    ev.get("type") == "EventRecorded"
+                    or _norm(ev).get("type") == "EventRecorded")
+                self.apply(ev, journal_object_surviving=journal_object_surviving,
+                           journal_object_deleted=journal_object_deleted,
+                           journal_first_materialized=first_materialized,
+                           journal_existence=epistemic_existence,
+                           journal_object_established=object_established,
+                           journal_seq=seq,
+                           about_links_deferred=_is_evrec)
+                # #8398: buffer the record so its about* links are re-wired once
+                # every endpoint exists — deferred above, wired in the sweep below.
+                if _is_evrec:
+                    # NORMALIZED, matching the edge-message sweep: a nested-payload
+                    # record must be replayed through its inner dict, or the sweep
+                    # reads a shape with no ``aboutLinks`` and drops the link.
+                    about_link_events.append((seq, _norm(ev)))
+        finally:
+            self._in_replay_log = False
         if deferred_corrects:
             # Guarded like the other two engines' sweeps: ``fold_deferred_*``
             # must never abort a post-wipe replay (the graph was already
@@ -15425,6 +15592,9 @@ class FalkorProjection(
                             "re-pin the pack set deliberately, or run "
                             "`rebuild_all(log_dir)` which carries the marker "
                             "durably (#9752)")
+        if _needs_shipped:
+            ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+            self._materialize_rebuild_kind_concept_edges()
 
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.
@@ -15621,6 +15791,7 @@ class FalkorProjection(
         forbids.
         """
         with _replay_write_scope():
+            self._invalidate_graph_concept_cache()
             return self._rebuild_all_replay(
                 log_dir,
                 confirm_destructive=confirm_destructive,
@@ -17361,6 +17532,14 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        from tortoise.skos_type_seeder import (
+            ensure_graph_type_schemes_seeded,
+            journal_needs_shipped_type_schemes,
+        )
+
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _needs_shipped:
+            self._preload_replay_types(events)
         self._replay_tag_concept_hints = self._build_replay_tag_concept_hints(events)
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
         for seq, ev in enumerate(events):
@@ -18037,6 +18216,8 @@ class FalkorProjection(
                 concept_tag_timeline.append((seq, "supersede", ev))
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
+            elif t == "EntityKindSet":
+                self._fold_entity_kind_set(ev)
             elif t == "EntityTagged":
                 concept_tag_timeline.append((seq, "tag", ev))
             elif t == "EntityUntagged":
@@ -19585,8 +19766,13 @@ class FalkorProjection(
         # `fold_deferred_entity_links`).
         self.fold_deferred_entity_links(
             entity_link_events, hard_delete_seqs)
+        if _needs_shipped:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self, only_if_entities=True)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
+        if _needs_shipped:
+            self._materialize_rebuild_kind_concept_edges()
         for _seq, _kind, _tev in sorted(concept_tag_timeline, key=lambda item: item[0]):
             if _kind in ("tag", "untag"):
                 _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
@@ -25467,6 +25653,21 @@ class FalkorProjection(
                 set_clauses.append(
                     "n.baseline_system_default = $baseline_system_default")
                 params["baseline_system_default"] = ev["baseline_system_default"]
+        if not skip_content:
+            _rev_pk = ev.get("pointKind")
+            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            if isinstance(_rev_pk, str) and _rev_pk.strip():
+                set_clauses.append("n.pointKind = $pointKind")
+                params["pointKind"] = _rev_pk
+                _rev_kcid = self._resolve_live_kind_concept_id(
+                    _rev_pk,
+                    table="point",
+                    explicit_id=_rev_kcid if isinstance(_rev_kcid, str) else None,
+                    fallback_to_other=False,
+                )
+            if isinstance(_rev_kcid, str) and _rev_kcid.strip():
+                set_clauses.append("n.kindConceptId = $kindConceptId")
+                params["kindConceptId"] = _rev_kcid
 
         # #4042: every clause can now be suppressed at once (a superseded
         # props-only revision carrying no dims). FalkorDB rejects a `SET` with
@@ -25481,6 +25682,10 @@ class FalkorProjection(
             f"SET {', '.join(set_clauses)}",
             params=params,
         )
+        if not skip_content and isinstance(_rev_kcid, str) and _rev_kcid.strip():
+            self._sync_entity_kind_concept_edges(
+                "Point", "id", pid, kind_concept_id=_rev_kcid,
+            )
         # #2897: reconcile the `:Tag`/`TAGGED` half for a tag EDIT — AFTER the
         # property write, so the edges match what the node now holds (the live
         # `update_point` runs the same two steps). Placed outside the atomic
@@ -25718,6 +25923,41 @@ class FalkorProjection(
                     for k in _sm:
                         state.pop(k)
                     _denied = sorted(_denied + _sm)
+            # #15783: when a patch sets a legacy *kind property, resolve via
+            # live ConceptCache / shipped maps (without falling back to core:other).
+            _lk_prop, _lk_snake = {
+                "Object": ("objectKind", "object_kind"),
+                "Subject": ("subjectKind", "subject_kind"),
+                "Point": ("pointKind", "point_kind"),
+                "Event": ("eventKind", "event_kind"),
+                "Source": ("sourceKind", "source_kind"),
+            }.get(label, (None, None))
+            _rk = (
+                state.get(_lk_prop)
+                if (_lk_prop and _lk_prop in state)
+                else (state.get(_lk_snake) if (_lk_snake and _lk_snake in state) else None)
+            )
+            _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+            if isinstance(_rk, str) and not (isinstance(_existing_kcid, str) and _existing_kcid.strip()):
+                _rk_cid = self._resolve_live_kind_concept_id(
+                    _rk, entity_label=label, fallback_to_other=False,
+                )
+                if _rk_cid:
+                    state["kindConceptId"] = _rk_cid
+            _existing_gcid = state.get("genreConceptId") or state.get("genre_concept_id")
+            if label == "Source" and ("documentKind" in state or "document_kind" in state) and not (
+                isinstance(_existing_gcid, str) and _existing_gcid.strip()
+            ):
+                _dg = state.get("documentKind") or state.get("document_kind")
+                _dg_cid = (
+                    self._resolve_live_kind_concept_id(
+                        _dg, entity_label="Document", fallback_to_other=False,
+                    )
+                    if isinstance(_dg, str)
+                    else None
+                )
+                if _dg_cid:
+                    state["genreConceptId"] = _dg_cid
             if _denied:
                 logger.warning(
                     "rebuild: EntityMutated for :%s %r carried %d "
@@ -25755,6 +25995,7 @@ class FalkorProjection(
             # live producer performed. #3998's :Source filter above feeds this
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
+            matched_prop = prop
             for match_prop in (prop, *secondary_entity_id_props(label)):
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
@@ -25763,9 +26004,32 @@ class FalkorProjection(
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
+                    matched_prop = match_prop
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
+            else:
+                _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+                _mut_gcid = (
+                    (state.get("genreConceptId") or state.get("genre_concept_id"))
+                    if label == "Source"
+                    else None
+                )
+                self._sync_entity_kind_concept_edges(
+                    label,
+                    matched_prop,
+                    rid,
+                    kind_concept_id=(
+                        _mut_kcid
+                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                        else None
+                    ),
+                    genre_concept_id=(
+                        _mut_gcid
+                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                        else None
+                    ),
+                )
             return matched or 0
 
         if op != "delete":

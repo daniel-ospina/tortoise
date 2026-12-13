@@ -74,7 +74,9 @@ def _edges_from(sdk_or_proj, pid: str) -> set[tuple[str, str]]:
         (row[0], row[1])
         for row in _q(
             sdk_or_proj,
-            "MATCH (p:Point {id:$id})-[r]->(t) RETURN type(r), t.id",
+            "MATCH (p:Point {id:$id})-[r]->(t) "
+            "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+            "RETURN type(r), t.id",
             id=pid,
         )
     }

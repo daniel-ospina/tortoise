@@ -1245,6 +1245,7 @@ _JOURNAL_RECORD_PROPS = {
     "id": _JOURNAL_POINT,
     "content": "alpha",
     "pointKind": "statement",
+    "kindConceptId": "cpt_7a4bbf5bdb206e99",
     "is_operator": False,
     "status": "live",
     "createdAt": "2026-10-19T00:00:00+00:00",

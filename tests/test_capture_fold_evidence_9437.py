@@ -419,7 +419,7 @@ class _FakeGraph:
                  canon_row=_CANON_ROW, raise_on=frozenset(),
                  dup_props=None, inbound=(), canon_rows=None,
                  dup_status=None, dup_is_operator=None, dup_labels=("Point",),
-                 dup_prov_source=None):
+                 dup_prov_source=None, dup_kcid=None, canon_kcid=None):
         self.dup_row = dup_row
         self.edges = list(edges)
         self.carried = carried
@@ -434,6 +434,8 @@ class _FakeGraph:
         #: gained when they stopped being silently structural.
         self.dup_status = dup_status
         self.dup_is_operator = dup_is_operator
+        self.dup_kcid = dup_kcid
+        self.canon_kcid = canon_kcid
         #: The duplicate's own LABELS — the one class `properties(d)` cannot see.
         self.dup_labels = tuple(dup_labels)
         #: The duplicate's own `provenanceSource` — the OTHER provenance pointer,
@@ -450,12 +452,13 @@ class _FakeGraph:
         self.dup_props = dup_props
 
     @staticmethod
-    def _to_query_row(row, status, is_operator, prov_source=None):
+    def _to_query_row(row, status, is_operator, prov_source=None, kind_concept_id=None):
         """The fixture's 12-tuple → the QUERY's column order.
 
         `_COLUMNS` is the fixture order (evidence×10, confidence, pointKind);
-        the Cypher selects evidence×10, `status`, `is_operator`, confidence,
-        pointKind (and `properties(d)` for the duplicate). Keeping the fixtures
+        the Cypher selects evidence×10, `status`, `is_operator`,
+        `provenanceSource`, confidence, pointKind, kindConceptId (and
+        `properties(d)` for the duplicate). Keeping the fixtures
         at the shorter shape means a test can write `_CANON_ROW` without
         knowing the query's column count — but the fake must translate, or a
         column added to the SELECT silently shifts every field one place (which
@@ -464,8 +467,8 @@ class _FakeGraph:
         base = tuple(row)
         assert len(base) == 12, f"fixture row is {len(base)} wide, expected 12"
         # query order: evidence×10, status, is_operator, provenanceSource,
-        # confidence, pointKind
-        return (*base[:10], status, is_operator, prov_source, *base[10:])
+        # confidence, pointKind, kindConceptId
+        return (*base[:10], status, is_operator, prov_source, *base[10:], kind_concept_id)
 
     def apply_slot(self, props: dict) -> None:
         """Simulate a slot write landing: the read-back must SEE it."""
@@ -504,17 +507,18 @@ class _FakeGraph:
             return SimpleNamespace(
                 result_set=[(*self._to_query_row(
                     self.dup_row, self.dup_status, self.dup_is_operator,
-                    self.dup_prov_source),
+                    self.dup_prov_source, self.dup_kcid),
                     self.dup_props, list(self.dup_labels))])
         if "c.extractedFrom" in q:
             # `canon_row=None` is the "canonical cannot be read" arm;
             # `canon_rows` covers the id-carried-by-two-nodes arm.
             if self.canon_rows is not None:
                 return SimpleNamespace(result_set=[
-                    self._to_query_row(r, None, None) for r in self.canon_rows])
+                    self._to_query_row(r, None, None, None, self.canon_kcid)
+                    for r in self.canon_rows])
             return SimpleNamespace(
                 result_set=[] if self.canon_row is None else [
-                    self._to_query_row(self.canon_row, None, None)])
+                    self._to_query_row(self.canon_row, None, None, None, self.canon_kcid)])
         if "-[:extractedFrom]->(s)" in q:
             return SimpleNamespace(
                 result_set=[[t] for t in self.canon_prov_targets])
@@ -2269,3 +2273,17 @@ def test_a_COPIED_only_fold_says_what_was_copied_and_names_the_bounds(
     assert "copied quote" in said, said
     assert "no per-occurrence evidence" not in said, said
     assert "#12146" in said and "createdAt" in said, said
+
+
+def test_differing_kind_concept_id_is_disclosed_as_residual():
+    """[P2] 3: a duplicate Point with a distinct kindConceptId discloses it
+    in support/residual rather than silently dropping it on delete."""
+    graph = _FakeGraph(
+        dup_kcid="cpt_dup_observation",
+        canon_kcid="cpt_canon_statement",
+    )
+    out = capture_fold.carry_fold_evidence(
+        _FakeProj(graph), "pt_dup", "pt_canon", sdk=_FakeSDK(),
+    )
+    assert out["ok"] is True, out
+    assert any("kindConceptId" in r for r in out["residual"]), out["residual"]

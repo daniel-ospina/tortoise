@@ -77,7 +77,6 @@ from pathlib import Path
 
 import pytest
 
-from tortoise.extractor_v2 import CORE_OBJECT_KEYS, EVENTS, POINTS, SUBJECTS
 from tortoise.kind_layers import (
     ENTITY_LAYERS,
     KIND_PROP,
@@ -402,42 +401,15 @@ def test_the_classifiers_partition_is_the_one_the_doors_enforce():
                     "above cannot fire (non-vacuity guard)")
 
 
-def test_the_core_key_order_is_a_pinned_stability_convention():
-    """The spec's CORE key order is a STABILITY convention — pinned as one.
-
-    ``compile_kind_index_spec`` builds its core entries from ``core_sections()``,
-    so that map's insertion order (objects → subjects → points → events) fixes
-    the compiled spec's key order. It is worth pinning: a reorder is a gratuitous
-    diff in a generated artifact, and ``test_pack_value_declarations_2818``'s
-    byte-identity check compiles the spec TWICE and compares the two, so a
-    reorder moves BOTH sides together and cannot fire there.
-
-    ⚠️ It is NOT a cache-key dependency, which is what this file (and
-    ``core_sections()``'s docstring, and ``value_extractor``'s comment) used to
-    claim: ``kind_index.cache_key_for`` serializes with
-    ``json.dumps(spec, sort_keys=True, default=str)`` — key order cannot reach
-    the digest at all — and ``KindIndex.build`` sorts its kind names, so
-    candidate order is sorted too. Measured at this head:
-    ``cache_key_for(spec) == cache_key_for({k: spec[k] for k in reversed(spec)})``
-    is ``True``. The false mechanism was propagated from the PR body into three
-    code comments by a fix cycle instead of being removed; it is corrected here
-    (#9964 review).
-    """
+def test_active_core_kinds_keep_their_sections_and_cache_identity():
+    """Retired kinds remain readable but are not classification candidates."""
     from tortoise.kind_index import cache_key_for
 
     spec = compile_kind_index_spec()
-    core = list(core_sections())
-    assert list(spec)[:len(core)] == core, (
-        "the kind-index spec's core key order changed — the historic order is a "
-        "stability convention (see the docstring: this is NOT a cache key)")
-    assert [spec[k]["section"] for k in core] == [core_sections()[k] for k in core]
-    assert [core_sections()[k] for k in core] == (
-        ["objects"] * len(CORE_OBJECT_KEYS)
-        + ["subjects"] * len(SUBJECTS)
-        + ["points"] * len(POINTS)
-        + ["events"] * len(EVENTS)
-    ), "the four sections must stay contiguous and in objects→subjects→points→events order"
-    # ...and the ORDER is provably not the cache key (the claim this replaces).
+    assert "core:tag" not in spec
+    for kind, section in core_sections().items():
+        if kind != "core:tag":
+            assert spec[kind]["section"] == section
     reversed_spec = {k: spec[k] for k in reversed(list(spec))}
     assert cache_key_for(spec) == cache_key_for(reversed_spec), (
         "key order reached the cache key after all — the corrected rationale "

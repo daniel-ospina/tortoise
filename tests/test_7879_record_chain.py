@@ -538,9 +538,25 @@ def test_a_live_write_lands_in_the_record_with_its_vector(schema, armed, tenant)
         "no `journal_event` position row — the fold consumed the record but did "
         "not file its own ledger entry, which is what every reader uses to say "
         "whether a tenant's record holds its journal")
-    assert _count(schema, "node_identity", tenant)[0] == 1, (
-        "no `node_identity` row — the point's identity FK is what makes the "
-        "row reachable at all (#9881)")
+    # ⛔ SCOPED TO (label, key), not a bare row count (#15783). The claim is
+    # "THIS point has the identity row its FK needs" — the original bare
+    # `count(*) == 1` pinned the incidental shape of an identity table that held
+    # nothing else for the tenant. It no longer does: the SKOS Type Scheme seed
+    # files `Concept` rows in `node_identity` on the first record write (~170 of
+    # them, #15783), so the bare count reads 170 and the leg reds on a correct
+    # write. Measured on the required `test-record-postgres` leg. The behaviour
+    # defended is unchanged and is now asserted exactly: the point's own row
+    # exists (#9881's reachability).
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM public.node_identity "
+            "WHERE org_id=%s AND graph_id=%s AND node_label='Point' "
+            "AND node_key=%s", (*tenant, point_id))
+        point_identity = cur.fetchone()[0]
+    assert point_identity == 1, (
+        "no `node_identity` row for THIS point — the point's identity FK is "
+        f"what makes the row reachable at all (#9881): {point_identity!r} "
+        "rows for (label='Point', key=the written id)")
 
 
 # ── 2. the READ half, through the shipped searcher ─────────────────────────

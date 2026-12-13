@@ -15975,8 +15975,11 @@ class TestHostedErrorBoundary16026:
                 "quota count failed: could not read plan table limits_v2")
 
         import tortoise.quota as quota_mod
-        monkeypatch.setattr(quota_mod, "count_org_usage", _boom_count)
-        r = client.post("/v1/sessions", json={"harness": "claude", **conv})
+        # Keep the fixture's offline extractor active across arms. A global
+        # undo sends keyless CI down the store-only path before the cost cap.
+        with monkeypatch.context() as arm:
+            arm.setattr(quota_mod, "count_org_usage", _boom_count)
+            r = client.post("/v1/sessions", json={"harness": "claude", **conv})
         assert r.status_code == 500, r.text
         detail = r.json()["detail"]
         for leak in ("limits_v2", "plan table", "QuotaCheckError", "quota count"):
@@ -15987,20 +15990,19 @@ class TestHostedErrorBoundary16026:
         assert sub and "err_" in sub, (sub, r.text)
 
         # ── arm 2: the cohort cost cap ───────────────────────────────────────
-        monkeypatch.undo()
         import tortoise.cohort_cost as cc
 
         def _boom_cap(_org):
             raise QuotaCheckError("cohort ledger unreadable: table cohort_spend")
 
-        monkeypatch.setattr(cc, "enforce_cohort_cost_cap", _boom_cap)
-        r = client.post("/v1/sessions",
-                        json={"harness": "claude", "session_id": "arm2", **conv})
+        with monkeypatch.context() as arm:
+            arm.setattr(cc, "enforce_cohort_cost_cap", _boom_cap)
+            r = client.post("/v1/sessions",
+                            json={"harness": "claude", "session_id": "arm2", **conv})
         assert r.status_code == 500, r.text
         assert "cohort_spend" not in r.text and "err_" in r.json()["detail"]
 
         # ── arm 3: an unexpected exception, straight out of the route ────────
-        monkeypatch.undo()
 
         def _boom_slot(*_a, **_k):
             raise RuntimeError(

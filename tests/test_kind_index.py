@@ -147,7 +147,9 @@ class TestKindIndexBuild:
         # REDs if the deformation returns. Core sections it as an event.
         assert "dev:deployment" not in spec
         assert spec["core:deployment"]["section"] == "events"
-        assert spec["dev:api"] is not None
+        # #15715 (#15783): dev:api is kindDef-less under product-strategy:interface
+        # so it is suppressed from the classify-later kNN index.
+        assert "dev:api" not in spec
         assert spec["marketing:keyword"]["section"] == "objects"
         assert spec["marketing:contentCalendar"]["section"] == "objects"
         assert spec["pm:kanbanBoard"]["section"] == "objects"
