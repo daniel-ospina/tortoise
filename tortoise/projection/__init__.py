@@ -9086,15 +9086,18 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     # reason ``DirectEdgeCreated``/``DirectEdgeRepoint`` are listed above. It
     # is NOT in ``_NO_PROJECTION_FOLD``: the graph engines DO fold it.
     "EdgeMessageChanged",
-    # #15781: SKOS taxonomy records are folded by both graph engines
+    # #15781, #15782: SKOS taxonomy records are folded by both graph engines
     # (``_upsert_concept_scheme`` / ``_upsert_concept`` / ``_update_concept`` /
-    # ``_fold_concept_superseded`` / ``_fold_concept_linked``), with no entry in
+    # ``_fold_concept_superseded`` / ``_fold_concept_linked`` /
+    # ``_fold_entity_tagged`` / ``_fold_entity_untagged``), with no entry in
     # the Point-only ``{id: point}`` index.
     "ConceptSchemeUpserted",
     "ConceptCreated",
     "ConceptUpdated",
     "ConceptSuperseded",
     "ConceptLinked",
+    "EntityTagged",
+    "EntityUntagged",
 })
 
 
@@ -14630,6 +14633,14 @@ class FalkorProjection(
             matched, _reason = self._fold_concept_linked(ev)
             if matched == 0:
                 _skip()
+        elif t == "EntityTagged":
+            matched, _reason = self._fold_entity_tagged(ev)
+            if matched == 0:
+                _skip()
+        elif t == "EntityUntagged":
+            matched, _reason = self._fold_entity_untagged(ev)
+            if matched == 0:
+                _skip()
         elif t in _NO_PROJECTION_FOLD:
             # Recognized, intentionally folded elsewhere or not at all: the
             # audit-only markers and the JSONL-only batch snapshot replayed
@@ -17105,6 +17116,7 @@ class FalkorProjection(
         # staleness rule (#3722 review P2) in the SAME seq space pass 1a uses.
         entity_link_events: list[tuple[int, dict]] = []
         concept_link_events: list[tuple[int, dict]] = []
+        concept_tag_timeline: list[tuple[int, str, dict]] = []
         # #2488: ONE cross-family deferred list for point re-stamp folds —
         # PointSuperseded (#2423) + PointInvalidated (#2488) — carrying the
         # journal (enumerate) seq: the trailing sweep's survivor rule and
@@ -17890,9 +17902,14 @@ class FalkorProjection(
             elif t == "ConceptUpdated":
                 self._update_concept(ev)
             elif t == "ConceptSuperseded":
-                self._fold_concept_superseded(ev)
+                self._fold_concept_superseded(ev, repoint_edges=False)
+                concept_tag_timeline.append((seq, "supersede", ev))
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
+            elif t == "EntityTagged":
+                concept_tag_timeline.append((seq, "tag", ev))
+            elif t == "EntityUntagged":
+                concept_tag_timeline.append((seq, "untag", ev))
             elif t in _NO_PROJECTION_FOLD:
                 # Recognized, intentionally not folded here — the audit-only
                 # markers and the JSONL-only batch snapshot (replayed in pass
@@ -19439,6 +19456,27 @@ class FalkorProjection(
             entity_link_events, hard_delete_seqs)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
+        for _seq, _kind, _tev in sorted(concept_tag_timeline, key=lambda item: item[0]):
+            if _kind == "tag":
+                self._fold_entity_tagged(_tev)
+            elif _kind == "untag":
+                self._fold_entity_untagged(_tev)
+            elif _kind == "supersede":
+                _merged_into = _tev.get("merged_into") or _tev.get("mergedInto")
+                _sup_by = _tev.get("superseded_by", _tev.get("supersededBy")) or _merged_into
+                _has_merge = (
+                    _merged_into is not None
+                    or "absorbed_alt_labels" in _tev
+                    or "absorbedAltLabels" in _tev
+                )
+                if _sup_by and _has_merge and isinstance(_tev.get("id"), str):
+                    self._repoint_superseded_concept_tags(
+                        _tev["id"],
+                        str(_sup_by),
+                        absorbed_alt_labels=_tev.get(
+                            "absorbed_alt_labels", _tev.get("absorbedAltLabels")
+                        ),
+                    )
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
@@ -20924,6 +20962,103 @@ class FalkorProjection(
                 limit=limit,
             )
 
+    def _materialize_skos_from_record_view(
+        self,
+        view: Any,
+        *,
+        kept_nodes: set[tuple[str, str]] | None = None,
+    ) -> None:
+        """Materialize SKOS schemes, concepts, and Concept-endpoint edges from *view* (#15782)."""
+        from tortoise.cache_projection import KEY_PROPERTY
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
+        from tortoise.security import validate_rel_type
+
+        schemes = tuple(getattr(view, "skos_schemes", ()) or ())
+        concepts = tuple(getattr(view, "skos_concepts", ()) or ())
+        skos_rels = tuple(getattr(view, "skos_relations", ()) or ())
+        if not schemes and not concepts and not skos_rels:
+            return
+
+        scheme_roles: dict[str, str] = {}
+        for raw_scheme in schemes:
+            s = dict(raw_scheme)
+            if s.get("id") and s.get("role"):
+                scheme_roles[str(s["id"])] = str(s["role"])
+            self._upsert_concept_scheme(s)
+
+        for raw_concept in concepts:
+            c = dict(raw_concept)
+            sid = str(c.get("scheme_id") or c.get("schemeId") or "")
+            if "scheme_role" not in c and "schemeRole" not in c and sid in scheme_roles:
+                c["scheme_role"] = scheme_roles[sid]
+            props = c.get("props")
+            if isinstance(props, str):
+                try:
+                    props = json.loads(props)
+                except Exception:
+                    props = {}
+            if isinstance(props, dict) and "scope_note" in props and "scope_note" not in c:
+                c["scope_note"] = props["scope_note"]
+            alts = c.get("alt_labels")
+            if isinstance(alts, str):
+                with contextlib.suppress(Exception):
+                    c["alt_labels"] = json.loads(alts)
+            beh = c.get("behavior")
+            if isinstance(beh, str):
+                try:
+                    c["behavior"] = json.loads(beh)
+                except Exception:
+                    c["behavior"] = None
+            c.pop("embedding", None)
+            c.pop("embedding_vec", None)
+            self._upsert_concept(c)
+            if c.get("status") == "superseded":
+                self._fold_concept_superseded(c, repoint_edges=False)
+
+        for raw_rel in skos_rels:
+            rel = dict(raw_rel)
+            src_label = rel.get("src_label")
+            tgt_label = rel.get("tgt_label")
+            rel_type = rel.get("rel_type")
+            src_key = rel.get("src_key")
+            tgt_key = rel.get("tgt_key")
+            if src_label == "Concept" and tgt_label == "Concept":
+                self._fold_concept_linked(rel)
+                continue
+            if (
+                src_label in TOPIC_ENTITY_LABELS
+                and tgt_label == "Concept"
+                and isinstance(rel_type, str)
+                and isinstance(src_key, str)
+                and isinstance(tgt_key, str)
+            ):
+                if kept_nodes is not None and (src_label, src_key) not in kept_nodes:
+                    continue
+                validate_rel_type(rel_type)
+                src_kp = KEY_PROPERTY[src_label]
+                idx = int(rel.get("idx") or 0)
+                props = rel.get("props")
+                if isinstance(props, str):
+                    try:
+                        props = json.loads(props)
+                    except Exception:
+                        props = {}
+                props_dict = dict(props) if isinstance(props, dict) else {}
+                props_dict.pop("embedding", None)
+                self._exec_skos_cypher(
+                    self.g,
+                    f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
+                    "(tgt:Concept {id:$tgt_key}) "
+                    f"MERGE (src)-[r:{rel_type} {{idx:$idx}}]->(tgt) "
+                    "SET r += $props",
+                    {
+                        "src_key": src_key,
+                        "tgt_key": tgt_key,
+                        "idx": idx,
+                        "props": props_dict,
+                    },
+                )
+
     def _project_record_view(self, view, *, confirm_destructive: bool = False,
                             declare: bool = True, scope: str = "",
                             limit: int | None = None) -> dict:
@@ -21051,6 +21186,12 @@ class FalkorProjection(
                     "rebuild_from_record: re-derived EP pairs from the record's "
                     "baseline triple — %s (#13207)",
                     self._hydrated_baselines)
+            self._materialize_skos_from_record_view(
+                view,
+                kept_nodes=(
+                    {(n.label, n.key) for n in nodes} if limit is not None else None
+                ),
+            )
             # ⛔ `#11747` review, finding 1 — the DROP is REPORTED, never silent,
             # and the report comes from a run that RAN. `node_statement` refuses
             # a vector on a label no query leg serves (it could never be read), so

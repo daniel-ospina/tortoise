@@ -2161,6 +2161,12 @@ class RecordView:
     #: Empty is a legitimate value — a graph with no event stream folds nothing,
     #: which is exactly the pre-#10198 behaviour.
     lifecycle_events: tuple[LifecycleEvent, ...] = ()
+    #: SKOS schemes, concepts, and Concept-endpoint relations (Concept->Concept
+    #: and cross-layer Entity-[:TAGGED]->Concept) carried for ``record-restore``
+    #: (#15781, #15782). Empty when a caller constructs a node-only view.
+    skos_schemes: tuple[Mapping[str, Any], ...] = ()
+    skos_concepts: tuple[Mapping[str, Any], ...] = ()
+    skos_relations: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def record_keys(self) -> tuple[tuple[str, str], ...]:
@@ -3977,13 +3983,25 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
     # the two-answer split, on the label this change added.
     if any(_label in EVENT_STREAM_FOLDS for _label in labels_t):
         events = _lifecycle_events(cur, org_id=org_id, graph_id=graph_id)
-    return RecordView(nodes=apply_event_stream_folds(nodes, events),
-                      relations=tuple(relations), lifecycle_events=events)
+    skos = _read_skos_view_with_cursor(cur, org_id=org_id, graph_id=graph_id)
+    skos_rels = tuple(
+        r for r in skos["relations"]
+        if r.get("src_label") == "Concept" or r.get("src_label") in labels_t
+    )
+    return RecordView(
+        nodes=apply_event_stream_folds(nodes, events),
+        relations=tuple(relations),
+        lifecycle_events=events,
+        skos_schemes=skos["schemes"],
+        skos_concepts=skos["concepts"],
+        skos_relations=skos_rels,
+    )
 
 
-def read_skos_view(conn: Any, *, org_id: str, graph_id: str) -> dict[str, tuple[dict[str, Any], ...]]:
-    """Read Postgres SKOS ``concept_scheme``, ``concept``, and Concept edges for one tenant scope."""
-    cur = _rp.scope_connection(conn, org_id)
+def _read_skos_view_with_cursor(
+    cur: Any, *, org_id: str, graph_id: str,
+) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Read Postgres SKOS schemes, concepts, and Concept-endpoint edges with *cur*."""
     schemes = tuple(_rows(
         cur,
         "SELECT * FROM public.concept_scheme WHERE org_id = %s AND graph_id = %s ORDER BY id",
@@ -3994,15 +4012,31 @@ def read_skos_view(conn: Any, *, org_id: str, graph_id: str) -> dict[str, tuple[
         "SELECT * FROM public.concept WHERE org_id = %s AND graph_id = %s ORDER BY node_key",
         (org_id, graph_id),
     ))
-    relations = tuple(_rows(
+    raw_relations = _rows(
         cur,
         f"SELECT * FROM public.{RELATION_TABLE} "
         "WHERE org_id = %s AND graph_id = %s "
-        "AND src_label = 'Concept' AND tgt_label = 'Concept' "
+        "AND ((src_label = 'Concept' AND tgt_label = 'Concept') "
+        "OR (tgt_label = 'Concept' "
+        "AND src_label IN ('Point', 'Object', 'Subject', 'Event', 'Source') "
+        "AND NOT (src_label = 'Point' AND src_key IN ("
+        "SELECT node_key FROM public.point "
+        "WHERE org_id = %s AND graph_id = %s AND cache_tier <> 'graph'"
+        ")))) "
         "ORDER BY rel_type, src_key, tgt_key",
-        (org_id, graph_id),
-    ))
+        (org_id, graph_id, org_id, graph_id),
+    )
+    relations = tuple(
+        r for r in raw_relations
+        if r.get("src_label") == "Concept" or r.get("tgt_label") == "Concept"
+    )
     return {"schemes": schemes, "concepts": concepts, "relations": relations}
+
+
+def read_skos_view(conn: Any, *, org_id: str, graph_id: str) -> dict[str, tuple[dict[str, Any], ...]]:
+    """Read Postgres SKOS ``concept_scheme``, ``concept``, and Concept edges for one tenant scope."""
+    cur = _rp.scope_connection(conn, org_id)
+    return _read_skos_view_with_cursor(cur, org_id=org_id, graph_id=graph_id)
 
 
 def _rows(cur: Any, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:

@@ -415,8 +415,14 @@ _STATED_OTHER_WRITERS = {
     "link_source_to_event": _PROVENANCE_REASON,
     "link_source_to_legacy_event": _PROVENANCE_REASON,
     "_sync_tags":
-        "`TAGGED` edges + a `:Tag` MERGE, written from `create_point`'s own "
-        "declared scope",
+        "`TAGGED` edges + `:Concept` MERGE, delegates to `_sync_entity_tags`",
+    "_sync_entity_tags":
+        "`TAGGED` edges + `:Concept` MERGE across all 5 entity layers, written "
+        "from callers' declared `_live_write_scope` or replay",
+    "_fold_concept_linked":
+        "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
+    "_fold_entity_tagged":
+        "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
 }
 
 _WRITE_KEYWORDS = ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE ")

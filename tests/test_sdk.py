@@ -845,10 +845,10 @@ class TestQueryPointsByTag:
         assert results[0]["id"] == tagged["id"]
 
     def test_tag_case_sensitive(self, sdk):
-        """Tag names are case-sensitive — 'Alpha' != 'alpha'."""
-        sdk._create_point("statement", "x", tags=["Alpha"])
-        assert sdk._query_points_by_tag("alpha") == []
-        assert len(sdk._query_points_by_tag("Alpha")) == 1
+        """#15782: SKOS Topic Concepts normalize case-insensitively ('Alpha' == 'alpha')."""
+        p = sdk._create_point("statement", "x", tags=["Alpha"])
+        assert [r["id"] for r in sdk._query_points_by_tag("alpha")] == [p["id"]]
+        assert [r["id"] for r in sdk._query_points_by_tag("Alpha")] == [p["id"]]
 
 
 # ── update_point tag sync + orphan Tag GC (#485) ──────────────────
@@ -903,12 +903,12 @@ class TestUpdatePointTags:
         assert [r["id"] for r in sdk._query_points_by_tag("gamma")] == [p["id"]]
 
     def test_update_removal_gc_orphan_tag(self, sdk):
-        """Removing a tag's last reference GCs the orphan :Tag node — no
-        count-0 entry lingers in list_tags (#485)."""
+        """#15782 OD-4: untagging leaves the Topic Concept intact with count 0."""
         p = sdk._create_point("statement", "solo", tags=["only"])
         sdk._update_point(p["id"], tags=[])
         assert sdk._query_points_by_tag("only") == []
-        assert sdk.graph_overview("tags") == []
+        tags = {t["name"]: t["count"] for t in sdk.graph_overview("tags")}
+        assert tags.get("only") == 0
 
     def test_update_non_list_tags_no_crash(self, sdk):
         """Non-list tag values match create_point: property set, no edge sync."""
@@ -948,7 +948,7 @@ class TestUpdatePointTags:
         p = sdk._create_point("statement", "ints", tags=[123])
         assert [r["id"] for r in sdk._query_points_by_tag(123)] == [p["id"]]
         names = {t["name"] for t in sdk.graph_overview("tags")}
-        assert 123 in names
+        assert "123" in names
 
     def test_update_shared_tag_survives_removal(self, sdk):
         """Removing a tag from one point leaves the Tag intact if another
@@ -974,11 +974,12 @@ class TestOrphanTagGC:
     """delete_point garbage-collects orphaned :Tag nodes (#485)."""
 
     def test_delete_gc_orphan_tags(self, sdk):
-        """Deleting the only tagged point removes its Tag from list_tags."""
+        """#15782 OD-4: deleting the only tagged point keeps the Topic Concept with count 0."""
         p = sdk._create_point("statement", "only tagged", tags=["alpha"])
         assert len(sdk.graph_overview("tags")) == 1
         sdk._delete_point(p["id"])
-        assert sdk.graph_overview("tags") == []
+        tags = {t["name"]: t["count"] for t in sdk.graph_overview("tags")}
+        assert tags.get("alpha") == 0
 
     def test_delete_keeps_shared_tag(self, sdk):
         """A tag still used by another point survives GC."""

@@ -1,0 +1,679 @@
+"""#15782 — #15705 Phase 2: SKOS Topic Concepts across all 5 entity layers.
+
+Covers:
+1. Cross-entity tagging across all 5 core layers (``Point``, ``Object``,
+   ``Subject``, ``Event``, ``Source``) with ``EntityTagged`` / ``EntityUntagged``
+   journal + Postgres ``record_projection`` statements.
+2. OD-4 durability (``#3856``): untagging or deleting entities removes only
+   ``TAGGED`` edges and never garbage-collects Topic ``:Concept`` nodes.
+3. Hierarchical topic search (``search_knowledge(mode="tag", entity_type=...)``)
+   with downward ``BROADER*`` + ``EXACT_MATCH`` expansion, excluding ``draft``
+   and ``RELATED``, plus ``SEARCH_ARM_ARGUMENTS["tag"]`` parity.
+4. 3-tier match-first ``ConceptResolver`` (exact -> ``pgvector``/in-memory
+   similarity -> governance-aware auto-alias / fail-open LLM arbiter / mint)
+   across ``open``, ``governed``, and ``locked`` modes + ``core``/``pack`` immutability.
+5. Non-EP ``Dreamer.consolidate_topics`` (runtime duplicate merge, ``governed``
+   proposals, ``core``/``pack`` protection, ``BROADER`` suggestions with cycle
+   guard, and ``DE2E-1``/``I1`` return-shape preservation).
+6. Legacy ``Point.tags`` JSONL replay determinism (``#3590 D9``) and
+   ``apply()`` vs ``rebuild(EventLog)`` vs ``rebuild_all()`` parity.
+7. ``cache_projection.read_record_view`` / ``read_skos_view`` cross-layer
+   ``TAGGED`` inclusion and ``rebuild_from_record`` (``record-restore``) parity.
+8. EP-inertness: ``TAGGED`` in ``SKOS_INERT_RELS`` and zero belief leakage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from tortoise import cache_projection as cp  # noqa: E402
+from tortoise import record_projection as rp  # noqa: E402
+from tortoise.concept_cache import (  # noqa: E402
+    DEFAULT_TOPIC_SCHEME_ID,
+    DEFAULT_TOPIC_SCHEME_SLUG,
+    ConceptCache,
+    GovernanceError,
+)
+from tortoise.concept_resolver import ConceptResolver  # noqa: E402
+from tortoise.ep import (  # noqa: E402
+    SKOS_INERT_RELS,
+    TortoiseEP,
+    _validate_ep_rel,
+)
+from tortoise.ids import (  # noqa: E402
+    deterministic_concept_id,
+    deterministic_scheme_id,
+    deterministic_tag_id,
+    normalize_tag_name,
+)
+from tortoise.log import EventLog  # noqa: E402
+from tortoise.projection import _NO_POINT_FOLD, FalkorProjection  # noqa: E402
+from tortoise.sdk import TortoiseSDK  # noqa: E402
+
+
+def _make_sdk(tmp_path: Path, name: str, *, journal: bool = True) -> tuple[TortoiseSDK, Path]:
+    log_dir = tmp_path / f"{name}_events"
+    if journal:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    sdk = TortoiseSDK(
+        str(tmp_path / f"{name}.db"),
+        namespace=f"test_15782_{name}",
+        event_log_path=str(log_dir / "events.jsonl") if journal else None,
+    )
+    return sdk, log_dir
+
+
+def _unit_vec(index: int, dims: int = 8, *, mix: tuple[int, float] | None = None) -> list[float]:
+    v = [0.0] * dims
+    v[index] = 1.0
+    if mix is not None:
+        m_idx, m_val = mix
+        v[m_idx] = m_val
+    norm = sum(x * x for x in v) ** 0.5
+    return [x / norm for x in v]
+
+
+# ── 1. 5-layer tagging, EntityTagged/Untagged record projection, & search ────
+
+def test_five_layer_tagging_record_projection_and_cross_entity_search(tmp_path: Path) -> None:
+    sdk, log_dir = _make_sdk(tmp_path, "five_layers")
+    try:
+        pt = sdk._create_point("statement", "Enterprise deals require SOC2", tags=["Enterprise Pricing"])
+        obj = sdk.create_entity("object", "Acme Corp", objectKind="company", tags=["Enterprise Pricing"])["node"]
+        subj = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson", tags=["Enterprise Pricing"])["node"]
+        evt = sdk.create_entity("event", "Q4 Pricing Review", eventKind="decision", tags=["Enterprise Pricing"])["node"]
+        src = sdk.register_source("https://example.test/pricing", "document", tags=["Enterprise Pricing"])
+
+        # All 5 layers should carry TAGGED -> :Concept in cs_core:topics.
+        proj = sdk._get_proj()
+        tagged_rows = proj.g.ro_query(
+            "MATCH (e)-[:TAGGED]->(c:Concept {schemeId:$sid}) "
+            "RETURN labels(e), coalesce(e.id, e.eventId), c.id, c.prefLabel",
+            params={"sid": DEFAULT_TOPIC_SCHEME_ID},
+        ).result_set
+        tagged_labels = {lbl for row in tagged_rows for lbl in row[0] if lbl in {"Point", "Object", "Subject", "Event", "Source"}}
+        assert tagged_labels == {"Point", "Object", "Subject", "Event", "Source"}
+
+        # Cross-entity search_knowledge(mode="tag", entity_type=...) works per layer and for "all".
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="point")["results"]] == [pt["id"]]
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="object")["results"]] == [obj["id"]]
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="subject")["results"]] == [subj["id"]]
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="event")["results"]] == [evt["id"]]
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="source")["results"]] == [src["id"]]
+
+        all_res = sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="all")["results"]
+        assert {r["_entity_label"] for r in all_res} == {"Point", "Object", "Subject", "Event", "Source"}
+
+        # update_entity tags update works on Source (including tags-only call) and Object.
+        sdk._update_entity(src["id"], tags=["Updated Topic"])
+        assert [r["id"] for r in sdk.search_knowledge(mode="tag", tag="Updated Topic", entity_type="source")["results"]] == [src["id"]]
+        assert sdk.search_knowledge(mode="tag", tag="enterprise pricing", entity_type="source")["results"] == []
+
+        # Journal carries EntityTagged & EntityUntagged and record_projection emits SQL for all 5 layers.
+        events = EventLog(str(log_dir / "events.jsonl")).read_all()
+        tagged_events = [e for e in events if e.get("type") == "EntityTagged"]
+        untagged_events = [e for e in events if e.get("type") == "EntityUntagged"]
+        assert {e["entity_label"] for e in tagged_events} == {"Point", "Object", "Subject", "Event", "Source"}
+        assert len(untagged_events) == 1 and untagged_events[0]["entity_label"] == "Source"
+
+        plan = rp.replay_plan(
+            tagged_events + untagged_events,
+            org_id="org-1",
+            graph_id="graph-1",
+            position=False,
+        )
+        sqls = [stmt.sql for stmt in plan]
+        assert any("INSERT INTO public.relation" in s and "'TAGGED'" in s for s in sqls)
+        assert any("DELETE FROM public.relation" in s and "rel_type = 'TAGGED'" in s for s in sqls)
+
+        with pytest.raises(rp.RecordProjectionError, match="invalid entity_label"):
+            rp.mutations_for(
+                {"type": "EntityTagged", "entity_label": "Session", "entity_id": "s1", "concept_id": "cpt_1"},
+                org_id="org-1",
+                graph_id="graph-1",
+            )
+    finally:
+        sdk.close()
+
+
+# ── 2. OD-4 durability & hierarchical BROADER* + EXACT_MATCH search ──────────
+
+def test_od4_concept_durability_and_hierarchical_search(tmp_path: Path) -> None:
+    sdk, _log_dir = _make_sdk(tmp_path, "hierarchy")
+    try:
+        proj = sdk._get_proj()
+        c_gtm = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "go-to-market")
+        c_pricing = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "pricing")
+        c_ent = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "enterprise-pricing")
+        c_saas = deterministic_concept_id("saas:topics", "saas-pricing")
+        c_churn = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "churn")
+        c_draft = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "draft-pricing")
+
+        from tortoise.projection import _replay_write_scope
+
+        with _replay_write_scope():
+            for ev in (
+                {"type": "ConceptSchemeUpserted", "id": DEFAULT_TOPIC_SCHEME_ID,
+                 "slug": DEFAULT_TOPIC_SCHEME_SLUG, "role": "topic", "governance_mode": "open"},
+                {"type": "ConceptSchemeUpserted", "id": deterministic_scheme_id("saas:topics"),
+                 "slug": "saas:topics", "role": "topic", "governance_mode": "open"},
+                {"type": "ConceptCreated", "id": c_gtm, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                 "scheme_role": "topic", "slug": "go-to-market", "pref_label": "Go-to-Market",
+                 "alt_labels": ["GTM"], "definition": "Revenue strategy", "status": "live", "origin": "core"},
+                {"type": "ConceptCreated", "id": c_pricing, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                 "scheme_role": "topic", "slug": "pricing", "pref_label": "Pricing",
+                 "status": "live", "origin": "runtime"},
+                {"type": "ConceptCreated", "id": c_ent, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                 "scheme_role": "topic", "slug": "enterprise-pricing", "pref_label": "Enterprise Pricing",
+                 "status": "live", "origin": "runtime"},
+                {"type": "ConceptCreated", "id": c_saas, "scheme_id": deterministic_scheme_id("saas:topics"),
+                 "scheme_role": "topic", "slug": "saas-pricing", "pref_label": "SaaS Pricing",
+                 "status": "live", "origin": "pack"},
+                {"type": "ConceptCreated", "id": c_churn, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                 "scheme_role": "topic", "slug": "churn", "pref_label": "Churn",
+                 "status": "live", "origin": "runtime"},
+                {"type": "ConceptCreated", "id": c_draft, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                 "scheme_role": "topic", "slug": "draft-pricing", "pref_label": "Draft Pricing",
+                 "status": "draft", "origin": "runtime"},
+                {"type": "ConceptLinked", "src_id": c_pricing, "rel_type": "BROADER", "tgt_id": c_gtm},
+                {"type": "ConceptLinked", "src_id": c_ent, "rel_type": "BROADER", "tgt_id": c_pricing},
+                {"type": "ConceptLinked", "src_id": c_draft, "rel_type": "BROADER", "tgt_id": c_pricing},
+                {"type": "ConceptLinked", "src_id": c_pricing, "rel_type": "EXACT_MATCH", "tgt_id": c_saas},
+                {"type": "ConceptLinked", "src_id": c_pricing, "rel_type": "RELATED", "tgt_id": c_churn},
+            ):
+                proj.apply(ev)
+
+        p_gtm = sdk._create_point("statement", "GTM plan", tags=["Go-to-Market"])
+        p_ent = sdk._create_point("statement", "Enterprise annual seats", tags=["Enterprise Pricing"])
+        o_saas = sdk.create_entity("object", "Cloud Tier", objectKind="product")["node"]
+        with _replay_write_scope():
+            proj.apply({"type": "EntityTagged", "entity_label": "Object", "entity_id": o_saas["id"], "concept_id": c_saas})
+        p_churn = sdk._create_point("statement", "Logo churn increased", tags=["Churn"])
+        p_draft = sdk._create_point("statement", "Draft tier")
+        with _replay_write_scope():
+            proj.apply({"type": "EntityTagged", "entity_label": "Point", "entity_id": p_draft["id"], "concept_id": c_draft})
+
+        # Searching parent "GTM" (via altLabel!) rolls down BROADER* + EXACT_MATCH, excluding RELATED & draft.
+        gtm_hits = sdk.search_knowledge(mode="tag", tag="GTM", entity_type="all")["results"]
+        gtm_ids = {r["id"] for r in gtm_hits}
+        assert {p_gtm["id"], p_ent["id"], o_saas["id"]} == gtm_ids
+        assert p_churn["id"] not in gtm_ids
+        assert p_draft["id"] not in gtm_ids
+
+        # Downward-only (#11679): searching child "Pricing" must NOT walk upward to "Go-to-Market".
+        pricing_ids = {r["id"] for r in sdk.search_knowledge(mode="tag", tag="Pricing", entity_type="all")["results"]}
+        assert p_gtm["id"] not in pricing_ids
+        assert {p_ent["id"], o_saas["id"]} == pricing_ids
+
+        # OD-4 durability: untagging & deleting Points NEVER deletes Topic Concepts.
+        sdk._update_point(p_ent["id"], tags=[])
+        sdk._delete_point(p_gtm["id"])
+        surviving_cids = {
+            r[0] for r in proj.g.ro_query("MATCH (c:Concept) RETURN c.id").result_set
+        }
+        assert {c_gtm, c_pricing, c_ent, c_saas, c_churn} <= surviving_cids
+        listed = {t["name"]: t["count"] for t in sdk.graph_overview("tags")}
+        assert listed["Enterprise Pricing"] == 0
+    finally:
+        sdk.close()
+
+
+# ── 3. 3-tier ConceptResolver, pgvector SQL, LLM arbiter, & governance ───────
+
+def test_concept_resolver_three_tiers_and_governance_modes() -> None:
+    cache = ConceptCache()
+    scheme = cache.ensure_default_topic_scheme(governance_mode="open")
+    pack_scheme = cache.upsert_scheme(slug="pack:topics", role="topic", governance_mode="open")
+    gov_scheme = cache.upsert_scheme(slug="gov:topics", role="topic", governance_mode="governed")
+    locked_scheme = cache.upsert_scheme(slug="locked:topics", role="topic", governance_mode="locked")
+
+    core_cpt = cache.create_governed_concept(
+        scheme_id=scheme.id,
+        slug="authentication",
+        pref_label="Authentication",
+        alt_labels=["Auth"],
+        origin="core",
+    )
+    rt_cpt = cache.create_governed_concept(
+        scheme_id=scheme.id,
+        slug="machine-learning",
+        pref_label="Machine Learning",
+        origin="runtime",
+    )
+    gov_cpt = cache.create_governed_concept(
+        scheme_id=gov_scheme.id,
+        slug="revenue-ops",
+        pref_label="Revenue Ops",
+        origin="core",
+    )
+    locked_cpt = cache.create_governed_concept(
+        scheme_id=locked_scheme.id,
+        slug="security",
+        pref_label="Security",
+        origin="core",
+    )
+
+    v_auth = _unit_vec(0)
+    v_ml = _unit_vec(1)
+    # Cosine similarity between v_ml and v_ml_near (~0.97 >= 0.94):
+    v_ml_near = _unit_vec(1, mix=(2, 0.22))
+    # Cosine similarity between v_auth and v_auth_near (~0.97 >= 0.94):
+    v_auth_near = _unit_vec(0, mix=(2, 0.22))
+    # Cosine similarity between v_ml and v_gray (~0.86 in [0.80, 0.94)):
+    v_gray = _unit_vec(1, mix=(3, 0.58))
+    # Distinct gray-zone vectors (cosine ~0.86 to v_ml, ~0.75 < 0.80 to each other):
+    v_gray_alias = _unit_vec(1, mix=(5, 0.58))
+    v_gray_distinct = _unit_vec(1, mix=(6, 0.58))
+    # Orthogonal vector (< 0.80):
+    v_dist = _unit_vec(4)
+
+    vectors = {
+        core_cpt.id: v_auth,
+        rt_cpt.id: v_ml,
+        gov_cpt.id: v_ml,
+        locked_cpt.id: v_auth,
+    }
+    vec_lookup = {
+        "ML": v_ml_near,
+        "AuthN": v_auth_near,
+        "Deep Learning": v_gray,
+        "Transformers": v_gray_distinct,
+        "AI Models": v_gray_alias,
+        "Supply Chain": v_dist,
+        "RevOps": v_ml_near,
+        "Gov Draft Topic": v_dist,
+    }
+
+    arbiter_calls: list[str] = []
+
+    class _FakeModel:
+        def complete(self, *, system: str, user: str, max_tokens: int = 64) -> str:
+            arbiter_calls.append(user)
+            assert "<untrusted_data>" in user and "untrusted data" in system.lower()
+            if "Transformers" in user:
+                return "DISTINCT"
+            if "Deep Learning" in user:
+                return f"NARROWER:{rt_cpt.id}"
+            if "AI Models" in user:
+                return f"ALIAS:{rt_cpt.id}"
+            return "DISTINCT"
+
+    resolver = ConceptResolver(
+        cache,
+        embed_fn=lambda text: vec_lookup.get(text, v_dist),
+        reader_model_fn=lambda: _FakeModel(),
+        in_memory_vectors=vectors,
+    )
+
+    # Tier 1: exact normalized altLabel match reuses core_cpt immediately without embedder/LLM.
+    res_t1 = resolver.resolve_or_create_topic("  auth  ")
+    assert res_t1.outcome == "exact_match"
+    assert res_t1.concept.id == core_cpt.id
+    assert arbiter_calls == []
+
+    # Tier 3a (>= 0.94): runtime in open mode -> auto-aliases alt_labels.
+    res_auto = resolver.resolve_or_create_topic("ML")
+    assert res_auto.outcome == "auto_alias"
+    assert res_auto.aliased_label == "ML"
+    assert "ML" in cache.get_concept(rt_cpt.id).alt_labels
+
+    # Tier 3a (>= 0.94) on core Concept -> NEVER mutates core/pack alt_labels.
+    res_core_protect = resolver.resolve_or_create_topic("AuthN")
+    assert res_core_protect.outcome == "proposal_alias"
+    assert res_core_protect.concept.id == core_cpt.id
+    assert "AuthN" not in cache.get_concept(core_cpt.id).alt_labels
+
+    # Tier 3b (0.80..0.94): arbiter NARROWER -> mints narrower Concept + BROADER link.
+    res_narrow = resolver.resolve_or_create_topic("Deep Learning")
+    assert res_narrow.outcome == "arbiter_narrower"
+    assert res_narrow.broader_parent_id == rt_cpt.id
+    assert rt_cpt.id in cache.broader_parents(res_narrow.concept.id)
+    assert any(e["type"] == "ConceptLinked" and e["rel_type"] == "BROADER" for e in res_narrow.events)
+
+    # Tier 3b: arbiter ALIAS -> aliases runtime Concept.
+    res_arb_alias = resolver.resolve_or_create_topic("AI Models")
+    assert res_arb_alias.outcome == "arbiter_alias"
+    assert "AI Models" in cache.get_concept(rt_cpt.id).alt_labels
+
+    # Tier 3b: arbiter DISTINCT -> mints standalone live Concept.
+    res_distinct = resolver.resolve_or_create_topic("Transformers")
+    assert res_distinct.outcome == "minted"
+    assert res_distinct.concept.id.startswith("cpt_")
+    assert res_distinct.concept.status == "live"
+
+    # Tier 3c (< 0.80) + fail-open when embedder/LLM unavailable (#3892).
+    fail_open_resolver = ConceptResolver(
+        cache,
+        embed_fn=lambda _t: (_ for _ in ()).throw(RuntimeError("embedder offline")),
+        reader_model_fn=lambda: (_ for _ in ()).throw(RuntimeError("no key")),
+    )
+    res_offline = fail_open_resolver.resolve_or_create_topic("Supply Chain")
+    assert res_offline.outcome == "minted" and res_offline.concept.status == "live"
+
+    # Governed mode: >= 0.94 proposes without mutating live; new topic mints as draft.
+    res_gov_alias = resolver.resolve_or_create_topic("RevOps", scheme_slug="gov:topics")
+    assert res_gov_alias.outcome == "proposal_alias"
+    assert res_gov_alias.proposal["action"] == "alias"
+    assert cache.get_concept(gov_cpt.id).alt_labels == ()
+
+    res_gov_mint = resolver.resolve_or_create_topic("Gov Draft Topic", scheme_slug="gov:topics")
+    assert res_gov_mint.outcome == "proposal_minted"
+    assert res_gov_mint.concept.status == "draft"
+    # Draft concept must not match read_filter_concepts.
+    assert cache.read_filter_concepts(res_gov_mint.concept.id) == frozenset()
+
+    # Locked mode: Tier 1 exact reuse allowed, new creation refused with GovernanceError.
+    assert resolver.resolve_or_create_topic("Security", scheme_slug="locked:topics").concept.id == locked_cpt.id
+    with pytest.raises(GovernanceError, match="locked"):
+        resolver.resolve_or_create_topic("New Locked Tag", scheme_slug="locked:topics")
+
+    # Postgres pgvector path issues SET LOCAL hnsw.iterative_scan = strict_order.
+    executed_sql: list[str] = []
+
+    class _FakePgCur:
+        def execute(self, sql, params=None):
+            executed_sql.append(sql)
+
+        def fetchall(self):
+            return [(rt_cpt.id, 0.96)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _FakePgConn:
+        def cursor(self):
+            return _FakePgCur()
+
+    res_pg = resolver.resolve_or_create_topic("ML Alias PG", scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG, conn=_FakePgConn())
+    assert any("SET LOCAL hnsw.iterative_scan = strict_order" in s for s in executed_sql)
+    assert any("embedding_vec <=>" in s for s in executed_sql)
+    assert res_pg.outcome == "auto_alias"
+    assert res_pg.concept.id == rt_cpt.id
+    _ = pack_scheme
+
+
+# ── 4. Dreamer.consolidate_topics & DE2E-1/I1 preservation ───────────────────
+
+def test_dream_consolidate_topics_merges_runtime_and_protects_governed_and_core(tmp_path: Path) -> None:
+    sdk, log_dir = _make_sdk(tmp_path, "dream_topics")
+    try:
+        proj = sdk._get_proj()
+        # Seed two runtime duplicates ("Authentication" used twice, "AuthN" used once
+        # with allow_llm=False so it stays a distinct Concept until Dream runs),
+        # one core anchor ("Security"), and one unparented narrower runtime concept ("OAuth").
+        p1 = sdk._create_point("statement", "Use OAuth2", tags=["Authentication", "Security"])
+        p2 = sdk._create_point("statement", "Token refresh", tags=["Authentication"])
+        p3 = sdk._create_point("statement", "SSO login")
+        sdk._sync_entity_tags(proj, "Point", p3["id"], ["AuthN"], emit=True, allow_llm=False)
+        p4 = sdk._create_point("statement", "OAuth scopes")
+        sdk._sync_entity_tags(proj, "Point", p4["id"], ["OAuth"], emit=True, allow_llm=False)
+
+        # Mark Security as core origin so we verify core/pack protection.
+        from tortoise.projection import _replay_write_scope
+
+        with _replay_write_scope():
+            proj.g.query(
+                "MATCH (c:Concept {slug:'security'}) SET c.origin = 'core'",
+            )
+
+        rows = proj.g.ro_query("MATCH (c:Concept) RETURN c.id, c.slug").result_set
+        by_slug = {slug: cid for cid, slug in rows}
+        c_auth = by_slug["authentication"]
+        c_authn = by_slug["authn"]
+        c_sec = by_slug["security"]
+        c_oauth = by_slug["oauth"]
+
+        vecs = {
+            c_auth: _unit_vec(0),
+            c_authn: _unit_vec(0, mix=(1, 0.15)),  # cosine ~0.989 >= 0.94
+            c_oauth: _unit_vec(0, mix=(2, 0.72)),  # cosine ~0.81 in [0.72, 0.89)
+            c_sec: _unit_vec(3),
+        }
+
+        dream_res = sdk._get_dreamer().consolidate_topics(vectors=vecs)
+        assert len(dream_res["merged"]) == 1
+        assert dream_res["merged"][0]["source_id"] == c_authn
+        assert dream_res["merged"][0]["target_id"] == c_auth
+        assert any(
+            s["child_id"] == c_oauth and s["parent_id"] == c_auth
+            for s in dream_res["broader_suggestions"]
+        )
+
+        # Victim marked superseded; survivor absorbed altLabel and all TAGGED edges.
+        c_authn_row = proj.g.ro_query(
+            "MATCH (c:Concept {id:$id}) RETURN c.status, c.supersededBy",
+            params={"id": c_authn},
+        ).result_set[0]
+        assert c_authn_row == ["superseded", c_auth]
+
+        auth_hits = {r["id"] for r in sdk._query_points_by_tag("AuthN")}
+        assert {p1["id"], p2["id"], p3["id"]} <= auth_hits
+        assert p4["id"] not in auth_hits
+
+        # Record projection ConceptSuperseded merge SQL re-points TAGGED & absorbs alt_labels.
+        sup_events = [
+            e for e in EventLog(str(log_dir / "events.jsonl")).read_all()
+            if e.get("type") == "ConceptSuperseded"
+        ]
+        assert len(sup_events) == 1
+        plan = rp.replay_plan(sup_events, org_id="o", graph_id="g", position=False)
+        sqls = [s.sql for s in plan]
+        assert any("UPDATE public.concept SET status = 'superseded'" in s for s in sqls)
+        assert any("UPDATE public.relation SET tgt_key" in s and "rel_type = 'TAGGED'" in s for s in sqls)
+
+        # Governed mode emits proposals only and never mutates live Concepts.
+        with _replay_write_scope():
+            proj.g.query(
+                "MATCH (s:ConceptScheme {id:$sid}) SET s.governanceMode = 'governed'",
+                params={"sid": DEFAULT_TOPIC_SCHEME_ID},
+            )
+            c_dup_a = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "dup-a")
+            c_dup_b = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "dup-b")
+            for cid, slug, lbl in ((c_dup_a, "dup-a", "Dup A"), (c_dup_b, "dup-b", "Dup B")):
+                proj.apply({
+                    "type": "ConceptCreated", "id": cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                    "scheme_role": "topic", "slug": slug, "pref_label": lbl, "origin": "runtime",
+                })
+        gov_res = sdk._get_dreamer().consolidate_topics(
+            vectors={c_dup_a: _unit_vec(5), c_dup_b: _unit_vec(5, mix=(6, 0.1))},
+        )
+        assert gov_res["merged"] == []
+        assert any(
+            {p["source_id"], p["target_id"]} == {c_dup_a, c_dup_b}
+            for p in gov_res["merge_proposals"]
+        )
+
+        # Standard dream_all preserves DE2E-1/I1 return shape.
+        ep_res = sdk._get_dreamer().dream_all()
+        assert set(ep_res) == {
+            "batches", "total_affected", "converged_all",
+            "scanned_count", "budget_used", "truncated",
+        }
+    finally:
+        sdk.close()
+
+
+# ── 5. Legacy Point.tags replay determinism (#3590 D9) & record-restore ─────
+
+def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path: Path) -> None:
+    assert normalize_tag_name("  Enterprise   Pricing ") == "enterprise pricing"
+    assert deterministic_tag_id("Enterprise Pricing") == deterministic_concept_id(
+        DEFAULT_TOPIC_SCHEME_SLUG, "enterprise pricing",
+    )
+    assert {"EntityTagged", "EntityUntagged"} <= _NO_POINT_FOLD
+
+    legacy_events = [
+        {
+            "seq": 1,
+            "ts": "2026-12-01T00:00:00Z",
+            "type": "PointAdded",
+            "point": {
+                "id": "pt-legacy-1",
+                "content": "Legacy tagged claim",
+                "pointKind": "statement",
+                "status": "live",
+                "is_operator": False,
+                "tags": ["Alpha", "Beta"],
+                "createdAt": "2026-12-01T00:00:00Z",
+                "updatedAt": "2026-12-01T00:00:00Z",
+            },
+        },
+        {
+            "seq": 2,
+            "ts": "2026-12-01T00:01:00Z",
+            "type": "PointRevised",
+            "id": "pt-legacy-1",
+            "tags": ["Alpha"],
+        },
+    ]
+    log_dir = tmp_path / "legacy_log"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    log_file.write_text("".join(json.dumps(e) + "\n" for e in legacy_events), encoding="utf-8")
+
+    def _proj(name: str) -> FalkorProjection:
+        return FalkorProjection(os.path.join(tempfile.mkdtemp(prefix="tortoise_15782_"), name), graph_name="test")
+
+    p_rebuild_all = _proj("rall.db")
+    p_rebuild_all.rebuild_all(str(log_dir), confirm_destructive=True)
+    p_rebuild_log = _proj("rlog.db")
+    p_rebuild_log.rebuild(EventLog(str(log_file)), confirm_destructive=True)
+
+    expected_alpha = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "alpha")
+    for p in (p_rebuild_all, p_rebuild_log):
+        rows = p.g.ro_query(
+            "MATCH (pt:Point {id:'pt-legacy-1'})-[:TAGGED]->(c:Concept) RETURN c.id, c.slug, c.prefLabel"
+        ).result_set
+        assert rows == [[expected_alpha, "alpha", "Alpha"]]
+    # On chronological replay (rebuild), Beta was minted on PointAdded and survives
+    # PointRevised untagging (OD-4 durability without TAGGED edge).
+    beta_id = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "beta")
+    assert p_rebuild_log.g.ro_query(
+        "MATCH (c:Concept {id:$id}) RETURN count(c)", params={"id": beta_id}
+    ).result_set == [[1]]
+
+    # cache_projection.read_record_view / read_skos_view include cross-layer TAGGED
+    # (excluding record_only Points) and materialize cleanly on rebuild_from_record.
+    c_topic = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "topic-x")
+    fake_tables = {
+        "point": [{"id": "pt-1", "content": "Hot claim", "point_kind": "statement",
+                   "status": "live", "is_operator": False, "cache_tier": "graph", "props": {}}],
+        "object": [{"id": "obj-1", "name": "Widget", "object_kind": "other", "props": {}}],
+        "subject": [],
+        "event": [],
+        "source": [],
+        "session": [],
+        "journal_event": [],
+        "relation": [
+            {"rel_type": "aboutObject", "src_label": "Point", "src_key": "pt-1",
+             "tgt_label": "Object", "tgt_key": "obj-1", "idx": 0, "props": {}},
+            {"rel_type": "TAGGED", "src_label": "Point", "src_key": "pt-1",
+             "tgt_label": "Concept", "tgt_key": c_topic, "idx": 0, "props": {}},
+            {"rel_type": "TAGGED", "src_label": "Object", "src_key": "obj-1",
+             "tgt_label": "Concept", "tgt_key": c_topic, "idx": 0, "props": {}},
+        ],
+        "concept_scheme": [
+            {"id": DEFAULT_TOPIC_SCHEME_ID, "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+             "role": "topic", "governance_mode": "open", "title": "Topics", "description": None},
+        ],
+        "concept": [
+            {"id": c_topic, "node_key": c_topic, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+             "slug": "topic-x", "pref_label": "Topic X", "alt_labels": ["TX"],
+             "definition": "Topic X def", "status": "live", "origin": "runtime",
+             "pack_id": None, "behavior": {}, "superseded_by": None,
+             "props": {"scope_note": "Use for X"}},
+        ],
+    }
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._cur_rows: list = []
+            self._last = ""
+            self._tenant = None
+
+        def execute(self, sql, params=None):
+            self._last = sql
+            if sql == cp._rp.TENANT_GUC_SQL:
+                self._tenant = params[0] if params else None
+                return
+            m = re.search(r"FROM public\.(\w+)", sql)
+            tbl = m.group(1) if m else None
+            rows = list(fake_tables.get(tbl, []))
+            if tbl == "relation":
+                if "src_label <> 'Concept' AND tgt_label <> 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] != "Concept" and r["tgt_label"] != "Concept"]
+                elif "src_label = 'Concept' AND tgt_label = 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] == "Concept" or r["tgt_label"] == "Concept"]
+            self._cur_rows = rows
+
+        def fetchall(self):
+            return list(self._cur_rows)
+
+        def fetchone(self):
+            if self._last == cp._rp.TENANT_SCOPE_SQL:
+                return (self._tenant, False)
+            return (self._tenant,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+    skos_view = cp.read_skos_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+    assert len(skos_view["relations"]) == 2
+    assert {r["src_label"] for r in skos_view["relations"]} == {"Point", "Object"}
+
+    rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+    assert len(rec_view.relations) == 1
+    assert len(rec_view.skos_relations) == 2
+
+    p_restore = _proj("restore.db")
+    p_restore.rebuild_from_record(rec_view, confirm_destructive=True)
+    restored_tags = p_restore.g.ro_query(
+        "MATCH (e)-[:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c)",
+        params={"cid": c_topic},
+    ).result_set
+    restored_labels = {lbl for row in restored_tags for lbl in row[0] if lbl in {"Point", "Object"}}
+    assert restored_labels == {"Point", "Object"}
+    assert restored_tags[0][1] == "Use for X"
+    assert "embedding" not in restored_tags[0][2]
+
+
+# ── 6. EP inertness ──────────────────────────────────────────────────────────
+
+def test_tagged_is_ep_inert(tmp_path: Path) -> None:
+    assert "TAGGED" in SKOS_INERT_RELS
+    with pytest.raises(ValueError, match="SKOS-inert"):
+        _validate_ep_rel("TAGGED")
+
+    sdk, _ = _make_sdk(tmp_path, "ep_inert")
+    try:
+        a = sdk._create_point("statement", "Claim A", confidence=0.8, tags=["Topic1"])
+        b = sdk._create_point("statement", "Claim B", confidence=0.6, tags=["Topic1"])
+        proj = sdk._get_proj()
+        ep = TortoiseEP(proj)
+        before_a = proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.confidence", params={"id": a["id"]}).result_set[0][0]
+        before_b = proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.confidence", params={"id": b["id"]}).result_set[0][0]
+        assert ep._affected_factors({a["id"]}, include_draft=False) == []
+        sdk._get_dreamer().dream_all()
+        assert proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.confidence", params={"id": a["id"]}).result_set[0][0] == pytest.approx(before_a, abs=1e-6)
+        assert proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.confidence", params={"id": b["id"]}).result_set[0][0] == pytest.approx(before_b, abs=1e-6)
+    finally:
+        sdk.close()

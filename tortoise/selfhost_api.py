@@ -334,12 +334,18 @@ async def list_points(
         params["kind"] = kind
     tag_clause = ""
     if tag:
-        tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-        params["tag"] = tag
+        _cids = sdk._resolve_filter_concept_ids(proj, tag)
+        if _cids:
+            tag_clause = "-[:TAGGED]->(c:Concept)"
+            conditions.append("c.id IN $cids")
+            params["cids"] = _cids
+        else:
+            tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
+            params["tag"] = tag
     query = (
         f"MATCH (n:Point){tag_clause} WHERE "
         + " AND ".join(conditions)
-        + " RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
     )
     try:
         rows = proj.g.query(query, params=params).result_set

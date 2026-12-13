@@ -273,6 +273,8 @@ _MINIMAL_RECORDS: dict[str, dict] = {
     "ConceptUpdated": {"id": "cpt_claim", "pref_label": "Claim Updated"},
     "ConceptSuperseded": {"id": "cpt_claim", "superseded_by": "cpt_claim_v2"},
     "ConceptLinked": {"src_id": "cpt_sub", "rel_type": "BROADER", "tgt_id": "cpt_claim"},
+    "EntityTagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
+    "EntityUntagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
 }
 
 

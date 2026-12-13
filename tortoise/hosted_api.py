@@ -16293,15 +16293,22 @@ async def list_points(
         conditions.append("n.pointKind = $kind")
         params["kind"] = kind
     if tag:
-        # Query via TAGGED edges to :Tag nodes (#215)
-        tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-        params["tag"] = tag
+        # Query via TAGGED edges to SKOS Topic :Concepts with downward
+        # BROADER* + EXACT_MATCH expansion (#15782), keeping legacy :Tag read fallback.
+        _cids = sdk._resolve_filter_concept_ids(sdk._get_proj(), tag)
+        if _cids:
+            tag_clause = "-[:TAGGED]->(c:Concept)"
+            conditions.append("c.id IN $cids")
+            params["cids"] = _cids
+        else:
+            tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
+            params["tag"] = tag
     else:
         tag_clause = ""
     query = (
         f"MATCH (n:Point){tag_clause} WHERE "
         + " AND ".join(conditions)
-        + " RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
     )
     # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
     # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
@@ -21397,13 +21404,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        proj._sync_tags(pid, tags)
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21522,13 +21523,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        proj._sync_tags(pid, tags)
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21541,13 +21536,7 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        proj._sync_tags(pid, tags)
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact

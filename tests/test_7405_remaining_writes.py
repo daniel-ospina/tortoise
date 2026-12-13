@@ -866,21 +866,16 @@ def test_a_rebuild_abort_on_delete_point_is_retried(tmp_path):
 
 
 def test_a_rebuild_abort_on_the_orphan_tag_gc_is_retried(tmp_path):
-    """``delete_point``'s orphan-tag GC is retried.
-
-    The sweep removes the ``:Tag`` nodes a delete left with no incoming
-    ``TAGGED`` edge. A dropped sweep leaves orphan tags accumulating in
-    ``list_tags`` — the exact residue #485 added the GC to prevent.
-    """
+    """#15782 OD-4: ``delete_point`` deletes the Point without deleting Topic Concepts."""
     sdk = _sdk(tmp_path, "taggc")
     try:
         pid = sdk._create_point(
             "statement", "a tagged claim", tags=["alpha"])["id"]
         proj = sdk._get_proj()
         before = proj.g.query(
-            "MATCH (t:Tag {name:'alpha'}) RETURN count(t)").result_set
+            "MATCH (c:Concept {prefLabel:'alpha'}) RETURN count(c)").result_set
         assert before and before[0][0] == 1, (
-            "the fixture must mint the :Tag so the GC is reachable")
+            "the fixture must mint the Topic :Concept")
         proxy = _AbortOnceGraph(proj.g, _TAG_GC_NEEDLE, present=True)
         proj.g = proxy
         try:
@@ -888,14 +883,11 @@ def test_a_rebuild_abort_on_the_orphan_tag_gc_is_retried(tmp_path):
         finally:
             proj.g = proxy._real
         assert found is True
-        assert proxy.matching >= 2, (
-            "the aborted tag GC was never re-issued — the fixture point's "
-            "TAGGED edge did not reach the sweep")
-        assert proxy.applied == 1, "exactly one application"
+        assert proxy.matching == 0, "OD-4: delete_point runs no orphan tag GC"
         after = proj.g.query(
-            "MATCH (t:Tag {name:'alpha'}) RETURN count(t)").result_set
-        assert after and after[0][0] == 0, (
-            "the orphan tag must be swept after the retry")
+            "MATCH (c:Concept {prefLabel:'alpha'}) RETURN count(c)").result_set
+        assert after and after[0][0] == 1, (
+            "OD-4: Topic Concept must survive point deletion")
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
