@@ -545,6 +545,11 @@ def _majority_choice(
     a choice has no mean.
     """
     stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0,
+                   # `#15834`: a self-confirming decider (``as_decider``) spends its
+                   # Stage-2 calls INSIDE each round and reports the subset on `sub`.
+                   # Dropping it here made `--mechanism llm` report `confirm_calls: 0`
+                   # for the one decider that confirms.
+                   "confirm_calls": 0,
                    # `#15701`: the meter's TOKEN and PRICING-PROVENANCE half. A
                    # caller that must reprice this rung from a rate table (the
                    # session LLM roll-up) needs them, and reading them off `sub`
@@ -628,6 +633,7 @@ def _majority_choice(
         )
         round_charge = float(sub.get("cost_usd") or 0.0)
         stats["calls"] += round_calls
+        stats["confirm_calls"] += max(0, int(sub.get("confirm_calls") or 0))
         stats["cost_usd"] += round_charge
         stats["input_tokens"] += max(0, int(sub.get("input_tokens") or 0))
         stats["output_tokens"] += max(0, int(sub.get("output_tokens") or 0))

@@ -278,10 +278,12 @@ Arm 3: pure llm-escalate (same confirm model)     68/83 82%   16/17    11/11    
 ⛔ **`PRE-FIX` and `ablation` rows are NOT reproducible from this tree.** `--mechanism jev` now
 runs `s2_decision_seam.dispatch_decider` (1-shot NLI relation prompt), so the `classify_decider`
 2-of-3 rows record what the flag did BEFORE this change, and the ablation rows were produced by
-editing the wiring mid-investigation. The `post-fix` row IS the shipped wiring measured with
-`TORTOISE_S3_DISPATCH_JEV=1` and **no** Stage-2 confirm model wired (`TORTOISE_S3_DISPATCH_ESCALATE=0`):
-every proposed `contradiction`/`replacement` is HELD rather than written unconfirmed, which is why
-`replaced` is `0/11` and `held` is `48` (`jev-1.14.0`, this PR's verification run).
+editing the wiring mid-investigation. The `post-fix` row IS the `--mechanism jev` wiring at this
+head, measured with `TORTOISE_S3_DISPATCH_JEV=1` and **no** Stage-2 confirm model wired
+(`TORTOISE_S3_DISPATCH_ESCALATE=0`): every proposed `contradiction`/`replacement` is HELD rather
+than written unconfirmed, which is why `replaced` is `0/11` and `held` is `48` (`jev-1.14.0`,
+this PR's verification run). ⛔ This is NOT the shipped default — `TORTOISE_S3_DISPATCH_ESCALATE=1`
+alone (the `llm-escalate` row) is, and it CONFIRMS every mutating write rather than holding it.
 
 ⛔ **What this matrix settles (`#15834`):**
 1. **2-of-3 self-consistency on Jev is NOT a substitute for Stage-2 confirmation** — shipped

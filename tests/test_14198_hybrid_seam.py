@@ -2632,12 +2632,25 @@ class TestDeciderRungStage2Confirm15834:
         verdicts_self, _ = triage_pairs(
             question_scope(pair, pair["entities"]), decider=self_conf)
         assert verdicts_self[0]["verdict"] == NLI_CONTRADICTION
-        # ⛔ One confirm per round, never a second: expressed against the round knob
-        # itself so a legitimate retune of CHOICE_ROUNDS cannot redden this, while a
-        # double-confirm still does (2 calls per mutating round, not 3).
-        from tortoise.batch_normalise import CHOICE_ROUNDS
+        # ⛔ NO MORE THAN ONE confirm per mutating round — a BOUND, not an equality.
+        # The invariant is "the slot's own confirmation is not repeated here", which a
+        # legitimate change to confirm ONCE after the majority (3 + 1 = 4) must not
+        # redden, while a double-confirm (3 + 6 = 9) still does.
+        from tortoise.batch_normalise import CHOICE_ROUNDS, closed_choice
 
-        assert len(m_dec.calls) == 2 * CHOICE_ROUNDS
+        assert len(m_dec.calls) <= 2 * CHOICE_ROUNDS
+
+        # The self-confirming slot's Stage-2 subset must SURVIVE the closed-choice
+        # ladder's own stats merge, or `--mechanism llm` reports `confirm_calls: 0`
+        # for the only decider that confirms (`#15834`).
+        m_prop = FakeModel([
+            "contradiction",
+            "REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction",
+        ] * CHOICE_ROUNDS)
+        prop_dec = llm_choice.as_decider(model=m_prop, confirm_on_write=True)
+        _, closed_stats = closed_choice(
+            "c-15834", "A: x\nB: y", list(TRIAGE_LABELS), prop_dec)
+        assert closed_stats["confirm_calls"] == CHOICE_ROUNDS, closed_stats
 
         # `as_decider(confirm_on_write=False)` IS unconfirmed → held without confirm.
         m_dec_off = FakeModel(["contradiction"] * 3)
