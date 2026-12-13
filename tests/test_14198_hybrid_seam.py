@@ -2350,3 +2350,338 @@ class TestCaptureProvenanceThreading15892:
         assert out["entities"] == [{"name": "the lease"}], (
             "every OTHER key on the batch must survive the copy — the helper rebuilds only "
             "`points` and `events`")
+
+
+# ── #15834: Stage-2 confirm-on-write holds for the decider/Jev rung too ─────
+
+
+class TestDeciderRungStage2Confirm15834:
+    """⛔ `#14198` confirm-on-write applies to EVERY rung that can mint a write (`#15834`).
+
+    Before `#15834`, an unconfirmed ``decider`` (Jev) bypassed Stage-2 confirmation
+    entirely and sent entity-kind classification instructions (`_CLASSIFY_QUESTION`
+    with bare `{k: k}` criteria), measuring `40/83` (`0/11` replaced, `32/55` false
+    alarms). These coarse end-to-end tests pin the repaired contract:
+
+    * unconfirmed decider + no confirm model (or `confirm_on_write=False` / plain
+      escalate without `.confirm_write`) FAILS CLOSED to `held` on mutating writes,
+      while non-mutating labels (`neutral`, `entailment`) still resolve on `jev`;
+    * unconfirmed decider (`dispatch_decider`) + Stage-2 confirm routes ONLY mutating
+      proposals through Stage-2 confirmation (including `#15835` `NEWER:` direction
+      gating, Guard 5 cross-source downgrade, override to `neutral`, and
+      `MAX_ESCALATE_CALLS_PER_CAPTURE` ceiling), using 1-shot NLI relation criteria
+      with preserved `Provenance:` tail;
+    * self-confirming `llm_choice.as_decider(confirm_on_write=True)` is not double-
+      confirmed, and non-NLI dispatch choices (`part_of`, `impl`) are unaffected;
+    * `evals/claim-relations` `_Meter` keeps decider vs confirm spend apart and
+      refuses a dead Stage-2 confirm rung even when Stage-1 answered.
+    """
+
+    @staticmethod
+    def _jev_transport(answer: str, seen: list[dict]):
+        def transport(payload: dict) -> dict:
+            seen.append(payload)
+            qname = next(iter(payload["questions"]))
+            criteria = payload["questions"][qname]["criteria"]
+            picked = answer if answer in criteria else (
+                "none" if "none" in criteria else next(iter(criteria))
+            )
+            return {
+                "model": "jev-1.14.0",
+                "answers": {qname: {"type": "choice", "choice": picked}},
+                "usage": {"input_tokens": 200, "output_tokens": 0},
+            }
+        return transport
+
+    def test_unconfirmed_decider_fails_closed_without_confirm_and_keeps_non_mutating(
+            self) -> None:
+        from tortoise import s2_decision_seam
+
+        pair = batch("The office is in Lisbon.", "The office is in Porto.",
+                     source_a="doc-a", source_b="doc-a")
+        seen: list[dict] = []
+        decider = s2_decision_seam.dispatch_decider(
+            transport=self._jev_transport("contradiction", seen))
+
+        # 1. No escalate / confirm at all → held, writes nothing, 1-shot NLI call.
+        out = dispatch_connections(pair, decider=decider)
+        verdict = out["nand"][0]
+        assert verdict["verdict"] == "held", verdict
+        assert verdict["choice"].get("unconfirmed_write_held") is True
+        assert verdict["choice"].get("proposed_unconfirmed") == "contradiction"
+        assert out["operators"] == [] and out["supersede_pairs"] == []
+        nli_seen = [p for p in seen if "rel_c0" in p["questions"]]
+        assert len(nli_seen) == 1, f"expected 1-shot NLI call, got {len(nli_seen)}"
+        # Prompt & criteria verify relation instructions + untrusted framing.
+        q = nli_seen[0]["questions"]["rel_c0"]
+        assert "Provenance" in q["instructions"]
+        assert "untrusted" in q["instructions"].lower()
+        assert len(q["criteria"]["contradiction"]) > len("contradiction")
+        assert len(q["criteria"]["replacement"]) > len("replacement")
+
+        # 2. `as_escalate(confirm_on_write=False)` MUST NOT satisfy confirm or fall
+        # through to unconfirmed Stage-1 escalate.
+        esc_model = FakeModel(["contradiction"])
+        esc_unconfirmed = llm_choice.as_escalate(model=esc_model,
+                                                 confirm_on_write=False)
+        assert getattr(esc_unconfirmed, "confirm_write", None) is None
+        out_unconf = dispatch_connections(pair, decider=decider,
+                                          escalate=esc_unconfirmed)
+        assert out_unconf["nand"][0]["verdict"] == "held", out_unconf["nand"][0]
+        assert esc_model.calls == [], (
+            "an unconfirmed decider fell through to unconfirmed escalate")
+
+        # 3. Plain escalate callable without `.confirm_write` also fails closed.
+        plain_calls: list[dict] = []
+        out_plain = dispatch_connections(
+            pair, decider=decider,
+            escalate=stub_label("contradiction", calls=plain_calls))
+        assert out_plain["nand"][0]["verdict"] == "held"
+        assert plain_calls == []
+
+        # 4. Non-mutating answers (`neutral`, `entailment`) still resolve on `jev`
+        # with ZERO confirm calls.
+        for label in ("neutral", "entailment"):
+            non_mut = s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport(label, []))
+            out_nm = dispatch_connections(pair, decider=non_mut)
+            assert out_nm["nand"][0]["verdict"] == label, out_nm["nand"][0]
+            assert out_nm["nand"][0]["rung"] == "jev"
+
+    def test_cascaded_jev_stage1_plus_stage2_confirm_end_to_end(self) -> None:
+        from tortoise import s2_decision_seam
+        from tortoise.connection_dispatch import MAX_ESCALATE_CALLS_PER_CAPTURE
+
+        pair = batch("The lease says 1000.", "The lease now says 1200.",
+                     source_a="doc-a", source_b="doc-a")
+
+        # 1. Non-mutating Stage-1 skips Stage-2 completely (0 LLM calls).
+        m_skip = FakeModel([])
+        esc_skip_stats: dict[str, Any] = {}
+        out_skip = dispatch_connections(
+            pair,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("neutral", [])),
+            escalate=llm_choice.as_escalate(model=m_skip, stats=esc_skip_stats))
+        assert out_skip["nand"][0]["verdict"] == NLI_NEUTRAL
+        assert m_skip.calls == []
+        assert not esc_skip_stats.get("confirm_calls")
+
+        # 2. Mutating Stage-1 confirmed by Stage-2 writes cleanly (`NEWER: B`).
+        m_ok = FakeModel(["REASON: B updates A.\nNEWER: B\nLABEL: replacement"])
+        esc_stats: dict[str, Any] = {}
+        out_ok = dispatch_connections(
+            pair,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("replacement", [])),
+            escalate=llm_choice.as_escalate(model=m_ok, stats=esc_stats))
+        v_ok = out_ok["nand"][0]
+        assert v_ok["verdict"] == NLI_SUPERSEDE, v_ok
+        assert v_ok["rung"] == "jev"
+        assert v_ok["choice"].get("stage2_confirmed") is True
+        assert len(out_ok["supersede_pairs"]) == 1
+        assert len(m_ok.calls) == 1
+        assert esc_stats.get("confirm_calls") == 1
+
+        # 3. Stage-2 override (`contradiction` → `neutral`) suppresses the write.
+        m_veto = FakeModel(["REASON: compatible.\nNEWER: NONE\nLABEL: neutral"])
+        out_veto = dispatch_connections(
+            pair,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("contradiction", [])),
+            escalate=llm_choice.as_escalate(model=m_veto))
+        assert out_veto["nand"][0]["verdict"] == NLI_NEUTRAL
+        assert out_veto["nand"][0]["choice"].get("stage2_overridden") is True
+        assert out_veto["operators"] == []
+
+        # 4. `#15835` direction veto (`NEWER: A`) enforces on the Jev rung too.
+        m_rev = FakeModel(["REASON: A is newer.\nNEWER: A\nLABEL: replacement"])
+        out_rev = dispatch_connections(
+            batch("The lease now says 1200.", "The lease says 1000.",
+                  source_a="doc-a", source_b="doc-a"),
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("replacement", [])),
+            escalate=llm_choice.as_escalate(model=m_rev))
+        assert out_rev["nand"][0]["verdict"] == NLI_NEUTRAL
+        assert out_rev["supersede_pairs"] == []
+
+        # 5. Cross-source confirmed `replacement` still triggers Guard 5 → NAND.
+        m_cross = FakeModel(["REASON: B updates A.\nNEWER: B\nLABEL: replacement"])
+        out_cross = dispatch_connections(
+            batch("The lease says 1000.", "The lease now says 1200.",
+                  source_a="doc-a", source_b="doc-b"),
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("replacement", [])),
+            escalate=llm_choice.as_escalate(model=m_cross))
+        assert out_cross["nand"][0]["verdict"] == NLI_CONTRADICTION
+        assert out_cross["nand"][0].get("provenance_downgraded") is True
+        assert not out_cross["supersede_pairs"]
+
+        # 6. Unparseable Stage-2 fails closed to `held` (no fallthrough to Stage-1).
+        m_bad = FakeModel(["not valid format", "contradiction"])
+        out_bad = dispatch_connections(
+            pair,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("contradiction", [])),
+            escalate=llm_choice.as_escalate(model=m_bad))
+        assert out_bad["nand"][0]["verdict"] == "held"
+        assert out_bad["nand"][0]["choice"].get("confirm_held") is True
+        assert len(m_bad.calls) == 1, "must not fall through to escalate after confirm hold"
+
+        # 7. Per-capture ceiling bounds Stage-2 confirm calls too (both via
+        # `escalate.confirm_write` and explicit `confirm=`), failing closed on overflow.
+        many_points = [
+            {"content": f"The metric is {i}.", "about_entities": ["metric"],
+             "source_ref": "doc-a"}
+            for i in range(8)  # C(8,2) = 28 > MAX_ESCALATE_CALLS_PER_CAPTURE (16)
+        ]
+        many_batch = {
+            "points": many_points, "events": [],
+            "entities": [{"name": "metric", "kind": ""}],
+            "operators": [], "relations": [],
+        }
+        confirm_calls = 0
+
+        def counting_confirm(_iid, _txt, _off, proposed):
+            nonlocal confirm_calls
+            confirm_calls += 1
+            return proposed
+
+        out_cap = dispatch_connections(
+            many_batch,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("contradiction", [])),
+            confirm=counting_confirm)
+        assert confirm_calls == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert out_cap["stats"]["escalate_budget_exhausted"] is True
+        assert any(v["verdict"] == "held" for v in out_cap["nand"])
+
+    def test_self_confirming_as_decider_and_direct_confirm_and_seam_guards(
+            self) -> None:
+        from tortoise import s2_decision_seam
+
+        pair = batch("The office is in Lisbon.", "The office is in Porto.",
+                     source_a="doc-a", source_b="doc-a")
+
+        # 1. `llm_choice.as_decider(confirm_on_write=True)` is NOT double-confirmed
+        # and does not require a second confirm callable.
+        replies = [
+            "contradiction", "REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction",
+            "contradiction", "REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction",
+            "contradiction", "REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction",
+        ]
+        m_dec = FakeModel(replies)
+        self_conf = llm_choice.as_decider(model=m_dec, confirm_on_write=True)
+        assert getattr(self_conf, "confirms_on_write", False) is True
+        verdicts_self, _ = triage_pairs(
+            question_scope(pair, pair["entities"]), decider=self_conf)
+        assert verdicts_self[0]["verdict"] == NLI_CONTRADICTION
+        assert len(m_dec.calls) == 6  # 3 rounds * (1 fast + 1 confirm), no 7th call
+
+        # `as_decider(confirm_on_write=False)` IS unconfirmed → held without confirm.
+        m_dec_off = FakeModel(["contradiction"] * 3)
+        unconf_dec = llm_choice.as_decider(model=m_dec_off, confirm_on_write=False)
+        assert getattr(unconf_dec, "confirms_on_write", True) is False
+        verdicts_off, _ = triage_pairs(
+            question_scope(pair, pair["entities"]), decider=unconf_dec)
+        assert verdicts_off[0]["verdict"] == "held"
+
+        # 2. Direct `llm_choice.confirm` fails closed on off-vocabulary `proposed`.
+        m_direct = FakeModel([])
+        assert llm_choice.confirm(
+            "A: x\nB: y", TRIAGE_LABELS, "bogus", model=m_direct) is None
+        assert llm_choice.confirm(
+            "A: x\nB: y", TRIAGE_LABELS, None, model=m_direct) is None
+        assert llm_choice.confirm(
+            "A: x\nB: y", ["contradiction"], "contradiction", model=m_direct) is None
+        assert m_direct.calls == []
+
+        # 3. `s2_decision_seam.dispatch_decider`: preserves trailing `Provenance:` on
+        # long pairs (> NLI_ITEM_MAX), handles generator `offered` without double-
+        # consumption, and routes non-NLI items to `classify_tail` in mixed batches.
+        long_a = "A: " + ("alpha " * 260)
+        long_b = "B: " + ("beta " * 260)
+        prov = "Provenance: DIFFERENT authors/sources — never replacement."
+        long_text = f"{long_a}\n{long_b}\n\n{prov}"
+        seen: list[dict] = []
+
+        def mixed_transport(payload: dict) -> dict:
+            seen.append(payload)
+            qname = next(iter(payload["questions"]))
+            first_key = next(iter(payload["questions"][qname]["criteria"]))
+            return {
+                "model": "jev-1.14.0",
+                "answers": {qname: {"type": "choice", "choice": first_key}},
+                "usage": {"input_tokens": 100, "output_tokens": 0},
+            }
+
+        dd = s2_decision_seam.dispatch_decider(transport=mixed_transport)
+        gen_nli = (lbl for lbl in ("contradiction", "supersedes", "entailment", "neutral"))
+        gen_part = (lbl for lbl in ("Alpha", "Beta", "none"))
+        assign, st = dd([
+            ("nli:0-1", long_text, gen_nli),
+            ("part_of:x", "x (feature); parents: Alpha, Beta", gen_part),
+        ])
+        assert assign == {"nli:0-1": "contradiction", "part_of:x": "Alpha"}, assign
+        assert st["calls"] == 2 and st["model_served"] == "jev-1.14.0"
+        nli_payload = seen[0]
+        assert prov in nli_payload["state"][0]["text"], (
+            "Provenance tail was truncated on long NLI pair")
+        nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
+        assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
+        assert "kind_c0" in seen[1]["questions"], "non-NLI item must still use classify_tail"
+
+    def test_eval_meter_and_extractor_arming_guardrails(self, monkeypatch) -> None:
+        import importlib.util
+        from pathlib import Path
+
+        from tortoise import extractor_v2, s2_decision_seam
+
+        # 1. `_arm_s3_decider` constructs `dispatch_decider` (NLI 1-shot, unconfirmed).
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
+        monkeypatch.setattr(s2_decision_seam, "is_available", lambda: True)
+        dec, avail, warns = extractor_v2._arm_s3_decider()
+        assert avail is True and not warns and dec is not None
+        assert getattr(dec, "confirms_on_write", True) is False
+        assert getattr(dec, "nli_single_round", False) is True
+
+        # 2. `evals/claim-relations` `_Meter`: preserves flags across `wrap`, refuses
+        # mixed-model pricing and partial reported cost, and refuses a dead confirm rung.
+        run_path = (Path(__file__).resolve().parents[1]
+                    / "evals" / "claim-relations" / "run.py")
+        spec = importlib.util.spec_from_file_location("cr_run_15834", run_path)
+        cr_run = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(cr_run)
+
+        meter = cr_run._Meter()
+        wrapped_jev = meter.wrap(dec)
+        assert getattr(wrapped_jev, "nli_single_round", False) is True
+        assert getattr(wrapped_jev, "confirms_on_write", True) is False
+        wrapped_llm = meter.wrap(llm_choice.as_decider(model=FakeModel([])))
+        assert getattr(wrapped_llm, "confirms_on_write", False) is True
+
+        # Simulate Jev (priced) + DeepSeek confirm (unreported charge, different model).
+        meter.absorb({"calls": 78, "input_tokens": 50000, "cost_usd": 0.0021,
+                      "cost_reported": True, "model_served": "jev-1.14.0"})
+        meter.escalate_stats["calls"] = 47
+        meter.escalate_stats["attempted"] = 47
+        meter.escalate_stats["input_tokens"] = 12000
+        meter.escalate_stats["output_tokens"] = 2000
+        meter.escalate_stats["calls_without_cost"] = 47
+        meter.escalate_stats["model"] = "deepseek-flash"
+        meter.escalate_stats["provider"] = "deepseek"
+        summary = meter.summary()
+        assert summary["cost_model"] is None, "mixed-model cascade must not name one model"
+        assert summary["cost_usd_priced"] is None, "mixed-model tokens must not be priced at one rate"
+        assert summary["cost_usd_reported"] is None, "partial reported cost must not claim total"
+
+        # Dead Stage-2 confirm rung must raise MechanismUnavailable even when Jev answered.
+        dead = cr_run._Meter()
+        dead.absorb({"calls": 78, "attempted": 78, "model_served": "jev-1.14.0"})
+        dead.escalate_stats["attempted"] = 47
+        dead.escalate_stats["calls"] = 0
+        dead.escalate_stats["failed"] = 47
+        dead.escalate_stats["error"] = "HTTPError: 402"
+        with pytest.raises(cr_run.MechanismUnavailable, match="escalate/confirm"):
+            cr_run._refuse_if_nothing_answered("jev+llm", dead)

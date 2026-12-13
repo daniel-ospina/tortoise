@@ -196,6 +196,7 @@ class TestNoneReproducesTheNoModelBaseline:
             raise AssertionError("the `none` mechanism built a model")
 
         monkeypatch.setattr(s2_decision_seam, "classify_decider", boom)
+        monkeypatch.setattr(s2_decision_seam, "dispatch_decider", boom)
         monkeypatch.setattr(llm_choice, "as_decider", boom)
         monkeypatch.setattr(llm_choice, "as_escalate", boom)
         decider, escalate, label = run.build_mechanism("none")

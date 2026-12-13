@@ -596,6 +596,86 @@ def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
             "LABEL: <one label from the list>")
 
 
+def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
+            stats: dict | None = None) -> str | None:
+    """Stage-2 reasoned confirmation for ONE proposed NLI write (#14198, #15834).
+
+    ONE owner for confirm-on-write: :func:`ask` delegates Stage 2 here, and
+    :func:`connection_dispatch._ask` reaches this exact same gate (via
+    :func:`as_confirm` or :attr:`as_escalate.confirm_write`) whenever an
+    unconfirmed closed-choice ``decider`` proposes a graph-mutating label.
+
+    ⛔ **FAIL-CLOSED ON OFF-VOCABULARY PROPOSALS.** ``proposed`` is validated
+    against ``offered`` FIRST: a direct caller passing an unoffered word or
+    ``None`` receives ``None`` rather than letting a non-mutating short-circuit
+    pass an unoffered string through.
+
+    A non-mutating valid label (``entailment``, ``neutral``) or a non-NLI
+    question needs no confirmation and returns the matched caller spelling with
+    zero model calls. A mutating NLI label (``contradiction``, ``replacement``,
+    ``supersede``, ``supersedes``) runs :data:`_SYSTEM_NLI_CONFIRM_REASONED` and
+    enforces :func:`_parse_confirm` (including ``#15835``'s ``NEWER:`` direction
+    gate), failing closed to ``None`` on any transport or parse failure.
+    """
+    labels = list(offered)
+    if len(labels) < 2 or proposed is None:
+        return None
+    matched = _offered_in(str(proposed), labels)
+    if matched is None:
+        return None
+    # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
+    # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
+    # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
+    # maps the seam's spellings, so the gate is closed whichever spelling armed it.
+    if not is_nli_choice(labels) or _canonical_label(matched) not in NLI_MUTATING_LABELS:
+        return matched
+    reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
+                  _confirm_user(text, labels, matched),
+                  max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
+                  counter="confirm_calls")
+    # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
+    # the proposed write. The pair is held, which writes nothing — the same fail-closed
+    # direction every other unparseable reply in this module takes.
+    confirmed, direction_vetoed = _parse_confirm(reply, labels)
+    if stats is not None:
+        # ⛔ THE DIRECTION VETO IS ITS OWN COUNT (#15835): it can turn a write into a
+        # `neutral` (a CHANGE, not a hold), so folding it into `confirm_held` would
+        # misreport it — and leaving it uncounted would make the one failure this arm
+        # was extended for invisible on the capture receipt.
+        if direction_vetoed:
+            stats["confirm_direction_vetoes"] = (
+                int(stats.get("confirm_direction_vetoes") or 0) + 1)
+        if confirmed != matched:
+            # ⛔ A HOLD IS A VETO, and it is the STRONGEST one this arm can issue: `None`
+            # (an unparseable, off-vocabulary or failed confirmation) writes nothing at
+            # all. Counting only the label CHANGES made the receipt report
+            # `confirm_overrides: 0` for a model that never emits the three-line format
+            # — i.e. "the confirm leg vetoed nothing" for exactly the class where it
+            # stopped every write. `confirm_held` is the subset, so a broken format
+            # stays distinguishable from a measured disagreement.
+            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+            if confirmed is None:
+                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+    return confirmed
+
+
+def as_confirm(model: Any = None, *, model_id_override: str | None = None,
+               stats: dict | None = None):
+    """The Stage-2 confirm callable: ``(item_id, text, offered, proposed) -> str | None``.
+
+    Used by ``connection_dispatch._ask`` to confirm a graph-mutating label proposed
+    by an unconfirmed closed-choice ``decider`` (e.g. Jev) through the exact same
+    reasoned Stage-2 pass and ``#15835`` direction gate that :func:`ask` runs.
+    """
+    built = model if model is not None else _build(model_id_override)
+
+    def confirm_write(_item_id: str, text: str, offered: Sequence[str],
+                      proposed: str) -> str | None:
+        return confirm(text, offered, proposed, model=built, stats=stats)
+
+    return confirm_write
+
+
 def ask(text: str, offered: Sequence[str], *, model: Any,
         stats: dict | None = None, item_id: object = None,
         confirm_on_write: bool = True) -> str | None:
@@ -644,41 +724,9 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if reply is None:
         return None
     answer = _offered_in(reply, labels)
-    # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
-    # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
-    # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
-    # maps the seam's spellings, so the gate is closed whichever spelling armed it.
-    if not nli or not confirm_on_write or _canonical_label(answer) not in NLI_MUTATING_LABELS:
+    if answer is None or not nli or not confirm_on_write:
         return answer
-    # ── Stage 2: confirm-on-write ───────────────────────────────────────────
-    confirm = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
-                    _confirm_user(text, labels, answer),
-                    max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
-                    counter="confirm_calls")
-    # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
-    # the proposed write. The pair is held, which writes nothing — the same fail-closed
-    # direction every other unparseable reply in this module takes.
-    confirmed, direction_vetoed = _parse_confirm(confirm, labels)
-    if stats is not None:
-        # ⛔ THE DIRECTION VETO IS ITS OWN COUNT (#15835): it can turn a write into a
-        # `neutral` (a CHANGE, not a hold), so folding it into `confirm_held` would
-        # misreport it — and leaving it uncounted would make the one failure this arm
-        # was extended for invisible on the capture receipt.
-        if direction_vetoed:
-            stats["confirm_direction_vetoes"] = (
-                int(stats.get("confirm_direction_vetoes") or 0) + 1)
-        if confirmed != answer:
-            # ⛔ A HOLD IS A VETO, and it is the STRONGEST one this arm can issue: `None`
-            # (an unparseable, off-vocabulary or failed confirmation) writes nothing at
-            # all. Counting only the label CHANGES made the receipt report
-            # `confirm_overrides: 0` for a model that never emits the three-line format
-            # — i.e. "the confirm leg vetoed nothing" for exactly the class where it
-            # stopped every write. `confirm_held` is the subset, so a broken format
-            # stays distinguishable from a measured disagreement.
-            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
-            if confirmed is None:
-                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
-    return confirmed
+    return confirm(text, labels, answer, model=model, stats=stats)
 
 
 def as_escalate(model: Any = None, *, model_id_override: str | None = None,
@@ -690,6 +738,13 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
     for Stage 2 alone, so the extra spend is attributable). It exists so a caller that
     must report what the rung COST does not have to re-implement the accounting — the
     eval passes its own dict here (``#15629``).
+
+    When ``confirm_on_write=True`` (the default), the returned callable also carries
+    ``.confirm_write`` bound to the SAME model and ``stats`` dict so
+    ``connection_dispatch._ask`` can route a mutating ``decider`` proposal through
+    Stage-2 confirmation without constructing a second model handle (``#15834``).
+    When ``confirm_on_write=False``, ``.confirm_write`` is explicitly ``None`` so
+    an unconfirmed escalate slot cannot claim to confirm writes.
     """
     built = model if model is not None else _build(model_id_override)
 
@@ -697,6 +752,9 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
         return ask(text, offered, model=built, stats=stats, item_id=item_id,
                    confirm_on_write=confirm_on_write)
 
+    escalate.confirm_write = (  # type: ignore[attr-defined]
+        as_confirm(model=built, stats=stats) if confirm_on_write else None
+    )
     return escalate
 
 
@@ -706,15 +764,15 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
 
     This is what makes the eval's mechanisms comparable AT ALL — and ⛔ ONLY comparable,
     never a clean single-variable comparison. The two decider rows are asked through the
-    same ladder (``batch_normalise.closed_choice``: 3 rounds, 2-of-3 agreement) with the
-    same offered label set, and NOT with the same instructions: this slot reaches
-    :func:`ask` (``_SYSTEM_NLI_FAST``'s relation legend), while Jev's
-    ``s2_decision_seam.classify_decider`` reaches ``classify_tail``'s KINDS question
-    (``_CLASSIFY_QUESTION``). Nor with the same call count: :func:`ask` spends the
-    Stage-2 reasoned confirm whenever the proposed label mutates the graph, and
-    ``classify_tail`` has no confirm leg. So a ``jev``-vs-``llm`` delta mixes mechanism
-    with PROMPT and CONFIRMATION; the same distinction is stated at
-    ``connection_dispatch._triage_one``'s rung 4 and in ``_ask``'s own docstring.
+    same ladder (``batch_normalise.closed_choice``) with the same offered label set, and
+    NOT with the same instructions: this slot reaches :func:`ask` (``_SYSTEM_NLI_FAST``'s
+    relation legend + Stage-2 confirm when ``confirm_on_write=True``), while Jev's
+    ``s2_decision_seam.dispatch_decider`` reaches ``nli_choose`` (1 round) and delegates
+    Stage-2 confirmation to the confirm slot (``#15834``).
+
+    ``.confirms_on_write`` declares whether this decider already runs Stage-2 confirmation
+    internally so ``connection_dispatch._ask`` does not double-confirm when
+    ``confirm_on_write=True`` and fails closed without a confirm model when ``False``.
     """
     built = model if model is not None else _build(model_id_override)
 
@@ -729,4 +787,5 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
         stats["model"] = getattr(built, "model", None)
         return assignments, stats
 
+    decide.confirms_on_write = bool(confirm_on_write)  # type: ignore[attr-defined]
     return decide

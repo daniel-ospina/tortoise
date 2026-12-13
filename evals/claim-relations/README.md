@@ -135,9 +135,15 @@ a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned c
 ~124 before the cross-source provenance fix; quote the row, not this sentence).
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
-`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
-flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung is never
-consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row (the shipped default).
+**Both** flags (`TORTOISE_S3_DISPATCH_JEV=1` + `TORTOISE_S3_DISPATCH_ESCALATE=1`) → the
+`jev+llm` row: since `#15834`, Jev (`dispatch_decider` → `nli_choose`, 1-shot with NLI
+relation criteria) runs Stage 1 and resolves non-mutating pairs (`neutral` / `entailment`)
+directly, while every mutating proposal (`contradiction` / `replacement`) routes through
+the escalate model's Stage-2 reasoned confirm-on-write (`#14198` + `#15835` `NEWER:` gate).
+`TORTOISE_S3_DISPATCH_JEV=1` ALONE (`--mechanism jev`, with `TORTOISE_S3_DISPATCH_ESCALATE=0`)
+now fails CLOSED on proposed writes: non-mutating pairs resolve on Jev, and every mutating
+proposal is held rather than written unconfirmed (`#15834`). ⚠️ Before `#15646` those two
 profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
 why the report half of the guard was once attributed to Jev rather than to the escalate
 rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
@@ -251,6 +257,34 @@ production   before #15835 (PRE-#15892)    11-12/17     11/11     6/55         s
              after #15892 + #15835 (shipped)  17/17     11/11     3/55         subjective-003, subjective-004,
                                                                                report-015
 ```
+
+### Jev Stage-1 + Stage-2 Confirmation Matrix (`#15834`, `--shape production`, 83 cases)
+
+Measured live on this box (`jev-latest` → `jev-1.14.0`; apples-to-apples Stage-2 confirm arms
+on `gemini-3.1-flash-lite` with `0` transport errors):
+
+```text
+configuration                                     score       caught   replaced  false alarm  held  jev calls  llm calls   wall
+shipped jev (classify_decider 2-of-3, unconf.)    40/83 48%   17/17     0/11      32/55 58%     0       234          0    57.2 s
+jev NLI-prompted 2-of-3 (unconfirmed ablation)    59/83 71%   17/17    11/11      24/55 44%     0       234          0    54.3 s
+jev NLI-prompted 1-shot (unconfirmed ablation)    60/83 72%   17/17    11/11      23/55 42%     0        78          0    19.4 s
+jev NLI-prompted batched (bs=5..40, unconf.)      67-72/83    16-17/17 11/11      11-16/55      0      2-16          0   0.8-3.8 s
+Arm 1: shipped jev 2-of-3 + Stage-2 confirm       67/83 80%   17/17    11/11      16/55 29%     1       234         54   197.4 s
+Arm 2: jev NLI 1-shot + Stage-2 confirm (#15834)  68/83 81%   17/17    11/11      15/55 27%     0        78         47   130.7 s
+Arm 3: pure llm-escalate (same confirm model)     68/83 81%   16/17    11/11      14/55 25%     0         0        119   404.4 s
+```
+
+⛔ **What this matrix settles (`#15834`):**
+1. **2-of-3 self-consistency on Jev is NOT a substitute for Stage-2 confirmation** — shipped
+   `jev` scored `40/83` (`0/11` replaced, `32/55` false alarms), worse than `--mechanism none`
+   (`59/83`); even with proper NLI criteria, 2-of-3 (`24/55` FA, `234` calls) was strictly worse
+   than 1-shot (`23/55` FA, `78` calls) at `3×` the spend and latency.
+2. **Shipped `classify_decider` asked the wrong question** (`_CLASSIFY_QUESTION` with bare
+   `{k: k}` criteria), causing `0/11` replacements and forcing `25` Stage-2 overrides in Arm 1.
+   Switching the dispatch decider to `s2_decision_seam.dispatch_decider` (`nli_choose`, 1-shot)
+   matches pure `llm-escalate` on the same confirm model (`68/83` vs `68/83`, `28/28` vs `27/28`
+   recall) while cutting chat-model calls by `60 %` (`47` vs `119`) and enforcing `#14198` +
+   `#15835` on every mutating write (and failing closed to `held` when no confirm model is wired).
 
 ⛔ **`report-021` is absent from all post-`#15835` runs (0/6 on the pre-`#15892` pair and 0/6
 on the combined post-`#15892`+`#15835` head) and was present in five of six baseline runs**

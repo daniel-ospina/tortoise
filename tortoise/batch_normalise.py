@@ -531,6 +531,9 @@ def _majority_choice(
     text: str,
     offered: Sequence[str],
     decider: Callable[..., Any] | None,
+    *,
+    rounds: int = CHOICE_ROUNDS,
+    agree: int = CHOICE_AGREE,
 ) -> tuple[str | None, dict]:
     """Ask a closed ``choice`` :data:`CHOICE_ROUNDS` times and take the
     agreement, or nothing.
@@ -604,7 +607,9 @@ def _majority_choice(
                            if len(_seen) == 1 and not _spent_unnamed[_key] else None)
 
     votes: dict[str, int] = {}
-    for _ in range(CHOICE_ROUNDS):
+    n_rounds = max(1, int(rounds))
+    n_agree = max(1, int(agree))
+    for _ in range(n_rounds):
         stats["rounds"] += 1
         try:
             got, sub = decider([(item_id, text, list(offered))])
@@ -641,7 +646,7 @@ def _majority_choice(
             votes[picked] = votes.get(picked, 0) + 1
     if votes:
         best, count = max(votes.items(), key=lambda kv: (kv[1], kv[0]))
-        if count >= CHOICE_AGREE:
+        if count >= n_agree:
             stats["agreed"] = best
             stats["votes"] = dict(votes)
             _flush_route()
@@ -656,6 +661,9 @@ def closed_choice(
     text: str,
     offered: Sequence[str],
     decider: Callable[..., Any] | None,
+    *,
+    rounds: int = CHOICE_ROUNDS,
+    agree: int = CHOICE_AGREE,
 ) -> tuple[str | None, dict]:
     """The PUBLIC name of the ladder's closed-choice rung — ``(answer, stats)``.
 
@@ -669,10 +677,16 @@ def closed_choice(
 
     ``offered`` is the WHOLE universe the model may answer with (plus the
     caller's ``none`` escape when it needs one); ``decider`` is the seam's
-    ``classify_decider`` callable. ``(None, stats)`` means no self-consistent
-    answer — the caller escalates or holds, and never averages.
+    ``classify_decider`` / ``dispatch_decider`` callable. ``(None, stats)`` means
+    no self-consistent answer — the caller escalates or holds, and never averages.
+
+    ``rounds`` / ``agree`` default to :data:`CHOICE_ROUNDS` / :data:`CHOICE_AGREE`
+    (3 rounds, 2-of-3). A Stage-1 NLI filter whose mutating answers are gated by
+    Stage-2 confirmation (``#15834``) may pass ``rounds=1, agree=1`` to avoid
+    tripling Stage-1 calls where 2-of-3 was measured strictly worse than 1-shot.
     """
-    return _majority_choice(item_id, text, offered, decider)
+    return _majority_choice(item_id, text, offered, decider,
+                            rounds=rounds, agree=agree)
 
 
 def decide_existing_id(

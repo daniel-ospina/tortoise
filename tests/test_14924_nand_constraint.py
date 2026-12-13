@@ -382,7 +382,9 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # ⛔ THE RESOLVED VALUE IS RECORDED, NOT DECIDED ON (#14978 review round 4,
         # finding 2). This assertion used to read `band == "declared-many"` and
         # `writes_nand is False` — i.e. it pinned the downgrade. That downgrade was a
@@ -428,7 +430,9 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, (
             "two different delivery quarters is a real disagreement; an edge's arity "
             "must not neutralise it")
@@ -477,8 +481,10 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
-                                   decider=decider)
+        verdicts, _ = triage_pairs(
+            nand_candidates(batch, batch["entities"]),
+            decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # the pack declares `ownedBy core:goal -> Subject many_to_one`
         assert verdicts[0]["cardinality"] == "one", verdicts[0]
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
@@ -511,7 +517,8 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
 
         verdicts, stats = triage_pairs(
             nand_candidates(batch, [{"name": "Vendor Card", "kind": "pm:card"}]),
-            decider=decider)
+            decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         # ⛔ THE COUNTER IS GONE, AND THE ASSERTION MUST SAY SO (#14978 review round 18,
         # finding 5). `stats["declared_many"]` was initialised and NEVER incremented, so
         # `stats.get("declared_many", 0) == 0` was true whether the arm existed, was
@@ -539,15 +546,17 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
+        def _confirm(_iid, _txt, _off, proposed):
+            return proposed
         scope[0]["cardinality"] = "many"
-        verdicts, stats = triage_pairs(scope, decider=decider)
+        verdicts, stats = triage_pairs(scope, decider=decider, confirm=_confirm)
         assert verdicts[0]["cardinality"] == "many"
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["band"] != "declared-many"
         assert "declared_many" not in stats
 
         scope[0]["cardinality"] = "one"
-        one, _ = triage_pairs(scope, decider=decider)
+        one, _ = triage_pairs(scope, decider=decider, confirm=_confirm)
         assert one[0]["verdict"] == NLI_CONTRADICTION
 
     def test_a_stated_denial_still_writes_on_a_many_slot(self) -> None:
@@ -564,7 +573,9 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
         def decider(items):
             return {items[0][0]: NLI_CONTRADICTION}, {}
 
-        verdicts, _ = triage_pairs(scope, decider=decider)
+        verdicts, _ = triage_pairs(
+            scope, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert writes_nand(verdicts[0]) is True
 

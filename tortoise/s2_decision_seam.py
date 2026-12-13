@@ -229,6 +229,11 @@ TIMEOUT = 30.0
 #: docs/architecture/EXTRACTOR-V4-ARCHITECTURE-CHANGELOG.md, #10302.)
 VET_PROMPT = "vet-v2"
 CLASSIFY_PROMPT = "classify-v2"
+#: Stage-3 NLI relation triage prompt version (#15834). Separate from
+#: :data:`CLASSIFY_PROMPT` because entity-kind classification asks "which kind is
+#: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
+#: 32/55 false alarms on `evals/claim-relations`.
+NLI_PROMPT = "nli-v1"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in
 #: ``vet_gate``'s decisions, so a reader can tell what decided an item.
@@ -249,6 +254,12 @@ RULE_ATTRIBUTION = "seam.attribution_unverified"
 #: decision does not need more: VET's question is about the item's own stance,
 #: and one long session narrative would crowd out the batch.
 ITEM_MAX = 600
+#: Pair cap for Stage-3 NLI items (statement A + statement B + the Provenance
+#: line, which alone is up to ~262 chars). Keeping 40 items * 1600 chars under
+#: ~16k tokens stays well within the vendor's 64k-token input budget while
+#: preventing :data:`ITEM_MAX` from truncating B and the Provenance tail on real
+#: captures (#15834).
+NLI_ITEM_MAX = 1600
 NARRATIVE_MAX = 6000
 
 #: The atomicity scale — a ``score`` question needs 2–10 concrete levels,
@@ -1084,6 +1095,226 @@ def classify_decider(
             items, descriptions=descriptions, transport=transport,
             batch_size=batch_size, timeout=timeout)
 
+    decide.confirms_on_write = False  # type: ignore[attr-defined]
+    return decide
+
+
+# ── S3 NLI — relation triage over statement pairs (#15834) ─────────────────
+
+_NLI_QUESTION = (
+    "Judge the logical relation between statement A and statement B in element "
+    "id={ref}, respecting the Provenance line. Choose the single best label "
+    "from the offered criteria."
+)
+
+#: Canonical descriptions for the 4-way NLI triage labels (+ escape label).
+#: Measured live on `evals/claim-relations` (`--shape production`, 83 cases):
+#: 17/17 caught, 11/11 replaced (0 misses) in 1-shot Stage-1, vs 0/11 replaced
+#: and 32/55 false alarms under `_CLASSIFY_QUESTION` with bare `{k: k}` criteria.
+_NLI_CRITERIA: dict[str, str] = {
+    "contradiction": (
+        "A and B assert incompatible values for the same subject/slot that "
+        "cannot both hold at the same time (including two impersonal standing "
+        "records disagreeing, or an outdated belief ruled out by current "
+        "reality). NOT a person's report/rumor against a fact, NOT a hedged "
+        "guess, NOT two compatible multi-valued attributes."
+    ),
+    "replacement": (
+        "Same source updating its own prior claim over time: B explicitly "
+        "replaces/supersedes A (B carries the newer updated state like 'now', "
+        "'moved to', 'changed to', 'no longer'). NEVER across two different "
+        "sources; NEVER when A is the one carrying the update marker; NEVER "
+        "when B explicitly says the substance is unchanged."
+    ),
+    "entailment": "A and B state the same claim, or one logically implies the other.",
+    "neutral": (
+        "Neither incompatible nor a superseding update: compatible facts, "
+        "hedges/uncertainty, a person's reported speech vs a world fact, "
+        "reversed-order updates where A is already newer, or an additive note "
+        "that keeps the prior claim true."
+    ),
+    "none": "None of the offered relation labels applies to A and B.",
+}
+
+
+def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
+    """Normalise an NLI pair to one line while preserving the trailing ``Provenance:`` line.
+
+    A naive ``_one_line(text, limit)`` chops from the right, so a long A/B pair
+    could silently discard the ``Provenance:`` line that tells the model whether
+    both statements share a source. When truncation is needed and a provenance
+    tail is present, trim the statement body first so the provenance instruction
+    survives intact.
+    """
+    marker = "Provenance:"
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= limit:
+        return flat
+    idx = flat.rfind(marker)
+    if idx > 0:
+        tail = flat[idx:]
+        if len(tail) + 4 < limit:
+            body_limit = limit - len(tail) - 1
+            return flat[:body_limit].rstrip() + " " + tail
+    return flat[:limit]
+
+
+def nli_choose(
+    items: Sequence[tuple[str, str, Sequence[str]]],
+    *,
+    transport: Callable[[dict], Any] | None = None,
+    batch_size: int = BATCH_MAX,
+    timeout: float = TIMEOUT,
+) -> tuple[dict[str, str], dict]:
+    """Stage-3 NLI closed choice with relation-aware instructions & criteria (#15834).
+
+    Same fail-closed contract as :func:`classify_tail` (cannot invent a label
+    outside ``offered``; short-circuits on :class:`Unavailable`; stamps
+    ``prompt``, ``model``, ``model_served``, ``calls``, ``cost_usd``,
+    ``input_tokens``, ``schema_rejects``), using :data:`_NLI_QUESTION` (framed
+    with :data:`UNTRUSTED_STATE_FRAMING`) and :data:`_NLI_CRITERIA`.
+
+    ⛔ This is Stage-1 triage ONLY — it never runs Stage-2 confirmation itself;
+    ``connection_dispatch._ask`` routes any mutating label it proposes through
+    Stage-2 confirm (or holds it when no confirm model is wired).
+    """
+    # Lazy import keeps `s2_decision_seam` pure-stdlib at module import time.
+    from .llm_choice import _canonical_label
+
+    assignments: dict[str, str] = {}
+    stats: dict = {
+        "prompt": NLI_PROMPT,
+        "model": MODEL,
+        "model_served": None,
+        "items": 0,
+        "calls": 0,
+        "cost_usd": 0.0,
+        "unavailable": 0,
+        "schema_rejects": [],
+        "skipped_no_offer": 0,
+    }
+    rows: list[tuple[str, str, list[str]]] = []
+    for iid, text, offered in items:
+        labels = [str(k) for k in offered]
+        if labels:
+            rows.append((iid, text, labels))
+    stats["items"] = len(rows)
+    stats["skipped_no_offer"] = len(items) - len(rows)
+    step = _step(batch_size)
+
+    for start in range(0, len(rows), step):
+        chunk = rows[start:start + step]
+        state: list[dict] = []
+        questions: dict = {}
+        for pos, (_iid, text, offered) in enumerate(chunk):
+            state.append({"id": f"c{pos}", "text": _nli_text(text)})
+            # Keep the caller's exact spelling as each criterion key so `_choice`
+            # validates against `offered`; resolve descriptions canonically.
+            questions[f"rel_c{pos}"] = {
+                "type": "choice",
+                "instructions": _framed(_NLI_QUESTION, f"c{pos}"),
+                "criteria": {
+                    label: _NLI_CRITERIA.get(_canonical_label(label)) or label
+                    for label in offered
+                },
+            }
+        payload = {"model": MODEL, "state": state, "questions": questions}
+        try:
+            answers, usage, served = _decide(payload, transport=transport,
+                                             timeout=timeout)
+        except Unavailable:
+            stats["unavailable"] += 1
+            break
+        stats["calls"] += 1
+        _add_cost(stats, usage)
+        _record_served(stats, served)
+        for pos, (iid, _text, offered) in enumerate(chunk):
+            try:
+                assignments[iid] = _choice(answers, f"rel_c{pos}", offered)
+            except SchemaViolation as exc:
+                stats["schema_rejects"].append(exc.question)
+                continue
+    return assignments, stats
+
+
+def dispatch_decider(
+    *,
+    descriptions: Mapping[str, str] | None = None,
+    transport: Callable[[dict], Any] | None = None,
+    batch_size: int = BATCH_MAX,
+    timeout: float = TIMEOUT,
+) -> Callable[[list[tuple[str, str, Sequence[str]]]], tuple[dict[str, str], dict]]:
+    """The Stage-3 connection-dispatch decider (#15834).
+
+    Routes 4-way NLI triage items (``llm_choice.is_nli_choice(offered)``) to
+    :func:`nli_choose` (relation prompt + criteria) and all other dispatch
+    choices (``part_of``, ``declared``, ``impl``) to :func:`classify_tail`.
+
+    Attributes read by :func:`connection_dispatch._ask`:
+    * ``confirms_on_write = False`` — every mutating NLI label proposed here MUST
+      pass Stage-2 confirmation (or be held if no confirm model is wired).
+    * ``nli_single_round = True`` — runs 1 Stage-1 round on NLI rather than
+      3-round 2-of-3 self-consistency (measured strictly worse than 1-shot at
+      3× the calls/latency once Stage-2 confirm is wired).
+    """
+    def decide(
+        items: list[tuple[str, str, Sequence[str]]],
+    ) -> tuple[dict[str, str], dict]:
+        from .llm_choice import is_nli_choice
+
+        nli_rows: list[tuple[str, str, list[str]]] = []
+        other_rows: list[tuple[str, str, list[str]]] = []
+        # ⛔ Materialise `offered` ONCE per item so a generator iterable is never
+        # exhausted before the chosen leg reads it.
+        for iid, text, offered in items:
+            labels = [str(k) for k in offered]
+            if labels and is_nli_choice(labels):
+                nli_rows.append((iid, text, labels))
+            else:
+                other_rows.append((iid, text, labels))
+
+        if nli_rows and not other_rows:
+            return nli_choose(
+                nli_rows, transport=transport,
+                batch_size=batch_size, timeout=timeout)
+        if other_rows and not nli_rows:
+            return classify_tail(
+                other_rows, descriptions=descriptions, transport=transport,
+                batch_size=batch_size, timeout=timeout)
+        if not nli_rows and not other_rows:
+            return classify_tail(
+                [], descriptions=descriptions, transport=transport,
+                batch_size=batch_size, timeout=timeout)
+
+        nli_assign, nli_stats = nli_choose(
+            nli_rows, transport=transport,
+            batch_size=batch_size, timeout=timeout)
+        other_assign, other_stats = classify_tail(
+            other_rows, descriptions=descriptions, transport=transport,
+            batch_size=batch_size, timeout=timeout)
+        merged_stats: dict = {
+            "prompt": f"{NLI_PROMPT}+{CLASSIFY_PROMPT}",
+            "model": MODEL,
+            "model_served": None,
+            "items": int(nli_stats.get("items") or 0) + int(other_stats.get("items") or 0),
+            "calls": int(nli_stats.get("calls") or 0) + int(other_stats.get("calls") or 0),
+            "cost_usd": float(nli_stats.get("cost_usd") or 0.0) + float(other_stats.get("cost_usd") or 0.0),
+            "input_tokens": float(nli_stats.get("input_tokens") or 0.0) + float(other_stats.get("input_tokens") or 0.0),
+            "unavailable": int(nli_stats.get("unavailable") or 0) + int(other_stats.get("unavailable") or 0),
+            "schema_rejects": list(nli_stats.get("schema_rejects") or ()) + list(other_stats.get("schema_rejects") or ()),
+            "skipped_no_offer": int(nli_stats.get("skipped_no_offer") or 0) + int(other_stats.get("skipped_no_offer") or 0),
+        }
+        for sub in (nli_stats, other_stats):
+            served = sub.get("model_served")
+            if isinstance(served, list):
+                for ver in served:
+                    _record_served(merged_stats, ver)
+            elif served:
+                _record_served(merged_stats, str(served))
+        return {**nli_assign, **other_assign}, merged_stats
+
+    decide.confirms_on_write = False  # type: ignore[attr-defined]
+    decide.nli_single_round = True  # type: ignore[attr-defined]
     return decide
 
 
