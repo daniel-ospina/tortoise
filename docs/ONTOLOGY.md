@@ -11,7 +11,7 @@ aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.45
+# Tortoise — Canonical Ontology v3.46
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -48,7 +48,7 @@ Five core types.
 | 4 | **Event** | `prov:Activity` (instantiated) / `schema:Event` | Temporal occurrence — the verb. Reified middle node: (Subject)-[performs]->(Event)-[produces]->(Object) | What happened |
 | 5 | **Source** | `prov:Entity` (provenance) / `pav:Source` | Provenance anchor — where content was extracted from | Where it came from |
 
-**Core subclass model (§6):** Object and Subject carry core subclasses declared in §6; expansion packs declare further subclasses via `subclassOf` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's type axis is `sourceKind` and `documentKind` is its genre.
+**Core subclass & SKOS taxonomy model (§4.9, §6):** All entity kinds and document genres live as first-class SKOS `:Concept` nodes grouped into governed `:ConceptScheme`s (`schemeRole: kind`), while domain tags live in topic `:ConceptScheme`s (`schemeRole: topic`). Entities and sources carry `kindConceptId` (`genreConceptId` on documents) paired with `HAS_KIND` (`HAS_GENRE`) edges; packs extend core and pack concepts declaratively via `ontology.concepts` (§9). A **document is not an Object subclass** — it is a `:Source` (§4.4); a source's type axis is `sourceKind` and `documentKind` is its genre.
 
 ---
 
@@ -131,7 +131,12 @@ Per-type edges (chosen over a single polymorphic edge — matrix-per-type archit
 | `aboutDocument` | Event → **Source** | unidirectional | many→many | `schema:about` (typed) | What document this Event is about. **A distinct predicate from `aboutSource`** — `aboutDocument` is snapshot-derivable and is rebuilt at the old point on replay; `aboutSource` is deliberately excluded and never resurrects. |
 | `aboutSource` | Point/Event → Source | unidirectional | many→many | `schema:about` (typed) | What Source this describes (e.g. an evaluation of a source). May coexist with `extractedFrom`. **Not snapshot-derivable by design.** |
 | `aboutAction` | Point → Point (legacy) | unidirectional | many→many | `schema:about` (typed) | Legacy predicate retained for historical Action edges (Action is no longer an entity type). No automatic producer. |
-| `TAGGED` | Point → Tag | unidirectional | many→many | `schema:keywords` | Free-form label on a Point. Tags are `:Tag` nodes (`objectKind: tag`) shared across Points via MERGE. **A user-authored Tag is first-class DATA, not a derived label** — durable Point content that survives rebuild. The Point's own `tags` property is the source; the `TAGGED` half is snapshot-derivable from it. A LIST of names drives the edge half; a truthy non-list is stored verbatim and gets no edges. |
+| `TAGGED` | Point / Subject / Object / Event / Source → Concept (legacy: Tag) | unidirectional | many→many | `schema:keywords` / `dcterms:subject` | Topic concept link in a `topic`-role `ConceptScheme`. Reads expand downward over `BROADER*` and symmetric `EXACT_MATCH` without traversing upward or across `RELATED`. Legacy `:Tag` nodes remain snapshot-derivable during transition. |
+| `HAS_KIND` | Point / Subject / Object / Event / Source → Concept | unidirectional | many→one | `rdf:type` / `dcterms:type` | Links an entity to its type `:Concept` inside a `kind`-role `ConceptScheme`, mirrored by `kindConceptId`. Taxonomy-only and EP-inert. |
+| `HAS_GENRE` | Source (`document`) → Concept | unidirectional | many→one | `dcterms:format` / `bibo:Document` | Links a document `:Source` to its genre `:Concept` inside `core:documentGenres`, mirrored by `genreConceptId`. Separate from `HAS_KIND` (`sourceKind`). |
+| `BROADER` | Concept → Concept | unidirectional (DAG, acyclic) | many→many | `skos:broader` | Child concept specializes parent concept. Upward inheritance for membership and `behavior` resolution; downward (`narrower*`) ONLY for read filtering. Strictly EP-inert. |
+| `RELATED` | Concept ↔ Concept | symmetric | many→many | `skos:related` | Associative semantic link between concepts (e.g., `core:rule` ↔ `core:standard`). Strictly EP-inert and expansion-inert (never widens read filters or inheritance). |
+| `EXACT_MATCH` | Concept ↔ Concept | symmetric | many→many | `skos:exactMatch` | Identity equivalence between two concepts across packs or schemes (e.g., `dev:issue` ↔ `pm:issue`). Bidirectional in read filters and membership. Strictly EP-inert. |
 
 > **`about*` endpoint rules:** a `:Source` does not carry `aboutSubject`, `aboutObject`, or `aboutEvent` — what a source's contents are about is carried by the nodes extracted from it. Events do not describe other Events (`aboutEvent` has Event as target only).
 >
@@ -260,6 +265,7 @@ The slots shared across entity types, stated once here instead of repeated per t
 | `expiredAt` | Point, Subject, Object, Source *(Event declares none)* | — | ISO8601 | — | **Transaction-time end** — when our record stopped being current (termination), not why (§4.7). |
 | `supersededAt` / `supersededBy` | Object, Subject *(Point carries `status='superseded'`)* | — | ISO8601 / string | — | **Supersession** — a third, separate fact: when it was replaced, and by what successor name (§4.7). Absent on non-superseded entities. |
 | `updatedAt` | Point, Subject, Object, Source | ✅ Point | ISO8601 | `dc:modified` | Last write; on a Source, the last version transition. |
+| `kindConceptId` | Point, Subject, Object, Event, Source | — | string (`cpt_*`) | `dcterms:type` | Resolved SKOS type `:Concept` ID paired with `HAS_KIND`, stored beside the string `<entity>Kind` property for read parity and downward taxonomy expansion (§4.9, §6). |
 | `is_episodic` | Point, Event, Source | — | bool | — | Quota-exemption discriminator for episodic records. |
 | `goalState` | Point, Object | — | enum | — | A goal's **achievement** state — closed vocabulary `met`, `active`, `blocked`, `unmet`, `superseded`, `abandoned` — validated at the SDK write boundary. A **separate axis** from `status`: `status` says whether the goal is promoted for use, `goalState` says whether it is met. The two endings align with `status` (`abandoned` ↔ `deprecated`, `superseded` ↔ `superseded`); **a write whose ending disagrees with `status` is refused**. `None` clears. Only meaningful on `goal`/`target`/`strategy`/`plan`. |
 
@@ -382,7 +388,8 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 | `updatedAt` | ISO8601 | — | `dc:modified` | Last version transition. Journalled: a hash transition emits a `SourceVersioned` record carrying `previousContentHash` and the recorded instant, and the fold reads that instant — never the replay clock. |
 | `validFrom` / `validTo` | ISO8601 | — | `prov:generatedAtTime` / `prov:invalidatedAtTime` | **The CURRENT version's valid-time window** — when the content held in the world (§4.7). `validFrom` is written on the create/upsert path only, through the same hash-diff gate as `version`/`updatedAt`: a create, a stub completion, or a real transition, never a no-op re-check. A version has no content-side date of its own, which is why the observation instant is definitional here. **Absent means an open/unbounded start** — the replay never stamps one. `validTo` is a JOURNAL fact, not a node property: the node holds the current version whose window is open, so the prior version's close lives on the `SourceVersioned` record as `previousValidTo`. A `:Source` removal path, which would set the node's `validTo`, does not exist yet. |
 | `expiredAt` | ISO8601 | — | — | Transaction-time expiry — when our record of this version stopped being current (§4.7). Still unwritten: no `:Source` removal path exists, and the field's meaning is exactly what that removal decision owns. A version transition does NOT set it — the window fact is `validTo`/`previousValidTo`. |
-| `documentKind` | string | — | `bibo:Document` subclasses | **Genre**, when `sourceKind: document` — the core vocabulary is in §5. Distinct from `sourceKind` (§4.4). |
+| `documentKind` | string | — | `bibo:Document` subclasses | **Genre**, when `sourceKind: document` — the core vocabulary is in §5. Distinct from `sourceKind` (§4.4). Paired with `genreConceptId` (`HAS_GENRE` → `core:documentGenres` Concept). |
+| `genreConceptId` | string (`cpt_*`) | — | — | Resolved SKOS genre `:Concept` ID inside `core:documentGenres` when `sourceKind: document` (distinct from `kindConceptId`). |
 | `format` | string | — | `dc:format` | Storage format (markdown, jsonl, yaml, cypher). |
 | `externalId` | string | — | `dc:identifier` (external) | System-of-record ID (Slack ts, GitHub issue #). |
 | `sourceDate` | ISO8601 | — | `dc:date` | Evidence-age clock for recency decay (falls back to `ingestedAt`, the pipeline-arrival proxy). |
@@ -426,6 +433,39 @@ A decision is **finished** when `endedAt` is set and **concluded** when it is fi
 > - **Writer-by-writer coverage:** `docs/architecture/STORAGE-ARCHITECTURE.md` → *Document `:Source` scoping*
 > - **Version-record journaling & window replay:** `docs/architecture/STORAGE-ARCHITECTURE.md` → *The version record — both halves*
 > - **Per-field recorded vs recomputable split:** `docs/durability-posture.md` → *Derived properties that are STORED, not recomputed* (R2)
+
+### §4.9 ConceptScheme and Concept (SKOS Taxonomy Carriers)
+
+First-class SKOS taxonomy metadata lives as `:ConceptScheme` and `:Concept` nodes in the graph alongside the five entity types. Taxonomy nodes and edges define classification, hierarchy, and topic organization; they carry no epistemic posterior (`ep_alpha`/`ep_beta`) and never participate in EP confidence propagation.
+
+**`:ConceptScheme`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cs_<slug>` for core schemes, or generated ID. |
+| `slug` | string | ✅ | — | Unique scheme slug (e.g., `core:objectTypes`, `core:subjectTypes`, `core:pointTypes`, `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`, or topic scheme slug). |
+| `role` | enum: `kind` \| `topic` | ✅ | — | `kind` = type/genre schemes backing `HAS_KIND`/`HAS_GENRE`; `topic` = subject/tag schemes backing `TAGGED`. |
+| `governanceMode` | enum: `open` \| `governed` \| `locked` | ✅ | — | Controls runtime Concept/link mutations: `open` (default for topic schemes — free runtime creates/links), `governed` (core type schemes — runtime may add narrower leaf Concepts under live parents with empty `behavior`, never alter core/pack Concepts or `behavior`), `locked` (admin/pack-only writes). |
+| `title` | string | ✅ | `dcterms:title` | Human-readable scheme title. |
+| `description` | string | — | `dcterms:description` | Scheme scope description. |
+
+**`:Concept`**
+
+| Field | Type | Required | Standard | Meaning |
+|-------|------|----------|----------|---------|
+| `id` | string | ✅ | `dc:identifier` | Deterministic `cpt_<sha256[:16]>` over `(schemeSlug, slug)` for `core`/`pack`/`admin` origins; ULID for `runtime` origin. |
+| `schemeId` | string | ✅ | `skos:inScheme` | Owning `:ConceptScheme.id`. |
+| `slug` | string | ✅ | — | Canonical slug (`core:<kind>` or `<namespace>:<kind>` for `kind` schemes; normalized tag slug for `topic` schemes). |
+| `prefLabel` | string | ✅ | `skos:prefLabel` | Canonical human display label (unique per scheme for live concepts). |
+| `altLabels` | list[string] | — | `skos:altLabel` | Alternative labels, classifier synonyms, and read-only legacy spelling aliases (`agent-ops:rule`, `dev:requirement`, `dev:deployment`, `product-strategy:architecture`). |
+| `definition` | string | — | `skos:definition` | Formal definition of what the concept represents (prompt material for extraction). |
+| `scopeNote` | string | — | `skos:scopeNote` | Usage boundary and disambiguation note vs sibling concepts. |
+| `status` | enum: `live` \| `deprecated` \| `superseded` | ✅ | `pav:status` | Concept lifecycle. `superseded` records `supersededBy` pointing to the replacement concept ID and resolves deterministically via `CONCEPT_SUPERSEDED` traversal. `deprecated` concepts remain readable/resolvable for historical data but are excluded from active extraction menus. |
+| `supersededBy` | string (`cpt_*`) | — | `dcterms:isReplacedBy` | Successor Concept ID when `status = 'superseded'`. |
+| `origin` | enum: `core` \| `pack` \| `admin` \| `runtime` | ✅ | — | Authority level that created the concept. |
+| `behavior` | JSON map | — | — | Pack/admin-only operational hooks (`pipeline`, `folds`, `values`, `credibilityTier`, `enforcement`, `examples`, `nearMisses`, `extractable`, `storeAs`). Empty `{}` for `runtime` concepts; effective behavior inherits along single-valued `BROADER` paths and fails closed if multi-parent behaviors conflict. |
+
+---
 
 ### §4.7 Temporal Model (canonical)
 
@@ -540,15 +580,17 @@ The **`:Session`** node is the capture container: the durable record of one capt
 
 ## §5. Core Kind Vocabulary
 
+All core entity kinds and document genres are represented as governed `:Concept` nodes in six core Type Schemes (`schemeRole: kind`, `governanceMode: governed`): `core:objectTypes` (`core:Object`), `core:subjectTypes` (`core:Subject`), `core:pointTypes` (`core:Point`), `core:eventTypes` (`core:Event`), `core:sourceTypes` (`core:Source`), and `core:documentGenres` (`core:Document`).
+
 ### Point Kind Vocabulary (core)
 
 ```text
-statement    # the LOGIC layer — THE extraction write kind (state-centric)
-decision, vision, strategy, plan, goal, target, observation, hypothesis, humanApproval, event   # LEGACY write kinds (write-compat only)
+statement    # the LOGIC layer — THE live extraction write kind (state-centric)
+decision, vision, strategy, plan, goal, target, observation, hypothesis, humanApproval, event   # LEGACY write kinds (write-compat only; deprecated in core:pointTypes)
 ```
 
-> **State-centric alignment:** Points are the LOGIC layer only, and the logic is one kind: **`statement`** — the asserted belief. `hypothesis` is folded into confidence semantics (a conjecture is a low-confidence statement); `observation` is removed. `decision`/`humanApproval` are TIMELINE kinds → Event nodes; `vision`/`strategy`/`plan`/`goal`/`target` are STATE kinds → Object kinds; `event` is removed (episodic records are Event nodes with eventKind `occurrence`/`turn`). The legacy kinds remain valid write kinds for compatibility; extraction emits `statement` only.
->
+> **State-centric alignment:** Points are the LOGIC layer only, and the logic has one live SKOS Concept in `core:pointTypes`: **`core:statement`** — the asserted belief. `hypothesis` is folded into confidence semantics (a conjecture is a low-confidence statement); `observation`, `vision`, `goal`, `plan`, `strategy`, `target`, and `decision` carry `status: deprecated` in `core:pointTypes` (archived from active extraction menus while remaining readable for historical graphs); `humanApproval`/`decision` are TIMELINE kinds → Event nodes; `vision`/`strategy`/`plan`/`goal`/`target` are STATE kinds → Object kinds; `event` is removed (episodic records are Event nodes with eventKind `occurrence`/`turn`).
+
 > **The point↔object and point↔event kind overlap is CORRECT, not compatibility residue.** Four kinds sit in BOTH the point and object sets — `goal`, `plan`, `strategy`, `target` — and `decision` and `humanApproval` sit in both the point and event sets. Confidence (EP) propagates across `:Point`, `:Subject`, `:Object` and `:Event`, so a belief written as an Object or Event is genuinely epistemic and must propagate. Do NOT clean up the overlap as legacy — it is the layer split being unwound. The *operator* node itself stays `:Point {is_operator:true}`; only its children and targets may be any of the four labels.
 >
 > **Sanctioned gloss — "claim".** Where **"claim"** names a belief node it is a **logic-layer Point** — the asserted belief (`pointKind: statement`). It is the sanctioned plain-English gloss used where "Point" would read as internal jargon. **It is not a distinct kind:** there is no `claim` type and no `claim` pointKind, and `claim` is never a canonical node write value — the SDK's kind vocabulary is deliberately open (an unrecognized kind is accepted with a warning), so this is a vocabulary rule, not an enforced write rejection. Word-carrying identifiers (`claim_id`, pack manifest `storeAs: claim`) are untouched — they are slot/bucket names, not node kinds.
@@ -577,13 +619,15 @@ outcome                         # the REALISED end state — what actually chang
 rule                            # an atomic, durable operational directive or invariant
                                 # governing how people, teams, or systems act (distinct from
                                 # `core:standard`, which is a formalized specification or
-                                # benchmark). Encompasses principles and actionable policy
-                                # clauses.
+                                # benchmark). Direct child of `core:Object`, linked `RELATED`
+                                # to `core:standard`. Carries `agent-ops:rule` as read alias.
 ```
 
-> **Problem family:** `Problem` = a deviation between actual and desired state (anchored in a core `standard`, SLO/target, or declared need). Packs subclass it (`dev:bug` — code deviates from expected behavior; `dev:incident` — a service deviates from its SLO/standard; `product-strategy:customerProblem` — an unmet customer need) and `risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem materializes, the claim point is superseded/deprecated and the materialized `bug`/`incident` Object carries the state (Point supersession is Point→Point; Object creation is separate).
+> **Additional `core:objectTypes` SKOS concepts:** `core:budget` (`broader: core:Object` — spending envelope, cost cap, or financial allocation) lives in `core:objectTypes` alongside the canonical object kinds above. `core:tag` carries `status: deprecated` in `core:objectTypes` (superseded by Topic Concepts, §3.2 / §4.9).
+
+> **Problem family:** `Problem` = a deviation between actual and desired state (anchored in a core `standard`, SLO/target, or declared need). Packs subclass it via SKOS `BROADER` (`dev:bug`, `dev:technicalDebt`, `product-strategy:customerProblem`), while `dev:incident` and `dev:risk` live directly under `core:Object` (related to defects via `causes`, not subtypes of `Problem`). `core:rule` likewise sits directly under `core:Object` (`RELATED` to `core:standard`, not `BROADER`).
 >
-> **State kinds:** `strategy`/`plan`/`goal`/`target` are STATE objects (superseded when a new commitment lands — the old strategy is deprecated, the new one promoted). The four `product-strategy` option/state kinds (`useCase`, `userJourney`, `jobToBeDone`, `valueProposition`) are pack objectKinds, declared in `packs/*/manifest.yaml` (§9), so they are not listed in this block. They carry an Object `status` and derived confidence (§11), never an `ep_alpha`/`ep_beta` of their own.
+> **State kinds:** `strategy`/`plan`/`goal`/`target` are STATE objects (superseded when a new commitment lands — the old strategy is deprecated, the new one promoted). The `product-strategy` option/state kinds (`useCase`, `userJourney`, `jobToBeDone`, `valueProposition`, `feature`, `requirement`, `component`, `interface`, `market`, `customerSegment`) live in `core:objectTypes` via `packs/product-strategy/manifest.yaml`, while `product-strategy:customer` and `product-strategy:competitor` live in `core:subjectTypes` under `core:Subject`. Object kinds carry an Object `status` and derived confidence (§11), never an `ep_alpha`/`ep_beta` of their own.
 >
 > **The commitment-state kinds carry two orthogonal fields.** `status` is the claim **lifecycle** (§4.0) — whether the node is promoted for use. `goalState` is the goal's **achievement** state — the closed vocabulary in §4.0. `guideline` is **not** an achievement: whether a goal is directional is a question about **priority**, which has no design yet. The two must not be conflated: a goal that reads `status='met'` is a lifecycle violation, and `goalState` is never `draft`/`live`. Because a **draft Point that is only ever a TARGET is EP-inert** while convergence is still reported, a `goal`-kind **Point** created without an explicit status is **born live** — a goal that can never influence a verdict must not be creatable by default. The canonical representation of a goal remains an **Object**; the born-live rule is the legacy-Point-leg safety net.
 >
@@ -692,18 +736,26 @@ degraded_reason    timeout | assembly_error | breaker_open      # degradations o
 
 ## §6. Subclass Model
 
-Packs declare subclasses of core kinds via manifest `subclassOf`:
+Packs and governed runtime leaves declare type hierarchies as SKOS `BROADER` edges inside `ontology.concepts` (§9):
 
 ```yaml
-objectKinds:
-  - epic
-  - issue
-subclassOf:
-  epic: Project
-  issue: WorkItem
+ontology:
+  extends: core
+  concepts:
+    - slug: dev:epic
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Epic
+      broader: [core:Project]
+    - slug: dev:issue
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Issue
+      broader: [core:WorkItem]
+      exactMatch: [pm:issue]
 ```
 
-At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queries filter by `pointKind IN [...expanded...]`.
+Membership/inheritance walks `BROADER` **upward** (`expand_kind("dev:issue")` includes `core:WorkItem` and `core:Object`), while read filters expand **downward only** (`narrower*` plus symmetric `EXACT_MATCH` — a query for `dev:issue` matches `dev:issue` and `pm:issue`, never sibling `pm:card` or parent `core:WorkItem`). Top-level pack document genres remain rootless in `core:documentGenres` (`broader: []`) while subtype genres (such as `dev:deployRunbook` → `dev:runbook`, or `core:spec` / `core:research` / `core:brief` children) anchor via explicit `BROADER`.
 
 **Core subclasses (no pack needed):**
 
@@ -713,20 +765,22 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
 | Subject | organization, team, role, legalPerson, naturalPerson, agent |
 
-> No Object subclass has its own metadata table — they inherit Object fields verbatim. A document's fields are a source's fields, and they are in **§4.6**.
+> **SKOS core scheme extensions beyond the core subclass table:** `core:objectTypes` also includes `core:budget` under `core:Object`. `core:documentGenres` defines anchored genre sub-trees (`core:research`, `core:brief`, `core:spec`) alongside standalone document genres. `core:sourceTypes` includes canonical source kinds plus credibility-tier concepts `core:T0`..`core:T4` carrying `behavior.credibilityTier`. No Object subclass has its own metadata table — they inherit Object fields verbatim; a document's fields are a source's fields (§4.6).
 
 ---
 
 ## §7. Equivalence Model
 
-Packs declare equivalences between kinds across packs via `equivalentTo`:
+Packs declare cross-pack or cross-scheme concept identity via SKOS `exactMatch` inside `ontology.concepts` (legacy spellings moved across namespaces live in `altLabels` on the successor Concept, e.g., `dev:requirement` on `product-strategy:requirement` and `product-strategy:architecture`/`architecture` on `product-strategy:component`):
 
 ```yaml
-equivalentTo:
-  issue: [pm:issue]
+- slug: dev:issue
+  scheme: core:objectTypes
+  schemeRole: kind
+  exactMatch: [pm:issue]
 ```
 
-Bidirectional: querying `dev:issue` also returns `pm:issue`, and vice versa.
+`EXACT_MATCH` is bidirectional: querying `dev:issue` also returns `pm:issue`, and vice versa. `RELATED` (e.g., `marketing:audience` ↔ `product-strategy:customerSegment`, `core:rule` ↔ `core:standard`) is purely associative and never widens read filters or inheritance.
 
 ---
 
@@ -768,6 +822,7 @@ Every epistemic relation between two beliefs is exactly one of three mechanisms.
 | Any edge needing mitigation (+/− relevance) | **Yes** — mitigations attach to the operator | EP over IMPL/NAND |
 | Structural edge without mitigation (about\*, performs/produces/uses, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
 | `related` — the neutral association edge (§3.9) | **No** — plain edge | **none** — evidence-free by construction; no belief path may read it |
+| SKOS taxonomy edges (`HAS_KIND`, `HAS_GENRE`, `TAGGED`, `BROADER`, `RELATED`, `EXACT_MATCH`) | **No** — taxonomy edge | **none** — strictly EP-inert; classification and topic topology never emit or absorb belief confidence |
 
 **Neutral vs structural:** the plain-structural row permits a `confidence` attribute; for `related` that attribute is **not a weight** — the property may exist, and no confidence path reads it — because its neutrality is the point. `extractedFrom` is structural and **does** carry weight, via the Beta prior set on source inheritance. A predicate is neutral only when no read path traverses it.
 
@@ -895,15 +950,33 @@ version: "0.1.0"
 tier: free
 ontology:
   extends: core
-  objectKinds: [epic, issue, code, bug, incident]
-  subclassOf: {epic: Project, issue: WorkItem, bug: Problem, incident: Problem}
-  equivalentTo: {issue: [pm:issue]}
-  pointKinds: [technicalDebt, risk]
-  documentKinds: [architectureDoc, apiSpec]
-  kindDefs:                     # extractor prompt material
-    epic:
-      description: A large body of work decomposed into issues
-      nearMisses: [issue]
+  concepts:
+    - slug: dev:epic
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Epic
+      definition: A large body of work decomposed into issues
+      broader: [core:Project]
+      behavior:
+        nearMisses: [issue]
+    - slug: dev:issue
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Issue
+      broader: [core:WorkItem]
+      exactMatch: [pm:issue]
+    - slug: dev:technicalDebt
+      scheme: core:objectTypes
+      schemeRole: kind
+      prefLabel: Technical Debt
+      broader: [core:Problem]
+      behavior:
+        storeAs: claim
+    - slug: dev:architectureDoc
+      scheme: core:documentGenres
+      schemeRole: kind
+      prefLabel: Architecture Doc
+      broader: [core:spec]
   relations:
     - predicate: decomposesInto
       mechanism: IMPL
@@ -926,9 +999,9 @@ extraction:                     # extraction activation + enforcement
       incident: retry
 ```
 
-> `requirement` is declared once, by `product-strategy`, as an **Object** kind (`subclassOf: requirement: WorkItem`) — it is not a dev point kind. The epistemic claim about a requirement is a separate Point linked to it.
+> `requirement` is declared once, by `product-strategy` (`product-strategy:requirement`, `broader: [core:Object]`), carrying `dev:requirement` in `altLabels` as a read-only legacy spelling alias — it is not a dev point kind. The epistemic claim about a requirement is a separate Point linked to it. Legacy pre-SKOS YAML keys (`objectKinds`, `subclassOf`, `equivalentTo`, `kindDefs`) remain parsed with a deprecation warning for backup/restore compatibility.
 
-Packs are loaded via the pack registry at startup; their kinds extend the core vocabulary and are queryable via `expand_kind` / `equivalentTo`. The manifest is **declarative only — no code executes on load**; connector/tool entrypoints are code references that are allowlisted (starter packs) and rejected on hosted tenant uploads. Authoring guidance: `docs/EXPANSION_PACKS.md` (behavior) + `packs/_template/manifest.yaml` (machine-checkable schema).
+Packs are loaded via the pack registry at startup; their `ontology.concepts` extend the core SKOS Type Schemes (or pack Topic Schemes) and compile into deterministic `:Concept` IDs (`cpt_<sha256[:16]>`) and expansion indexes. The manifest is **declarative only — no code executes on load**; connector/tool entrypoints are code references that are allowlisted (starter packs) and rejected on hosted tenant uploads. Authoring guidance: `docs/EXPANSION_PACKS.md` (behavior) + `packs/_template/manifest.yaml` (machine-checkable schema).
 
 ---
 
@@ -995,4 +1068,5 @@ subject -[:performs]-> events → outcome operators (Event→Point IMPL/NAND)
 | **BIBO** | `documentKind` genre vocabulary (an axis over `sourceKind: document`, not an Object subclass). |
 | **OWL-Time** | Event is the temporal entity (`startedAt`/`endedAt` = the valid-time alias, §4.7). Non-event validity windows (`validFrom`/`validTo`) are intervals on the same axis. Transaction time is the record clock, not an OWL-Time interval. |
 | **Bi-temporal (Graphiti/Zep)** | Two orthogonal axes — **valid time** (`validFrom`/`validTo`) and **transaction time** (`createdAt`/`expiredAt`) — plus supersession as a third, separate fact (`supersededAt` on Object and Subject; `status='superseded'` on Point). Window contiguity on supersession is the Graphiti intent, conditional: `validTo` = the successor's `validFrom` when it carries one, else its `createdAt`, else `now`; invalidation stamps `validTo = now` (no successor ⇒ no contiguity) (§4.7). |
+| **W3C SKOS** | `ConceptScheme` → `skos:ConceptScheme`, `Concept` → `skos:Concept` (`prefLabel`, `altLabels`, `definition`, `scopeNote`), `BROADER` → `skos:broader`, `RELATED` → `skos:related`, `EXACT_MATCH` → `skos:exactMatch`, `HAS_KIND`/`TAGGED` → entity-to-concept classification and subject indexing (`schemeRole`: `kind` \| `topic`), strictly EP-inert (§4.9, §6, §7). |
 | **RDF-star** | Operators are reified edges with metadata (label + confidence) — RDF-star-like reification for epistemic edges. |

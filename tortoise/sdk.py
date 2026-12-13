@@ -34100,12 +34100,24 @@ class TortoiseSDK:
             clauses.append(_exclude_status_clause("n"))
         if kind:
             expanded = self._read_filter_kinds(kind)
+            kcids = self._resolve_filter_kind_concept_ids(proj, kind, entity_type="point")
             if len(expanded) == 1:
-                clauses.append("n.pointKind = $kind")
+                if kcids:
+                    clauses.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    params["kcids"] = kcids
+                else:
+                    clauses.append("n.pointKind = $kind")
                 params["kind"] = expanded[0]
             else:
                 placeholders = [f"$kind_{i}" for i in range(len(expanded))]
-                clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
+                if kcids:
+                    clauses.append(
+                        f"(n.pointKind IN [{', '.join(placeholders)}] "
+                        "OR n.kindConceptId IN $kcids)"
+                    )
+                    params["kcids"] = kcids
+                else:
+                    clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
                 for i, k in enumerate(expanded):
                     params[f"kind_{i}"] = k
         for key, val in filters.items():
@@ -34174,12 +34186,24 @@ class TortoiseSDK:
             clauses.append(_exclude_status_clause("n"))
         if kind:
             expanded = self._read_filter_kinds(kind)
+            kcids = self._resolve_filter_kind_concept_ids(proj, kind, entity_type="point")
             if len(expanded) == 1:
-                clauses.append("n.pointKind = $kind")
+                if kcids:
+                    clauses.append("(n.pointKind = $kind OR n.kindConceptId IN $kcids)")
+                    params["kcids"] = kcids
+                else:
+                    clauses.append("n.pointKind = $kind")
                 params["kind"] = expanded[0]
             else:
                 placeholders = [f"$kind_{i}" for i in range(len(expanded))]
-                clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
+                if kcids:
+                    clauses.append(
+                        f"(n.pointKind IN [{', '.join(placeholders)}] "
+                        "OR n.kindConceptId IN $kcids)"
+                    )
+                    params["kcids"] = kcids
+                else:
+                    clauses.append(f"n.pointKind IN [{', '.join(placeholders)}]")
                 for i, k in enumerate(expanded):
                     params[f"kind_{i}"] = k
         for key, val in filters.items():
@@ -35899,6 +35923,72 @@ class TortoiseSDK:
 
         cache = ConceptCache.snapshot_for_projection(proj)
         return sorted(cache.resolve_filter_concepts_for_label(tag))
+
+    def _resolve_filter_kind_concept_ids(
+        self,
+        proj: Any,
+        kind_or_kinds: str | list[str] | tuple[str, ...],
+        *,
+        entity_type: str | None = None,
+    ) -> list[str]:
+        """Resolve *kind_or_kinds* to downward SKOS Concept IDs (#15784).
+
+        Consults the live projection's :class:`ConceptCache` first (so runtime
+        narrower sub-kinds are included) and falls back to the registry's static
+        ``concept_cache`` when the projection holds no type-scheme nodes yet.
+        Expands downward ONLY (``narrower*`` + ``EXACT_MATCH``, #11679).
+        """
+        from .concept_cache import ConceptCache
+        from .skos_kind_resolver import resolve_kind_concept_id
+
+        raw_list = [kind_or_kinds] if isinstance(kind_or_kinds, str) else list(kind_or_kinds)
+        cleaned = [k.strip() for k in raw_list if isinstance(k, str) and k.strip()]
+        if not cleaned:
+            return []
+
+        proj_cache: ConceptCache | None = None
+        if (
+            proj is not None
+            and getattr(proj, "g", None) is not None
+            and callable(getattr(proj, "apply", None))
+        ):
+            try:
+                loaded = ConceptCache.snapshot_for_projection(proj)
+                if getattr(loaded, "_concepts", None):
+                    proj_cache = loaded
+            except Exception:
+                proj_cache = None
+
+        try:
+            reg_cache = _get_kind_expander().concept_cache
+        except Exception:
+            reg_cache = None
+
+        active_cache = proj_cache if proj_cache is not None else reg_cache
+        table = entity_type if entity_type in ("object", "subject", "point", "event", "source", "document") else None
+        seed_cids: set[str] = set()
+        for k in cleaned:
+            cid = resolve_kind_concept_id(
+                k,
+                table=table,
+                concept_cache=active_cache,
+                fallback_to_other=False,
+            )
+            if not cid and table is None:
+                cid = resolve_kind_concept_id(
+                    k, concept_cache=active_cache, fallback_to_other=False,
+                )
+            if cid:
+                seed_cids.add(cid)
+        if not seed_cids:
+            return []
+        if active_cache is not None:
+            out_cids: set[str] = set()
+            for cid in seed_cids:
+                downward = active_cache.read_filter_concepts(cid)
+                out_cids |= set(downward or (cid,))
+            return sorted(out_cids)
+        return sorted(seed_cids)
 
     def _query_points_by_tag(self, tag: str, *,
                             entity_type: str = "point",
@@ -53329,6 +53419,17 @@ class TortoiseSDK:
                     if _sp not in _merged:
                         _merged.append(_sp)
             expanded_kinds = _merged or None
+        _filter_kind_inputs = [
+            *([kind] if kind else []),
+            *([k for k in _kinds if k] if _kinds else []),
+        ]
+        _filter_kcids: list[str] | None = (
+            self._resolve_filter_kind_concept_ids(
+                proj, _filter_kind_inputs, entity_type=entity_type,
+            ) or None
+            if _filter_kind_inputs
+            else None
+        )
 
         # ── #13302: the ENDED SCOPE is served HERE ────────────────────────────
         # Placed after the projection is obtained and its reachability proven
@@ -53844,6 +53945,8 @@ class TortoiseSDK:
             graph, query, struct_kind, query_vec, strategies,
             entity_type=entity_type, limit=str_limit,
             is_embedded=is_embedded,
+            expanded_kinds=(tuple(expanded_kinds) if expanded_kinds else None),
+            kind_concept_ids=(tuple(_filter_kcids) if _filter_kcids else None),
             elevated_timeout_ms=_elevated_timeout_ms,
             # #1359: the recorded vector-index API (procedure vs Cypher-native)
             # lets run_vector_query skip the failing signature attempt.
@@ -54514,10 +54617,11 @@ class TortoiseSDK:
             except Exception as e:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
-        if (kind or _kinds) and expanded_kinds and query is not None and result_ids:
-            expanded = expanded_kinds
+        if (kind or _kinds) and (expanded_kinds or _filter_kcids) and query is not None and result_ids:
+            expanded = expanded_kinds or []
             kind_ids = set()
             extra_clause = "AND n.is_operator = true" if entity_type == "operator" else ""
+            kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
             id_match = (
                 "(n.eventId IN $ids OR n.id IN $ids)"
                 if graph_label == "Event"
@@ -54529,18 +54633,31 @@ class TortoiseSDK:
                 else f"n.{id_field}"
             )
             try:
-                if len(expanded) == 1:
+                if len(expanded) == 1 and not _filter_kcids:
                     kind_rows = graph.query(
                         f"MATCH (n:{graph_label}) WHERE n.{kind_field} = $kind {extra_clause} AND {id_match} RETURN {id_ret}",
                         params={"kind": expanded[0], "ids": result_ids},
                     ).result_set
                 else:
-                    placeholders = [f"$kind_{i}" for i in range(len(expanded))]
                     params_dict: dict[str, Any] = {"ids": result_ids}
-                    for i, k in enumerate(expanded):
-                        params_dict[f"kind_{i}"] = k
+                    if len(expanded) == 1:
+                        params_dict["kind"] = expanded[0]
+                        kind_pred = f"n.{kind_field} = $kind"
+                    elif expanded:
+                        placeholders = [f"$kind_{i}" for i in range(len(expanded))]
+                        for i, k in enumerate(expanded):
+                            params_dict[f"kind_{i}"] = k
+                        kind_pred = f"n.{kind_field} IN [{', '.join(placeholders)}]"
+                    else:
+                        kind_pred = ""
+                    if _filter_kcids:
+                        params_dict["kcids"] = list(_filter_kcids)
+                        kcid_pred = f"n.{kcid_field} IN $kcids"
+                        where_kind = f"({kind_pred} OR {kcid_pred})" if kind_pred else kcid_pred
+                    else:
+                        where_kind = kind_pred
                     kind_rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.{kind_field} IN [{', '.join(placeholders)}] {extra_clause} AND {id_match} RETURN {id_ret}",
+                        f"MATCH (n:{graph_label}) WHERE {where_kind} {extra_clause} AND {id_match} RETURN {id_ret}",
                         params=params_dict,
                     ).result_set
                 kind_ids = {row[0] for row in kind_rows}

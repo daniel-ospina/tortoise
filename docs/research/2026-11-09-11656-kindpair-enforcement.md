@@ -25,7 +25,7 @@ records what was measured, what the field does, what already exists in the repo,
 that must be settled before a scope can converge.
 
 > **Citations are by SYMBOL, not by line number** — `path.py::symbol` for code, and a YAML **key path**
-> (`packs/product-strategy/manifest.yaml::ontology.subclassOf.requirement`) for a manifest — per this repo's
+> (`packs/product-strategy/manifest.yaml::ontology.concepts`) for a manifest — per this repo's
 > recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME — never by line number"*).
 > The COUNTS below were first measured at `e809803e`; §1's and §2.4's are re-measured at this head, and
 > each section that quotes a PACK-DERIVED count names the head it was taken at. ⛔ The live-graph
@@ -312,10 +312,8 @@ reaches grandchildren (`Object` carries `dev:epic` *through* `Project` — a COR
 ⚠️ **Correction (revision 4):** this example used to name `dev:requirement`, reached downward from `WorkItem`,
 and was wrong twice over (review P3-1, PR #11671). `dev:requirement` is a **read-only legacy spelling** of
 `product-strategy:requirement` (`pack_registry.LEGACY_KIND_ALIASES`), not a declared kind — it surfaces inside
-an expansion while never being one, and `dev` says so itself — its `ontology.pointKinds` lists only
-`technicalDebt` and `risk` (`packs/dev/manifest.yaml::ontology.pointKinds`). And the row
-that exists, `requirement: WorkItem` (`packs/product-strategy/manifest.yaml::ontology.subclassOf.requirement`), is a **direct child** of
-`WorkItem`, not a grandchild either way. Both halves are pinned, so the example cannot rot back:
+an expansion while never being one, and `dev` says so itself — its `ontology.concepts` carries
+`technicalDebt` (`storeAs: claim`) and `risk` (`packs/dev/manifest.yaml::ontology.concepts`). And `requirement` (`packs/product-strategy/manifest.yaml::ontology.concepts`) is a **direct child** of `core:Object` (previously `WorkItem`) per unified SKOS consolidation. Both halves are pinned, so the example cannot rot back:
 `test_every_carries_example_resolves_to_a_declared_kind` and
 `test_the_downward_example_is_a_pack_kind_two_levels_below_a_core_kind` in
 `tests/test_11656_endpoint_kind_binding_scope.py`.

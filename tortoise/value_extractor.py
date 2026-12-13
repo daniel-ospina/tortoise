@@ -401,8 +401,11 @@ def compile_value_brief(packs_dir: Path | str | None = None,
     ``compile_kind_index_spec`` — see that function's docstring for the npz
     cache-key constraint.
     """
-    from tortoise.pack_registry import PackRegistry  # noqa: I001
-    from tortoise.pack_registry import default_packs_dir
+    from tortoise.pack_registry import (  # noqa: I001
+        PackRegistry,
+        default_packs_dir,
+        normalize_concepts_ontology,
+    )
     import yaml
     packs_dir = Path(packs_dir) if packs_dir else default_packs_dir()
     # #2714: graph-scoped APPROVAL gate. None ⇒ ungated (catalog union).
@@ -436,14 +439,15 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         if _gate is not None and ns not in _gate:
             continue
         raw = yaml.safe_load(ns_files[ns].read_text()) or {}
-        onto = raw.get("ontology") or {}
+        raw_onto = raw.get("ontology") or {}
+        onto = normalize_concepts_ontology(raw_onto, ns) if isinstance(raw_onto, dict) else {}
         # A kind declared on BOTH axes is not document-only (no shipped pack does
         # it) — it keeps today's behaviour and stays in ``pack_kinds``; the
         # subtraction is the fail-safe direction for a future manifest.
         _obj = {str(k) for k in (onto.get("objectKinds") or [])}
         document_axis[ns] = {str(k) for k in (onto.get("documentKinds") or [])} - _obj
         kd = onto.get("kindDefs") or {}
-        _concepts_raw = onto.get("concepts")
+        _concepts_raw = raw_onto.get("concepts") if isinstance(raw_onto, dict) else None
         _deprecated_slugs: set[str] = set()
         if isinstance(_concepts_raw, list):
             for _c in _concepts_raw:
@@ -532,16 +536,29 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 raw = yaml.safe_load(manifest_yaml) or {}
                 if not isinstance(raw, dict):
                     continue
-                onto = raw.get("ontology") or {}
-                if not isinstance(onto, dict):
+                raw_onto = raw.get("ontology") or {}
+                if not isinstance(raw_onto, dict):
                     continue
+                onto = normalize_concepts_ontology(raw_onto, ns)
                 kd = onto.get("kindDefs") or {}
                 if not isinstance(kd, dict):
                     kd = {}
+                _t_concepts_raw = raw_onto.get("concepts")
+                _t_deprecated: set[str] = set()
+                if isinstance(_t_concepts_raw, list):
+                    for _c in _t_concepts_raw:
+                        if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                            _cs = str(_c.get("slug") or "").strip()
+                            if _cs:
+                                _t_deprecated.add(_cs.split(":", 1)[-1])
+                elif isinstance(_t_concepts_raw, dict):
+                    for _cs, _c in _t_concepts_raw.items():
+                        if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                            _t_deprecated.add(str(_cs).split(":", 1)[-1])
                 declared: set[str] = set()
                 for attr in _DECLARED_KIND_ATTRS:
                     for k in (onto.get(attr) or []):
-                        if isinstance(k, str):
+                        if isinstance(k, str) and k not in _t_deprecated:
                             declared.add(k)
                 # #14936: the tenant overlay carries the same axis, gated and
                 # subtracted exactly like the catalog loop above.
@@ -549,6 +566,8 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 _tdocs = {str(k) for k in (onto.get("documentKinds") or [])}
                 document_axis[ns] = {k for k in _tdocs if isinstance(k, str)} - _tobjs
                 for k, spec in kd.items():
+                    if k in _t_deprecated:
+                        continue
                     spec = spec if isinstance(spec, dict) else {}
                     kinds[f"{ns}:{k}"] = {
                         "description": spec.get("description", ""),
@@ -856,6 +875,8 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         declared: dict[str, str] = {}
         for k in (pack.event_kinds or []):
             declared.setdefault(k, "events")
+        for k in (pack.subject_kinds or []):
+            declared.setdefault(k, "subjects")
         for k in (pack.object_kinds or []) + (pack.document_kinds or []):
             declared.setdefault(k, "objects")
         for kind, kd in (pack.kind_defs or {}).items():

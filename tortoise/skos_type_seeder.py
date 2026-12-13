@@ -241,9 +241,11 @@ class ConceptSeedSpec:
     pref_label: str
     alt_labels: list[str] = field(default_factory=list)
     definition: str | None = None
+    scope_note: str | None = None
     origin: str = "core"
     status: str = "live"
     pack_id: str | None = None
+    scheme_role: str = "kind"
     behavior: dict[str, Any] = field(default_factory=dict)
     broader: list[tuple[str, str]] = field(default_factory=list)  # (scheme_slug, slug)
     related: list[tuple[str, str]] = field(default_factory=list)
@@ -331,6 +333,8 @@ def _add_or_merge_spec(
         return spec
     if spec.definition and not existing.definition:
         existing.definition = spec.definition
+    if spec.scope_note and not existing.scope_note:
+        existing.scope_note = spec.scope_note
     if spec.alt_labels:
         existing.alt_labels = _dedupe_str_list(
             [*existing.alt_labels, *spec.alt_labels],
@@ -678,13 +682,16 @@ def _native_entries(
         if not raw_slug:
             continue
         slug = raw_slug if ":" in raw_slug else f"{ns}:{raw_slug}"
+        scheme_role = str(
+            item.get("schemeRole") or item.get("scheme_role") or "kind"
+        ).strip() or "kind"
         scheme_slug = str(
             item.get("scheme")
             or item.get("scheme_slug")
             or item.get("schemeSlug")
             or CORE_OBJECT_TYPES_SCHEME
         ).strip()
-        if scheme_slug not in ALL_TYPE_SCHEME_SLUGS:
+        if scheme_slug not in ALL_TYPE_SCHEME_SLUGS and scheme_role != "topic":
             scheme_slug = CORE_OBJECT_TYPES_SCHEME
         parsed_entries.append((slug, scheme_slug, item))
     return parsed_entries
@@ -708,6 +715,10 @@ def _compile_native_concepts(
             exclude=(slug, pref_label),
         )
         definition = item.get("definition") or item.get("description")
+        scope_note = item.get("scopeNote") or item.get("scope_note")
+        scheme_role = str(
+            item.get("schemeRole") or item.get("scheme_role") or "kind"
+        ).strip() or "kind"
         status = str(item.get("status") or "live").strip()
         behavior = dict(item["behavior"]) if isinstance(item.get("behavior"), Mapping) else {}
         for bk in (
@@ -722,9 +733,11 @@ def _compile_native_concepts(
             pref_label=pref_label,
             alt_labels=alt_labels,
             definition=str(definition).strip() if isinstance(definition, str) and definition.strip() else None,
+            scope_note=str(scope_note).strip() if isinstance(scope_note, str) and scope_note.strip() else None,
             origin="pack",
             status=status,
             pack_id=ns,
+            scheme_role=scheme_role,
             behavior=behavior,
         )
         raw_broader = item.get("broader") or item.get("subclassOf") or []
@@ -822,10 +835,12 @@ def _compile_legacy_pack(
     *,
     specs: dict[tuple[str, str], ConceptSeedSpec],
     entries: list[tuple[str, str, str, tuple[str, str] | None]],
+    native_keys: set[tuple[str, str]] | None = None,
 ) -> None:
     """Compile legacy YAML keys into *specs* alongside Phase-3 rulings."""
     raw_kind_defs = ont.get("kindDefs") or {}
     raw_equiv = ont.get("equivalentTo") or {}
+    native_owned = native_keys or set()
 
     for kind, full_slug, scheme_slug, parent_ref in entries:
         kd = raw_kind_defs.get(kind) if isinstance(raw_kind_defs, Mapping) else None
@@ -838,6 +853,11 @@ def _compile_legacy_pack(
         if full_slug == "product-strategy:component":
             alts.extend(["component", "architecture"])
         pref = _human_label(kind)
+        broader_arg = (
+            []
+            if (scheme_slug, full_slug) in native_owned
+            else ([parent_ref] if parent_ref else [])
+        )
         _add_or_merge_spec(
             specs,
             ConceptSeedSpec(
@@ -850,7 +870,7 @@ def _compile_legacy_pack(
                 status="live",
                 pack_id=ns,
                 behavior=behavior,
-                broader=[parent_ref] if parent_ref else [],
+                broader=broader_arg,
             ),
         )
 
@@ -918,8 +938,9 @@ def compile_manifest_ontology(
     for slug, scheme, _item in native:
         known.setdefault(scheme, set()).add(slug)
     legacy = _legacy_entries(ns, ont, known, apply_shipped_rulings)
+    native_keys = {(scheme, slug) for slug, scheme, _item in native}
     _compile_native_concepts(native, ns, specs, known)
-    _compile_legacy_pack(ns, ont, specs=specs, entries=legacy)
+    _compile_legacy_pack(ns, ont, specs=specs, entries=legacy, native_keys=native_keys)
     return specs
 
 
@@ -1014,8 +1035,10 @@ def build_type_scheme_seed_events(
     )
     events: list[dict[str, Any]] = []
 
-    # 1. Schemes
+    # 1. Schemes (core kind schemes + any custom pack topic schemes)
+    known_scheme_slugs: set[str] = set()
     for scheme_slug, title, description, _root in SCHEME_SPECS:
+        known_scheme_slugs.add(scheme_slug)
         events.append({
             "type": "ConceptSchemeUpserted",
             "id": deterministic_scheme_id(scheme_slug),
@@ -1025,6 +1048,18 @@ def build_type_scheme_seed_events(
             "title": title,
             "description": description,
         })
+    for (_scheme_slug, _slug), spec in sorted(specs.items(), key=lambda kv: kv[0]):
+        if spec.scheme_slug not in known_scheme_slugs:
+            known_scheme_slugs.add(spec.scheme_slug)
+            events.append({
+                "type": "ConceptSchemeUpserted",
+                "id": spec.scheme_id,
+                "slug": spec.scheme_slug,
+                "role": spec.scheme_role,
+                "governance_mode": "open" if spec.scheme_role == "topic" else "governed",
+                "title": _human_label(spec.scheme_slug),
+                "description": "",
+            })
 
     # 2. Concepts (nodes before edges)
     for (_scheme_slug, _slug), spec in sorted(specs.items(), key=lambda kv: kv[0]):
@@ -1033,7 +1068,7 @@ def build_type_scheme_seed_events(
             "id": spec.concept_id,
             "scheme_id": spec.scheme_id,
             "scheme_slug": spec.scheme_slug,
-            "scheme_role": "kind",
+            "scheme_role": spec.scheme_role,
             "slug": spec.slug,
             "pref_label": spec.pref_label,
             "alt_labels": list(spec.alt_labels),
@@ -1043,6 +1078,8 @@ def build_type_scheme_seed_events(
         }
         if spec.definition is not None:
             ev["definition"] = spec.definition
+        if spec.scope_note is not None:
+            ev["scope_note"] = spec.scope_note
         if spec.pack_id is not None:
             ev["pack_id"] = spec.pack_id
         events.append(ev)
