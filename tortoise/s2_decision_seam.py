@@ -1151,24 +1151,45 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
        ``limit``) so source identity survives intact.
     2. Budget the remaining body across ``A:`` and ``B:`` — half each, lending any
        unused slack from the shorter statement to the longer one — so neither side
-       is obliterated when the other is long (``#15834``).
+       is obliterated when the other is long (``#15834``). ⛔ The split is LINE-
+       anchored, so a prose ``"B: "`` inside Statement A (``"Option B: …"``) is not
+       mistaken for the delimiter.
     """
     marker = "Provenance:"
-    flat = " ".join(str(text or "").split())
+    raw = str(text or "")
+    flat = " ".join(raw.split())
     if len(flat) <= limit:
         return flat
     idx = flat.rfind(marker)
     tail = ""
-    body = flat
+    body_raw = raw
     if idx > 0 and len(flat[idx:]) + 4 < limit:
         tail = flat[idx:]
-        body = flat[:idx].rstrip()
+        # Cut the tail from the RAW text too, so the body we split below still
+        # carries the formatter's own newlines.
+        body_raw = raw[:raw.rfind(marker)].rstrip()
     body_limit = (limit - len(tail) - 1) if tail else limit
+    body = " ".join(body_raw.split())
     if len(body) > body_limit:
-        b_idx = body.find(" B: ")
-        if b_idx > 0 and body_limit >= 12:
-            part_a = body[:b_idx].rstrip()
-            part_b = body[b_idx + 1:]  # starts with "B: ..."
+        # ⛔ SPLIT THE RAW TEXT ON A LINE-ANCHORED DELIMITER. `body.find(" B: ")`
+        # matched a prose "B: " INSIDE Statement A ("Option B: the old vendor …",
+        # "Plan B: …") and re-labelled A's remainder as B — the text both the
+        # relation judge and Stage-2 confirm read. The formatter separates the two
+        # statements with a NEWLINE, so the last line-start ``\nB: `` before the
+        # provenance tail is the real delimiter; a non-anchored " B: " is prose.
+        nl = body_raw.rfind("\nB: ")
+        part_a = part_b = ""
+        if nl > 0 and body_limit >= 12:
+            part_a = " ".join(body_raw[:nl].split())
+            part_b = " ".join(body_raw[nl + 1:].split())  # starts with "B: ..."
+        elif body_limit >= 12:
+            # A caller that hands us an already-flat text has no newline to anchor
+            # on; fall back to the first flat delimiter (the pre-#15834 behaviour).
+            b_idx = body.find(" B: ")
+            if b_idx > 0:
+                part_a = body[:b_idx].rstrip()
+                part_b = body[b_idx + 1:]
+        if part_a:
             avail = body_limit - 1  # space between A and B
             half = avail // 2
             if len(part_a) <= half:
