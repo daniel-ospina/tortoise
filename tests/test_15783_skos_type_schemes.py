@@ -1965,3 +1965,117 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
     })
     assert pts["p_rev_1"]["pointKind"] == "unmapped_legacy_kind_xyz"
     assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")
+
+
+def test_upsert_effective_kcid_link_source_to_entity_and_stub_memoization(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """[P2]/[P3] _upsert_* RETURN effective kindConceptId, link_source_to_entity syncs HAS_KIND
+    only when source_kind is provided, and _resolve_source_kind_concept_id memoizes misses."""
+    from operator import methodcaller
+
+    from tortoise.concept_cache import ConceptCache
+    from tortoise.projection import FalkorProjection, _live_write_scope
+    from tortoise.projection.edges import _resolve_source_kind_concept_id
+
+    proj = FalkorProjection(str(tmp_path / "eff_kcid.db"), graph_name="test")
+    try:
+        seed_type_schemes_to_store(projection=proj)
+        bug_cid = _cid("core:objectTypes", "dev:bug")
+        cust_cid = _cid("core:subjectTypes", "product-strategy:customer")
+        stmt_cid = _cid("core:pointTypes", "core:statement")
+        slack_cid = _cid("core:sourceTypes", "core:slack_message")
+        gh_cid = _cid("core:sourceTypes", "core:github_issue")
+
+        with _live_write_scope():
+            # _upsert_object preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_object({"id": "obj_eff_1", "name": "Obj Eff", "objectKind": "dev:bug"})
+            proj._upsert_object({"id": "obj_eff_1", "name": "Obj Eff", "objectKind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (o:Object {id: 'obj_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+            )(proj.g).result_set == [[bug_cid, bug_cid]]
+
+            # _upsert_subject preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_subject({"id": "subj_eff_1", "name": "Subj Eff", "subject_kind": "customer"})
+            proj._upsert_subject({"id": "subj_eff_1", "name": "Subj Eff", "subject_kind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (s:Subject {id: 'subj_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+            )(proj.g).result_set == [[cust_cid, cust_cid]]
+
+            # _upsert_point_props preserves stored kindConceptId & syncs HAS_KIND on unmapped re-mention
+            proj._upsert_point_props({"id": "pt_eff_1", "content": "Claim", "pointKind": "statement"})
+            proj._upsert_point_props({"id": "pt_eff_1", "content": "Claim", "pointKind": "unmapped_xyz"})
+            assert methodcaller(
+                "query",
+                "MATCH (p:Point {id: 'pt_eff_1'})-[:HAS_KIND]->(c:Concept) RETURN p.kindConceptId, c.id",
+            )(proj.g).result_set == [[stmt_cid, stmt_cid]]
+
+            # link_source_to_entity with explicit source_kind="slack_message" sets prop & HAS_KIND
+            slack_url = "https://example.com/slack-msg-1"
+            methodcaller(
+                "link_source_to_entity", slack_url, "obj_eff_1", "Object",
+                source_kind="slack_message",
+            )(proj)
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+                params={"u": slack_url},
+            )(proj.g).result_set == [[slack_cid, slack_cid]]
+
+            # link_source_to_entity with omitted source_kind=None leaves kindConceptId NULL & 0 HAS_KIND
+            untyped_url = "https://example.com/untyped-src-1"
+            methodcaller(
+                "link_source_to_entity", untyped_url, "obj_eff_1", "Object",
+                source_kind=None,
+            )(proj)
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u}) OPTIONAL MATCH (s)-[r:HAS_KIND]->(:Concept) "
+                "RETURN s.kindConceptId, count(r)",
+                params={"u": untyped_url},
+            )(proj.g).result_set == [[None, 0]]
+
+            # Later _upsert_source can stamp real sourceKind & HAS_KIND on the kind-less stub
+            proj._upsert_source({
+                "url": untyped_url,
+                "sourceKind": "github_issue",
+                "title": "GH Issue",
+            })
+            assert methodcaller(
+                "query",
+                "MATCH (s:Source {url: $u})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+                params={"u": untyped_url},
+            )(proj.g).result_set == [[gh_cid, gh_cid]]
+
+            # _resolve_source_kind_concept_id memoizes misses per graph until invalidated
+            load_calls = {"n": 0}
+            orig_load = ConceptCache.load_from_graph
+
+            @classmethod
+            def counted_load(cls, g):
+                load_calls["n"] += 1
+                return orig_load(g)
+
+            monkeypatch.setattr(ConceptCache, "load_from_graph", counted_load)
+            proj._invalidate_graph_concept_cache()
+            for _ in range(5):
+                assert _resolve_source_kind_concept_id(proj.g, "custom_unknown_src") is None
+            assert load_calls["n"] == 1
+
+            # Upserting the custom source Concept clears the memoized miss cache
+            proj._upsert_concept({
+                "id": _cid("core:sourceTypes", "custom:unknown_src"),
+                "scheme_id": SCHEME_IDS["core:sourceTypes"],
+                "slug": "custom_unknown_src",
+                "pref_label": "Custom Unknown Src",
+                "origin": "runtime",
+                "status": "live",
+            })
+            assert _resolve_source_kind_concept_id(proj.g, "custom_unknown_src") == _cid(
+                "core:sourceTypes", "custom:unknown_src",
+            )
+            assert load_calls["n"] == 2
+    finally:
+        proj.close()

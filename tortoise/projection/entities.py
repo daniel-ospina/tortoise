@@ -3746,14 +3746,16 @@ class _EntityHandlers:
         # guard fires only when a real vector is written, so the CASE's
         # preserve-the-existing-value branch is unaffected and a `MERGE`-created
         # node simply has nothing to remove.
-        self.g.query(
+        _pt_res = self.g.query(
             "MERGE (n:Point {id:$id}) " + clear_then_set_prefix("n")
-            + "SET " + ", ".join(set_clauses),
+            + "SET " + ", ".join(set_clauses) + " RETURN n.kindConceptId",
             params=params,
         )
-        if isinstance(_pk_cid, str) and _pk_cid.strip():
+        _pt_rows = getattr(_pt_res, "result_set", None) or ()
+        _eff_pk_cid = _pt_rows[0][0] if _pt_rows and _pt_rows[0] else _pk_cid
+        if isinstance(_eff_pk_cid, str) and _eff_pk_cid.strip():
             self._sync_entity_kind_concept_edges(
-                "Point", "id", p["id"], kind_concept_id=_pk_cid,
+                "Point", "id", p["id"], kind_concept_id=_eff_pk_cid,
             )
         # Ontology v2.1: also store extractedFrom as property for query convenience.
         # #3263: many-to-many — the EDGES are authoritative (see
@@ -5656,7 +5658,7 @@ class _EntityHandlers:
             explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
             fallback_to_other=False,
         )
-        self.g.query(
+        _subj_res = self.g.query(
             f"MERGE (s:Subject {{{merge_key}:$key}}) "
             "ON CREATE SET s.id=$id, s.name=$name, "
             # #9572: the discriminator is written ON MATCH as
@@ -5724,7 +5726,7 @@ class _EntityHandlers:
             # stubs — a createdAt-CARRYING EventAPI-first node keeps its own
             # value under existing-wins (accepted divergence, #2295 plan).
             "            s.createdAt=coalesce(s.createdAt, $ca), "
-            "            " + _set_emb,
+            "            " + _set_emb + " RETURN s.kindConceptId",
             params={"key": merge_value, "id": sid, "name": name,
                     # #9572: NULL default — see the ON CREATE clause above. A
                     # fabricated default here is the defect, not the fix.
@@ -5735,9 +5737,11 @@ class _EntityHandlers:
                     "st": ev.get("status"),  # #1423: status ON CREATE only
                     "embedding": embedding},
         )
-        if isinstance(_sk_cid, str) and _sk_cid.strip():
+        _subj_rows = getattr(_subj_res, "result_set", None) or ()
+        _eff_sk_cid = _subj_rows[0][0] if _subj_rows and _subj_rows[0] else _sk_cid
+        if isinstance(_eff_sk_cid, str) and _eff_sk_cid.strip():
             self._sync_entity_kind_concept_edges(
-                "Subject", "id", sid, kind_concept_id=_sk_cid,
+                "Subject", "id", sid, kind_concept_id=_eff_sk_cid,
             )
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
@@ -5859,7 +5863,7 @@ class _EntityHandlers:
             explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
             fallback_to_other=False,
         )
-        self.g.query(
+        _obj_res = self.g.query(
             f"MERGE (o:Object {{{merge_key}:$key}}) "
             "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
             # #9974 R1: DERIVED-OR-ABSENT, never defaulted — the Object twin of
@@ -5882,7 +5886,7 @@ class _EntityHandlers:
             "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
             "            o.createdAt=coalesce(o.createdAt, $ca), "
             "            o.title=coalesce($title, o.title), "
-            "            " + _set_emb,
+            "            " + _set_emb + " RETURN o.kindConceptId",
             params={"key": merge_value, "id": oid, "name": name,
                     "ok": ok,
                     "kcid": _ok_cid,
@@ -5906,9 +5910,11 @@ class _EntityHandlers:
                     "title": title,
                     "embedding": embedding},
         )
-        if isinstance(_ok_cid, str) and _ok_cid.strip():
+        _obj_rows = getattr(_obj_res, "result_set", None) or ()
+        _eff_ok_cid = _obj_rows[0][0] if _obj_rows and _obj_rows[0] else _ok_cid
+        if isinstance(_eff_ok_cid, str) and _eff_ok_cid.strip():
             self._sync_entity_kind_concept_edges(
-                "Object", "id", oid, kind_concept_id=_ok_cid,
+                "Object", "id", oid, kind_concept_id=_eff_ok_cid,
             )
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
@@ -9058,6 +9064,12 @@ class _EntityHandlers:
         self._graph_concept_cache = None
         self._merged_concept_cache = None
         self._unresolved_kind_misses = set()
+        try:
+            from tortoise.projection.edges import _clear_source_kind_concept_cache
+
+            _clear_source_kind_concept_cache(getattr(self, "g", None))
+        except Exception:
+            pass
 
     def _active_concept_cache(self, *, refresh: bool = False):
         """Return a merged ConceptCache covering loaded packs and graph :Concept nodes."""

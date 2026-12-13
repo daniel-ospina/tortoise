@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from operator import methodcaller
@@ -410,10 +411,29 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         return (rows[0][0], str(rows[0][1]) if rows[0][1] else name)
 
 
+_SOURCE_GRAPH_CONCEPT_CACHE: weakref.WeakKeyDictionary[Any, tuple[Any, set[str]]] = (
+    weakref.WeakKeyDictionary()
+)
+_SOURCE_NONWEAK_CONCEPT_CACHE: dict[int, tuple[Any, set[str]]] = {}
+
+
+def _clear_source_kind_concept_cache(g: Any | None = None) -> None:
+    """Clear per-graph cached Source ConceptCache / negative misses."""
+    if g is None:
+        _SOURCE_GRAPH_CONCEPT_CACHE.clear()
+        _SOURCE_NONWEAK_CONCEPT_CACHE.clear()
+        return
+    try:
+        _SOURCE_GRAPH_CONCEPT_CACHE.pop(g, None)
+    except TypeError:
+        _SOURCE_NONWEAK_CONCEPT_CACHE.pop(id(g), None)
+
+
 def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
     """Resolve *raw_kind* against source kinds using registry/graph ConceptCache."""
     if not isinstance(raw_kind, str) or not raw_kind.strip():
         return None
+    cleaned = raw_kind.strip()
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
     reg_cc = None
@@ -426,19 +446,49 @@ def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
     except Exception:
         reg_cc = None
     cid = resolve_kind_concept_id(
-        raw_kind, table="source", concept_cache=reg_cc, fallback_to_other=False,
+        cleaned, table="source", concept_cache=reg_cc, fallback_to_other=False,
     )
     if cid is not None or g is None:
         return cid
-    try:
-        from tortoise.concept_cache import ConceptCache
 
-        graph_cc = ConceptCache.load_from_graph(g)
-    except Exception:
-        return None
-    return resolve_kind_concept_id(
-        raw_kind, table="source", concept_cache=graph_cc, fallback_to_other=False,
-    )
+    miss_key = cleaned.lower()
+    use_weak = True
+    try:
+        entry = _SOURCE_GRAPH_CONCEPT_CACHE.get(g)
+    except TypeError:
+        use_weak = False
+        entry = _SOURCE_NONWEAK_CONCEPT_CACHE.get(id(g))
+
+    if entry is not None:
+        graph_cc, misses = entry
+        cid = resolve_kind_concept_id(
+            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+        )
+        if cid is not None:
+            misses.discard(miss_key)
+            return cid
+        if miss_key in misses:
+            return None
+    else:
+        try:
+            from tortoise.concept_cache import ConceptCache
+
+            graph_cc = ConceptCache.load_from_graph(g)
+        except Exception:
+            return None
+        misses = set()
+        entry = (graph_cc, misses)
+        if use_weak:
+            _SOURCE_GRAPH_CONCEPT_CACHE[g] = entry
+        else:
+            _SOURCE_NONWEAK_CONCEPT_CACHE[id(g)] = entry
+        cid = resolve_kind_concept_id(
+            cleaned, table="source", concept_cache=graph_cc, fallback_to_other=False,
+        )
+        if cid is not None:
+            return cid
+    misses.add(miss_key)
+    return None
 
 
 def _mint_source_stub(
@@ -3279,14 +3329,16 @@ class _EdgeHandlers:
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
-        _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
-        if callable(_resolver):
-            _sk_cid = _resolver(
-                source_kind or "document", table="source", fallback_to_other=False,
-            )
-        else:
-            _sk_cid = _resolve_source_kind_concept_id(self.g, source_kind or "document")
-        self.g.query(
+        _sk_cid: str | None = None
+        if isinstance(source_kind, str) and source_kind.strip():
+            _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
+            if callable(_resolver):
+                _sk_cid = _resolver(
+                    source_kind, table="source", fallback_to_other=False,
+                )
+            else:
+                _sk_cid = _resolve_source_kind_concept_id(self.g, source_kind)
+        _lnk_res = self.g.query(
             "MERGE (s:Source {id:$id}) "
             "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
             "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
@@ -3296,10 +3348,17 @@ class _EdgeHandlers:
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
-            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
+            "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+            "RETURN s.kindConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "now": _now_iso()},
         )
+        _lnk_rows = getattr(_lnk_res, "result_set", None) or ()
+        _eff_lnk_kcid = _lnk_rows[0][0] if _lnk_rows and _lnk_rows[0] else _sk_cid
+        if isinstance(_eff_lnk_kcid, str) and _eff_lnk_kcid.strip():
+            _sync_fn = getattr(self, "_sync_entity_kind_concept_edges", None)
+            if callable(_sync_fn):
+                _sync_fn("Source", "id", sid, kind_concept_id=_eff_lnk_kcid)
         # D10/#15702 slice 2: a document is a :Source, and a Source is now
         # addressed by its canonical ``id`` — like every other label. ⛔ But
         # ``entity_id`` here is the caller's/journalled document id, which is
