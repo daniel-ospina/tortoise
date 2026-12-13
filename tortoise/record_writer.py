@@ -4999,9 +4999,15 @@ def write_live_record(record: Mapping[str, Any], *,
             # (`TypeError`/`ValueError`), the migrations-file read
             # (`OSError`/`UnicodeDecodeError`) — so do not write it down as a
             # closed list: the plan build owns its own tail, and a refusal added
-            # there is classified correctly with no edit here. What IS closed is
-            # the other half: none of them can carry a SQLSTATE, because no
-            # driver is in this chain. The classes are different repairs (a
+            # there is classified correctly with no edit here. What IS closed,
+            # today, is the other half: nothing in the plan build carries a
+            # SQLSTATE, because no driver is in this chain. ⛔ That half is a fact
+            # about TODAY's plan build, not a structural guard — this arm counts
+            # `_failure_cause(exc)`, which walks the WHOLE chain to the innermost
+            # CODED frame (`_plan_refusal_cause` above classifies by PHASE, a
+            # narrower question), so a plan-build refusal that ever wrapped a
+            # driver error would publish that pair here. If the plan build gains a
+            # connection, re-read this. The classes are different repairs (a
             # payload shape, a missing schema, a broken deploy artifact), which is
             # why the reason token beside them is not enough. ⚠️ A
             # `DatatypeMismatch` is a statement that RAN, which is `write_failed`

@@ -828,8 +828,12 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
       innermost frame. ⛔ That set is OPEN — the projector's classes,
       `TypeError`/`ValueError` from payload serialization, `OSError`/
       `UnicodeDecodeError` from the migrations-file read — so it must not be
-      pinned as a closed list; what is closed is the other half, that none of
-      them can carry a SQLSTATE. A `DatatypeMismatch` is a statement that RAN,
+      pinned as a closed list; what is closed, TODAY, is the other half — nothing
+      in the plan build can carry a SQLSTATE, because no driver is in this chain.
+      ⚠️ That half is a property of today's plan build, not a structural guard:
+      the door names the innermost CODED frame of the WHOLE chain, so a
+      plan-build refusal that ever wrapped a driver error would publish that pair.
+      A `DatatypeMismatch` is a statement that RAN,
       which the runbook already records as `write_failed`, and the
       schema-not-on-disk case is `RecordProjectionError` from the migrations-file
       parse, not a `ProgrammingError` from a server. The class still separates
@@ -856,12 +860,12 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     from tortoise import record_projection as rp
 
     def _plan_arm(*_a, **_kw):
-        # ⛔ NO DRIVER CLASS HERE, and the reason is the arm's own definition:
-        # the plan build runs BEFORE any statement (`replay_plan`), so the only
-        # classes its chain can hold are the projector's own (`table_columns()`
-        # parsing the migrations files) or `TypeError` from `json.dumps`. A
-        # driver class carrying a SQLSTATE would be a pair this arm never emits
-        # — the defect `5be8f34`/`b8738db` exist to remove, one rename on.
+        # ⛔ NO DRIVER CLASS HERE, and the reason is the arm's own definition: the
+        # plan build runs BEFORE any statement and holds no connection
+        # (`replay_plan`), so nothing in this chain can carry a SQLSTATE. WHICH
+        # non-driver class it is, is an OPEN set (see the docstring above) — do
+        # not enumerate it here either. A closed list in this spot is how this
+        # leg's own claim went wrong twice.
         plan_exc = rp.RecordProjectionError(
             "the record schema is not on disk — no CREATE TABLE found for event")
         # The phase marker `_plan_refusal_cause` requires (it classifies the

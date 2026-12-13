@@ -1407,8 +1407,9 @@ RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 _RECORD_LAST_REFUSAL: tuple[float, str, str, str | None] | None = None
 
 #: How many DISTINCT causes the bounded map below keeps (#12822). The reason set
-#: is a closed vocabulary; a cause is a driver class + SQLSTATE, which is
-#: open-ended in principle and must therefore be BOUNDED here rather than
+#: is a closed vocabulary; a cause is the innermost frame's class + its SQLSTATE
+#: where it carries one, which is open-ended in principle and must therefore be
+#: BOUNDED here rather than
 #: trusted — the same rule every other in-process map in this module keeps.
 RECORD_FAILURE_CAUSE_CAP = 8
 
@@ -2899,9 +2900,10 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     class existed only in the WARNING line, so the only way to read it was the
     platform's log — which is the datum six turns of #12822 were blocked on.
 
-    Cause tokens are the failing driver exception's class plus its SQLSTATE
-    (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or just the class when
-    the exception carries no SQLSTATE. Bounded to
+    Cause tokens are the innermost frame's class plus its SQLSTATE
+    (``AdminShutdown/57P01``, ``QueryCanceled/57014``) where that frame carries
+    one, or just the class where none does — the driver's on the ``write_failed``
+    arm, the projector's on ``plan_refused`` (which holds no connection). Bounded to
     :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
     :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
@@ -2916,14 +2918,19 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     :func:`record_write_failure_counts`, which is the total. ⚠️ The
     ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
     driver one: the plan build runs before any statement and holds no
-    connection, so its token is whatever ``replay_plan`` raised, named by its
-    innermost frame — the projector's own classes, a ``TypeError``/``ValueError``
-    from payload serialization, an ``OSError``/``UnicodeDecodeError`` from the
-    migrations-file read. ⛔ Do not write that down as a closed list: it is open
-    for the same reason this map is capped rather than published as a metric
-    label, and three review rounds each found a "complete" list missing one. A
-    bare class on this map means "the frame named itself and the driver had no
-    code to add", which is a different fact from a ``class/SQLSTATE`` pair.
+    connection, so no frame it raises can carry a code — the token is then the
+    innermost frame's own name: the projector's classes, a
+    ``TypeError``/``ValueError`` from payload serialization, an
+    ``OSError``/``UnicodeDecodeError`` from the migrations-file read. ⛔ Do not
+    write that down as a closed list: it is open for the same reason this map is
+    capped rather than published as a metric label, and three review rounds each
+    found a "complete" list missing one. ⚠️ And "never a driver one" is a fact
+    about TODAY's plan build rather than a structural guard — this count walks the
+    whole chain to the innermost CODED frame, so a plan-build refusal that ever
+    wrapped a driver error would publish that pair. A bare class on this map means
+    "the frame named itself and nothing in its chain carried a code" — a different
+    fact from a ``class/SQLSTATE`` pair, and a different thing again from "no
+    refusal happened".
 
     Read it as a RATIO over the lifetime counters (``record_write_failures`` /
     this / ``record_writes_applied``), never as a verdict: a class that stopped
@@ -10047,9 +10054,13 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # BEHIND (a line exists; a replay owns it). One token could not.
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
-        # #12822: WHY the refused writes failed — the failing driver class plus its
-        # SQLSTATE (``AdminShutdown/57P01``), or ``None``-less ``{}`` when no
-        # arm that holds an exception has fired. Beside the reason and the class,
+        # #12822: WHY the refused writes failed — the innermost frame's class plus
+        # its SQLSTATE (``AdminShutdown/57P01``), or ``None``-less ``{}`` when no
+        # counted refusal STATED a cause. ⛔ Not "when no arm that holds an
+        # exception has fired": several do hold one and stay silent
+        # (``journal_collision``, the door's ``malformed_dsn``, the SDK's own
+        # writer), so ``{}`` beside a populated reason counter is a fired arm that
+        # named no class, never a quiet one. Beside the reason and the class,
         # never instead of them: ``write_failed`` is one token over a connect, a
         # statement and a commit fault, whose remedies are three different things
         # and whose class used to exist only in the platform's log.
