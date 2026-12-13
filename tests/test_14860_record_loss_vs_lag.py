@@ -667,3 +667,68 @@ def test_health_publishes_the_cause_and_the_newest_one(armed, monkeypatch):
     # The keys it rides beside are untouched: this is an addition, not a rename.
     assert block["degraded_durability"] == "lost"
     assert block["record_write_failures"]["write_failed"] == 1
+
+
+def test_a_chain_with_NO_code_anywhere_names_the_INNERMOST_class(armed):
+    """No SQLSTATE at all → the driver's OWN class, never the outer wrap.
+
+    This is the branch production's CONNECT fault takes (``RecordConnectError``
+    raised over a psycopg2 ``OperationalError``, which carries no ``pgcode``),
+    and — until this leg — the branch nothing could distinguish: both coded legs
+    (``…names_the_failing_class_and_sqlstate`` and
+    ``…INNERMOST_coded_frame_wins…``) carry a SQLSTATE on the frame they want, so
+    they return from the coded branch before reaching the fallback. That left
+    ``type(chain[-1]).__name__`` → ``type(chain[0]).__name__`` GREEN, and the
+    mutant would publish the WRAP (``RecordWriteError``) on the one surface that
+    exists to name the cause.
+    """
+    from tortoise import record_projection as rp
+
+    def _seam(*_a, **_kw):
+        try:
+            raise _Boom("server closed the connection unexpectedly")
+        except _Boom as driver_exc:
+            try:
+                raise rp.RecordStatementError("statement 1/3 failed") from driver_exc
+            except rp.RecordStatementError as statement_exc:
+                raise rw.RecordWriteError(
+                    "the record write failed after 1 journal record(s)") \
+                    from statement_exc
+
+    armed.setattr(rw, "write_records", _seam)
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=True)
+
+    assert result is not None and result.refusal == "write_failed", result
+    cause = monitoring.record_refusing()["cause"]
+    assert cause == "_Boom", (
+        "a chain carrying no SQLSTATE named the outer WRAP rather than the "
+        f"innermost driver class: {cause!r}")
+
+
+def test_a_PRE_12822_three_long_stamp_still_answers(monkeypatch):
+    """The defensive read ``record_refusing()`` documents, actually EXECUTED.
+
+    A three-long stamp is the pre-#12822 shape the module can still hold (a test
+    stand-in, a stale tuple), and ``record_refusing()`` is behind the liveness
+    endpoint Fly probes — so indexing a fourth field unguarded would replace
+    ``/health``'s answer with an ``IndexError``, the "must answer, always"
+    contract every read in ``monitoring`` keeps. The only three-long stamp in the
+    tree (`tests/test_record_searchkeys_10620.py`) is written with the clock
+    moved PAST the window, so it returns at the age check and the guard itself
+    was executed by nothing — which left its mutant (``stamp[3]``, unguarded)
+    green.
+    """
+    import time as _time
+
+    monkeypatch.setattr(monitoring, "_RECORD_LAST_REFUSAL",
+                        (_time.monotonic(), "write_failed", "lost"))
+
+    refusing = monitoring.record_refusing()
+
+    assert refusing is not None, "a fresh three-long stamp must read as refusing"
+    assert refusing["reason"] == "write_failed", refusing
+    assert refusing["durability"] == "lost", refusing
+    assert refusing["cause"] is None, (
+        "a pre-#12822 stamp must answer 'the site named no cause', never raise: "
+        f"{refusing}")

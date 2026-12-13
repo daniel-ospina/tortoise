@@ -1432,6 +1432,21 @@ RECORD_FAILURE_CAUSE_OTHER = "other"
 #: contract, and the counts still sum to the refusals.
 RECORD_FAILURE_CAUSES: dict[str, int] = {}
 
+#: Serialises the CAP TEST and the increment below (#12822 review). Every other
+#: capped map in this module admits under a lock — ``_COMPUTE_LOCK`` (the
+#: compute-label loop bound), ``_EGRESS_LOCK`` (`_admit_egress_label`) and
+#: ``_WAIT_BOUND_RECENT_LOCK`` — for exactly this reason: ``token not in map``
+#: followed by ``len(map) >= CAP`` is a check-then-insert, and
+#: ``map[token] = map.get(token, 0) + 1`` is a read-modify-write. Neither is
+#: atomic (#2051's class), and the record's write path is driven by a worker
+#: POOL (``hosted_api._CAPTURE_EXECUTOR``, up to 8 threads) where refusals arrive
+#: in bursts (#11783: 182 in one window). MEASURED without this lock — 4 threads
+#: x 25 000 increments summed 72 000-86 000 of 100 000: the map under-reported
+#: most when the write path was busiest, which is precisely backwards for the
+#: channel that exists to explain a burst. It sits on an already-failed path, so
+#: the lock costs nothing that matters.
+_RECORD_FAILURE_CAUSE_LOCK = threading.Lock()
+
 #: Longest cause token kept, in characters. A class name plus a SQLSTATE is well
 #: under this; the bound exists because nothing reaching this map may be sized by
 #: the caller (the same rule as `_IDENTITY_VALUE_LIMIT` on the log line).
@@ -2885,7 +2900,8 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     this / ``record_writes_applied``), never as a verdict: a class that stopped
     failing keeps its count here, exactly like the reason counter beside it.
     """
-    return dict(RECORD_FAILURE_CAUSES)
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        return dict(RECORD_FAILURE_CAUSES)
 
 
 def _note_failure_cause(cause: str | None) -> None:
@@ -2898,10 +2914,17 @@ def _note_failure_cause(cause: str | None) -> None:
     if not cause:
         return
     token = str(cause)[:RECORD_FAILURE_CAUSE_LIMIT]
-    if token not in RECORD_FAILURE_CAUSES and (
-            len(RECORD_FAILURE_CAUSES) >= RECORD_FAILURE_CAUSE_CAP):
-        token = RECORD_FAILURE_CAUSE_OTHER
-    RECORD_FAILURE_CAUSES[token] = RECORD_FAILURE_CAUSES.get(token, 0) + 1
+    # ⛔ ONE lock over BOTH the cap test and the increment (#12822 review P2):
+    # re-taking the cap inside the lock is what `_admit_bounded_label` does for
+    # the same reason — a check taken outside the lock is a check against a map
+    # another thread is already changing. Without it a burst loses increments
+    # (the sum then under-reports the refusals, the one thing this channel
+    # exists to avoid) and two racing inserts can walk past the cap.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        if token not in RECORD_FAILURE_CAUSES and (
+                len(RECORD_FAILURE_CAUSES) >= RECORD_FAILURE_CAUSE_CAP):
+            token = RECORD_FAILURE_CAUSE_OTHER
+        RECORD_FAILURE_CAUSES[token] = RECORD_FAILURE_CAUSES.get(token, 0) + 1
 
 
 def record_record_write_failure(reason: str, *,
@@ -3565,7 +3588,8 @@ def clear_record_write_failure_counters() -> None:
     # #12822: the cause map is a third cumulative channel on the same subject, so
     # a leg that resets two of three reads a number from a previous leg and calls
     # it a measurement — the shape this helper exists to remove.
-    RECORD_FAILURE_CAUSES.clear()
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        RECORD_FAILURE_CAUSES.clear()
 
 
 def record_write_retry(reason: str, outcome: str) -> None:
