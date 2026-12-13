@@ -533,9 +533,9 @@ def test_a_docs_only_edit_to_the_design_record_selects_the_step_pins():
     pins are ABOUT are `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` and
     `docs/evidence/11086/gate-rate.json`. A docs-only edit to the design record
     measures **`surfaces: []`** (the document matches no `SOURCE_PATTERNS` row —
-    pinned deliberately by
-    `test_ci_selection.py::test_v4_membership_gate_runs_on_both_architecture_docs`,
-    so registering the document as a surface would fight that contract). `tier1`
+    the contract this file's own
+    `test_a_docs_only_edit_to_the_design_record_selects_the_step_pins` measures
+    below, so registering the document as a surface would fight it). `tier1`
     is therefore the ONLY path by which a docs-only diff reaches these pins:
     without the `tier1` row in `config/ci-surfaces.yml`, `S6a` could be deleted
     from both step blocks — or `gate-rate.json` hand-edited to any number — and
@@ -572,9 +572,9 @@ def test_a_docs_only_edit_to_the_design_record_selects_the_step_pins():
     ).stdout
     selected = json.loads(out)
     assert selected["surfaces"] == [], (
-        "a docs-only diff must select NO surface — that is the contract "
-        "`test_ci_selection.py::test_v4_membership_gate_runs_on_both_architecture_docs` "
-        f"pins, and `tier1` is the compensating path ({selected['surfaces']!r})")
+        "a docs-only diff must select NO surface — that is the contract MEASURED "
+        "here, and `tier1` is the compensating path "
+        f"({selected['surfaces']!r})")
     assert "test_embed_decision_step_11086.py" in selected["test_files"], (
         "a docs-only edit to the design record (or to the rate record) does not "
         "select this file — the pins on G2 and on the measurement never run on the "

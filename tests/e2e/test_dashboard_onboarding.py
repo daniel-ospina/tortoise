@@ -502,7 +502,7 @@ def _take_advance_warning(page: Page) -> None:
     page.wait_for_function(
         """(expected) => !!document.querySelector("[role='dialog']")
             || ((document.querySelector(".welcome-title") || {}).textContent || "").trim() === expected""",
-        arg="Additional data sources",
+        arg="Data sources",
         timeout=15_000,
     )
     warn = page.get_by_role("dialog")
@@ -545,7 +545,7 @@ def _advance_connect_to_data_sources(page: Page) -> None:
         # "← Back" (recorded as an OVERRIDES on PR #14918).
         page.get_by_role("button", name="Skip for now").click()
     expect(page.locator(".welcome-title")).to_have_text(
-        "Additional data sources", timeout=10_000)
+        "Data sources", timeout=10_000)
 
 
 def _measure_key_row(page: Page) -> dict:
@@ -722,7 +722,7 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # (GRID_PROJECTION), while this journey deliberately keeps `_wire`'s default
     # 401 so the walk still exercises the step-0 read-only org summary shape.
     expect(page.locator(".welcome-title")).to_have_text(
-        "Additional data sources", timeout=10_000)
+        "Data sources", timeout=10_000)
     # #14918 review cycle 6: the data-sources step now carries ONE forward
     # control. Its old `Skip` set `wizardPaused` and advanced to the SAME index
     # as `Continue`, and `wizardStageLabel` no longer selects on `paused`, so the
@@ -749,14 +749,16 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # #15763 (amending #14907 DECISION 12): 3 starter prompt chips + 1 Copy button
+    # #15763 (amending #14907 DECISION 12): 4 starter prompt chips since #16018
+    # (Product / Engineering / Founder / Seed) + 1 Copy button
     # plus the 1-line persistent-memory payoff note (no em dashes).
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
     expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 4, \
-        "#15763: the last page carries the 3 starter-prompt chips + 1 copy control"
+    expect(done.get_by_role("button", name="Seed: Import repo docs and decisions")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 5, \
+        "#16018: the last page carries the 4 starter-prompt chips + 1 copy control"
     done.get_by_role("button", name="Engineering: Build vs. buy").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
@@ -871,10 +873,45 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     expect(page.locator("#integration-panel-issues")).to_be_hidden()
     assert _visible_panel_count() == 0, \
         "no panel is open at entry — the wizard grid presents SOURCES, not recording"
-    page.locator('.integration-tile[data-integration-key="github_issues"]').click()
+    issues_tile = page.locator('.integration-tile[data-integration-key="github_issues"]')
+    issues_tile.click()
+    source_dialog = page.locator('.integration-source-modal[role="dialog"][aria-modal="true"]')
+    expect(source_dialog).to_be_visible()
     expect(page.locator("#integration-panel-issues")).to_be_visible()
     assert _visible_panel_count() == 1, \
-        "expanding one tile must collapse the other — never all four panels at once"
+        "opening one source modal must display only that source panel"
+    # #16013: close the source modal via Escape (#16013 review P2: this comment used
+    # to claim "restoring focus" while asserting only that the dialog hid — the
+    # restore was exercised by NO test in the repo, so a future edit to
+    # openSourceModal/closeSourceModal would red nothing). The restore is DEFERRED
+    # one animation frame (closeSourceModal → requestAnimationFrame → restoreFocus),
+    # so this waits for it exactly as the coming-soon block below does.
+    #
+    # ⛔ THE FOCUS-IN PRECONDITION IS PART OF THE PROOF (#16013 review round 3):
+    # `activeElement` is still the CLICKED TILE if the dialog never took focus, so the
+    # poll below would return on its first tick and the block would go green while the
+    # restore it names is never exercised. The sibling coming-soon block asserts this
+    # too (the focused element is its Close button).
+    # ⛔ ASSERT CONTAINMENT, NOT IDENTITY (#16032 review P2): the predicate this
+    # started as (`getAttribute('role') == "dialog"`) pinned WHICH element inside the
+    # dialog owns initial focus — today the container (`main.jsx` → `el.focus()`), but
+    # the conventional alternative is the first focusable, which is the Close button
+    # and carries no `role`, and the sibling dialog already argues for it. That edit
+    # is legitimate and would have reddened this block with a message falsely saying
+    # focus never moved in. `closest()` matches the container itself too, so this
+    # holds for either convention — the same idiom used 3 screens down (~line 1311).
+    _wait_until(lambda: page.evaluate(
+        "() => !!(document.activeElement && document.activeElement.closest"
+        " && document.activeElement.closest(\"[role='dialog']\"))"
+    ), page=page,
+        message="focus moved INTO the source modal before Escape — otherwise the "
+                "restore assertion below cannot distinguish a restore from never leaving")
+    page.keyboard.press("Escape")
+    expect(source_dialog).to_be_hidden()
+    _wait_until(lambda: page.evaluate(
+        "() => document.activeElement && document.activeElement.dataset.integrationKey"
+    ) == "github_issues", page=page,
+        message="focus returned to the tile that opened the source modal, never <body>")
     # Continue does not block on an incomplete connection and reaches done.
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
@@ -1370,8 +1407,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     assert "active" in (separate_pill.get_attribute("class") or ""), \
         "the 'separate' pill must become the selected mode (pure toggle, no modal)"
     assert "active" not in (included_pill.get_attribute("class") or "")
-    # back to the default mode so the prompt embeds the key (the documented
-    # "easiest" path); both pill states are pure toggles.
+    # back to the default mode so the prompt embeds the key (the mode labelled
+    # "Fastest, puts the key in the prompt"); both pill states are pure toggles.
     included_pill.click()
     assert "active" in (included_pill.get_attribute("class") or "")
     # The wizard mint is Never-only: no expires_in on the wire.
@@ -1469,7 +1506,7 @@ def test_owner_connect_step_paste_toggle_reaches_prompt_card(page: Page) -> None
     expect(page.get_by_role("button", name="Use an existing key")).to_be_visible()
     assert "already has an API key" in page.locator("body").inner_text(), \
         "#3783: the step must name the key that already exists"
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     expect(page.locator("#wizard-paste-row")).to_be_visible(timeout=5_000)
     page.get_by_label("Paste an API key").fill(PASTED_KEY)
     page.get_by_role("button", name="Use this key").click()
@@ -1495,7 +1532,7 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     _seed_cookie(page, f"u-refuse-{refusal}")
     cap = _wire(page, role="owner", key_rows=[row] if row else [])
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
     # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
@@ -1521,7 +1558,7 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     _seed_cookie(page, "u-malformed")
     _wire(page, role="owner")
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     use = page.get_by_role("button", name="Use this key")
     assert use.is_disabled(), "an empty paste box must not be submittable"
     page.get_by_label("Paste an API key").fill("not-a-tortoise-key")
@@ -1687,7 +1724,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     assert page.locator("#wizard-paste-row").count() == 0
     # … so the alert must be visible OUTSIDE it, and the user can retry or paste.
     expect(page.get_by_role("button", name="Create an API key")).to_be_enabled()
-    expect(page.get_by_role("button", name="I already have a key — paste it instead")).to_be_visible()
+    expect(page.get_by_role("button", name="Paste a saved key")).to_be_visible()
     # #14907 un-gated the instructions; the failed mint must not leave a key in one.
     assert "tt_" not in " ".join(
         page.locator(".wizard-prompt-card").all_inner_texts())
@@ -2021,7 +2058,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     # DEFAULT mode: no separate key row, but the note must still be on screen.
     assert page.locator(".key-row").count() == 0, \
         "the default 'included' mode hides the separate key row"
-    note = page.locator(".wizard-note", has_text="Visible while you're on this step")
+    note = page.locator(".wizard-note", has_text="Visible only while you're on this step")
     expect(note).to_be_visible(timeout=5_000)
     note_text = note.inner_text()
     assert "API Keys page" in note_text, note_text
@@ -2032,7 +2069,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     expect(row).to_contain_text("Your API key:", timeout=5_000)
     assert "shown once" not in row.inner_text(), \
         "the row must not claim 'shown once'"
-    assert page.locator(".wizard-note", has_text="Visible while you're on this step").count() == 1, \
+    assert page.locator(".wizard-note", has_text="Visible only while you're on this step").count() == 1, \
         "exactly ONE visibility note may render (not one per key surface)"
 
 
@@ -2124,14 +2161,19 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     dashboard JS unit tests, and the server-side gate in
     test_capabilities_endpoint.py / test_onboarding_auto_complete.py.
 
-    #2005 (W9): the door now DERIVES its entry step from this projection, and
-    the projection has both acts observed — so the journey lands on the done
-    screen DIRECTLY. The step-0 → read-only-fork → connect → Skip walk that
-    used to sit here was itself the #2327 restart (every door hardcoded step
-    0); re-walking a fully-set-up Organization is exactly what the epic's
-    indicator 3 forbids. The read-only FORK card is still covered through the
-    connect step's Back affordance and by the JS unit tests that pin
-    `forkStepState`."""
+    #2005 (W9): the door DERIVES its entry step from this projection. The
+    # step-0 → read-only-fork → connect → Skip walk that used to sit here was
+    # itself the #2327 restart (every door hardcoded step 0); re-walking a
+    # fully-set-up Organization is exactly what the epic's indicator 3 forbids.
+    # The read-only FORK card is still covered through the connect step's Back
+    # affordance and by the JS unit tests that pin `forkStepState`.
+
+    #16013 (owner decision 2026-12-12, Option 2) OVERRIDES #3513/#14907 here:
+    # a connected Organization with no configured data source and no reviewed
+    # Step 4 resumes on "Data sources" (index 3), NOT directly on
+    # done. Its Continue is the human act that persists `data_sources_reviewed`,
+    # and only then does the journey reach done. The reviewed arm (flag already
+    # persisted) still resumes straight at done — both arms are asserted below."""
     _seed_cookie(page, "u-bld-2acts")
     proj = {"org_id": "team_o", "fork": "build", "status": "active",
             "onboarding_complete": False,
@@ -2140,12 +2182,21 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     # The projection handed to the app carries ONLY the two observed acts. That is
     # a fixture premise, not an assertion — the app-derived pin is the done screen
     # below, which must render without a catalog step anywhere in it.
-    _wire(page, role="owner", onboarding_projection=proj)
+    cap = _wire(page, role="owner", onboarding_projection=proj)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
     page.get_by_role("button", name="Continue setup").click()
-    # Resume lands on the done screen: fork answered (build) AND the connection
-    # observed → no human wizard step is left.
+    # #16013: the fork is answered (build) and the connection is observed, but
+    # Step 4 is unreviewed and no source is configured → the door lands on data
+    # sources, never directly on done.
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
+    page.get_by_role("button", name="Continue →").click()
+    # The Continue IS the write the resume keys on, so assert it from the
+    # request the browser actually sent — that is what makes a LATER resume land
+    # on done (the reviewed arm below).
+    assert {"data_sources_reviewed": True} in cap["state"], (
+        "#16013: Step 4 Continue must PATCH data_sources_reviewed: true — "
+        f"observed {cap['state']}")
     expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
     done = page.locator("div.done")
     expect(done).to_contain_text("Connected", timeout=10_000)
@@ -2153,6 +2204,15 @@ def test_build_fork_connected_on_the_two_observed_acts(page: Page) -> None:
     # so it would pass unchanged on origin/main and pin nothing (cycle-3 finding).
     # The BUILD branch never renders the SDK/catalog card on this path either.
     expect(page.locator("body")).not_to_contain_text("Build catalog")
+
+    # #16013 reviewed arm: the SAME projection plus the persisted flag resumes
+    # straight at done — no data-sources step, no extra human act.
+    _seed_cookie(page, "u-bld-2acts-reviewed")
+    _wire(page, role="owner", onboarding_projection={**proj, "data_sources_reviewed": True})
+    _goto_local_dashboard(page)
+    expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
+    page.get_by_role("button", name="Continue setup").click()
+    expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
 
 
 def test_resume_door_lands_on_the_fork_card_instead_of_org_create(page: Page) -> None:
@@ -2292,7 +2352,7 @@ def _skip_data_sources_to_done(page: Page) -> None:
     title to the paused wording. Wait on the step TITLE, never on the grid:
     `MemorySources` renders its error card when the onboarding projection is
     unserved (see GRID_PROJECTION), and the step is real either way."""
-    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
     page.get_by_role("button", name="Continue →").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
 
@@ -2501,7 +2561,7 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     page.get_by_role("button", name="Done — continue to data sources").click()
     expect(page.get_by_role("dialog")).to_be_visible(timeout=10_000)
     page.get_by_role("dialog").get_by_role("button", name="Continue anyway").click()
-    expect(page.locator(".welcome-title")).to_have_text("Additional data sources", timeout=10_000)
+    expect(page.locator(".welcome-title")).to_have_text("Data sources", timeout=10_000)
     # ⛔ No focus assertion is added here, and that is a decision with evidence: this
     # close also ADVANCES a step, and the step-announcement effect (`wizardCardRef
     # .focus()`, declared ~1,850 lines earlier so its setup runs after the dialog

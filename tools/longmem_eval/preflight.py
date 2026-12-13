@@ -6,6 +6,19 @@ mid-run 402 is provably a BALANCE problem rather than a per-request cap),
 reader ping, judge ping. Any fatal-class result aborts the run with an
 aggregated, actionable message (E2E-2: a run cannot silently degrade).
 
+⛔ **A fatal result must ESCAPE the model to be seen here, and since #16050 a
+failover-capable wrapper does not let a BILLING refusal escape.** The probe
+call goes through `RoutingModel` on the production path, so a bare 402, or a
+403 carrying a key-limit body, on the primary is served by the configured
+backup and the probe reports `ok` with `route` naming the lane that actually
+answered (see `ping_model`). A 401 or a signature-less 403 still escapes and
+stays fatal. The gate
+therefore certifies "the extractor lane can complete a request" — which is
+true — rather than "the primary's balance is funded"; the operator learns
+about the empty primary from the `PROVIDER_BILLING_EXHAUSTED` alert the
+wrapper files, not from this gate. With NO backup configured the refusal still
+escapes and stays fatal, which is the shape the 402/403 abort below pins.
+
 Error-class taxonomy: CONSUMED from P2 (#1530) — ``tortoise/model_adapters.py``
 is the single source (the M2 plan's provisional-copy hedge is obsolete since
 P2 landed). Contract pinned here per the plan's Step 1:
@@ -44,7 +57,10 @@ from tortoise.model_adapters import (
 # The extractor ping IS the billing probe: one completion shaped like a real
 # S1 story-digest call (mirrors S1_TMPL's digest instruction at ~1/10 scale
 # — see tortoise/extractor_v2.py) through the extractor model's provider.
-# If the probe succeeds, a mid-run 402 is a BALANCE problem (fatal, abort);
+# If the probe succeeds, a mid-run 402 is a BALANCE problem — FATAL and
+# aborting when no backup lane is configured, and served by the configured
+# backup when one is (#16050, which also means the probe reports `ok` with
+# `route` naming the backup);
 # if the provider rejects S1-shaped requests (per-request cap, content
 # filter, wrong model id), the probe fails with a config error distinct from
 # 402 — the operator sees which before spending a run. Token budgets are
@@ -114,13 +130,44 @@ def _adapter_meta(model: Any, attr: str) -> Any:
     return v
 
 
+def _serving_route(model: Any) -> str | None:
+    """The lane that ANSWERED the most recent call (#16050).
+
+    Resolution order, and exactly what each step guarantees:
+
+    * ``last_route`` — the wrapper's own "route of the most recent call". It is
+      assigned on the SUCCESS path of ``_call`` (after the handler that
+      re-raises), so on a FAILING call it names the last lane that ANSWERED —
+      never the lane that raised; for the failing lane itself, read the
+      exception, not this field.
+    * ``route`` — the wrapper's ACTIVE route. A routing wrapper flips it forward
+      on failover and NEVER restores it on this instance (``_call`` assigns it
+      only in its ``if failover:`` arm), so alone it goes stale for every later
+      primary-served call — the half-open probe is just the case this field is
+      most often asked about. It is consulted because ``RotatingModel`` has one
+      and no ``last_route``.
+    * ``provider`` — the configured primary (or a bare adapter's own provider),
+      which IS the lane such an object calls.
+
+    ``None`` only when none of the three resolves to a truthy value — a
+    property-less stub, not a reader wrapper (``ask_lane._LockedReader``
+    forwards all three).
+    """
+    for attr in ("last_route", "route", "provider"):
+        v = _adapter_meta(model, attr)
+        if v:
+            return str(v)
+    return None
+
+
 def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     """One realistic completion via the model's public interface.
 
     Dispatch (D2): reader/judge wrappers expose ``ping(probe)``; the
     extractor adapter's ``complete(system=, user=)`` IS the ping interface.
-    Returns ``{"what", "model_id", "provider", "key_env", "status",
-    "latency_ms", "detail"}`` with ``status`` in ok | fatal | transient.
+    Returns ``{"what", "model_id", "provider", "route", "key_env",
+    "status", "latency_ms", "detail"}`` with ``status`` in ok | fatal |
+    transient.
     Fatal-class results (401/402/403 + config-4xx, per the P2 taxonomy) are
     included in the gate's aggregate failure list; transient results are
     recorded but do NOT fail the gate (the run's per-question backoff
@@ -131,6 +178,41 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     ``ping_model(provider_adapter, what="capture-extraction")`` — a
     fatal-class result surfaces through P1's fail-closed contract, never
     retried as transient, never ignored.
+
+    ⛔ **#16050 — what a passing probe proves.** The call goes through whatever
+    wrapper it is handed, and the production path hands it the 2-provider
+    ``RoutingModel``. Since the billing failover widened, a primary HTTP 402 is
+    ABSORBED there: the probe returns ``ok`` and ``route`` names the lane that
+    served (``openrouter``), while ``provider`` stays the CONFIGURED primary.
+    That is the correct verdict (the lane works) and it must not be read as
+    "the primary's balance is funded" — the operator alert covers that. With no
+    backup configured the refusal escapes and stays fatal.
+
+    ``route``'s meaning is per shape, and each shape states only what it can
+    guarantee:
+
+    * **``ok``** — :func:`_serving_route`, i.e. ``last_route`` (the wrapper's own
+      "route of the most recent call") before the active ``route``. ``route``
+      alone is stale because a routing wrapper flips it forward on failover and
+      NEVER restores it on the instance, so it keeps naming the old backup for
+      every later primary-served call — the half-open probe is just the case
+      this field is most often asked about.
+    * **``fatal``/``transient``** — ``RoutingModel.last_error_provider`` (set in
+      ``_call``'s handler, the only place that knows which adapter raised),
+      falling back to :func:`_serving_route` for objects that expose neither. A
+      refusal from the BACKUP would otherwise be attributed to the configured
+      primary — pointing an operator at the wrong lane to re-key.
+
+    ⚠️ **Scope of the fatal-shape attribution, stated rather than implied:** it is
+    EXACT for ``RoutingModel`` — the 2-key production path this change is about —
+    and APPROXIMATE elsewhere. A ``RotatingModel`` (>= 3 configured providers)
+    has no ``last_error_provider`` and updates ``route`` only on success, so a
+    refusal there is attributed to whichever lane it is active on, which may not
+    be the leg that raised. Do not read this field as exact on a rotation pool
+    until ``RotatingModel`` records its raising lane.
+
+    Pinned by ``test_preflight_probe_through_the_router_absorbs_a_primary_402``
+    (both shapes) and ``test_preflight_probe_names_the_primary_again_after_a_failover``.
     """
     t0 = time.monotonic()
     try:
@@ -147,6 +229,15 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
             "what": what,
             "model_id": _adapter_meta(model, "id"),
             "provider": _adapter_meta(model, "provider"),
+            # The leg that RAISED. ``_serving_route`` reads the wrapper's own
+            # "route of the most recent call", which is still the last SUCCESS —
+            # so on a refusal from the fallback it would name a lane that did not
+            # raise. ``RoutingModel.last_error_provider`` (#16050) is set in
+            # ``_call``'s handler, the only place that knows which adapter raised;
+            # ``_serving_route`` remains the fallback for objects exposing
+            # neither (a bare adapter raising IS the lane).
+            "route": (_adapter_meta(model, "last_error_provider")
+                      or _serving_route(model)),
             "key_env": _adapter_meta(model, "key_env"),
             "status": status,
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -156,6 +247,13 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
         "what": what,
         "model_id": _adapter_meta(model, "id"),
         "provider": _adapter_meta(model, "provider"),
+        # #16050: the lane that ACTUALLY answered. A routing wrapper's
+        # ``provider`` is the CONFIGURED primary, so without this a probe served
+        # by the backup would report the configured primary and look identical
+        # to a funded primary. Resolved through `last_route` (see
+        # `_serving_route`) so a probe that returns to the primary after a
+        # failover does not keep naming the backup.
+        "route": _serving_route(model),
         "key_env": _adapter_meta(model, "key_env"),
         "status": "ok",
         "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -171,6 +269,10 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
     ``deepseek:deepseek-v4-flash`` → ``DEEPSEEK_API_KEY``) and verifies the env
     var is set. The detail message names the expected key env var verbatim
     (E2E-2's "judge key absent → pre-flight aborts with a clear message").
+
+    ``route`` is ``None`` on every shape here: this check makes NO call, so
+    there is no serving lane to name. The key is present for a uniform schema
+    across ``run_preflight``'s ``checks`` (a caller may read it on any row).
     """
     # #2976: a transport-free judge (the deterministic variant-aware
     # containment instrument) has no provider and no key to verify — demanding
@@ -180,6 +282,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
             "what": "judge-key",
             "model_id": getattr(judge, "model_id", "deterministic"),
             "provider": None,
+            "route": None,
             "key_env": None,
             "status": "ok",
             "latency_ms": 0.0,
@@ -195,6 +298,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
             "what": "judge-key",
             "model_id": model_id,
             "provider": provider,
+            "route": None,
             "key_env": key_env,
             "status": "fatal",
             "latency_ms": 0.0,
@@ -204,6 +308,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
         "what": "judge-key",
         "model_id": model_id,
         "provider": provider,
+        "route": None,
         "key_env": key_env,
         "status": "ok",
         "latency_ms": 0.0,
@@ -266,7 +371,8 @@ def run_preflight(*, reader: Any, judge: Any, extractor_model: Any = None,
     if extractor_model is None:
         checks.append({
             "what": "extractor-billing-probe", "model_id": None,
-            "provider": None, "key_env": None, "status": "skipped",
+            "provider": None, "route": None, "key_env": None,
+            "status": "skipped",
             "latency_ms": 0.0,
             "detail": "no extractor model (deterministic ingest)",
         })

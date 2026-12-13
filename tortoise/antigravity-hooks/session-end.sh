@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 1
+# tortoise-hook-version: 2
 # Tortoise session capture for Google Antigravity — Stop hook (#15607).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -9,18 +9,21 @@
 # ⛔ WHAT IS DOCUMENTED AND WHAT IS NOT (read this before editing).
 # Antigravity's lifecycle-hook reference (antigravity.google/docs/hooks, read
 # 2026-12-08) documents the file location, the event names, the handler shape
-# and the stdin payload. NOTHING here was executed against a live Antigravity
-# install — `agy` does not exist on the machine this seam was written on, and no
-# Antigravity account was available. The four unknowns #15607 records stay
-# unverified, and this header names where each one would land:
+# and the stdin payload. The seam's unknowns were resolved on a live macOS
+# install (#16011 / #16022): OAuth completes against the hosted endpoint, and
+# `transcript.jsonl` uses `type: "USER_INPUT"` / `"PLANNER_RESPONSE"` records,
+# which `tortoise.session_import.parsers.parse_antigravity` reads first
+# (#16012). What remains unobserved on a live run is the Stop hook's STDIN
+# PAYLOAD, and this header names where each unknown would land:
 #
-#   1. TRANSCRIPT LOCATION/SCHEMA. The docs put `transcriptPath` on every hook
-#      payload (<app_data_dir>/brain/<conversationId>/.system_generated/logs/
-#      transcript.jsonl), and this hook READS IT FROM THE PAYLOAD rather than
-#      guessing a path. The SCHEMA of that file is undocumented, which is why
-#      `tortoise.session_import.parsers.parse_antigravity` is deliberately
-#      tolerant instead of claiming a shape.
-#   2. OAUTH against our hosted endpoint - see tortoise/antigravity_config.py.
+#   1. TRANSCRIPT LOCATION/SCHEMA - RESOLVED (#16011 / #16012). The docs put
+#      `transcriptPath` on every hook payload
+#      (<app_data_dir>/brain/<conversationId>/.system_generated/logs/
+#      transcript.jsonl), this hook READS IT FROM THE PAYLOAD rather than
+#      guessing a path, and the record schema is now known and mapped. The
+#      tolerant union of sibling shapes is kept as a fallback only.
+#   2. OAUTH against our hosted endpoint - RESOLVED live (#16011 / #16022);
+#      see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
 #      / cwd / hookEventName, plus fullyIdle + terminationReason on Stop). This
 #      hook reads `fullyIdle`, `transcriptPath` and `conversationId` — it does
@@ -490,10 +493,11 @@ print(s(d.get("conversationId")))
   [ "$IDLE" = "1" ] || exit 0
 
   # No transcript path, nothing to file. The docs say the path is always
-  # present; an absent one is unknown #1 above, and a receipt is not a session.
+  # present; an absent one is a payload departure (unknown #3 above), and a
+  # receipt is not a session.
   if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
     _record_breadcrumb antigravity \
-      "the installed Antigravity Stop hook ran but the payload carried no readable transcriptPath (got ${TRANSCRIPT_PATH:-<absent>}), so nothing was filed — the transcript location/schema is unverified (#15607 unknown 1)"
+      "the installed Antigravity Stop hook ran but the payload carried no readable transcriptPath (got ${TRANSCRIPT_PATH:-<absent>}), so nothing was filed — the payload's transcriptPath field is the leg still unobserved on a live run (#15607 unknown 3)"
     exit 0
   fi
 

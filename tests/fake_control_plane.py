@@ -152,6 +152,11 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # columns the fake must type-check like the real seam.
     ("connectors", "created_at"),
     ("connectors", "last_sync_at"),
+    ("concept", "created_at"),
+    ("concept", "superseded_at"),
+    ("concept", "updated_at"),
+    ("concept_scheme", "created_at"),
+    ("concept_scheme", "updated_at"),
     ("connectors", "updated_at"),
     # #15910/#15899 (migration 20261212000002): the analytic-feed staging
     # tables. DERIVED from the migration like every row here — a forgotten

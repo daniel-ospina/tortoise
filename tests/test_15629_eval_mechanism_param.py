@@ -107,11 +107,12 @@ class TestTheEvalDrivesTheProductionPath:
         seen: list[dict] = []
         real = connection_dispatch.triage_pairs
 
-        def spy(scopes, *, decider=None, escalate=None, constraints=None):
-            seen.append({"scopes": scopes, "decider": decider,
-                         "escalate": escalate, "constraints": constraints})
-            return real(scopes, decider=decider, escalate=escalate,
-                        constraints=constraints)
+        #: ⛔ KEYWORDS ARE FORWARDED, not pinned: this spy asserts that the eval DECIDES
+        #: through the production function, and pinning the keyword set would red on a
+        #: legitimate new argument (`multi_source`, #16005) instead of on a bypass.
+        def spy(scopes, **kwargs):
+            seen.append({"scopes": scopes, **kwargs})
+            return real(scopes, **kwargs)
 
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
@@ -195,6 +196,7 @@ class TestNoneReproducesTheNoModelBaseline:
             raise AssertionError("the `none` mechanism built a model")
 
         monkeypatch.setattr(s2_decision_seam, "classify_decider", boom)
+        monkeypatch.setattr(s2_decision_seam, "dispatch_decider", boom)
         monkeypatch.setattr(llm_choice, "as_decider", boom)
         monkeypatch.setattr(llm_choice, "as_escalate", boom)
         decider, escalate, label = run.build_mechanism("none")
@@ -228,6 +230,17 @@ class TestTheMechanismParameterSelectsThePath:
 
         decider, escalate, label = run.build_mechanism("jev")
         assert decider is not None and escalate is None
+        # ⛔ THE CENTRAL CLAIM OF THE #15834 EVAL, pinned at the object the harness
+        # actually builds: reverting `run.py`'s `dispatch_decider()` back to the
+        # retired `classify_decider()` (2-of-3, no confirm) leaves every other
+        # assertion here green, so without this the README's post-fix/Arm-2 rows
+        # become unreproducible from this tree with nothing red.
+        assert getattr(decider, "nli_single_round", False) is True, (
+            "the jev mechanism must build the 1-shot NLI decider, not the retired "
+            "2-of-3 classify_decider")
+        assert getattr(decider, "confirms_on_write", True) is False, (
+            "the jev decider must propose unconfirmed, so the escalate rung owns "
+            "Stage-2 confirm-on-write (#14198/#15834)")
         assert s2_decision_seam.MODEL in label
 
         # `llm` alone takes the SAME slot (so the two mechanisms are comparable),
@@ -824,44 +837,86 @@ class TestTheReplyMustBeAnOfferedLabel:
 
 
 class TestTheShapeParameterIsTheOneThingThatDiffers:
-    """⛔ `--shape production` is what makes the eval's divergence from the capture MEASURABLE.
+    """⛔ Both shapes now state a source, and `--shape production` builds it the CAPTURE's way.
 
-    The eval stamps each point with a `source_ref` carrying the case's `author`; the capture
-    stamps nothing, so `_provenance_line` takes its third arm there and Guard 5 is unreachable
-    (#15892). `--shape production` builds the unlabelled batch, which is how that gap is
-    measured (`11/17` conflicts vs `15-16/17` labelled) instead of asserted. This arm is what
-    stops the flag silently regressing into a no-op: if `batch_for` ever stamps a source under
-    BOTH shapes, the two rows would agree for the wrong reason and every published number would
-    quietly become a claim about a batch the capture does not build.
+    Before `#15892` the eval stamped each point with a `source_ref` and the capture stamped
+    nothing, so `_provenance_line` took its no-identity arm on the shipped path and Guard 5 was
+    unreachable there — measured at `#15808` as `11/17` conflicts on `production` against
+    `15-16/17` labelled. The capture now threads the identity at extraction time, and
+    `--shape production` drives THAT code (turns → `_edus_from_conversation` →
+    `stamp_batch_source_identity`). These arms are what stop the flag drifting back into a
+    no-op in either direction: the shapes must keep agreeing about WHETHER the two sides differ
+    (or the two rows measure different questions again), and they must keep differing in the
+    SPELLING of the identity (or the flag silently becomes the labelled batch wearing another
+    name, and the production row stops being a measurement of the shipped stamper at all).
     """
 
-    def test_the_two_shapes_stamp_a_source_differently(self, run, monkeypatch):
-        case = next(c for c in run.CASES["items"] if c.get("author") == "different")
-
-        monkeypatch.setattr(run, "SHAPE", "labelled")
-        labelled = run.batch_for(case)["points"]
-        assert all(p.get("source_ref") for p in labelled), (
-            "the labelled shape must stamp a source on BOTH sides — that is what makes the "
-            f"provenance dimension non-inert; got {[p.get('source_ref') for p in labelled]}")
-        assert labelled[0]["source_ref"] != labelled[1]["source_ref"], (
-            "an `author: different` case must be stamped as two DIFFERENT sources, or the "
-            "cross-source ruling and Guard 5 are never exercised")
-
-        monkeypatch.setattr(run, "SHAPE", "production")
-        production = run.batch_for(case)["points"]
-        assert not any(p.get("source_ref") for p in production), (
-            "the production shape must stamp NOTHING — the capture's batch carries no "
-            f"`doc_id`/`source_id`/`source_ref`; got {[p.get('source_ref') for p in production]}")
-
-        # …and the difference is exactly what changes the seam's answer, so the two shapes are
-        # not two spellings of one measurement.
+    def test_both_shapes_grade_the_same_provenance_question(self, run, monkeypatch):
         from tortoise import connection_dispatch
         scope = {"same_author": True}
-        assert connection_dispatch._provenance_line(
-            labelled[0], labelled[1], scope).startswith("DIFFERENT authors/sources")
-        assert connection_dispatch._provenance_line(
-            production[0], production[1], scope).startswith(
-                "No source identity distinguishes the two sides")
+
+        different = next(c for c in run.CASES["items"] if c.get("author") == "different")
+        same = next(c for c in run.CASES["items"] if c.get("author") != "different")
+
+        for shape in ("labelled", "production"):
+            monkeypatch.setattr(run, "SHAPE", shape)
+            for case, want_same in ((different, False), (same, True)):
+                points = run.batch_for(case)["points"]
+                assert all(p.get("source_ref") for p in points), (
+                    f"the {shape} shape must stamp a source on BOTH sides — that is what "
+                    "makes the provenance dimension non-inert; got "
+                    f"{[p.get('source_ref') for p in points]}")
+                assert (points[0]["source_ref"] == points[1]["source_ref"]) is want_same, (
+                    f"{shape}/{case['id']} (author={case.get('author')!r}): the two sides "
+                    "must be stamped as two DIFFERENT sources on an `author: different` "
+                    "case and as ONE on an `author: same` case, or the cross-source ruling "
+                    "and Guard 5 are not exercised where they belong")
+                assert (connection_dispatch._same_source(
+                    points[0], points[1], scope) is True) is want_same, (
+                    f"{shape}/{case['id']}: `_same_source` must agree with the stamping")
+                line = connection_dispatch._provenance_line(points[0], points[1], scope)
+                if want_same:
+                    assert line.startswith("SAME standing source/conversation."), (
+                        f"{shape}/{case['id']}: {line[:90]!r}")
+                else:
+                    assert line.startswith("DIFFERENT authors/sources"), (
+                        f"{shape}/{case['id']}: {line[:90]!r}")
+
+        # ⛔ …and the SHIPPED sentence is reachable on `production` now, which is the whole
+        # point: Guard 5's precondition holds on the capture's own batch shape.
+        monkeypatch.setattr(run, "SHAPE", "production")
+        production = run.batch_for(different)["points"]
+        assert connection_dispatch._same_source(
+            production[0], production[1], scope) is False, (
+            "`--shape production` must now reach Guard 5's precondition — the capture "
+            "threads the identity (#15892); if this reds, the stamper stopped reaching "
+            "the batch and the production row is measuring the OLD unlabelled shape again")
+
+    def test_the_shapes_spell_the_identity_differently(self, run, monkeypatch):
+        """⛔ Same question, DIFFERENT STRINGS — so `production` is not a relabelled `labelled`.
+
+        The two shapes must not collapse into one measurement. `labelled` writes
+        `capture`/`capture-a`/`capture-b`; `production` writes what the CAPTURE's own code
+        derived — `eval-<id>-a`/`-b` from the turns' `doc_id`s, and `session:eval-<id>` from
+        the session for a one-author case. The session id in that string is the proof the
+        value came through `stamp_batch_source_identity` rather than being copied from the
+        labelled arm.
+        """
+        different = next(c for c in run.CASES["items"] if c.get("author") == "different")
+        same = next(c for c in run.CASES["items"] if c.get("author") != "different")
+
+        monkeypatch.setattr(run, "SHAPE", "labelled")
+        labelled = [p["source_ref"] for p in run.batch_for(different)["points"]]
+        assert labelled == ["capture-a", "capture-b"], labelled
+
+        monkeypatch.setattr(run, "SHAPE", "production")
+        produced = [p["source_ref"] for p in run.batch_for(different)["points"]]
+        assert produced == [f"eval-{different['id']}-a", f"eval-{different['id']}-b"], (
+            f"the production shape must carry the DOCUMENT ids its turns declare; got {produced}")
+        same_sources = {p["source_ref"] for p in run.batch_for(same)["points"]}
+        assert same_sources == {f"session:eval-{same['id']}"}, (
+            "a one-author case must carry ONE source, derived from the session id by the "
+            f"capture's own stamper; got {same_sources}")
 
     def test_the_flag_reaches_the_batch_it_names(self):
         """⛔ THE FLAG'S FIRST HOP — `SHAPE = args.shape` — pinned end-to-end through the CLI.

@@ -905,7 +905,53 @@ silent-outage defect #3127 exists to fix — prefer the failure that pages. A st
 read is used rather than a search result because GH *search* is rate limited
 (~30/min) and matches titles heuristically, so "absent from the results" is not
 proof of closure. Subject-scoped incidents have exactly one key and are never
-crossed with another subject (#2375). Resolution is delete-to-resolve — the
+crossed with another subject (#2375). **A subject literally named `global` or
+`_` is a real subject, not the platform incident (#3402):** its key would be a
+platform spelling, so `AlertStore` WRITES it to `ops/alerts/{kind}/{name}#subject.json`
+and still READS the platform spelling — that is where a pre-#3402 sentinel for
+the same real subject lives. The two incidents are told apart by the sentinel
+BODY (`team_id`/`org_id`; the platform object carries it empty, and a pre-#2844
+object has no body subject at all), and each side skips the other on read AND
+delete — so clearing the real subject never closes or deletes the platform
+incident. A manual close of such an incident targets the `#subject` key. The
+driver mirrors both halves: `alert_key`/`alert_keys_all` derive the same key set
+for a reserved name (case 67 pins the cross-language agreement), it stamps
+`team_id` with the subject each object is written FOR (empty for the platform,
+which is every call site today), and its ADOPT, CREATE-ONCE, DELETE and
+recovery-count paths all skip an object whose body belongs to another incident —
+an alias is never adopted, overwritten, deleted or counted for an incident it
+does not belong to. A DELETE is skipped for exactly two reasons, and both are about
+ATTRIBUTION rather than about the key: the body NAMES another incident (deleting
+it strands that incident's open issue, which then re-files as a duplicate), or
+the body could not be READ at all (ownership unknown — never take what you could
+not attribute). `r2_get_state` tells ABSENT, EMPTY and UNREADABLE apart: an
+absent key is nothing to delete and is skipped silently, because a false
+"could-not-read" on every resolve would make the real warning worthless, while
+an EMPTY or unparseable object names nobody — it is not another incident's dedup
+point (a sentinel that dedups anything carries `kind` + `issue_number`) — so
+delete-to-resolve removes it and the next occurrence files cleanly instead of
+adopting a corrupt object. The
+body table is pinned in BOTH languages (case 67b, `test_the_body_predicate_is_one_table`)
+because they disagreed on one input — an empty `team_id` beside a set `org_id`,
+where Python's falsy `or` falls through and jq's `//` does not — and an EMPTY
+body claims nothing on either side, so a failed read can never be read as
+ownership (the callers separate absence from a failed read with
+`r2_get_state`, the shell twin of `_read_json` raising). The ISSUE-adoption
+leg is subject-checked too: a subject-less incident does not adopt a title whose
+` — ` segment is a reserved spelling, because `[DR] {kind} — global` is a REAL
+subject's title and adopting it would close that subject's issue
+(`incident_title_matches`, mirrored in the driver's `gh_find_open`). When every
+spelling of an incident is occupied by someone else's object, neither writer
+adopts one: the store RAISES and the driver files nothing and reds the run
+(`LOUD=1`) — a missing incident is worth more than a silent false "tracked".
+Their reach differs and that is worth knowing: the driver's red is visible on the
+run, while the app reports the refusal through the sweep response's
+`alerts_failed` and a log line, and nothing consumes that field yet (#15981 —
+this is the pre-existing shape for every filing failure, not new here). Nothing
+in the driver files a subject-scoped
+incident today (every `file_alert` call site passes `""`), so those keys exist
+for the contract, not for a live write path.
+Resolution is delete-to-resolve — the
 object is dropped so a recurring condition pages again instead of being
 swallowed. The 412 create-race branch reads the recorded R2 object and its issue
 state: an open issue is a no-op, a closed **or deleted (404)** issue re-files,
@@ -1189,6 +1235,57 @@ counterpart is the `PROVIDER_BILLING_EXHAUSTED` incident (triage row below): it
 records the cliff after the provider's own refusal, and it is deliberately not a
 warning ahead of it.
 
+### The automated balance monitor (#16025) — the WARNING ahead of the cliff
+
+Since #16025 the balance is read on a schedule rather than only by a human, and
+the operator is paged **before** the cliff:
+
+- **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
+  `workflow_dispatch` with a `dry_run` input). Out-of-band on purpose — a monitor
+  inside the Fly process is blind to a crash-loop, an OOM, or a machine that is
+  not serving at all, which is exactly the outage class this exists for.
+- **Reading:** `GET https://api.deepseek.com/user/balance` with the *hosted* key
+  (the same secret `deploy-hosted.yml` syncs), selecting the row whose `currency`
+  matches `DEEPSEEK_BALANCE_CURRENCY` (default `USD`). A missing row raises rather
+  than coercing — a CNY balance is never read as dollars. `is_available: false`
+  is authoritative: it fires the critical tier whatever the rows say.
+- **Tiers (defaults, not policy):** `DEEPSEEK_THRESHOLD_WARN_USD` = 100,
+  `DEEPSEEK_THRESHOLD_URGENT_USD` = 50, `DEEPSEEK_THRESHOLD_CRITICAL_USD` = 0
+  (critical also covers `is_available: false`). They must stay strictly descending;
+  a bad value refuses to run (exit 2) instead of comparing against a number nobody
+  chose. Set them as repository **variables**, not secrets.
+- **Channels — BOTH:** Telegram (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) and
+  Resend email (`RESEND_API_KEY`/`BILLING_NOTIFY_TO`/`RESEND_FROM_EMAIL`). The
+  owner decided this on 2026-12-12: given that a hosted credits outage is a
+  full-customer outage, one channel is not enough. Each channel is attempted
+  independently — a dead Telegram leg never suppresses the email, and vice versa —
+  and the run exits non-zero when a configured channel fails.
+- **Dedup and re-arm:** the state lives in the PRIVATE R2 object
+  `ops/provider-balance/deepseek.json` (outside the `backups/` lock prefix, so
+  nothing else writes there). Each tier latches independently and never re-pages
+  while the balance stays inside it; it re-arms once the balance is back above
+  `threshold + DEEPSEEK_REARM_HYSTERESIS_USD` (default 5; the critical tier needs
+  to be strictly above the cushion). A brand-new monitor pages the DEEPEST
+  breached tier immediately rather than waiting for a crossing it never saw, and a
+  jump ($150 → $40) pages only the tier that matters.
+- **Dry run / drilling:** dispatch the workflow with `dry_run: true`. It polls,
+  reads state, evaluates the tiers and prints ONE line of metadata-only JSON — and
+  sends nothing and writes nothing. Exact balances and recipients never appear in
+  the log: this repository is public, so the Actions log is a publication.
+- **Blind is loud:** an unreadable balance increments a persisted failure count
+  and pages after 3 consecutive failures (immediately on 401/403, since no retry
+  fixes a revoked key) with a 6 h cooldown, auto-clearing on recovery; an R2
+  outage never reads as "no state yet" (that would re-page every tier each poll)
+  — it pages a CRITICAL balance on both channels (the EMAIL is deduped to one per
+  UTC day by Resend's 24 h idempotency cache; the TELEGRAM page repeats each poll,
+  because the memory that would dedupe it IS the store that is down), emails the
+  lower tiers only, and exits non-zero.
+
+The manual relation above does **not** go away: the monitor reads the provider's
+balance, so it re-reads it for you after a top-up. What it cannot do is change
+`TORTOISE_COHORT_COST_CAP_USD` — the STRICTLY BELOW relationship is still an
+operator step at every top-up and every billing-period rollover.
+
 ## Alert taxonomy + triage
 
 | Kind | Meaning | Triage |
@@ -1230,7 +1327,7 @@ warning ahead of it.
 | BILLING_NOTIFY_REFUSED | #4456: a Stripe billing notification was **dropped** — the #3498 offload seam REFUSED the submission (the telemetry pool's backlog was full, or a queued submission was cancelled before any worker ran it). The `WebhookEvent` idempotency marker commits **before** the notification, so Stripe's retry sees `is_first=False` and the notification is lost **permanently**: the org is never told its plan changed. Subject is **PLATFORM-SCOPED** (`""`, stored as `_`) by the #4456 plan — one Resend account serves every team AND the shared telemetry pool makes the refusal cross-tenant, so a per-org key would file N issues for one outage; the affected org travels in the detail, a fixed, message-free vocabulary — `op` (`billing_notify`), `event_type` (the Stripe event type), `org_id`. **Not gated on `BACKUP_SWEEP_ENABLED`** (D5a); with no `DR_ISSUES_PAT` (or an unbuildable object store) the site's rate-limited **ERROR** line is the residual | The dropped notification is **not recoverable from this incident**. Confirm the org's current tier, then re-fire it manually (`notify_billing_event(kind, {org_id, tier}, …)`); and investigate why the seam refused — a wedged best-effort call parking all `CONTROL_PLANE_TELEMETRY_WORKERS` slots. **Manual close:** close the GitHub issue **first**, then delete `ops/alerts/BILLING_NOTIFY_REFUSED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve). Deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue |
 | BILLING_SEND_FAILED | #3631: a billing notification's **email leg failed** — the Resend send was refused or raised (`notify.notify_billing_event` → `_file_incident_once_a_day`). Distinct from `BILLING_NOTIFY_REFUSED`: that kind is the offload seam refusing to SUBMIT the notify (the event is already claimed, so the notification is lost permanently), while this one is the send itself failing after the submission was accepted. Subject is platform-scoped (`""`, stored as `_`) — ONE Resend account serves every team, so a per-org key would file N issues for ONE outage; the affected org travels in the detail (`org_id`, `event_type`, `reason`). ⚠️ It is filed **at most once per `(kind, org)` per UTC day per process** (the budget-skip branch is informational and the Resend budget stays spent for the rest of the day), so the incident is not a per-send record. With no `DR_ISSUES_PAT` the caller's own WARNING is the residual | Treat as a **transactional-email outage, not a billing outage**: the Stripe state change itself landed. Check `RESEND_API_KEY` / the shared send budget (`email_notify` slot accounting, #3631) and the Resend account status, then re-send the notification by hand if the customer must be told. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/BILLING_SEND_FAILED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. Added as a triage row by #4780 — the kind was emitted with no runbook row, so an operator held an incident with no documented recovery |
 | INVITE_SEND_FAILED | #3631: a transactional **invite** email could not be delivered — the invite send leg exhausted its retries (`email_notify.send_invite_email` → `file_incident`). The invite is the ONLY automated token-delivery path (the dashboard discards the token), so a provider failure means the invitee never receives a way in; before this kind existed that was visible only in a log line. Subject is platform-scoped (`""`, stored as `_`) for the same reason as the billing leg — the Resend account is shared across teams, so keying by team would file one issue per affected team for a SINGLE outage. Detail carries `invitation_id` and the redacted error. With no `DR_ISSUES_PAT` the WARNING line is the residual | Confirm the Resend account/budget (see `BILLING_SEND_FAILED` above) and then **re-invite** the affected invitation id — the token in the failed send is not recoverable from this incident, and the dashboard does not hold it. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/INVITE_SEND_FAILED/_.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. Added as a triage row by #4780 — the kind was emitted with no runbook row |
-| PROVIDER_BILLING_EXHAUSTED | #3873: a serving model lane's provider refused on its **OWN budget/limit** — HTTP 402, or an OpenRouter 403 carrying a key-limit body signature (`model_adapters.is_billing_exhausted`). This is the POST-HOC record of the beta's aggregate spend bound (the provider credit balance) being reached: `RotatingModel` cooled the lane and rotated and, before this kind existed, told no operator. **It carries NO threshold** — the trigger is the provider's own refusal, an observed event, never a policy line, and the trip is **advisory only** (it never refuses a request; the refusal already happened). Subject is the **serving leg's provider slug** (`deepseek-direct`/`openrouter`/`venice`), not the platform sentinel and not an org: the alert names the leg that ACTUALLY refused (a hop can reach a leg that was not the configured primary), and per-leg dedup keeps a second lane's exhaustion visible instead of swallowing it under the first's open incident. Detail is a fixed, message-free vocabulary — `provider`, `error_type`, `status`, `has_alternative` (`true` = more than one lane was configured, so this lane is rotated AWAY from and the call continues on the rotation path; `false` = the refusal was raised with no alternative configured, i.e. the cliff for that call. ⚠️ `true` does **not** mean the call ultimately succeeded — every other lane can still refuse, which is the all-lanes-down shape). Filed through the un-gated `operator_alert` seam (D5a); with no `DR_ISSUES_PAT` the WARNING log is the residual | Confirm the provider's balance and top up — see **Cohort spend cap ↔ provider credit balance** below. The incident records that the cliff ARRIVED; it is not a warning ahead of it, and nothing here sets the cap. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/PROVIDER_BILLING_EXHAUSTED/{provider}.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue |
+| PROVIDER_BILLING_EXHAUSTED | #3873: a serving model lane's provider refused on its **OWN budget/limit** — HTTP 402, or an OpenRouter 403 carrying a key-limit body signature (`model_adapters.is_billing_exhausted`). This is the POST-HOC record of the beta's aggregate spend bound (the provider credit balance) being reached. **Filed from BOTH wrappers since #16025:** `RotatingModel` (which needs >= 3 configured providers) AND `RoutingModel` — the latter is what hosted production actually runs (2 keys), so before #16025 the record was unreachable on the one deployment it was written for (0 incidents ever filed). `RoutingModel` files it from `_call`, once per failing call site, and since #16050 it fails over on the FULL billing class (bare 402 AND key-limit 403) — ⛔ **OVERRIDES #1987/#1509/#4960** (owner ruling 2026-12-12): OpenRouter is the automatic backup when DeepSeek answers HTTP 402, because raising a dead primary while a funded backup sits configured is an outage. **It carries NO threshold** — the trigger is the provider's own refusal, an observed event, never a policy line, and the trip is **advisory only** (it never refuses a request; the refusal already happened). Subject is the **serving leg's provider slug** (`deepseek-direct`/`openrouter`/`venice`), not the platform sentinel and not an org: the alert names the leg that ACTUALLY refused (a hop can reach a leg that was not the configured primary), and per-leg dedup keeps a second lane's exhaustion visible instead of swallowing it under the first's open incident. Detail is a fixed, message-free vocabulary — `provider`, `error_type`, `status`, `has_alternative` (`true` = the call continued on ANOTHER lane — the rotation path, or `RoutingModel`'s billing failover (402 or key-limit 403); `false` = the refusal was raised, i.e. the cliff for that call. ⚠️ `true` does **not** mean the call ultimately succeeded — every other lane can still refuse, which is the all-lanes-down shape). Filed through the un-gated `operator_alert` seam (D5a) — **and, since #16025, over a SECOND independent leg: a priority Resend email to `BILLING_NOTIFY_TO`** (one per leg per UTC day, subject `[tortoise] provider billing exhausted (<leg>)`, message-free body). That leg fires even when `DR_ISSUES_PAT` is absent and `alert_store()` returns `None` — the self-hosted default — because the channel an operator reads outside the product must not depend on the product's incident plumbing. It takes its Resend budget slot through `email_notify.reserve_priority_send_slot`, which bypasses the 100/day invite caps (a bulk invite must not suppress an outage page) but still obeys a `RESEND_SEND_BUDGET_DAILY=0` / `..._MONTHLY=0` kill switch | Confirm the provider's balance and top up — see **Cohort spend cap ↔ provider credit balance** above; the monitor described there should already have paged you at the warning tier. This incident records that the cliff ARRIVED; it is not a warning ahead of it, and nothing here sets the cap. **Manual close only:** close the GitHub issue **first**, then delete `ops/alerts/PROVIDER_BILLING_EXHAUSTED/{provider}.json` (that order matches `AlertStore.resolve_incident` — close, then delete-to-resolve); deleting the object first leaves the issue open and re-arms a recurrence as a SECOND issue. The email leg's own latch is in-process and needs no cleanup: it is keyed `(leg, UTC day)` |
 
 ### One declaration site, and why a kind string is never renamed (#4780)
 
@@ -1339,7 +1436,7 @@ is that the driver is entitled to act on it.
   | `kinds` | deferral count per incident kind, bounded (`+other` folds the overflow) |
   | `last_error` | the EXCEPTION TYPE name only (`GithubApiError`) — never its text, which can carry the request URL or a credential fragment. ⛔ It is NOT a discriminator: every GitHub HTTP and transport failure raises that same type, so read `last_error_status` |
   | `last_error_status` | the HTTP status as an **INT** (`401`/`403`/`429`, `0` for a transport failure, `null` when the fault was not HTTP) — **this** is what the triage keys on, and it is an int precisely so the "never publish the text" rule still holds |
-  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = a present age it cannot measure). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
+  | `absent` / `null` / `unknown` `age_s` | the driver distinguishes them in its LOG (`absent` block, `null` = no deferral since boot, `unknown` = an age it cannot measure — a present value it cannot parse, OR a missing `age_s` key). NONE of the three ever FILES. For the RESOLVE direction, `absent` and `unknown` change nothing, and `null` changes nothing **unless** the app also reports `count: 0` with a `uptime_s` past the bound — the two shapes that make a `null` age a recovery (see the `uptime_s` row) |
   | `window_s` | the app's own "still degraded" window — `3 × BACKUP_WATCHER_POLL_SECONDS`, derived at the one place the cadence lives (default 600 s → 30 min), with `alert_store.ALERT_DEFERRED_WINDOW_S` as the fallback when the config cannot be read — published so the driver cannot drift from it |
   | `uptime_s` | how long THIS process has been up — what tells the driver "no deferral YET" (a fresh deploy, change nothing) from "nothing has needed filing for a whole observation cycle" (healthy, clear the incident). Needed because the counters are per-process and a deploy lands on every push touching `tortoise/**` |
 
@@ -1349,10 +1446,13 @@ is that the driver is entitled to act on it.
   The driver runs this check on EVERY run, **before** the `enabled` gate (the
   #3820 D5a rule): a deliberately paused sweep must not hide a dead alert
   channel. It files `ALERTER_DOWN` when `age_s` is within the bound and resolves
-  beyond it; an absent block, or a `null`/non-numeric `age_s`, leaves
-  the incident UNCHANGED — the app publishes a last-DEFERRAL stamp, so
-  "no deferrals" is indistinguishable from "no filing attempted", and a fresh
-  deploy (which resets the counters) must not clear a live incident.
+  beyond it. An absent block, or a `null`/non-numeric `age_s`, never FILES —
+  the app publishes a last-DEFERRAL stamp, so "no deferrals" is indistinguishable
+  from "no filing attempted", and a fresh deploy (which resets the counters) must
+  not manufacture an incident. For the RESOLVE direction they are inert **except**
+  in the one shape where a `null` age IS the recovery: `count: 0` with a
+  `uptime_s` past the bound (see the field table) — without it, a deploy landing
+  while the incident is open would strand it OPEN for ever.
 
   The **bound is `window_s` plus one observation cycle** (the driver's own run
   interval, `ALERT_DEFERRED_OBSERVATION_S` = 3600 s for the hourly schedule),
@@ -1382,8 +1482,10 @@ is that the driver is entitled to act on it.
   whose failure this signal must not depend on, and a per-poll write would put a
   write path inside the channel being measured. Multi-process would miss a deaf
   peer; the hosted app is one machine (`fly.toml` `min_machines_running = 1`
-  over a single-attach volume), and a rolling deploy reports `age_s: null`,
-  which is exactly the "unmeasured, change nothing" case above.
+  over a single-attach volume), and a rolling deploy reports `age_s: null`.
+  That is the null-age case above, and it clears nothing until THAT process has
+  been up past the bound (`window_s` plus one observation cycle) having deferred
+  nothing, so a deploy does not resolve a live incident on its own.
 
 **Why the `WARNING` is drained (issue #4095 scope Q7 — measured, not assumed).**
 The warning is emitted on `logging.getLogger("tortoise.hosted_api")` (the
@@ -1650,9 +1752,12 @@ app logs `no alert channel on re-baseline of …`. Re-running returns the identi
 field forever, so read that log line first and **fix the channel credentials**
 (`DR_ISSUES_PAT`, the `R2_*` pair); only the failed-close cause is retryable.
 Nothing pages a human about a close failure — `ALERTER_DOWN` (#3412) does NOT
-cover it: that kind fires on a deferred FILING (a failed search), while a close
-is a write, and a credential that can still search but not PATCH is a different
-breakage. The cooldown also means the retry is quiet,
+cover it: that kind fires on a deferred FILING — its search failing, or the
+CREATE it needs being refused — while a CLOSE is a separate write against an
+issue that already exists, and nothing records a refused PATCH. A credential that
+lost `issues: write` outright trips ALERTER_DOWN through the create arm; one that
+is refused only on close is silent here and stays in this log line. The cooldown
+also means the retry is quiet,
 so watch the logs/`incidents_unresolved`. The driver's `gh_close` mirrors the
 ordering — a non-2xx PATCH keeps the dedup object and marks the run red, so the
 next hourly run retries.
@@ -1703,8 +1808,8 @@ Two residuals are known and tracked, not silently absorbed:
 here for the same reason — the #596 plan (§3.8) specified it as *"`/status`
 reports `gh_ok:false`"*, but no `gh_ok` field and no app-side GitHub-health
 tracking existed, so the driver had nothing to read. It now HAS a real app-side
-signal (`.alert_deferred`, the deferred-filing counter the #3029 fail-closed
-branch writes) and a driver writer, so it left this list on its own evidence
+signal (`.alert_deferred`, the deferred-filing counter BOTH deferral branches
+write — the failed search (#3029) and the refused CREATE) and a driver writer, so it left this list on its own evidence
 rather than by declaration. What remains:
 
 | Kind | Why there is no writer | Disposition |

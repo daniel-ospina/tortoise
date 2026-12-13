@@ -195,6 +195,127 @@ class TestMasterList:
         assert "INCIDENTAL process logistics" in v2.STATE_VALUE_CARVE_OUT
         assert "ids, hashes" in v2.STATE_VALUE_CARVE_OUT
 
+    def test_the_declared_guarantee_rides_every_prompt_render_path(self, monkeypatch):
+        """#9775 / #10360 E2: the carve-out is a GUARANTEE, not string presence.
+
+        §7 of `EXTRACTOR-V4-ARCHITECTURE.md` declares it: *"any mechanical filter
+        MUST carry this carve-out"*. The compact render
+        (`TORTOISE_EXTRACTOR_PROMPT=compact`) once appended nothing — no
+        `STATE_VALUE_CARVE_OUT`, no user-personal-state vocabulary — so a
+        documented render toggle silently removed a declared guarantee on the
+        S2/S4 write path (measured on the capstone corpus: 8 of 14 value-bearing
+        planted units survived, against a bar of 13 — `#10610`).
+
+        ONE test for ONE functionality, at the coarsest sensible grain, because
+        the guarantee is only a guarantee if it holds on EVERY path: the S1
+        granularity slot, the three master renders, and the S2/S4 dispatcher
+        prompts, each asserted the same way. Two assertions are what make that
+        true rather than decorative:
+
+        * the BOUNDARY SENTENCE as a literal, not through the constant — an edit
+          to the sentence moves both sides of `STATE_VALUE_CARVE_OUT in rendered`
+          together, so the constant alone cannot see it go (measured);
+        * the compact render in THREE story shapes — a matched story, `None`, and
+          a story matching no trigger. A carve-out appended INSIDE the render's
+          `if story:` gate passes the first and reds the other two, which is the
+          regression that would re-open #9775 in a form a single-case assertion
+          cannot see.
+
+        `core_only=False` is passed EXPLICITLY on the dispatcher calls:
+        `render_s2_prompt`/`render_s4_prompt` resolve it from
+        `TORTOISE_CLASSIFY_LATER` when `None`, and with that flag on the assertions
+        would silently test the CORE-ONLY render instead of the compact one.
+        """
+        boundary = "Only INCIDENTAL process logistics remain droppable"
+        ups_header = "USER-PERSONAL-STATE VOCABULARY (Tier-A classification"
+        master = v2.build_master_list()
+        assert master.get("user_personal_state"), (
+            "the master carries no user-personal-state vocabulary, so the "
+            "vocabulary half of this guard would prove nothing")
+
+        def assert_guarantee(where: str, rendered: str, *,
+                             vocabulary: bool = True) -> None:
+            assert v2.STATE_VALUE_CARVE_OUT in rendered, (
+                f"{where} dropped the declared state-value carve-out (~#9775): "
+                "the guarantee is the constant rendered whole, not a header")
+            assert boundary in rendered, (
+                f"{where} carries the carve-out but not its boundary sentence "
+                f"({boundary!r}) — what may still be dropped is unpinned by the "
+                "constant alone")
+            if vocabulary:
+                assert ups_header in rendered, (
+                    f"{where} dropped the user-personal-state vocabulary the "
+                    "carve-out names — S2's Tier-A rule points the mapper at "
+                    "that block")
+                for cat in master["user_personal_state"]:
+                    assert f"- {cat}: " in rendered, (
+                        f"{where} carries the vocabulary header but not the "
+                        f"`{cat}` line, so the block S2's Tier-A rule points at "
+                        "is empty")
+
+        # S1 renders granularity, not the master list, and its template never
+        # points at the vocabulary block — so that half is asserted only where a
+        # master render exists.
+        assert_guarantee("S1 (`_granularity_text`)", v2._granularity_text(master),
+                         vocabulary=False)
+        assert_guarantee("the core-only master render",
+                         v2._render_master_core_only(master))
+        assert_guarantee("the verbose master render",
+                         v2._render_master_verbose(master))
+
+        matched_story = "we shipped the dev: extractor change"
+        assert "MEMORY GRANULARITY" in v2._render_master_compact(master, matched_story), (
+            "the compact render no longer emits its granularity hint for a "
+            "dev:-matched story, so the story-gate half of this guard is vacuous")
+        for story in (matched_story, None, "lunch was fine"):
+            assert_guarantee(f"the compact render (story={story!r})",
+                             v2._render_master_compact(master, story))
+
+        # …and through the dispatcher the S2/S4 write path actually CALLS: a fix
+        # that only touched `_render_master_compact` while the prompt path
+        # bypassed it cannot pass. Exactly ONCE per prompt — the seam rule is
+        # single-render.
+        monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
+        compact_header = "from this list. Do NOT mint kinds."
+        for name, prompt in (
+            ("S2 (`render_s2_prompt`)",
+             v2.render_s2_prompt(master=master, story=matched_story,
+                                 core_only=False)),
+            ("S4 (`render_s4_prompt`)",
+             v2.render_s4_prompt(matched_story, {"results": []}, {},
+                                 master=master, core_only=False)),
+        ):
+            assert "PACK KINDS" in prompt, (
+                f"{name} carries no PACK KINDS section, so it rendered the "
+                "CORE-ONLY master and this guard is not testing the compact "
+                "path at all (pass `core_only=False` explicitly — the flag "
+                "default is `TORTOISE_CLASSIFY_LATER`)")
+            assert compact_header in prompt, (
+                f"{name} does not carry the compact master header, so it "
+                "rendered the VERBOSE master and the compact path is unpinned")
+            assert_guarantee(name, prompt)
+            assert prompt.count("STATE-VALUE CARVE-OUT") == 1, (
+                f"{name} renders the carve-out "
+                f"{prompt.count('STATE-VALUE CARVE-OUT')} times — one prompt, "
+                "one copy of the guarantee")
+
+        # `VALUE_FIDELITY_RULE` rides the S2/S4 `{anti_routine}` slot ONLY. Both
+        # directions: present-if-moved, absent-if-duplicated — a lane appending it
+        # to a master render would ship the same instruction twice in one prompt
+        # with every gate green (measured: 484 passed).
+        assert v2.VALUE_FIDELITY_RULE in v2._s2s4_rules(master), (
+            "the S2/S4 rules block no longer carries VALUE_FIDELITY_RULE at the "
+            "`{anti_routine}` slot — that slot is the only place it rides")
+        for where, render in (
+            ("S1 (`_granularity_text`)", v2._granularity_text),
+            ("the core-only master render", v2._render_master_core_only),
+            ("the verbose master render", v2._render_master_verbose),
+        ):
+            assert v2.VALUE_FIDELITY_RULE not in render(master), (
+                f"{where} now carries VALUE_FIDELITY_RULE — it is already "
+                "emitted by `_s2s4_rules()`, so that is the same instruction "
+                "twice in one prompt")
+
 
 # ── Chunker + compiler ─────────────────────────────────────────────────────
 
@@ -3914,6 +4035,13 @@ def _hand_built_master() -> dict:
             "core:outcome": "An outcome — the REALISED end state: what actually "
                             "changed and why, as distinct from the goal it was "
                             "intended to reach and the indicator that measures it",
+            # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind —
+            # an atomic, durable operational directive or invariant, distinct
+            # from the `core:standard` it is most often confused with. Mirrored
+            # here for the same reason as `outcome` above.
+            "core:rule": "An atomic, durable operational directive or invariant "
+                         "governing how people, teams, or systems act (distinct "
+                         "from core:standard)",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "
@@ -8179,9 +8307,14 @@ class TestCompactReferenceClosure:
         `test_declared_endpoints_absent_from_the_brief_are_known` so the
         qualification cannot silently grow. Without that pairing, "zero" reads
         as a claim about all declared relations, which would be false (measured:
-        `marketing:content → marketing:keyword` and
-        `agent-ops:rule → agent-ops:rationale` are half-offered on any story that
-        selects their namespace, and always were — pre-existing, not this fix's).
+        `marketing:content → marketing:keyword` is half-offered on any story that
+        selects its namespace, and always was — pre-existing, not this fix's. The
+        third pair this docstring used to name, `agent-ops:rule →
+        agent-ops:rationale`, LEFT the population in #14936 when `rule` became a
+        core kind — the pair is `core:rule → agent-ops:rationale`, and the helper
+        drops any relation with a `core:` endpoint, so it can never be the missing
+        half. Stated here because the sibling docstring 150 lines down already says
+        so: one file must not hold two answers for one measurement).
 
         Reads the pairings off the BRIEF (`pack_refs`), not off a second YAML
         parse, so it cannot drift from what the selector actually consumes.
@@ -8259,14 +8392,20 @@ class TestCompactReferenceClosure:
         quietly widening the gap under a claim of zero. If a future change
         closes the asymmetry (synthesize kindDefs-less declared kinds in the
         catalog loop, as the tenant loop does), this row is the place to update.
+
+        #14936 SHRANK this set: `rule` became a CORE kind, so the agent-ops
+        relation is now `core:rule → agent-ops:rationale` and this helper
+        excludes any relation with a `core:` endpoint (a core kind is always
+        spelled in the brief, so it cannot be the missing half). The
+        asymmetry itself is unchanged — `agent-ops:rationale` is still a
+        declared `pointKind` with no `kindDef` — see the docs note.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
         residual = {e for _, a, b in _declared_pack_relations()
                     for e in (a, b) if e not in pack_kinds}
         assert residual == {
-            "agent-ops:rationale", "dev:api", "dev:database",
-            "marketing:keyword",
+            "dev:api", "dev:database", "marketing:keyword",
         }, (
             "the declared-but-brief-less endpoint set moved. If it GREW, the "
             "\"zero half-offered relations\" claim (extractor_v2 docstring, "
@@ -8291,6 +8430,12 @@ class TestCompactReferenceClosure:
         Two-sided like the metric row: the DOC must name every residual the
         catalog really has, and a NEW residual reds here as well, so "the pin
         reds, the claim does not" cannot happen again.
+
+        #14936 removed the third relation from the POPULATION (not from the
+        prose only): `agent-ops:rule → agent-ops:rationale` became
+        `core:rule → agent-ops:rationale`, which the helper's core-endpoint
+        exclusion drops. That is a measured-set shrink, stated in
+        `docs/EXPANSION_PACKS.md` rather than absorbed silently.
         """
         m = v2.build_master_list()
         pack_kinds = m["pack_kinds"]
@@ -8298,16 +8443,17 @@ class TestCompactReferenceClosure:
             (a, b) for _, a, b in _declared_pack_relations()
             if a not in pack_kinds or b not in pack_kinds)
         assert rels == [
-            ("agent-ops:rule", "agent-ops:rationale"),   # half-offered
             ("dev:api", "dev:database"),                 # BOTH endpoints absent
             ("marketing:content", "marketing:keyword"),  # half-offered
         ], rels
         # the class the docs distinguish: half-offered vs wholly unspellable
+        # (one half-offered since #14936 removed the agent-ops pair from the
+        # population — see the docstring and `docs/EXPANSION_PACKS.md`)
         half = [(a, b) for a, b in rels
                 if (a in pack_kinds) != (b in pack_kinds)]
         wholly = [(a, b) for a, b in rels
                   if a not in pack_kinds and b not in pack_kinds]
-        assert len(half) == 2 and wholly == [("dev:api", "dev:database")], (
+        assert len(half) == 1 and wholly == [("dev:api", "dev:database")], (
             half, wholly)
         doc = (Path(__file__).resolve().parents[1]
                / "docs/EXPANSION_PACKS.md").read_text()
@@ -8326,6 +8472,77 @@ class TestCompactReferenceClosure:
             "zzz no trigger word at all zzz", m["pack_kinds"], m["pack_refs"])
         assert hit == m["pack_kinds"]
 
+    def test_a_matched_namespace_with_no_pack_kinds_does_not_widen_to_the_catalog(
+            self):
+        """#14936: "nothing matched" is a statement about NAMESPACES.
+
+        `agent-ops` contributed the ONLY kind that its trigger words could
+        select (`rule`), and the promotion moved that kind to core — so the pack
+        now contributes no `pack_kinds` row at all. The fallback used to test the
+        SELECTION set, so those stories rendered the whole catalog: measured
+        `policy` / `standing rule` / `protocol` / `destructive action` went from
+        1 kind to all 46, on exactly the corpus the promotion exists for.
+
+        A matched-but-core-only namespace must therefore leave the selection empty
+        rather than inverting the mode: the core kinds (including `core:rule`) are
+        still rendered by the core section, so nothing the model needs is lost.
+        """
+        m = v2.build_master_list()
+        assert "agent-ops" not in {k.split(":")[0] for k in m["pack_kinds"]}
+        story = "the standing rule on destructive action is a policy"
+        hit = v2._select_pack_kinds(story, m["pack_kinds"], m["pack_refs"])
+        assert hit == {}, hit
+        rendered = v2._render_master_compact(m, story)
+        assert "core:rule" in rendered, (
+            "the promoted kind must still be offered — the PACK KINDS section is "
+            "where it left, never the core section")
+
+    def test_a_gated_brief_keeps_its_own_kinds_when_the_story_matches_another(
+            self):
+        """#14936 review, P2 — the counterpart of the pin above.
+
+        On a GRAPH-GATED brief (#2714 approval set / #2031 tenant master) the
+        brief carries only the graph's installed namespaces. The `agent-ops` fix
+        above judged "nothing matched" against the WHOLE ENGINE trigger table, so
+        a `dev:` story against a `product-strategy`+`pm` brief matched a `dev:`
+        trigger the brief cannot offer, passed that test, and returned an EMPTY
+        selection — where main returned the brief's own kinds. Measured on main
+        `19`, on the unfixed head `0`. The conservative fallback exists exactly
+        so no needed kind is dropped, so an empty answer here is the defect.
+
+        Both halves are asserted, because the fix must not resurrect the
+        `agent-ops` inversion: a matched namespace that IS installed and offers
+        no pack kinds still renders nothing in this section (the core section
+        carries it), while a matched namespace the brief does NOT carry falls
+        back to the brief's own kinds.
+        """
+        m = v2.build_master_list()
+        gated_ns = {"product-strategy", "pm"}
+        gated = {k: v for k, v in m["pack_kinds"].items()
+                 if k.split(":")[0] in gated_ns}
+        refs = {k: v for k, v in (m.get("pack_refs") or {}).items()
+                if k.split(":")[0] in gated_ns}
+        assert gated  # the premise: a non-empty gated brief
+        installed = frozenset(f"{ns}:" for ns in gated_ns)
+
+        dev_story = "deploy the hotfix and fix the CI test failure"
+        assert set(v2._select_pack_kinds(dev_story, gated, refs, installed)) \
+            == set(gated), (
+            "a story matching a namespace the brief does not carry must fall "
+            "back to the brief's OWN kinds, never to nothing")
+
+        rendered = v2._render_master_compact(
+            dict(m, pack_kinds=gated, pack_refs=refs,
+                 _installed_namespaces=installed), dev_story)
+        assert "product-strategy:product" in rendered
+
+        policy_story = "the standing rule on destructive action is a policy"
+        assert v2._select_pack_kinds(
+            policy_story, gated, refs, installed | {"agent-ops:"}) == {}, (
+            "agent-ops IS installed here and offers no pack kind — the core "
+            "section carries it, so this section stays empty rather than "
+            "widening to the catalog")
+
     def test_the_namespace_closure_is_deliberately_not_taken(self):
         """RECORDED DECISION (#9733): the closure is over REFERENCES, not over
         `depends_on` NAMESPACES.
@@ -8337,7 +8554,7 @@ class TestCompactReferenceClosure:
         and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
         closure would therefore collapse the narrowing compact mode exists for:
         every `dev:` story would pull dev+product-strategy+pm (29), and a
-        `marketing:` story would pull 33 of the 47 shipped kinds.
+        `marketing:` story would pull 33 of the 46 shipped kinds.
 
         Pinned so a later "generalise it" change is visible rather than silent:
         these kinds are referenced by NO selected pack's endpoint, so their

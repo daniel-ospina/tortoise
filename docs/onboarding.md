@@ -33,10 +33,11 @@ dashboard** (`website/apps/dashboard/src/wizardFlow.js`, `wizardPrompts.js`,
 4. **Additional data sources** — optional integrations grid (`MemorySources`
    component shared with `Settings → Memory sources`) for GitHub issues,
    GitHub documents, and upcoming connectors.
-5. **You're all set** — clean success screen. It hands over a **3-chip starter
-   prompt switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`:
-   *Product: Prioritize next 2 weeks*, *Engineering: Build vs. buy*, *Founder:
-   Validate next assumption*), a copyable card for the selected prompt, and the
+5. **You're all set** — clean success screen. It hands over a **starter prompt
+   switcher** (`DECIDE_PROMPT_OPTIONS` in `wizardPrompts.js`: *Product:
+   Prioritize next 2 weeks*, *Engineering: Build vs. buy*, *Founder: Validate
+   next assumption*, and *Seed: Import repo docs and decisions*, the Day-1
+   seeding chip added by #16018), a copyable card for the selected prompt, and the
    persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`). `main.jsx`'s
    `isBuildFork ? … : …` renders that block in the ELSE arm — the **self** fork —
    so the **build** fork's done page is its connection report instead, headed

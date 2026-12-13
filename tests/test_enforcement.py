@@ -46,9 +46,20 @@ def _two_points(sdk):
 class TestResolveEnforcement:
     def test_retry_for_agent_ops_rule(self):
         """agent-ops declares extraction.enforcement.kinds rule: retry — the
-        seam must resolve it (was dead config before #1934)."""
+        seam must resolve it (was dead config before #1934). `rule` is a CORE
+        Object kind since #14936, so the pack declares it under the bare core
+        name; the ladder still reads it."""
         from tortoise.enforcement import resolve_enforcement
         assert resolve_enforcement(kind="rule") == "retry"
+
+    def test_core_prefixed_rule_resolves_the_bare_declaration(self):
+        """#14936 — `rule` is core, so the classifier emits `core:rule`, while
+        `agent-ops` declares its enforcement under the bare name (`rule: retry`).
+        There is no `core` pack, so the `core:` form folds to its bare name and
+        the cross-pack scan must still find the declaration — otherwise the
+        declared level is inert for the exact spelling the classifier uses."""
+        from tortoise.enforcement import resolve_enforcement
+        assert resolve_enforcement(kind="core:rule") == "retry"
 
     def test_namespaced_agent_ops_rule_resolves_retry(self):
         """#2030 — the classifier passes the NAMESPACED index kind
@@ -60,15 +71,43 @@ class TestResolveEnforcement:
 
     def test_namespaced_unknown_namespace_degrades_to_warn(self):
         """#2030 pin (a) — unknown/malformed namespaces degrade to warn,
-        NEVER KeyError (there is no 'core' pack in the registry; nearMisses
-        resolution can surface core:* kinds). Empty local (agent-ops:) is
-        hard-warn by contract (resolve_enforcement returns warn before any
-        pack lookup when the local name is empty)."""
+        NEVER KeyError. `core:` is the ONE exception since #14936: it has no
+        pack either, but it folds to its bare name and scans (a pack may declare
+        enforcement for a CORE kind under the bare spelling — `core:rule` →
+        `retry`), so the pin here is a core kind with NO declared level
+        (`occurrence` → warn). Empty local (agent-ops:) is hard-warn by contract
+        (resolve_enforcement returns warn before any pack lookup when the local
+        name is empty)."""
         from tortoise.enforcement import resolve_enforcement
         assert resolve_enforcement(kind="core:occurrence") == "warn"
         assert resolve_enforcement(kind="no-such-ns:x") == "warn"
         assert resolve_enforcement(kind="agent-ops:") == "warn"  # empty local — hard-warn
         assert resolve_enforcement(kind="a:b:c") == "warn"  # multi-colon → ns 'a:b' absent
+
+    def test_core_prefixed_non_core_kind_hard_warns(self):
+        """#14936 — the `core:` fold is gated on the local name actually BEING a
+        core kind. The fold exists because a bare core name is owned by exactly
+        one kind (#2786); that premise does not hold for `core:incident`, whose
+        bare `incident` is a `dev` kind. Ungated, the fold handed `dev`'s
+        `incident: retry` to a name that is not core at all — an unknown
+        namespace silently attributing to a pack, which is the exact failure the
+        `warn` default exists to prevent.
+
+        The two assertions are the two halves of one behaviour: the legitimate
+        fold still resolves (`core:rule` → retry, the declaration is reachable
+        from the spelling the classifier emits), and a `core:`-prefixed name
+        that is not a core kind degrades to `warn` instead of borrowing another
+        pack's declaration for a same-named kind. `dev:incident` is asserted
+        alongside so the gate cannot be "fixed" by widening the namespaced arm
+        to the cross-pack scan (that would make every namespace mis-attribute).
+        """
+        from tortoise.enforcement import resolve_enforcement
+        from tortoise.pack_registry import CORE_ALIASED_KINDS
+
+        assert "incident" not in CORE_ALIASED_KINDS  # the premise, measured
+        assert resolve_enforcement(kind="core:rule") == "retry"  # the fold still works
+        assert resolve_enforcement(kind="core:incident") == "warn"  # not a core kind
+        assert resolve_enforcement(kind="dev:incident") == "retry"  # its OWN pack still resolves
 
     def test_non_str_kind_fails_open_to_warn(self):
         """#2030 pin — the never-raise contract also holds for non-str
@@ -354,13 +393,18 @@ class TestResolveEnforcement:
         retry set must be re-read, and the answer is carried rather than
         absorbed. The same vestigial `extraction.enforcement.kinds` copy
         #988 added for them is removed from the manifest, so — as for
-        venture's pair — the choice has ONE home, on the kindDefs."""
+        venture's pair — the choice has ONE home, on the kindDefs.
+
+        #14936 promotes `rule` to a core Object kind, so the agent-ops
+        declaration is reached through the `core:rule` index form now (the
+        pack declares no `rule` of its own); `agent-ops:rule` is a legacy READ
+        alias and is not an index kind."""
         from tortoise.enforcement import resolve_enforcement
         from tortoise.value_extractor import compile_kind_index_spec
         spec = compile_kind_index_spec()
         retry_kinds = {k for k in spec if resolve_enforcement(kind=k) == "retry"}
         assert retry_kinds == {
-            "agent-ops:rule", "dev:incident",
+            "core:rule", "dev:incident",
             "product-strategy:useCase", "product-strategy:userJourney",
             "venture:asset", "venture:condition",
         }

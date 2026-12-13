@@ -45,7 +45,7 @@
           "surface": "relations",
           "pack": "agent-ops",
           "predicate": "groundedIn",
-          "from_kind": "agent-ops:rule",
+          "from_kind": "core:rule",
           "to_kind": "agent-ops:rationale",
           "cardinality": null,
           "mechanism": "IMPL",

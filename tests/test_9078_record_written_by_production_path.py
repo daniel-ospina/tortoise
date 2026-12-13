@@ -489,6 +489,19 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `DROP … IF EXISTS` + `ADD` in one statement.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261212000001_record_source_id_key.sql", None),
+    # #15781 (parent #15705 Phase 1) — `public.concept_scheme`, `public.concept`,
+    # `prevent_broader_cycle()`, and `node_identity` extension (`'Concept' -> 'id'`).
+    # Re-apply safe by construction: `CREATE TABLE/INDEX IF NOT EXISTS`, a `DO $$`
+    # constraint swap + `DROP COLUMN IF EXISTS` / `ADD COLUMN` on `key_property`,
+    # `CREATE OR REPLACE FUNCTION`, `DROP TRIGGER/POLICY IF EXISTS` + `CREATE`,
+    # and idempotent role-guarded `GRANT`s. `creates=None` is REQUIRED here
+    # (not `creates="public.concept"`): `20261212000001_record_source_id_key.sql`
+    # immediately above re-declares `node_identity.key_property` across the 6
+    # pre-SKOS labels without `'Concept'`, so this file must re-run after it to
+    # preserve `'Concept' -> 'id'` as well as rebuild `concept_scheme` and
+    # `concept` if dropped or absent.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261212000010_record_skos_concept_foundation.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

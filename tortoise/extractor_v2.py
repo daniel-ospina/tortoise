@@ -766,6 +766,13 @@ CORE_OBJECT_KEYS = (
     # the extractor can name, and ONTOLOGY §5, this tuple and
     # ``CANONICAL_OBJECT_KINDS`` are held to a three-way diff.
     "core:outcome",
+    # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` is a core
+    # Object kind — an atomic, durable operational directive or invariant. In the
+    # master for the same reason `indicator`/`outcome` are (an entity the
+    # extractor can name, held to the §5 three-way diff), and its DESCRIPTION
+    # lives in ``value_extractor`` — a kind in the master with an empty
+    # description is a prompt instruction with no instruction.
+    "core:rule",
 )
 
 
@@ -1123,7 +1130,8 @@ def _needs_gloss(kind: str, desc: str) -> bool:
 
 
 def _select_pack_kinds(story: str | None, pack_kinds: dict,
-                       pack_refs: dict | None = None) -> dict:
+                       pack_refs: dict | None = None,
+                       installed_ns: frozenset[str] | None = None) -> dict:
     """Selective pack injection: only sections whose domain words appear in
     the story. Conservative fallback — if nothing matches, return all so no
     needed kind is ever dropped (the flag-on path never calls this — the
@@ -1161,14 +1169,18 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     of them form a CYCLE (`dev` ↔ `product-strategy`), so transitively
     co-selecting whole dependency NAMESPACES collapses the narrowing this
     function exists for — a `marketing:` story would pull
-    marketing+product-strategy+dev+pm (33 of the 47 shipped kinds), and every
+    marketing+product-strategy+dev+pm (33 of the 46 shipped kinds), and every
     `dev:` story would pull dev+product-strategy+pm (29). The kinds a selected
     pack actually references are the ones whose absence makes a declared
     relation unemittable, and they are named by the declarations themselves — so
     the closure is taken over THOSE. Measured over the real catalog, the
     fixpoint leaves every story narrow and leaves ZERO half-offered relations
-    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 1-24 of the 47 shipped kinds
-    across all 53 trigger words, i.e. never the all-packs set. Both qualifiers are
+    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-26 of the 46 shipped kinds
+    across all 53 trigger words, i.e. never the all-packs set. ⛔ The range's 0 is
+    deliberate (#14936): a story whose only trigger match is a namespace that
+    contributes NO pack kind (`agent-ops`, whose `rule` became core) selects
+    nothing rather than widening to the catalog — see the fallback below, which
+    keys on the NAMESPACE match, never on the selection set. Both qualifiers are
     measurements, not hedges: the count is over the endpoints `pack_kinds` holds
     (a declared endpoint with no `kindDef` never reaches the catalog brief — the
     narrow-prompt gap recorded in `docs/EXPANSION_PACKS.md` — so no closure can
@@ -1178,6 +1190,19 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     in the list, i.e. exactly the unspellable state this fix exists to remove;
     `TestCompactReferenceClosure::test_no_relation_is_left_half_offered` pins the
     metric.
+
+    ``installed_ns`` (#14936 review, P2) is the brief's AUTHORITATIVE installed
+    namespace set — ``_installed_pack_ns(master)``, i.e. ``None`` for the
+    ungated default path and a ``"ns:"`` frozenset for a graph-gated one. It
+    exists so the fallback's question is answered against the namespaces THIS
+    BRIEF can offer. Without it, "nothing matched" was judged against the whole
+    engine trigger table, which names namespaces the brief does not carry: a
+    `dev:` story against a `product-strategy`+`pm` (graph-approved) brief
+    matched a `dev:` trigger, was therefore read as "something matched", and
+    returned an EMPTY pack-kind selection where the pre-#14936 code returned the
+    brief's 19 kinds — measured, main 19 / unfixed head 0. The ungated path
+    (``installed_ns is None``) uses the CATALOGUE union, which is the same
+    answer there: every shipped namespace is installed by definition.
     """
     if not story:
         return dict(pack_kinds)
@@ -1199,7 +1224,46 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
         if triggers is None or any(t in low for t in triggers):
             selected[k] = v
     if not selected:
-        return dict(pack_kinds)  # nothing matched → all (safe)
+        # ⛔ #14936: "nothing matched" is a statement about NAMESPACES, never about
+        # the selection SET. A namespace whose kinds are all CORE (`agent-ops`
+        # after the `rule` promotion) contributes no `pack_kinds` row, so the old
+        # `if not selected` test could not tell "no trigger word matched" from
+        # "a matched namespace offers no pack kinds" — and widened six
+        # operating-model trigger words (`policy`, `standing rule`, `protocol`, …,)
+        # from 1 kind to the WHOLE catalog, on exactly the corpus the promotion
+        # exists for. Keying the fallback on the trigger match keeps the unmatched
+        # story's safe all-packs render and stops a matched-but-core-only namespace
+        # from inverting the mode's purpose. Falling through to `selected` (which
+        # may be empty) loses nothing: every core kind is still rendered by the
+        # core section, which this function never touches.
+        #
+        # ⛔ …but the match must be judged against the namespaces THIS BRIEF can
+        # offer, never the whole engine table (#14936 review, P2). A gated brief
+        # (#2714 approval set / #2031 tenant master) does not carry every shipped
+        # namespace, so a `dev:` story against a `product-strategy`+`pm` brief hit
+        # a `dev:` trigger the brief cannot offer, passed the test above, and
+        # returned NOTHING where main returned the brief's 19 kinds (measured).
+        # `installed_ns is None` = no gate, so the offerable set is the catalogue
+        # trigger table — correct on the ungated default path, where every shipped
+        # namespace is installed. ⛔ Residual, stated rather than papered over: an
+        # UNGATED master carrying a SUBSET `pack_kinds` (no `_installed_namespaces`,
+        # which no production caller builds — `_render_master_compact` always passes
+        # `_installed_pack_ns(master)`) would still read a story against the whole
+        # table and could return nothing where it should return the brief's kinds.
+        # A `|=` union of `pack_kinds`' own namespaces looks like it covers that and
+        # does NOT: it is provably inert on every CONSISTENT input (a namespace in
+        # `pack_kinds` either has no trigger row — so it is selected unconditionally
+        # and this branch is never reached — or its row is already in the offerable
+        # set), measured 0 of 371 word×brief combinations. It was removed rather
+        # than left advertising a case it cannot serve; the real fix for that shape
+        # is to supply `installed_ns`, not to infer it from a lossy section (#5163).
+        matched_ns = {ns for ns, triggers in _PACK_TRIGGERS.items()
+                      if any(t in low for t in triggers)}
+        offerable_ns = set(_PACK_TRIGGERS if installed_ns is None
+                           else installed_ns)
+        if not (matched_ns & offerable_ns):
+            return dict(pack_kinds)  # nothing THIS brief offers matched → all (safe)
+        return selected
     # #9733: reference closure over the SELECTED kinds' declared pairings,
     # iterated to a fixpoint — a kind added by the closure brings the kinds ITS
     # declarations name, or the list offers a kind and forbids the partners of
@@ -1279,23 +1343,26 @@ def _s3_dispatch_jev_enabled() -> bool:
 
     OFF by default, and the default is the reason this is a flag rather than a
     wire: the ambiguous band's rung is a JEV closed ``choice`` through
-    ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
-    2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
-    the capture path for every ambiguous parent/predicate decision. ⛔ Unarmed here
-    does NOT mean band-only: since #15629 the ESCALATE rung
-    (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those pairs
-    with the box's own chat model. Only with THIS flag and
+    ``s2_decision_seam.dispatch_decider`` (1-shot NLI relation triage gated by
+    Stage-2 confirmation on proposed writes per ``#14198``/``#15834``, and 3-round
+    2-of-3 via ``batch_normalise.closed_choice`` on non-NLI shapes), and that is
+    a NETWORK call on the capture path for every ambiguous parent/predicate/NLI
+    decision. ⛔ Unarmed here does NOT mean band-only: since #15629 the ESCALATE
+    rung (``TORTOISE_S3_DISPATCH_ESCALATE``) is ON by default and answers those
+    pairs with the box's own chat model. Only with THIS flag and
     ``TORTOISE_S3_DISPATCH_ESCALATE=0`` together is the dispatch BAND-ONLY — the
     easy majority decided deterministically, an ambiguous decision ``held``
-    (reported, never guessed). An earlier cut of this sentence read "unarmed, the
-    dispatch is BAND-ONLY" unconditionally, which stopped being true the moment the
-    escalate rung existed and again when it became the default.
+    (reported, never guessed).
 
     ⛔ Callers must be able to tell which shape ran, so the rung that answered is
     on every decision record (``connection_dispatch.stats.bands``) rather than
     implied by this flag. Arming it on a box without a credential fails CLOSED —
-    ``classify_tail`` counts ``unavailable`` and returns no assignment, so the
-    decision stays ``held``.
+    ``nli_choose`` / ``classify_tail`` counts ``unavailable`` and returns no
+    assignment, so the decision falls through to ``escalate`` or stays ``held``.
+    Arming it with ``TORTOISE_S3_DISPATCH_ESCALATE=0`` (no Stage-2 confirm model)
+    allows non-mutating NLI pairs to resolve on Jev while holding every proposed
+    ``contradiction`` / ``replacement`` rather than writing unconfirmed
+    (``#14198`` / ``#15834``).
     """
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
 
@@ -1315,14 +1382,11 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     It is a SEPARATE flag from ``TORTOISE_S3_DISPATCH_JEV`` on purpose, and THAT one
     stays OPT-IN: a Jev credential is not guaranteed on a customer box, and this rung
-    needs only the box's ordinary chat model. ⛔ An earlier cut of this paragraph also
-    argued "Jev buys nothing over it: both 16/17 caught, both 2 false alarms" — those
-    are the RETIRED matcher's rows (``evals/claim-relations/README.md`` banners them),
-    so they are not evidence about the jev rung at this seam, which has NO precision
-    measurement at all. The still-valid reasons are the credential one above and the
-    fact that the capture-path decider would skip the Stage-2 confirm (``#15834``: the
-    confirm question is an open owner decision for that rung). Arming the decider must
-    never happen as a side effect of arming this slot.
+    needs only the box's ordinary chat model. With BOTH flags armed, Jev acts as the
+    fast 1-shot Stage-1 NLI filter and every mutating proposal routes through this
+    rung's Stage-2 confirm-on-write (``#14198``/``#15834``); with Jev alone and this
+    flag off, proposed writes fail closed to ``held``. Arming the decider must never
+    happen as a side effect of arming this slot.
 
     Armed, the dispatch is handed a second rung: the pairs the cheap checks
     cannot settle are put to the box's own chat model
@@ -1339,23 +1403,32 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     ⛔ **THE EVIDENCE IS THE ``llm-escalate`` ROW, and this slot is now the DEFAULT
     rather than an option.** ``evals/claim-relations`` on the merged 83-case corpus at
-    ``#14198``'s hybrid seam, **runs of the SHIPPED provenance wording**
-    — the row the README holds, quoted as it holds it: **15-16/17 disagreements caught,
+    ``#14198``'s hybrid seam, **runs of the provenance wording the seam carried BEFORE
+    ``#15835``'s direction slot** — the row the README holds, quoted as it holds it (the README
+    labels it PRE-``#15835`` for this reason): **15-16/17 disagreements caught,
     11/11 replacements, 3-5 false alarms of 55, 0 held, 116-120 calls,
-    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE: it is measured on
-    the eval's LABELLED batch, which stamps a ``source_ref`` the capture batch does not
-    carry. On the unlabelled shape this slot really receives, the same command measures
-    ``11/17`` caught and ``report-005`` back in the false-alarm list (#15892) — so the
-    ``15-16/17`` above is this slot given source identity, and it is NOT the capture's recall
-    until the batch's items carry an episode identity.** ⛔ THOSE NUMBERS ARE PER-RUN
+    $0.0083-0.0087 priced, 85-116 s**. ⛔ **READ THAT ROW WITH ITS SHAPE — and since
+    ``#15892`` both shapes ask the SAME provenance question.** The row was measured while the
+    eval's LABELLED batch stamped a ``source_ref`` the capture batch did not carry, so the same
+    command on the unlabelled shape measured ``11-12/17`` caught with ``report-005`` back in the
+    false-alarm list. The capture now stamps the item's identity at extraction time
+    (``stamp_batch_source_identity``), so ``--shape production`` stamps it too and it is the
+    shape THIS slot receives as shipped. ⛔ ``15-16/17`` is the LABELLED row's measurement; the
+    credentialed ``--shape production`` re-measurement of the combined head is quoted further
+    down with the other numbers, and the two are not interchangeable. ⛔ THOSE NUMBERS ARE PER-RUN
     RANGES, NOT AN AGGREGATE: an earlier cut of this paragraph said "four consecutive
     runs" and quoted ``74-76/83 = 89-92 %``, which is not in the README and which no
     single run produced.
     ⛔ THIS ROW REPLACED ``13-15/17`` / ``4-6/55`` AND THE REASON IS A FIX: the
     cross-source provenance sentence used to order ``contradiction`` for EVERY
     ``author: different`` pair, including the report-vs-world class the ``#14924``
-    ruling's boundary excludes; scoping it dropped ``report-005`` out of the LABELLED
-    false-alarm list and moved recall to ``15-16/17``. ⛔ THE CALL AND COST FIGURES
+    ruling's boundary excludes; scoping it dropped ``report-005`` out of the false-alarm list
+    on the ``labelled`` shape (measured across 3/3 combined
+    ``production`` runs: ``17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms, ``0``
+    held; ``labelled``: ``16-17/17`` caught, ``11/11`` replaced, ``3/55`` false alarms). On
+    ``production`` the drop it is credited with is ``#15892``'s, not the scoping's — the scoped
+    but pre-``#15892`` row still carries ``report-005``.
+    ⛔ THE CALL AND COST FIGURES
     ARE NOT THE RETIRED MATCHER'S and differ by an order of magnitude, which is the
     point: the matcher pre-filtered pairs with a declared word list before any model was
     asked (``24 calls``), while the seam asks the four-way question of EVERY pair and
@@ -1364,27 +1437,33 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
     The false alarms, BY CLASS (the README carries the table; ids from the run's own
     ``false_alarm`` list): ``subjective-003/004`` are the aesthetic pairs the ``#14924``
-    ruling says ARE correctly recorded as disagreements; ``report-005`` is record-vs-world
-    and **NO LONGER FIRES on the `labelled` shape — it STILL FIRES on `production`**, which
-    is the shape this slot really receives (see the shape note above): it is carried because
-    it is the measurement that
-    SUPPORTS the provenance fix on the labelled batch (two post-fix runs of an admittedly
-    intermittent statistic is evidence, not proof); ``report-015`` is ONE record naming which of two people is
-    paid (a swapped OBJECT, not two witnesses); ``report-021`` is a
-    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") — the
-    update cue is on A, but the label is positional, so a ``replacement`` there names the
-    FRESH value superseded (⛔ NOT tagged intermittent: it fired in BOTH shipped-wording
-    runs, and the README's own definition of "intermittent" is "fired in one of the two");
+    ruling says ARE correctly recorded as disagreements; ``report-005`` (**CLOSED by
+    ``#15892``**) is record-vs-world and **NO LONGER FIRES** on either ``labelled`` (0/3) or
+    ``production`` (0/3) now that capture threads source identity onto the batch;
+    ``report-015`` is ONE record naming which of two people is
+    paid (a swapped OBJECT, not two witnesses); ``report-014`` is the same passive-report-vs-world
+    class as ``report-005`` and appears only on the PRE-``#15892`` ``production`` shape, i.e. it is
+    the confirm slot's own cost (0/3 before the slot, 2/3 after, 0/3 again once ``#15892`` threads
+    the identity); ``report-021`` (**CLOSED by ``#15835``**) was a
+    **reversed-order update** ("the lease NOW says 1200" / "the lease says 1000") where the
+    update cue sits on A — Stage 2 now requires an explicit ``NEWER: A|B|NONE`` line and
+    ``_parse_confirm`` vetoes ``NEWER: A`` to ``neutral`` (failing closed on absent/ambiguous
+    directions), removing ``report-021`` from the false-alarm list — ⚠️ **closed where the direction
+    is DECLARED, which is not the whole class**: ``_parse_confirm`` compares the label to the
+    ``NEWER:`` the model stated and never reads the two statements, so a model that declares
+    ``NEWER: B`` on a reversed pair still mints the reversed write. That half stays prompt credit
+    and is what the eval measures (absent in every post-gate run recorded there), so do not read
+    the closure as "the class cannot recur";
     and ``polarity-001`` (INTERMITTENT) is a **past-belief cue over
     a COMPATIBLE pair** ("the nightly job performs hot-region compaction" / "… was believed
     to be routine maintenance") — this prompt's rule 5 keeps ``was believed to be X`` that
     current reality RULES OUT, and here nothing is ruled out. ⛔ An earlier cut of this
     paragraph called the three report-class alarms "report-vs-world pairs", which was wrong
     on two of them, and a later one pinned the count at 5 when 4 and 6 were also measured —
+    ``4`` and ``5`` are this row's own pre-gate range, ``6`` is the PRE-FIX ``if incompatible,
+    choose contradiction`` hint's (see below), so neither belongs to the other —
     the SET moves between runs, so quote the range and diff the run's own ``false_alarm``
-    list. ``report-021`` is a measured residual: nothing downstream can see a reversed
-    answer (both points share one session window), and a direction check in the confirm leg
-    is an open product question filed as ``#15835``.
+    list.
 
     The catch figures are runs of one command, not a range invented to cover a miss: the
     slot's TRIAGE asks ONCE per pair, so a non-answer falls closed to ``held``. ⚠️ Earlier
@@ -1395,8 +1474,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
     carried. The `caught` column moves ±1-2 cases between runs because the triage asks ONCE
     per pair and the provider is not deterministic - a missing answer falls closed to
     ``held``, so it can never turn into a wrong write; the false-alarm column moves too, and
-    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` measured for
-    the shipped wording; ``6`` was the pre-fix hint's high end).
+    that direction is a WRITE, not a hold, so it is the one to watch (``3-5`` was measured for
+    the PRE-``#15835`` wording; ``6`` was the pre-fix hint's high end; the shipped gate's runs
+    sit at ``3`` — see the README's before/after block).
 
     Arming it on a box with no chat-model key fails CLOSED at call time
     (``llm_choice.ask`` returns ``None``) and the pair stays ``held``, which writes
@@ -1408,7 +1488,9 @@ def _s3_dispatch_escalate_enabled() -> bool:
     claimed. That row puts the chat model in the DECIDER slot
     (``llm_choice.as_decider`` — 3 rounds, 2-of-3 agreement, ``rung: "jev"``), a
     slot NO production flag wires at all: the only decider the capture path
-    constructs is ``s2_decision_seam.classify_decider``. The escalate slot is ALSO
+    constructs is ``s2_decision_seam.dispatch_decider`` (``#15834``), which routes
+    the 4-way NLI question to ``nli_choose`` and delegates the non-NLI shapes to
+    ``classify_tail``. The escalate slot is ALSO
     the ``jev+llm`` row's second leg, and that corpus never reaches it because Jev
     answers every pair it is asked — so ``jev+llm`` is not this flag's evidence
     either. What is additionally measured for the wiring is
@@ -1421,21 +1503,20 @@ def _s3_dispatch_escalate_enabled() -> bool:
 
 
 def _arm_s3_decider() -> tuple[Any, bool, list[str]]:
-    """``#15701``: the ``jev`` rung, armed only when it can actually ANSWER.
+    """``#15701`` / ``#15834``: the ``jev`` rung, armed only when it can actually ANSWER.
 
     Returns ``(decider, available, warnings)``. Two conditions, and the second is
     the point: the flag (``TORTOISE_S3_DISPATCH_JEV``, opt-in) **and** a credential
-    that resolves (:func:`s2_decision_seam.is_available`). ⛔ Arming on the flag
-    alone makes an unkeyed box indistinguishable from a model that declined — both
-    report a rung that answered nothing — and the caller cannot tell "we have no
-    decision model" from "the decision model refused", which are different facts
-    about the box and about the capture. The predicate spends nothing and contacts
-    nothing, so asking first costs a dict lookup.
+    that resolves (:func:`s2_decision_seam.is_available`). Constructs
+    :func:`s2_decision_seam.dispatch_decider` (NLI-prompted 1-shot Stage-1 for 4-way
+    triage, ``classify_tail`` for non-NLI shapes; ``confirms_on_write=False`` so
+    ``connection_dispatch._ask`` routes every mutating NLI proposal through Stage-2
+    confirmation or holds it if no confirm model is wired).
     """
     if not _s3_dispatch_jev_enabled():
         return None, False, []
     try:
-        from .s2_decision_seam import classify_decider, is_available
+        from .s2_decision_seam import dispatch_decider, is_available
 
         available = bool(is_available())
         if not available:
@@ -1444,7 +1525,7 @@ def _arm_s3_decider() -> tuple[Any, bool, list[str]]:
                 "decision-model credential resolves — the jev rung is NOT armed "
                 "and ambiguous decisions fall to the escalate rung (or stay held "
                 "with it off)"]
-        return classify_decider(), True, []
+        return dispatch_decider(), True, []
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         return None, False, [
             "connection dispatch: the jev rung could not be armed "
@@ -1631,7 +1712,8 @@ def _render_master_compact(master: dict, story: str | None,
     lines.append(_group("POINTS", master["points"], shuffle=True))
     lines.append(_group("EVENTS", master["events"], shuffle=True))
     selected = _select_pack_kinds(story, master["pack_kinds"],
-                                  master.get("pack_refs"))
+                                  master.get("pack_refs"),
+                                  _installed_pack_ns(master))
     lines.append(_group("PACK KINDS", selected, shuffle=True,
                         suffixes=_values))
     # THE COMPACTION RULE — story selection may drop HINTS, never the GUARANTEE
@@ -5758,6 +5840,17 @@ def merge_embed_lists(s2: dict, s4: dict) -> dict:
     if held or "mention_held" in s2 or "mention_held" in s4:
         out["mention_held"] = [{"surface": k, "rule_id": v}
                                for k, v in held.items()]
+    # ── ⛔ THE PROVENANCE FACT SURVIVES THE UNION (#16005 review) ──
+    # `_multi_source` is the evidence that a stamped batch's unstated items mean
+    # "could not be anchored", never "same source", and `_same_source` refuses a
+    # replacement on it. It is not a section, so the loop above drops it: a
+    # merge-then-dispatch caller would silently reopen the hole with a marker of
+    # `None`. ORed, because either side naming two sources makes the merged batch
+    # multi-source. No in-tree path merges AFTER stamping today — this keeps a future
+    # one from losing the fact without a failing test.
+    if "_multi_source" in s2 or "_multi_source" in s4:
+        out["_multi_source"] = bool(s2.get("_multi_source")) or bool(
+            s4.get("_multi_source"))
     return out
 
 
@@ -15798,10 +15891,345 @@ def _rekey_slots(embed_list: dict) -> int:
 
 # ── The orchestrator ───────────────────────────────────────────────────────
 
+#: The keys a capture turn or batch item may state its source identity under, in
+#: PRECEDENCE order (#15892). ``doc_id`` wins over ``source_id`` over ``source_ref``.
+#: ONE list for both ends of the seam, so a turn and the point extracted from it
+#: cannot be read as two different sources by the same capture.
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _clean_source_identity(value: object) -> str:
+    """A source identity as a non-empty stripped string, or ``""`` for *unstated*.
+
+    ⛔ ``bool`` is refused BEFORE ``str()``: ``True`` would become the string
+    ``"True"``, a source identity no caller ever wrote, and it would then make a
+    pair look cross-source. ``None`` means unstated, not the string ``"None"``.
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip()
+
+
+def _extract_source_identity(row: Mapping[str, Any]) -> str:
+    """The first STATED identity on ``row``, in :data:`_PROVENANCE_KEYS` order.
+
+    ``""`` means the row states no source at all — which is the case the capture
+    used to be in for EVERY batch item (#15892), and the reason this reader exists.
+    """
+    if not isinstance(row, Mapping):
+        return ""
+    for key in _PROVENANCE_KEYS:
+        src = _clean_source_identity(row.get(key))
+        if src:
+            return src
+    return ""
+
+
+def _normalise_anchor_text(value: object) -> str:
+    """Whitespace- and case-normalised text, the form the verbatim anchor compares in.
+
+    One definition for both sides of the comparison (a turn's ``text`` and an item's
+    ``quote``), so a quote cannot fail to match the turn it was copied from because one
+    side collapsed a newline and the other did not (#15892).
+    """
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
 def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
-    return [{"index": i, "role": str(t.get("role", "unknown")),
-             "text": str(t.get("content", ""))}
-            for i, t in enumerate(conversation) if t.get("content")]
+    """The conversation as EDU rows; a turn's source identity rides along (#15892).
+
+    A turn that states no identity emits exactly the three keys it always did
+    (``index`` / ``role`` / ``text``) — a plain ``{"role", "content"}`` turn and a
+    document turn are the same shape apart from the ``source_ref`` the document turn
+    supplies, so nothing downstream needs two code paths.
+    """
+    edus: list[dict] = []
+    for i, t in enumerate(conversation):
+        if not t.get("content"):
+            continue
+        edu = {"index": i, "role": str(t.get("role", "unknown")),
+               "text": str(t.get("content", ""))}
+        _src = _extract_source_identity(t)
+        if _src:
+            edu["source_ref"] = _src
+        edus.append(edu)
+    return edus
+
+
+def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
+    """The batch with every model-emitted provenance key REMOVED.
+
+    ⛔ THE MODEL MAY NOT STATE A SOURCE **KEY** — the identity comes from the turn, and its
+    `quote` and `content` are what the model contributes — only the **quote** may pin, and
+    `content` may only ADD matches to a quote-derived set. `extract_session_v2` has
+    said so in a comment since `#15892`; the code did not enforce it, because
+    `complete_list`'s items are the extraction model's own JSON, an unknown key is VALID and
+    rides through, and :func:`stamp_batch_source_identity` keeps any identity an item
+    already states. So a model that emitted `doc_id` decided its item's source, and
+    the cross-document replacement `#14924` forbids landed through the guard that exists to
+    refuse it — measured, two documents: without the key `stamps=['doc-a','doc-b']`,
+    verdict `contradiction`, zero supersessions; with `"doc_id": "doc-a"` on each point the
+    model returned, both sides graded the SAME source and `supersede_pairs` held one entry
+    (#16005 review).
+
+    ⛔ ONLY THE CAPTURE PATH CALLS THIS. :func:`stamp_batch_source_identity`'s own callers
+    (the eval harness, the tests, a document ingest that really knows the document) state
+    an item identity deliberately, and there the key is the caller's, not the model's — so
+    the stamper keeps trusting it. Stripping here, rather than inside the stamper, is what
+    keeps "the caller may state it" and "the model may not" from collapsing into one rule.
+    """
+    out = dict(embed_list)
+    #: ⛔ THE TOP-LEVEL CHANNEL TOO (#16005 review, measured). `supersede_pairs` is read by
+    #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`), it is
+    #: not in `_OUTPUT_SCHEMA`, and an unknown top-level key is VALID — so a model that
+    #: emitted one wrote CORRECTS records with its own `reason`, never touching the `#14924`
+    #: gate and leaving the dispatch receipt empty (measured on a default one-source capture:
+    #: `payload supersessions` held one pair, `receipt supersede_pairs: []`). The state-change
+    #: channel is the DISPATCH's verdict, never the model's assertion.
+    out.pop("supersede_pairs", None)
+    #: ⛔ AND THE BATCH'S OWN MULTI-SOURCE FACT (#16005 review, measured).
+    #: `stamp_batch_source_identity` reads `_known_multi = bool(embed_list.get("_multi_source"))`,
+    #: and `_multi_source` is a TOP-LEVEL key an unknown-key-tolerant model output can
+    #: carry — so a model could set the fact the guard depends on. Measured on a default
+    #: ONE-source capture whose JSON carried `"_multi_source": true`: both stamps went
+    #: `['session:s1','session:s1'] → [None,None]` and a fabricated NAND appeared between two
+    #: statements of the same conversation. The direction is fail-closed, but a model-supplied
+    #: field deciding a write is the shape this whole seam exists to remove, so it is popped
+    #: here and the stamper writes its own fact after this call.
+    out.pop("_multi_source", None)
+
+    for section in ("points", "events"):
+        items = embed_list.get(section)
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            continue
+        cleaned: list[Any] = []
+        for item in items:
+            if isinstance(item, Mapping) and any(
+                    key in item for key in _PROVENANCE_KEYS):
+                cleaned.append({k: v for k, v in item.items()
+                                if k not in _PROVENANCE_KEYS})
+            else:
+                cleaned.append(item)
+        out[section] = cleaned
+    return out
+
+
+def stamp_batch_source_identity(
+        embed_list: Mapping[str, Any],
+        edus: Sequence[Mapping[str, Any]] | None = None,
+        *, session_id: str | None = None,
+        warnings: list[str] | None = None) -> dict[str, Any]:
+    """Put a SOURCE IDENTITY on every batch item, so provenance is live (#15892).
+
+    **Why this exists.** ``connection_dispatch`` grades provenance on each item's
+    ``doc_id`` / ``source_id`` / ``source_ref``: ``_provenance_line`` tells the model
+    which provenance sentence applies, and Guard 5 enforces the ``#14924`` owner ruling
+    in code (two sources disagreeing is a CONFLICT, never a replacement). The capture
+    batch carried NONE of the three, so every production pair took ``_same_source``'s
+    both-unstated arm and Guard 5 could never fire — the write path was running the
+    ``#15808`` measurement's ``production`` shape (``11/17`` conflicts caught, Guard 5
+    unreachable) rather than the ``labelled`` one (``15-16/17``). This is the fix: the
+    identity is attached deterministically at extraction time from the turn the point
+    came from, not asked of the model.
+
+    **Precedence, in order:** an item that already states an identity keeps it;
+    otherwise the identity of the turn its own verbatim **quote** matches — with the item's
+    verbatim **content** allowed only to ADD matches to that quote-derived set (a quote that
+    is merely narrower than a shared phrase keeps its narrower answer; a disagreement takes
+    the union and becomes AMBIGUOUS) — when those matching turns name exactly ONE source;
+    otherwise the batch's sole source, if it has exactly one; otherwise nothing, and the
+    item stays unstated. ⛔ ``content`` can never anchor on its own: with NO quote there is
+    nothing to anchor on, which is the rule this seam implements.
+
+    ⛔ **THE ANCHOR IS A UNIQUE VERBATIM MATCH — never the model's ``source_turn_id`` and
+    never a similarity band.** Three failure modes were measured and are refused here:
+
+    * ``source_turn_id`` is ADVISORY. :func:`_resolve_source_turn`'s D4 step 3 answers
+      with it when the quote is empty, and a quote-less claim is legitimate on the
+      shipped path (``admission.verify_quote_in_source`` keeps one as ``missing_quote``).
+      A doc-B point the model indexed as turn 0 would be stamped doc-A, ``_same_source``
+      would grade the pair same-as, and a cross-document replacement would LAND.
+    * :func:`_resolve_source_turn`'s step 1 returns the **first** turn containing the
+      quote. Two documents can contain the same sentence, and the second document's
+      point then inherits the FIRST one's source — measured on a two-document batch
+      whose turns both read ``"The lease is annual."``: stamped ``docA``, pair graded
+      same-as, replacement landed.
+    * Its step 3 accepts a ≥0.6 token-overlap turn — which that function's own comment
+      says proves a turn is *about* the claim, never that the claim's words are in it.
+      A paraphrased doc-B quote resolved to doc-A that way.
+
+    So the stamper asks its own question: which sources' turns contain this quote
+    VERBATIM? One source ⇒ anchor to it. More than one ⇒ ambiguous, leave the item
+    unstated and say so in ``warnings`` rather than pin it to the first match. None ⇒
+    the sole-source fallback, or unstated in a multi-source batch. ``warnings``, when
+    given, receives every such decision a reader would otherwise have to re-derive; a
+    caller that passes nothing loses the record, never the rule.
+
+    ⛔ **THE CALLER'S CONTRACT: a MULTI-SOURCE capture exists only when a turn OR an item
+    states an identity.** The default turn is ``{"role", "content"}`` (the SDK's documented
+    conversation shape, and the only two keys the capture spool serialises), so a default
+    capture is ONE source — every item stamps ``session:<id>`` and a replacement within it is
+    correctly permitted. Stating ``doc_id`` / ``source_id`` / ``source_ref`` on a turn makes
+    two sources distinguishable, and so does stating one on a single ITEM (that item keeps
+    it, and the batch now names two — see :data:`_PROVENANCE_KEYS`); from there the
+    ``#14924`` ruling bites. Nothing in this function can invent that identity, and it must
+    not.
+
+    ⛔ **A MULTI-SOURCE BATCH WITH AN UNANCHORABLE ITEM STAMPS NOTHING ON IT**
+    (``fallback_source`` is ``""`` whenever the batch names more than one source).
+    Stamping one of several sources on an item whose turn could not be resolved would
+    be a GUESS, and the guess decides a write: it would assert sameness with a
+    document the point may not have come from, letting a cross-source replacement
+    land. Left unstated in a batch that NAMES more than one source, ``_same_source``
+    refuses the replacement instead — the one-sided arm when the other side states an
+    identity, and its ``multi_source`` arm when it does not. ⛔ That second arm is
+    load-bearing, because unstated is also what an AMBIGUOUS item looks like: without
+    it, a pair of such items read as one source and the cross-document replacement
+    still landed (measured before that arm existed: stamps ``[None, None]``, verdict
+    ``supersedes``, one ``supersede_pairs`` entry — the same write, through a different
+    stamp, as the ``['docA', 'docA']`` case this function exists to prevent).
+
+    ⛔ **COPY-ON-WRITE.** Every item and the outer batch are shallow-copied, so
+    ``result["s2_embed"]``, ``admission["admitted_*"]`` and every other alias of
+    ``embed_list`` keep the batch they were handed. This runs on the capture path, where
+    a mutation would be silent and remote from the decision it changed.
+    """
+    _clean_sid = _clean_source_identity(session_id)
+    #: NEVER empty: a single-session capture with no `session_id` still states the
+    #: document the existing Layer-1 payload stamps (`"session.md"`), so the batch has
+    #: a source to be same-as rather than no source at all.
+    _session_source = f"session:{_clean_sid}" if _clean_sid else "session.md"
+    _warnings: list[str] = warnings if warnings is not None else []
+    #: ⛔ MATERIALISED ONCE, ALL THREE. `edus`, `points` and `events` are each walked
+    #: more than once below, and a one-shot iterable does not raise — it silently changes
+    #: the answer. On `edus` it inverted the multi-source fail-safe into the guess it
+    #: exists to prevent (measured on a two-document batch: the list form stamps
+    #: `['doc-a','doc-b']`, the generator form `['session:S1'] * n`); on `points`/`events`
+    #: it consumed the generator in the source walk and returned a batch with NO points.
+    _edu_list: list[Mapping[str, Any]] = [
+        e for e in (edus or ()) if isinstance(e, Mapping)]
+    _points: list[Any] = list(embed_list.get("points") or ())
+    _events: list[Any] = list(embed_list.get("events") or ())
+
+    _all_sources: set[str] = set()
+    for _e in _edu_list:
+        _all_sources.add(_extract_source_identity(_e) or _session_source)
+    if not _all_sources:
+        _all_sources.add(_session_source)
+    for _item in (*_points, *_events):
+        if not isinstance(_item, Mapping):
+            continue
+        _src = _extract_source_identity(_item)
+        if _src:
+            _all_sources.add(_src)
+    #: One source in the whole batch ⇒ an unanchorable item inherits it. Two or more ⇒
+    #: no inheritance, because picking one would be the guess described above.
+    _fallback_source = next(iter(_all_sources)) if len(_all_sources) == 1 else ""
+    #: ⛔ AN INPUT THAT ALREADY DECLARES MORE THAN ONE SOURCE IS NOT RE-READ AS ONE
+    #: (#16005 review, measured). Re-stamping this function's own output recomputed the
+    #: source set from `edus` alone — empty on a second pass — so the items deliberately
+    #: left UNSTATED inherited the session source, and the dispatcher then saw two
+    #: IDENTICAL stamps and let the cross-document replacement land: marker `True` →
+    #: marker `False`, stamps `[None, None]` → `['session:S1', 'session:S1']`, verdict
+    #: `supersedes`, one `supersede_pairs` entry. So the known fact suppresses the
+    #: sole-source inheritance and ORs into the marker: a batch cannot be laundered into
+    #: single-source by stamping it twice.
+    _known_multi = bool(embed_list.get("_multi_source"))
+    if _known_multi:
+        _fallback_source = ""
+
+    #: EVERY turn's text, normalised ONCE — the anchor compares a quote against it, and
+    #: re-normalising per item would be the same work for each of them.
+    _turn_texts: list[tuple[str, str]] = [
+        (_normalise_anchor_text(_e.get("text")),
+         _extract_source_identity(_e) or _session_source)
+        for _e in _edu_list]
+
+    def _stamped(item: Any) -> Any:
+        if not isinstance(item, Mapping):
+            return item
+        if _extract_source_identity(item):
+            return dict(item)
+        _excerpt = str(item.get("content") or "")[:40]
+        _resolved = ""
+        _quote = _normalise_anchor_text(item.get("quote"))
+        #: ⛔ THE CONTENT IS AN ANCHOR TOO, NOT ONLY THE QUOTE (#16005 review, measured).
+        #: `quote` is a field the MODEL emits, so anchoring on it alone lets the model
+        #: decide its item's source: measured, two `doc_id`-labelled turns and an item whose
+        #: CONTENT is document B's claim but whose `quote` is document A's sentence stamped
+        #: `doc-a` with no warning — the same fail-open as before the strip, with no unusual
+        #: key involved (a misaligned model, not an attacker).
+        _content = _normalise_anchor_text(item.get("content"))
+        #: ⛔ VERBATIM-AND-UNIQUE, ONCE BOTH SIDES ARE NORMALISED. "Verbatim" here means
+        #: the quote is a SUBSTRING of the turn's text after `_normalise_anchor_text`
+        #: (whitespace/casefold) on BOTH sides — not a word-boundary match, so a short
+        #: `quote` can match inside a longer word. That looseness is deliberately kept: it
+        #: can only WIDEN `_matched`, and a wider set moves the answer towards AMBIGUOUS
+        #: (left unstated, fail-safe), never towards pinning the wrong source.
+        #: `source_turn_id` is never consulted (advisory), and no similarity band is used:
+        #: both were measured to stamp a second document's point with the FIRST document's
+        #: source, which lets the cross-document replacement `#14924` forbids land.
+        _quoted: set[str] = set()
+        if _quote:
+            _quoted = {_src for _text, _src in _turn_texts if _quote in _text}
+        _asserted: set[str] = set()
+        if _content:
+            _asserted = {_src for _text, _src in _turn_texts if _content in _text}
+        #: ⛔ A QUOTE THAT IS NARROWER THAN THE CONTENT STILL WINS (#16005 review, measured).
+        #: A blind union threw away a RESOLVABLE anchor whenever an item's content held a
+        #: phrase another document also contains — shared boilerplate, a quoted clause, standard
+        #: terms, i.e. ordinary material in the legal/policy corpora this engine targets.
+        #: Measured on two contracts sharing one clause: the doc-A point whose quote is doc-A's
+        #: unique clause went `['doc-a','doc-a'] → ['doc-a', None]`, and the dispatch then
+        #: recorded a NAND between two statements of the SAME document. So the two sets are
+        #: not simply unioned:
+        #:   * quote matches something and is a SUBSET of the content's match → the quote is the
+        #:     more specific evidence, so it is kept;
+        #:   * otherwise (a genuine disagreement between two non-empty sets) → the union, which
+        #:     the arm below turns into AMBIGUOUS and the `multi_source` arm refuses;
+        #:   * NOTHING QUOTED → nothing to anchor on. The content is evidence for the turn a
+        #:     QUOTE matched, never an anchor of its own — the rule this seam implements is a
+        #:     UNIQUE VERBATIM QUOTE before a source is pinned. Measured before this gate, an
+        #:     item quoting no turn whose content was a substring of doc-A was stamped
+        #:     `doc-a` and a cross-document replacement landed with NO warning; unstated, the
+        #:     multi-source arm refuses it.
+        #: Both properties hold: a mis-quote still becomes unstated, and a shared phrase no
+        #: longer discards a unique anchor. Neither branch can pin a source the quote did not
+        #: already match on its own.
+        _matched = (_quoted if _quoted <= _asserted else _quoted | _asserted) \
+            if _quoted else set()
+
+        if len(_matched) == 1:
+            _resolved = next(iter(_matched))
+        elif len(_matched) > 1:
+            _warnings.append(
+                "provenance: '" + _excerpt + "' quotes or asserts a sentence that appears "
+                "in " + str(len(_matched)) + " sources — left without a source identity "
+                "rather than pinned to the first match, so a replacement against it is "
+                "refused")
+        if not _resolved:
+            _resolved = _fallback_source
+            if not _resolved and not _matched:
+                _warnings.append(
+                    "provenance: '" + _excerpt
+                    + "' could not be anchored to a turn of a multi-source batch — left "
+                    "without a source identity, so a replacement against it is refused "
+                    "rather than guessed")
+        return {**item, "source_ref": _resolved} if _resolved else dict(item)
+
+    return {**embed_list,
+            #: ⛔ THE BATCH FACT THE DISPATCHER CANNOT DERIVE ON ITS OWN (#16005 review).
+            #: When EVERY item is ambiguous, no item states two sources either — so a
+            #: dispatcher reading the item rows alone sees an unlabelled batch and reads
+            #: two unstated sides as one source. This marker is the evidence: the batch
+            #: names more than one source — from a TURN's identity or an ITEM row's — so
+            #: absence on an item means "could not be anchored", never "same source".
+            #: `connection_dispatch.dispatch_connections` reads it into
+            #: `triage_pairs(multi_source=...)`, which is what makes `_same_source`
+            #: refuse the replacement.
+            "_multi_source": len(_all_sources) > 1 or _known_multi,
+            "points": [_stamped(_i) for _i in _points],
+            "events": [_stamped(_i) for _i in _events]}
 
 
 def _merge_verdict_keys(text: object) -> frozenset[str]:
@@ -18682,7 +19110,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # emitted: `connection_dispatch.admissible_predicates()` is the whole
     # universe the search may answer with.
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
-                                 "warnings": []}
+                                 "supersede_pairs": [], "warnings": []}
     #: `#15701`: the already-stored containers stage 3 may offer a new part as its
     #: parent, read ONCE here and reused by the write leg (`execute_embed`), so the
     #: candidate the dispatch chose and the endpoint the writer resolves are the same
@@ -18692,6 +19120,43 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _store_parent_report: dict = {}
     _s3_escalate_stats: dict = {}
     _jev_available = False
+    # ── PROVENANCE IS THREADED HERE, BEFORE the dispatch reads the batch (#15892) ──
+    # The dispatch grades each item's `doc_id` / `source_id` / `source_ref`: the
+    # provenance sentence it tells the model, and Guard 5 (the `#14924` ruling enforced
+    # in code) — two sources disagreeing is a CONFLICT, never a replacement. The batch
+    # `complete_list` carries is the OUTPUT_CONTRACT shape, which states NONE of the
+    # three, so every pair used to take `_same_source`'s both-unstated arm and Guard 5
+    # could never fire on the shipped write path. The identity comes from the TURN each
+    # point resolved to (`edus`), determined at extraction time. The model is never asked
+    # for a source KEY, because a wrong self-report would decide a write — and the one thing
+    # it does contribute is the `quote` (and its `content`), which is the item's EVIDENCE
+    # for that turn. ⚠️ ONE MIS-QUOTE VARIANT IS CLOSED, ONE IS NOT, and the difference is
+    # measurable (#16040 is still OPEN). CLOSED: the item VERBATIM-reproduces document B's
+    # claim as its `content` while quoting A — content and quote then disagree, the match set
+    # grows to BOTH sources, and the multi-source arm refuses. NOT CLOSED: B's claim is
+    # PARAPHRASED, so the content matches no turn at all (`_asserted` is empty), the quote's
+    # single match stands, and the item is pinned to A — the same cross-document CORRECTS
+    # write, which is exactly what #16040's grounding candidate is for. Do not read this strip
+    # as having closed the model channel: it closes the KEY channel, which needed no new
+    # measurement to be a write the model decided.
+    _stamp_warnings: list[str] = []
+    if complete_list:
+        #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
+        #: identity is "never asked of the model", and until this line existed the code did
+        #: not enforce it. `complete_list`'s items ARE the extraction model's JSON;
+        #: `_OUTPUT_SCHEMA` lets unknown keys ride through, and the stamper keeps any
+        #: identity an item already states. Measured on the shipped path (two documents,
+        #: escalate answering `replacement`): no key → `stamps=['doc-a','doc-b']`,
+        #: `contradiction`, zero supersessions; `"doc_id": "doc-a"` added to each point the
+        #: MODEL returned → both sides graded the SAME source and `supersede_pairs` held ONE
+        #: entry, the cross-document write `#14924` forbids, decided by a self-report
+        #: (#16005 review). Only the CAPTURE path strips it; the stamper's own callers keep
+        #: the item channel they legitimately use.
+        complete_list = _without_model_provenance(complete_list)
+        complete_list = stamp_batch_source_identity(
+            complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
+    if _stamp_warnings:
+        connection_dispatch.setdefault("warnings", []).extend(_stamp_warnings)
     if complete_list and (complete_list.get("entities") or []):
         # ⛔ ARMING FAILURES GET THEIR OWN LIST, NOT `connection_dispatch` (#15633
         # review). The dict above is REBOUND from `_cd` a few lines below, so a
@@ -18734,8 +19199,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # so an ambiguous decision goes to the box's chat model and is `held` only
             # when that rung cannot answer. Band-only needs BOTH flags off. The decider
             # is constructed here and called inside the dispatch, so an absent
-            # credential fails closed (`classify_tail` counts `unavailable` and assigns
-            # nothing).
+            # credential fails closed (`nli_choose` / `classify_tail` count `unavailable`
+            # and assign nothing).
             #
             # ⛔ `#15701`: the credential is checked BEFORE arming, so an unkeyed box
             # reports `jev_available: False` instead of a rung that was "armed" and
@@ -18776,6 +19241,13 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "connection dispatch: the escalate rung could not be armed "
                         f"({type(_esc_exc).__name__}: {_esc_exc}) — every "
                         "ambiguous decision the closed-choice rung declines stays held")
+            if _s3_decider is not None and _s3_escalate is None:
+                _arm_warnings.append(
+                    "connection dispatch: TORTOISE_S3_DISPATCH_JEV is armed without "
+                    "a Stage-2 confirm model (TORTOISE_S3_DISPATCH_ESCALATE is off "
+                    "or unavailable) — non-mutating NLI pairs still resolve on Jev, "
+                    "and every proposed contradiction/replacement is held rather "
+                    "than written unconfirmed (#14198/#15834)")
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
                 store_entities=_store_parents or None)
@@ -18801,7 +19273,19 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
-                "warnings": _arm_warnings + list(_cd.get("warnings") or ()),
+                #: ⛔ THE REBUILD MUST NOT LOSE A DOCUMENTED KEY (#16005 review). The
+                #: `dispatch_connections` docstring lists `supersede_pairs`, so a caller
+                #: following it indexed a key this rebuild dropped — and it raised
+                #: `KeyError` on the SUCCESS path, not only on a guarded failure. The
+                #: pairs themselves also ride into `complete_list` below for the write
+                #: leg; this is the receipt half, which is what a caller reads.
+                #: ⚠️ THIS RECEIPT IS A SUBSET, deliberately: `relations` and `operators`
+                #: are not repeated here because they ride `complete_list` into the write
+                #: leg, where the capture actually consumes them. `dispatch_connections`'
+                #: `Returns:` block documents the DISPATCH's dict; this is the capture's.
+                "supersede_pairs": _cd.get("supersede_pairs") or [],
+                "warnings": (list(connection_dispatch.get("warnings") or ())
+                             + _arm_warnings + list(_cd.get("warnings") or ())),
             }
             _new_rel = list(_cd.get("relations") or [])
             if _new_rel:

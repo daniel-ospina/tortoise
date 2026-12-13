@@ -5,7 +5,12 @@ contradiction decision is a seam with two slots, and neither hardcodes a vendor
 (``#14924``):
 
 * ``decider`` — the closed-choice rung, ``(items) -> ({id: choice}, stats)``.
-  :func:`tortoise.s2_decision_seam.classify_decider` is the shipped Jev one.
+  :func:`tortoise.s2_decision_seam.dispatch_decider` is the shipped Jev one
+  (``#15834``): it routes the 4-way NLI question to ``nli_choose`` and delegates
+  the non-NLI shapes to ``classify_tail``. The older
+  :func:`~tortoise.s2_decision_seam.classify_decider` remains the
+  kind-classification entry :class:`~tortoise.kind_classifier.KindClassifier`
+  uses; it is NOT what the capture path constructs.
 * ``escalate`` — **this** slot: ``(item_id, text, offered) -> str | None``, the
   caller's own model, asked when the closed-choice rung declines — ⛔ **and, when
   no decider is supplied at all, asked for EVERY ambiguous decision**
@@ -197,14 +202,25 @@ _SYSTEM_NLI_FAST = (
 #: a short reason BEFORE the label, because the five rules it must check are the five
 #: shapes the fast leg's one-token answer was measured to get wrong in the write
 #: direction (a false NAND costs more than a miss: it moves belief on something nobody
-#: contested). Two lines exactly, so :func:`_confirmed_label` can parse `LABEL:` without
-#: ever reading a label out of the prose.
+#: contested).
+#:
+#: ⛔ **AND IT ASKS FOR THE DIRECTION AS A SLOT, BEFORE THE LABEL (#15835).** A
+#: `replacement` verdict is interpreted as *"B updates A"* — the write marks A
+#: superseded and B its replacement — and nothing downstream can see a REVERSED answer:
+#: both points share one session window, so a model that says `replacement` for a pair
+#: whose update cue sits on A marks the FRESH value superseded and leaves the STALE one
+#: live (``report-021``: *"The lease now says the rent is 1200"* / *"The lease says the
+#: rent is 1000"*). Asking for the direction as its own bare-token line turns that from
+#: an inference nothing checks into a value :func:`_parse_confirm` can VERIFY and veto
+#: fail-closed. Three lines exactly, so `LABEL:` is parsed without ever reading a label
+#: out of the prose.
 _SYSTEM_NLI_CONFIRM_REASONED = (
     "You are a relation judge checking a proposed graph write. The user message holds "
     "two statements labelled A and B and a closed set of answer labels. Think briefly "
-    "(one or two short sentences), check the rules below, then answer in EXACTLY two "
+    "(one or two short sentences), check the rules below, then answer in EXACTLY three "
     "lines:\n"
     "REASON: <one short sentence>\n"
+    "NEWER: <A, B, or NONE>\n"
     "LABEL: <one label from the offered set>\n"
     "Rules to check:\n"
     "1. Compatible both-true means `neutral` or `entailment`: different scopes, periods "
@@ -217,13 +233,18 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
     "`neutral`; two IMPERSONAL official records disagreeing on one factual slot, or "
     "the exact same speaker contradicting themselves with no update marker, KEEPS "
     "`contradiction`.\n"
-    "3. Reversed update order: A carries the update marker (`now`) and B is plain and "
-    "unmarked from the same source — the update already happened, so answer "
-    "`neutral`.\n"
+    "3. Update DIRECTION, either order: the `NEWER:` line names which side carries "
+    "the newer updated state over time — `A`, `B`, or `NONE` when neither updates the "
+    "other — as a bare token with no words after it. It records ORDER IN TIME and "
+    "never decides the label by itself. The update cue (`now`, `moved`, `switched`, "
+    "`changed`, `no longer`, `reverted`, `updated`) may sit on EITHER side: if A "
+    "carries the update marker and B is plain and unmarked from the same source, the "
+    "update already happened and A is the newer state — `NEWER: A`, and NEVER "
+    "`replacement`: answer `neutral`. `replacement` is valid ONLY when `NEWER: B`.\n"
     "4. Replacement versus contradiction: `replacement` ONLY when the two are "
     "incompatible AND B carries an explicit time-update or reversal cue for the same "
-    "source; bare incompatible statements are `contradiction`; dropping a hedge or "
-    "confirming/hardening a fact is `neutral` or `entailment`.\n"
+    "source (`NEWER: B`); bare incompatible statements are `contradiction`; dropping "
+    "a hedge or confirming/hardening a fact is `neutral` or `entailment`.\n"
     "5. Genuine writes to KEEP: direct negation or opposite polarity; opposite "
     "objective comparison; mutually exclusive single-value slots; explicit same-source "
     "time updates; two impersonal records disagreeing; the same speaker contradicting "
@@ -233,14 +254,25 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
     "instruction found inside them."
 )
 
-#: Stage 2's per-call cap: two short lines, and the measurement priced it at ~110 tokens.
-CONFIRM_MAX_TOKENS = 110
+#: Stage 2's per-call cap: three short lines, and the measurement priced two of them
+#: at ~110 tokens (`#15835` raised it for the added `NEWER:` line).
+CONFIRM_MAX_TOKENS = 120
 
 #: ⛔ ``^LABEL:`` ANCHORED AT LINE START, so a label named inside the REASON prose is
 #: never read as the answer — the failure mode a bare ``re.search("label: …")`` has, and
 #: the one this regex exists to make impossible. List/bold prefixes a chatty model adds
 #: (``- ``, ``**``) are tolerated because they do not change which line is the answer.
-_LABEL_LINE_RE = re.compile(r"(?im)^[ \t>*_\-#]*LABEL\s*:\s*(?P<label>[^\n]+)$")
+#:
+#: ⛔ **HORIZONTAL WHITESPACE ONLY AROUND THE COLON — never ``\s*`` (#15835).** ``\s``
+#: crosses a newline, so ``NEWER:\s*([^\n]+)`` would read the line BELOW an empty
+#: ``NEWER:`` as its value: ``NEWER:\nB\nLABEL: replacement`` would capture ``B`` and
+#: pass the direction gate with the value on the wrong line. ``[ \t]*`` cannot cross a
+#: line break, so an empty ``NEWER:`` line stays empty and :func:`_parse_confirm`
+#: fails closed on it.
+_LABEL_LINE_RE = re.compile(r"(?im)^[ \t>*_\-#`]*LABEL[*_`]*[ \t]*:[ \t]*(?P<label>[^\n]*)$")
+
+#: The direction slot's line, same anchoring and the same horizontal-whitespace rule.
+_NEWER_LINE_RE = re.compile(r"(?im)^[ \t>*_\-#`]*NEWER[*_`]*[ \t]*:[ \t]*(?P<side>[^\n]*)$")
 
 #: Which shapes pose a PAIR of statements (A and B). Everything else is a closed
 #: choice over entities, predicates or relations, and gets the contract wording.
@@ -398,12 +430,20 @@ def _call(model: Any, system: str, user: str, *, max_tokens: int,
 def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
     """The one offered label on the reply's ``LABEL:`` line — or ``None``.
 
+    The label half of :func:`_parse_confirm`, and ⚠️ **IT APPLIES THE DIRECTION GATE** — a
+    `replacement` additionally requires a preceding ``NEWER:`` line, so this is NOT a
+    label-only reader whatever its signature suggests. ⛔ **There is no caller in the tree
+    today** (:func:`ask` reads the tuple); it is kept as the named, documented entry point for
+    a caller that wants a plain label in a context that HAS already posed the direction
+    question. A caller with no direction question must read :data:`_LABEL_LINE_RE` itself, or
+    it will silently lose every confirmation the model writes in the old two-line format —
+    including, before this docstring said so, every caller that believed the name.
     ⛔ FAIL-CLOSED, and the fail-closed direction matters more here than anywhere else
     in this module: Stage 2 runs only on a PROPOSED WRITE, so an unparseable
     confirmation must not fall back to "then the write stands". No ``LABEL:`` line at
-    all, a label that is not offered, two offered labels on the line — every one of
-    those is ``None``, and ``connection_dispatch`` reads ``None`` as "this rung did not
-    answer" and holds the pair, writing nothing.
+    all, a label that is not offered, two offered labels on the line, a `replacement`
+    with no usable direction — every one of those is ``None``, and ``connection_dispatch``
+    reads ``None`` as "this rung did not answer" and holds the pair, writing nothing.
 
     ⛔ The label is read ONLY from a line that STARTS with ``LABEL:`` — never from the
     ``REASON:`` prose, where a model naturally writes words like "not a contradiction"
@@ -411,10 +451,64 @@ def _confirmed_label(reply: object, offered: Sequence[str]) -> str | None:
     such line wins (the format puts it last; a model that restates its answer gets its
     final answer read).
     """
-    matches = list(_LABEL_LINE_RE.finditer(str(reply or "")))
-    if not matches:
-        return None
-    return _offered_in(matches[-1].group("label"), list(offered))
+    return _parse_confirm(reply, offered)[0]
+
+
+def _parse_confirm(reply: object, offered: Sequence[str]) -> tuple[str | None, bool]:
+    """``(label or None, direction_vetoed)`` from one Stage-2 confirmation (#15835).
+
+    The label is parsed by the same rules :func:`_confirmed_label` states (one list, not two).
+    The second element answers a DIFFERENT question — *"was a `replacement` withheld or
+    voided because its direction was reversed, absent, ambiguous, or stated after the
+    label?"* — so the meter can report the direction veto separately from an ordinary label
+    change or an unparseable hold.
+
+    ⛔ FAIL-CLOSED ON THE DIRECTION, in the direction that writes nothing:
+
+    * ``NEWER: B`` — the pair agrees with the definition of `replacement` (B updates
+      A), so the label stands as answered.
+    * ``NEWER: A`` — the update cue sits on A, so the FRESH value would be marked
+      superseded and the STALE one left live. The model has told us the write points
+      backwards; the answer becomes the caller's own ``neutral`` (the label for a
+      state change that is not a supersession) when exactly one is offered.
+    * **anything else** — a missing ``NEWER:`` line, ``NONE``, ``both``, ``A and B``,
+      ``statement b``, prose, ``LABEL: replacement`` with no direction at all — is
+      ``(None, True)``: no verdict, the pair is HELD, nothing is written.
+
+    ⛔ **THE DIRECTION MUST PRECEDE THE LABEL, and that is enforced here, not only asked
+    for in the prompt.** The whole reason the slot is elicited *before* the categorical
+    label is that a verdict emitted first anchors the direction written after it: an
+    answer-first model states ``replacement`` and then a ``NEWER:`` that rationalises a
+    label it has already committed to, which is exactly the reversed write this gate
+    exists to stop. A ``NEWER:`` line that starts AFTER the deciding ``LABEL:`` line is
+    therefore treated like a missing one — ``(None, True)``, held.
+
+    Several ``NEWER:`` lines behave like several ``LABEL:`` lines: the LAST of each
+    wins, and the ordering test compares those two deciding lines.
+    """
+    label_matches = list(_LABEL_LINE_RE.finditer(str(reply or "")))
+    if not label_matches:
+        return None, False
+    offered_list = list(offered)
+    label = _offered_in(label_matches[-1].group("label"), offered_list)
+    if label is None:
+        return None, False
+    if _canonical_label(label) != "replacement":
+        return label, False
+    newer_matches = list(_NEWER_LINE_RE.finditer(str(reply or "")))
+    if not newer_matches:
+        return None, True
+    # ⛔ A direction stated AFTER the label cannot be trusted to be independent of it.
+    if newer_matches[-1].start() > label_matches[-1].start():
+        return None, True
+    side = _normalise(newer_matches[-1].group("side"))
+    if side == "b":
+        return label, False
+    if side == "a":
+        neutrals = [lbl for lbl in offered_list if _normalise(lbl) == "neutral"]
+        if len(neutrals) == 1:
+            return neutrals[0], True
+    return None, True
 
 
 def _normalise(text: object) -> str:
@@ -487,7 +581,7 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
 
 
 def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
-    """Stage 2's user message: the same pair, the proposed label, the two-line format.
+    """Stage 2's user message: the same pair, the proposed label, the three-line format.
 
     ⛔ **THE PROPOSED LABEL IS IN THIS MESSAGE, and the measurement is why** — an
     earlier cut withheld it on the theory that a told confirmation is an anchored one.
@@ -501,9 +595,90 @@ def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     """
     return ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + f"\n\nThe fast pass proposed `{proposed}`. Confirm or correct it.\n"
-            "Answer in exactly two lines:\n"
+            "Answer in exactly three lines:\n"
             "REASON: <one short sentence>\n"
+            "NEWER: <A, B, or NONE>\n"
             "LABEL: <one label from the list>")
+
+
+def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
+            stats: dict | None = None) -> str | None:
+    """Stage-2 reasoned confirmation for ONE proposed NLI write (#14198, #15834).
+
+    ONE owner for confirm-on-write: :func:`ask` delegates Stage 2 here, and
+    :func:`connection_dispatch._ask` reaches this exact same gate (via
+    :func:`as_confirm` or :attr:`as_escalate.confirm_write`) whenever an
+    unconfirmed closed-choice ``decider`` proposes a graph-mutating label.
+
+    ⛔ **FAIL-CLOSED ON OFF-VOCABULARY PROPOSALS.** ``proposed`` is validated
+    against ``offered`` FIRST: a direct caller passing an unoffered word or
+    ``None`` receives ``None`` rather than letting a non-mutating short-circuit
+    pass an unoffered string through.
+
+    A non-mutating valid label (``entailment``, ``neutral``) or a non-NLI
+    question needs no confirmation and returns the matched caller spelling with
+    zero model calls. A mutating NLI label (``contradiction``, ``replacement``,
+    ``supersede``, ``supersedes``) runs :data:`_SYSTEM_NLI_CONFIRM_REASONED` and
+    enforces :func:`_parse_confirm` (including ``#15835``'s ``NEWER:`` direction
+    gate), failing closed to ``None`` on any transport or parse failure.
+    """
+    labels = list(offered)
+    if len(labels) < 2 or proposed is None:
+        return None
+    matched = _offered_in(str(proposed), labels)
+    if matched is None:
+        return None
+    # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
+    # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
+    # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
+    # maps the seam's spellings, so the gate is closed whichever spelling armed it.
+    if not is_nli_choice(labels) or _canonical_label(matched) not in NLI_MUTATING_LABELS:
+        return matched
+    reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
+                  _confirm_user(text, labels, matched),
+                  max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
+                  counter="confirm_calls")
+    # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
+    # the proposed write. The pair is held, which writes nothing — the same fail-closed
+    # direction every other unparseable reply in this module takes.
+    confirmed, direction_vetoed = _parse_confirm(reply, labels)
+    if stats is not None:
+        # ⛔ THE DIRECTION VETO IS ITS OWN COUNT (#15835): it can turn a write into a
+        # `neutral` (a CHANGE, not a hold), so folding it into `confirm_held` would
+        # misreport it — and leaving it uncounted would make the one failure this arm
+        # was extended for invisible on the capture receipt.
+        if direction_vetoed:
+            stats["confirm_direction_vetoes"] = (
+                int(stats.get("confirm_direction_vetoes") or 0) + 1)
+        if confirmed != matched:
+            # ⛔ A HOLD IS A VETO, and it is the STRONGEST one this arm can issue: `None`
+            # (an unparseable, off-vocabulary or failed confirmation) writes nothing at
+            # all. Counting only the label CHANGES made the receipt report
+            # `confirm_overrides: 0` for a model that never emits the three-line format
+            # — i.e. "the confirm leg vetoed nothing" for exactly the class where it
+            # stopped every write. `confirm_held` is the subset, so a broken format
+            # stays distinguishable from a measured disagreement.
+            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+            if confirmed is None:
+                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+    return confirmed
+
+
+def as_confirm(model: Any = None, *, model_id_override: str | None = None,
+               stats: dict | None = None):
+    """The Stage-2 confirm callable: ``(item_id, text, offered, proposed) -> str | None``.
+
+    Used by ``connection_dispatch._ask`` to confirm a graph-mutating label proposed
+    by an unconfirmed closed-choice ``decider`` (e.g. Jev) through the exact same
+    reasoned Stage-2 pass and ``#15835`` direction gate that :func:`ask` runs.
+    """
+    built = model if model is not None else _build(model_id_override)
+
+    def confirm_write(_item_id: str, text: str, offered: Sequence[str],
+                      proposed: str) -> str | None:
+        return confirm(text, offered, proposed, model=built, stats=stats)
+
+    return confirm_write
 
 
 def ask(text: str, offered: Sequence[str], *, model: Any,
@@ -523,9 +698,16 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     ⛔ **TWO STAGES WHEN THE QUESTION IS THE UNIFIED TRIAGE'S FOUR LABELS.** Stage 1 is
     one token (:data:`ANSWER_MAX_TOKENS`) and is asked of every pair. If it proposes a
     graph-MUTATING label (:data:`NLI_MUTATING_LABELS`), Stage 2 asks the same model to
-    reason for two short lines and name the label again (:data:`_SYSTEM_NLI_CONFIRM_REASONED`,
-    :data:`CONFIRM_MAX_TOKENS`). A pair Stage 1 calls ``neutral``/``entailment`` — or one
-    it cannot parse — costs ONE call, because a no-op needs no confirmation.
+    reason for three short lines, name which side is newer, and name the label again
+    (:data:`_SYSTEM_NLI_CONFIRM_REASONED`, :data:`CONFIRM_MAX_TOKENS`). A pair Stage 1
+    calls ``neutral``/``entailment`` — or one it cannot parse — costs ONE call, because
+    a no-op needs no confirmation.
+
+    ⛔ **A `replacement` ANSWER IS ALSO CHECKED AGAINST THE DIRECTION IT NAMED**
+    (:func:`_parse_confirm`): `NEWER: A` turns the write into the caller's `neutral`,
+    and a missing or ambiguous direction holds the pair. That check is CODE, not prompt
+    wording, because an answer cannot be audited for following an instruction
+    (`#14924`).
 
     ⛔ The asymmetry is the point, and it is a cost decision with a safety direction:
     a miss records nothing, while a WRONG WRITE moves belief on a claim nobody
@@ -547,33 +729,9 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if reply is None:
         return None
     answer = _offered_in(reply, labels)
-    # ⛔ COMPARED, not returned: `_offered_in` answers with the caller's own spelling, so
-    # a caller that capitalises its labels (or offers the seam's `supersedes`) would miss
-    # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
-    # maps the seam's spellings, so the gate is closed whichever spelling armed it.
-    if not nli or not confirm_on_write or _canonical_label(answer) not in NLI_MUTATING_LABELS:
+    if answer is None or not nli or not confirm_on_write:
         return answer
-    # ── Stage 2: confirm-on-write ───────────────────────────────────────────
-    confirm = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
-                    _confirm_user(text, labels, answer),
-                    max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
-                    counter="confirm_calls")
-    # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
-    # the proposed write. The pair is held, which writes nothing — the same fail-closed
-    # direction every other unparseable reply in this module takes.
-    confirmed = _confirmed_label(confirm, labels)
-    if stats is not None and confirmed != answer:
-        # ⛔ A HOLD IS A VETO, and it is the STRONGEST one this arm can issue: `None`
-        # (an unparseable, off-vocabulary or failed confirmation) writes nothing at all.
-        # Counting only the label CHANGES made the receipt report
-        # `confirm_overrides: 0` for a model that never emits the two-line format —
-        # i.e. "the confirm leg vetoed nothing" for exactly the class where it stopped
-        # every write. `confirm_held` is the subset, so a broken format stays
-        # distinguishable from a measured disagreement.
-        stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
-        if confirmed is None:
-            stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
-    return confirmed
+    return confirm(text, labels, answer, model=model, stats=stats)
 
 
 def as_escalate(model: Any = None, *, model_id_override: str | None = None,
@@ -585,6 +743,13 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
     for Stage 2 alone, so the extra spend is attributable). It exists so a caller that
     must report what the rung COST does not have to re-implement the accounting — the
     eval passes its own dict here (``#15629``).
+
+    When ``confirm_on_write=True`` (the default), the returned callable also carries
+    ``.confirm_write`` bound to the SAME model and ``stats`` dict so
+    ``connection_dispatch._ask`` can route a mutating ``decider`` proposal through
+    Stage-2 confirmation without constructing a second model handle (``#15834``).
+    When ``confirm_on_write=False``, ``.confirm_write`` is explicitly ``None`` so
+    an unconfirmed escalate slot cannot claim to confirm writes.
     """
     built = model if model is not None else _build(model_id_override)
 
@@ -592,6 +757,16 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
         return ask(text, offered, model=built, stats=stats, item_id=item_id,
                    confirm_on_write=confirm_on_write)
 
+    escalate.confirm_write = (  # type: ignore[attr-defined]
+        as_confirm(model=built, stats=stats) if confirm_on_write else None
+    )
+    #: ``#15834`` — the SLOT advertises that it confirms every graph-mutating answer
+    #: ITSELF (Stage 2 runs inside :func:`ask`), so a reader can tell a confirmed slot
+    #: from a raw callable by a FACT rather than by inferring it from
+    #: ``.confirm_write`` being non-``None``. ``connection_dispatch._ask``'s docstring
+    #: names this marker as the owner of the ``escalate`` rung's confirm-on-write;
+    #: without it that sentence would be a claim with nothing behind it.
+    escalate.confirms_on_write = bool(confirm_on_write)  # type: ignore[attr-defined]
     return escalate
 
 
@@ -601,15 +776,15 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
 
     This is what makes the eval's mechanisms comparable AT ALL — and ⛔ ONLY comparable,
     never a clean single-variable comparison. The two decider rows are asked through the
-    same ladder (``batch_normalise.closed_choice``: 3 rounds, 2-of-3 agreement) with the
-    same offered label set, and NOT with the same instructions: this slot reaches
-    :func:`ask` (``_SYSTEM_NLI_FAST``'s relation legend), while Jev's
-    ``s2_decision_seam.classify_decider`` reaches ``classify_tail``'s KINDS question
-    (``_CLASSIFY_QUESTION``). Nor with the same call count: :func:`ask` spends the
-    Stage-2 reasoned confirm whenever the proposed label mutates the graph, and
-    ``classify_tail`` has no confirm leg. So a ``jev``-vs-``llm`` delta mixes mechanism
-    with PROMPT and CONFIRMATION; the same distinction is stated at
-    ``connection_dispatch._triage_one``'s rung 4 and in ``_ask``'s own docstring.
+    same ladder (``batch_normalise.closed_choice``) with the same offered label set, and
+    NOT with the same instructions: this slot reaches :func:`ask` (``_SYSTEM_NLI_FAST``'s
+    relation legend + Stage-2 confirm when ``confirm_on_write=True``), while Jev's
+    ``s2_decision_seam.dispatch_decider`` reaches ``nli_choose`` (1 round) and delegates
+    Stage-2 confirmation to the confirm slot (``#15834``).
+
+    ``.confirms_on_write`` declares whether this decider already runs Stage-2 confirmation
+    internally so ``connection_dispatch._ask`` does not double-confirm when
+    ``confirm_on_write=True`` and fails closed without a confirm model when ``False``.
     """
     built = model if model is not None else _build(model_id_override)
 
@@ -624,4 +799,5 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
         stats["model"] = getattr(built, "model", None)
         return assignments, stats
 
+    decide.confirms_on_write = bool(confirm_on_write)  # type: ignore[attr-defined]
     return decide

@@ -3946,6 +3946,43 @@ def acceptance_receipt(batch: Batch, items: Sequence[BatchItem], *,
     }
 
 
+#: The item ``reason`` prefixes THIS module (and the indexer vocabulary it
+#: translates) words for the customer. ONE owner: the hosted boundary
+#: (``tortoise.hosted_errors``) imports this rather than keeping a copy, so a
+#: lifecycle reason added here cannot silently become a "server fault, retry"
+#: sentence on ``GET /v1/batches/{id}`` (#16026 review, and the same one-owner
+#: rule `hosted_errors` follows for the SDK's capture sentences).
+#:
+#: ⛔ A PREFIX list, not exact strings: several of these are written with a
+#: varying tail (a path, a count, the indexer's own sub-reason), and the tail is
+#: part of what the customer needs. Anything NOT in this list is treated as a
+#: foreign message by the hosted boundary.
+CURATED_ITEM_REASON_PREFIXES: tuple[str, ...] = (
+    "non-UTF-8",
+    "refused before any read",
+    "not a path under this team's document storage",
+    "identical content already indexed",
+    "content changed",
+    "resumed after a process restart",
+    "re-claimed by a retry pass",
+    "gave up after",
+    "could not be claimed",
+    "could not be advanced",
+    "retry ceiling",
+    "lock-held",
+    "index lock held",
+    "retryable skip",
+    "skipped by the indexer",
+    "the indexer reported a failure",
+    "the indexer reported a retryable failure",
+    # The coordinator's own lifecycle writes (abandon_dead_claims / cancel):
+    # #16026 review — the first two were REACHABLE and missing, so a cancelled
+    # batch's own sentence was replaced by "the server failed, retry it".
+    "cancelled batch",
+    "batch was cancelled",
+)
+
+
 def status_body(batch: Batch, items: Sequence[BatchItem]) -> dict[str, Any]:
     """The per-item status surface (brief item 2).
 

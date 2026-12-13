@@ -215,11 +215,14 @@ KIND_NO_ELIGIBLE_TEAMS = "NO_ELIGIBLE_TEAMS"
 KIND_ENUM_DELTA = "ENUM_DELTA"
 KIND_GRAPH_NAME_RESOLUTION_FAIL = "GRAPH_NAME_RESOLUTION_FAIL"
 #: Driver-owned, and EMITTED as of #3412. ``_become_filer`` DEFERS a filing when
-#: its GitHub search fails (#3029), and the app publishes each deferral as
-#: ``/status.alert_deferred``; the DR driver is the reader that files. The app
+#: its GitHub search fails (#3029) **or when the CREATE it needs is refused** (a
+#: search can succeed while every write 403s — those scopes are separately
+#: granted), and the app publishes each deferral as ``/status.alert_deferred``;
+#: the DR driver is the reader that files. The app
 #: cannot be the writer — the process that defers is the process whose channel is
 #: deaf, so its silence is not evidence of recovery. Recovery is an AGE against
-#: the app's published window, hence the #3146 hysteresis above.
+#: the app's published window (or a whole clean observation cycle with nothing
+#: deferred), hence the #3146 hysteresis above.
 KIND_ALERTER_DOWN = "ALERTER_DOWN"
 
 # App-owned: the drill resolves on its own success signal.
@@ -388,8 +391,9 @@ SPECS: dict[str, KindSpec] = {
     KIND_GRAPH_NAME_RESOLUTION_FAIL: _spec(
         WRITER_UNSPECIFIED, meaning="every team failed graph-name resolution"),
     KIND_ALERTER_DOWN: _spec(
-        # #3412: the app's alert path DEFERRED a filing (its GitHub search
-        # failed) within its own published window. Driver-owned: the driver is
+        # #3412: the app's alert path DEFERRED a filing (its GitHub search failed,
+        # or the CREATE it needs was refused) within its own published window.
+        # Driver-owned: the driver is
         # the surface that reads `/status.alert_deferred`, so its probe is the
         # one covering the recovery condition — the app that deferred cannot
         # evidence its own channel's recovery while it is the thing that is
@@ -398,7 +402,8 @@ SPECS: dict[str, KindSpec] = {
         # hysteresis.
         WRITER_DRIVER, resolve_streak=DR_RECOVERY_STREAK,
         meaning="the app's alert path deferred filing (its GitHub search "
-                "failed) — read from /status.alert_deferred (#3412)"),
+                "failed, or the CREATE it needs was refused) — read from "
+                "/status.alert_deferred (#3412)"),
     # app: the drill resolves on its own success signal.
     KIND_RESTORE_DRILL_FAILED: _spec(
         WRITER_APP, meaning="scheduled restore drill failed or breached the RTO"),

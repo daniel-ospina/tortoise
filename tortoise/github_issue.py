@@ -111,6 +111,16 @@ def close_issue(repo: str, token: str, number: int, comment: str | None = None) 
     _request("PATCH", f"{_API}/repos/{repo}/issues/{number}", token, {"state": "closed"})
 
 
+#: Subject spellings that also belong to the PLATFORM incident's key set. The
+#: authority is `alert_store.PLATFORM_ALIASES`; they are repeated here rather
+#: than imported so this API client does not depend on the store, and
+#: `tests/test_github_issue.py` pins the two lists equal. A REAL subject may be
+#: named one of these (#3402), and its own title (`[DR] {KIND} — global`) is
+#: indistinguishable from a platform title with a prose tail by shape alone —
+#: which is why a subject-less adoption must reject that segment.
+PLATFORM_SUBJECT_SPELLINGS = ("_", "global")
+
+
 def incident_title_matches(title: str, kind: str,
                            subject: str = "") -> bool:
     """#3029: does ``title`` name THIS incident — or merely mention its kind?
@@ -147,8 +157,18 @@ def incident_title_matches(title: str, kind: str,
         rest = rest[len(" — "):]
         segment, _, _remainder = rest.partition(" — ")
         return segment == subject
-    # Global kind: nothing may follow the kind token except a new segment.
-    return rest == "" or rest.startswith(" — ")
+    # Global kind: nothing may follow the kind token except a new segment —
+    # and that segment must not be a PLATFORM SPELLING. A real subject may be
+    # named `_`/`global` (#3402), so its own title is `[DR] {KIND} — global`; a
+    # subject-less read that accepted any tail would adopt that subject's issue
+    # and later CLOSE it — the cross-adoption this PR removes from the sentinel
+    # layer, on the issue layer. Platform prose tails never start with a bare
+    # reserved name (they read "enabled=false…", "the sweep call failed…").
+    if not rest:
+        return True
+    if not rest.startswith(" — "):
+        return False
+    return rest[len(" — "):].partition(" — ")[0] not in PLATFORM_SUBJECT_SPELLINGS
 
 
 def search_open_incident(repo: str, token: str, kind: str,

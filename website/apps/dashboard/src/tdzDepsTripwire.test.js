@@ -456,6 +456,12 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   "keys",
   "backupInfo",
   "tab",
+  // #16013 review round 2: the hover-path Escape listener (a hovered tooltip is
+  // dismissable without moving the pointer — WCAG 2.1 SC 1.4.13). Declared
+  // beside the `tooltipHovered` STATE it keys on, for the #2426/#3728 reason
+  // spelled out above: an effect written further down reads that state in its
+  // TDZ and blanks the whole dashboard.
+  "tooltipHovered",
   // #3514 review P2 — the two dialog effects in MemorySources: Escape is bound on
   // the DOCUMENT while the dialog is open (a keydown whose target is outside the
   // modal never reaches the modal's own handler), and focus is MOVED on each
@@ -463,6 +469,9 @@ test('#3726: the analyzer sees EXACTLY these hook deps arrays in main.jsx', () =
   // #8670 adds a THIRD MemorySources dialog effect in the same shape: the
   // coming-soon dialog's containment (keyed on `comingSoonKey` alone), so this
   // expression appears twice — once for containment, once for focus.
+  // #16013: the GitHub issues/docs source modal's inert + document-Escape effects.
+  "sourceModalArmed",
+  "sourceModalArmed",
   "comingSoonKey",
   "comingSoonKey",
   "comingSoonKey, comingSoonStatus",

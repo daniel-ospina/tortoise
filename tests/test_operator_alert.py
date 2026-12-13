@@ -1248,3 +1248,207 @@ def test_provider_billing_exhausted_never_raises(monkeypatch):
     oa.alert_provider_billing_exhausted("openrouter", _StubHTTPError(402),
                                         status=402, has_alternative=False)
     # Reaching here IS the assertion: no exception escaped.
+
+# ── #16025: the billing-exhausted EMAIL leg ─────────────────────────────────
+#
+# A second, INDEPENDENT leg of ``alert_provider_billing_exhausted``: the operator
+# gets a priority Resend email even when the GitHub-issue/Telegram sink cannot file
+# (``alert_store()`` is ``None`` without ``DR_ISSUES_PAT``) or raises. The
+# 2026-12-12 outage is the reason: the channel an operator actually reads outside
+# the product must not depend on the product's own incident plumbing.
+#
+# Egress is replaced at ``tortoise.provider_balance.send_resend_email`` (the shared
+# stdlib driver) and never left real. The budget slot is the REAL
+# ``email_notify`` one, because its refund path is what these grade — and the
+# seam that turns the leg on is the ``real_billing_email_config`` fixture
+# (``_operator_alert_isolation`` patches it to ``None`` for every other test).
+
+
+class _EmailEgress:
+    """Captures the email leg's sends; optionally fails or reports a 409 dedup."""
+
+    def __init__(self, *, exc=None, result=None):
+        self.exc = exc
+        self.result = result if result is not None else {"id": "msg_1"}
+        self.calls: list[dict] = []
+
+    def __call__(self, api_key, to, subject, html_body, text_body, *,
+                 from_addr=None, idempotency_key=None, timeout=15.0):
+        self.calls.append({"api_key": api_key, "to": to, "subject": subject,
+                           "text": text_body, "from_addr": from_addr,
+                           "idempotency_key": idempotency_key})
+        if self.exc is not None:
+            raise self.exc
+        return self.result
+
+
+@pytest.fixture
+def billing_leg(monkeypatch, real_billing_email_config):
+    """Configure the leg for real; hand back (egress, budget counters)."""
+    from tortoise import email_notify, provider_balance
+
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("BILLING_NOTIFY_TO", "ops@example.com, oncall@example.com")
+    monkeypatch.setenv("BILLING_FROM_EMAIL", "billing@premiselabs.co")
+    for name in ("RESEND_SEND_BUDGET_DAILY", "RESEND_SEND_BUDGET_MONTHLY"):
+        monkeypatch.delenv(name, raising=False)
+    email_notify._send_counts_day = 0
+    email_notify._send_counts_month = 0
+    email_notify._send_counts_day_period = ""
+    email_notify._send_counts_month_period = ""
+    egress = _EmailEgress()
+    monkeypatch.setattr(provider_balance, "send_resend_email", egress)
+    oa.reset_operator_alert_state_for_tests()
+    yield egress, email_notify
+    oa.reset_operator_alert_state_for_tests()
+
+
+def test_billing_email_leg_fires_without_an_alert_store(billing_leg):
+    """The whole reason the leg exists: no incident channel, email still goes.
+
+    ``alert_store()`` returns ``None`` whenever ``DR_ISSUES_PAT`` is absent, which
+    is a NORMAL state on a self-hosted install. Before this leg the only operator
+    signal for a spent provider budget was the GitHub issue, so such a deployment
+    got nothing at all.
+
+    REDs on: folding leg 2 into leg 1's ``suppress``/store path, which makes the
+    email conditional on a channel the deployment may not have.
+    """
+    egress, _email_notify = billing_leg
+    assert oa.alert_store() is None      # the autouse isolation's None
+
+    oa.alert_provider_billing_exhausted(
+        "deepseek-direct", RuntimeError("UPSTREAM-SECRET-TEXT"), status=402,
+        has_alternative=False)
+    assert oa.join_operator_alerts() == 0
+
+    assert len(egress.calls) == 1, (
+        f"the email leg did not fire with no alert store ({egress.calls})")
+    call = egress.calls[0]
+    assert call["api_key"] == "re_test_key"
+    assert call["to"] == ["ops@example.com", "oncall@example.com"]
+    assert call["from_addr"] == "billing@premiselabs.co"
+    assert "provider billing exhausted" in call["subject"].lower()
+    assert "deepseek-direct" in call["text"]
+    # The body is MESSAGE-FREE (the incident's bounded vocabulary only) — a
+    # durable artifact must not carry attacker-influenceable exception text.
+    assert "UPSTREAM-SECRET-TEXT" not in call["text"]
+    assert "RuntimeError" in call["text"]          # the CLASS is the record
+    # …and the key is day-scoped, so a retry cannot 409 on a drifted payload.
+    assert call["idempotency_key"].startswith(
+        "provider-billing-exhausted:deepseek-direct:")
+    assert call["idempotency_key"].endswith(oa_timezone_day())
+
+
+def oa_timezone_day() -> str:
+    """Today, in the UTC day the leg's idempotency key ends with."""
+    import datetime
+
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+
+
+def test_billing_email_leg_is_throttled_for_a_day_per_leg(billing_leg):
+    """One email per (leg, UTC day): a request storm must not page repeatedly.
+
+    The 24 h window is the granularity of the FACT — a provider leg whose budget is
+    spent at 10:00 is still spent at 10:05 — and a second LEG is a second fact, so
+    it pages on its own key.
+    """
+    egress, _email_notify = billing_leg
+    for _ in range(3):               # a storm on ONE leg
+        oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                            status=402)
+        assert oa.join_operator_alerts() == 0
+    assert len(egress.calls) == 1, (
+        "the day-scoped latch did not suppress the storm — the operator would be "
+        f"paged per request ({len(egress.calls)} sends)")
+
+    oa.alert_provider_billing_exhausted("openrouter", _StubHTTPError(402), status=402)
+    assert oa.join_operator_alerts() == 0
+    assert len(egress.calls) == 2, "a second leg must page on its own key"
+
+    # The latch lives in _ATTEMPT, so the test seam must clear it — otherwise
+    # every later test in the session would be throttled by this one.
+    oa.reset_operator_alert_state_for_tests()
+    oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                        status=402)
+    assert oa.join_operator_alerts() == 0
+    assert len(egress.calls) == 3
+
+
+def test_billing_email_leg_honours_the_kill_switch_and_refunds_on_failure(
+        billing_leg, monkeypatch):
+    """Kill switch, cap bypass, and the slot refund — three halves of one contract.
+
+    The priority slot BYPASSES the 100/day caps (an invite burst must not be able
+    to suppress the page that says production is down) while still obeying a
+    byte-exact `0` kill switch, still COUNTING the send, and giving the slot back
+    when the send fails or Resend answers 409.
+    """
+    egress, email_notify = billing_leg
+
+    monkeypatch.setenv("RESEND_SEND_BUDGET_DAILY", "0")
+    oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                        status=402)
+    assert oa.join_operator_alerts() == 0
+    assert egress.calls == [], "the kill switch was ignored (a page went out)"
+    assert email_notify._send_counts_day == 0
+    monkeypatch.delenv("RESEND_SEND_BUDGET_DAILY")
+
+    # Caps EXHAUSTED but the switch off: the page still goes, and it is COUNTED
+    # (the cap must not become a lie about what was actually sent).
+    email_notify._send_counts_day = 100
+    email_notify._send_counts_day_period = oa_timezone_day()
+    oa.reset_operator_alert_state_for_tests()
+    oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                        status=402)
+    assert oa.join_operator_alerts() == 0
+    assert len(egress.calls) == 1, (
+        "a spent invite budget suppressed the outage page — the cap is not "
+        "allowed to starve the one email that says production is down")
+    assert email_notify._send_counts_day == 101
+
+    # A failing send refunds its slot.
+    egress.exc = RuntimeError("resend down")
+    oa.reset_operator_alert_state_for_tests()
+    before = email_notify._send_counts_day
+    oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                        status=402)
+    assert oa.join_operator_alerts() == 0
+    assert email_notify._send_counts_day == before, (
+        "a failed send kept its budget slot — a broken channel would eat the "
+        "day's allowance")
+
+    # A 409 dedup refunds too: THIS attempt consumed no send.
+    egress.exc = None
+    egress.result = {"id": None, "deduped": True}
+    oa.reset_operator_alert_state_for_tests()
+    before = email_notify._send_counts_day
+    oa.alert_provider_billing_exhausted("deepseek-direct", _StubHTTPError(402),
+                                        status=402)
+    assert oa.join_operator_alerts() == 0
+    assert email_notify._send_counts_day == before
+
+
+def test_billing_email_leg_never_imports_the_hosted_app():
+    """The MCP stdio path must not pay ~1.7 s to build the FastAPI tree for an alert.
+
+    ``operator_alert`` is imported from the MCP server, so an eager import of
+    ``hosted_api`` anywhere on this path is a startup regression on a surface that
+    never serves HTTP. The budget slot and the Resend driver are therefore imported
+    INSIDE the worker.
+    """
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import sys;"
+         "import tortoise.operator_alert as oa;"
+         "oa.billing_email_config = lambda: ('k', ['a@example.com'], None);"
+         "import tortoise.provider_balance as pb;"
+         "pb.send_resend_email = lambda *a, **k: {'id': 'x'};"
+         "oa.alert_provider_billing_exhausted('leg', RuntimeError('x'), status=402);"
+         "oa.join_operator_alerts(10.0);"
+         "print('HOSTED' if 'tortoise.hosted_api' in sys.modules else 'CLEAN')"],
+        cwd=str(ROOT), capture_output=True, text=True, timeout=180,
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp"})
+    assert out.returncode == 0, out.stderr
+    assert "CLEAN" in out.stdout, out.stdout

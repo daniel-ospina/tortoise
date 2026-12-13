@@ -7230,9 +7230,11 @@ def _cmd_install_antigravity(args) -> int:
     * ``tortoise.antigravity_config`` writes the ``mcpServers.tortoise`` entry
       (``serverUrl`` + OAuth by default; a bearer header only when the caller
       supplies a key AND asks for ``--scope global`` — a token never goes into
-      the workspace ``.agents/`` file, which may be committed. Antigravity
-      documents no precedence between the two files, which is why the default
-      ``both`` writes the SAME entry to each);
+      the workspace ``.agents/`` file, which may be committed. No source settles
+      which of two DIFFERING entries wins (the built-in docs rank customization
+      SCOPES; the public settings page says only that an already-running server
+      keeps its name), which is why the default ``both`` writes the SAME entry to
+      each — the question then cannot change the answer);
     * ``capture_install`` writes the two hooks (``Stop`` = capture,
       ``SessionStart`` = install probe) plus their ``hooks.json``
       registrations.
@@ -7244,37 +7246,123 @@ def _cmd_install_antigravity(args) -> int:
     it gone. (`tortoise record off --harness antigravity` is the narrower verb
     that stops recording and leaves the tools alone.)
 
-    ⚠️ NOTHING HERE IS VERIFIED AGAINST A LIVE ANTIGRAVITY INSTALL (#15607):
-    no ``agy`` binary and no Antigravity account exist on the machine this was
-    written on. The file shapes are the documented ones; whether Antigravity's
-    OAuth completes against our hosted endpoint (unknown #2) is a capstone's
-    work, and this command therefore claims only what it wrote — never that
-    the client connected.
+    ✅ THE OAUTH LEG IS NOW LIVE-VERIFIED (#16011 / #16022): against a macOS
+    Google Antigravity install the hosted ``https://api.premiselabs.co/mcp``
+    endpoint completed OAuth on the first attempt, lazy tool loading works via
+    ``call_mcp_tool(ServerName="tortoise", …)``, and cached schemas land under
+    ``<app_data_dir>/mcp/tortoise/`` — ``~/.gemini/antigravity/`` in the App and
+    the IDE, ``~/.gemini/antigravity-cli/`` in the CLI (measured on the App and
+    the CLI). The ``Stop`` hook's
+    stdin payload has NOT been observed on a live run, so this command still
+    claims only what it wrote — never that the client connected.
     """
     from tortoise import antigravity_config as _ag
+    from tortoise import hook_install
     from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
-    from tortoise.capture_install import install_capture, remove_capture
+    from tortoise.capture_install import (
+        antigravity_workspace_root,
+        install_capture,
+        remove_capture,
+    )
 
     harness = "antigravity"
     dry_run = getattr(args, "dry_run", False)
     workspace = getattr(args, "dir", ".") or "."
+    # ⛔ ONE `--dir` NORMALISATION FOR ALL THREE HALVES (#16054 review round 2,
+    # P1). The hook half tolerates a `--dir` that already names the seam
+    # (`<repo>/.agents`) — `workspace_scope_root` round-trips it — but the MCP
+    # half (`antigravity_config`) takes the WORKSPACE, so `<repo>/.agents` made
+    # it look at `<repo>/.agents/.agents/mcp_config.json`: measured, `install
+    # antigravity --uninstall --scope workspace --dir <repo>/.agents` removed
+    # the hooks and printed that the tools were removed too, while
+    # `<repo>/.agents/mcp_config.json` still listed them. Normalising HERE is
+    # what keeps the hooks, the MCP entry and the summary naming one directory.
+    try:
+        if Path(workspace).expanduser().resolve().name == ".agents":
+            workspace = str(Path(workspace).expanduser().resolve().parent)
+    except MemoryError:
+        raise
+    except Exception as e:
+        # A literal/relative `$HOME` makes `expanduser()` raise; every other
+        # verb reports that as a refusal, so this one must too (#16098 review).
+        print(f"install antigravity: {e.__class__.__name__}: {e}",
+              file=sys.stderr)
+        return 1
     scope = getattr(args, "scope", "both") or "both"
     api_key = getattr(args, "api_key", None)
     rc = 0
+    # ⛔ `--dir` NAMES A WORKSPACE, NEVER ANTIGRAVITY'S OWN CONFIG ROOT. Under a
+    # scope that writes the workspace half, resolving that path as a workspace
+    # wrote `~/.gemini/config/.agents/mcp_config.json` — a file no client reads —
+    # while the hooks half (whose reader DOES round-trip the global root) wrote
+    # the global seam, so one run reported two different roots (#16054 review
+    # round 6, P2). Refused HERE, before either half writes: a later refusal
+    # would still have left the phantom MCP file behind.
+    if scope != "global":
+        try:
+            _ag_layout = hook_install.get_layout("antigravity")
+            _ag_global_root = hook_install.default_root(_ag_layout, Path.home())
+        except MemoryError:
+            raise
+        except Exception as e:
+            # `Path.home()`/`default_root` raise on a literal/relative `$HOME`;
+            # without this the whole verb died with a traceback (#16098 review).
+            print(f"install antigravity: {e.__class__.__name__}: {e}",
+                  file=sys.stderr)
+            return 1
+        if Path(workspace).expanduser().resolve() == _ag_global_root.resolve():
+            print(
+                f"--dir {workspace} is Antigravity's GLOBAL config root "
+                f"({_ag_global_root}), not a workspace. `--scope {scope}` "
+                "writes the workspace half too, and that needs the repository "
+                "directory (`--dir <repo>`, which resolves to <repo>/.agents). "
+                "To write only the global files use `--scope global` (or omit "
+                "--dir).",
+                file=sys.stderr)
+            return 1
 
     if getattr(args, "uninstall", False):
         # Registrations/artifacts first (the recorder), then the tool entry:
         # a failed MCP removal must not leave the user believing capture is
         # still on, and vice versa — every action is printed either way.
-        result = remove_capture(harness, home=Path.home(), dry_run=dry_run)
-        for action in result.actions:
-            print(action)
-        if not result.ok:
-            print(f"Uninstall FAILED for the {harness} recorder: {result.error}",
-                  file=sys.stderr)
-            rc = 1
-        entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
-                                    scope=scope, dry_run=dry_run)
+        # #16017: respect --scope for hooks too. `workspace` touches only
+        # <dir>/.agents/hooks.json; `global` touches only ~/.gemini/config/hooks.json;
+        # `both` cleans global and any workspace hooks in <dir>/.agents/.
+        hook_scopes = ("workspace",) if scope == "workspace" else (
+            ("global",) if scope == "global" else ("global", "workspace")
+        )
+        capture_changed = False
+        #: Which roots the HOOK half actually changed — the summary below names
+        #: these, never the scope's roots: `--scope workspace` after a `both`
+        #: install cleaned a `.agents/hooks.json` that never existed and said it
+        #: removed it (#16054 review round 4, P2).
+        changed_hook_scopes: list[str] = []
+        for h_scope in hook_scopes:
+            # `home` is deliberately NOT passed: `capture_install.remove_capture`
+            # resolves `$HOME` inside its own boundary, so an unresolvable one is
+            # an InstallResult, not a traceback raised here at the call site.
+            result = remove_capture(
+                harness, root=Path(workspace),
+                dry_run=dry_run, scope=h_scope)
+            for action in result.actions:
+                print(action)
+            if not result.ok:
+                print(f"Uninstall FAILED for the {harness} recorder ({h_scope}): {result.error}",
+                      file=sys.stderr)
+                rc = 1
+            elif result.changed:
+                capture_changed = True
+                changed_hook_scopes.append(h_scope)
+        try:
+            entry = _ag.remove_mcp_entry(home=Path.home(),
+                                        workspace=workspace,
+                                        scope=scope, dry_run=dry_run)
+        except MemoryError:
+            raise
+        except Exception as e:
+            print(f"Uninstall FAILED for the Antigravity MCP entry: "
+                  f"{e.__class__.__name__}: {e}", file=sys.stderr)
+            return 1
         for action in entry.actions:
             print(action)
         if not entry.ok:
@@ -7292,13 +7380,49 @@ def _cmd_install_antigravity(args) -> int:
             # (#3808 R13).
             print("(dry run — nothing was changed)")
             return 0
-        if rc == 0 and not (result.changed or entry.changed):
+        if rc == 0 and not (capture_changed or entry.changed):
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
         elif rc == 0:
-            print("The tortoise_* tools and the capture hooks are removed. "
-                  "Restart Antigravity (or open a new conversation) so it "
-                  "reloads hooks.json and mcp_config.json.")
+            # ⛔ THE SUMMARY IS BUILT FROM WHAT CHANGED, NEVER FROM `scope`
+            # (#16054 review rounds 3-4, P2). A scope names the roots a run
+            # ASKED about; claiming all of them were removed contradicted the
+            # run's own action lines twice, measured: `--scope workspace` after
+            # a `both` install reported removing a `.agents/hooks.json` that
+            # never existed, and `--scope global` reported the tortoise_* tools
+            # gone while this repository's `<dir>/.agents/mcp_config.json` still
+            # listed them. Each half is named only when it reports `changed`,
+            # and each half says what it left alone.
+            _ws_root = antigravity_workspace_root(Path(workspace))
+            _hook_where = {
+                "global": "~/.gemini/config/hooks.json",
+                "workspace": f"{_ws_root / 'hooks.json'}",
+            }
+            _removed: list[str] = []
+            if changed_hook_scopes:
+                where = " and ".join(_hook_where[s_] for s_ in changed_hook_scopes)
+                _removed.append(f"the capture hooks in {where}")
+            if entry.changed:
+                if scope == "workspace":
+                    _removed.append(f"the tortoise_* MCP entry in "
+                                    f"{_ws_root / 'mcp_config.json'}")
+                elif scope == "global":
+                    _removed.append("the tortoise_* MCP entry in "
+                                    "~/.gemini/config/mcp_config.json")
+                else:
+                    _removed.append("the tortoise_* MCP entry in the global and "
+                                    "this repository's mcp_config.json (where "
+                                    "present)")
+            _left = {
+                "workspace": "the global ~/.gemini/config/ seam was not touched",
+                "global": (f"this repository's {_ws_root}/ seam was not "
+                           "touched"),
+                "both": ("hooks and MCP entries in any OTHER repository were "
+                         "not touched"),
+            }[scope]
+            print("Removed " + " and ".join(_removed) + f" ({_left}). Restart "
+                  "Antigravity (or open a new conversation) so it reloads "
+                  "hooks.json and mcp_config.json.")
         return rc
 
     # ── the MCP entry FIRST ───────────────────────────────────────────────
@@ -7306,9 +7430,18 @@ def _cmd_install_antigravity(args) -> int:
     # the half that refuses most often (a foreign entry at our key). Running
     # it before the capture write means a refusal leaves NOTHING behind
     # rather than a recorder filing sessions for a harness with no tools.
-    entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
-                                 scope=scope, api_key=api_key,
-                                 dry_run=dry_run)
+    try:
+        entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
+                                      scope=scope, api_key=api_key,
+                                      dry_run=dry_run)
+    except MemoryError:
+        raise
+    except Exception as e:
+        # `Path.home()` raises on a literal/relative `$HOME`; every sibling verb
+        # refuses rather than tracebacks (#16098 review).
+        print(f"Install FAILED for the Antigravity MCP entry: "
+              f"{e.__class__.__name__}: {e}", file=sys.stderr)
+        return 1
     if not entry.ok:
         for action in entry.actions:
             print(action)
@@ -7328,20 +7461,40 @@ def _cmd_install_antigravity(args) -> int:
     print(
         "Antigravity reads the entry and the hooks when a conversation "
         "starts. Restart Antigravity (or open a new conversation), then call "
-        "the tortoise_health tool (Antigravity lazy-loads MCP tools: use "
-        "call_mcp_tool with ServerName \"tortoise\" if it is not listed "
-        "directly). If the first connection opens Tortoise's sign-in page, "
-        "sign in, pick the Organization you are onboarding, then Authorize — "
-        "⚠️ that OAuth leg has NOT been exercised against a live Antigravity "
-        "install (#15607 unknown 2), so if you see anything else, report what "
-        "you saw rather than working around it. Inspect what loaded with "
-        "/hooks.")
+        "tortoise_graph_overview(section=\"health\") (Antigravity lazy-loads "
+        "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
+        "first connection opens Tortoise's sign-in page, sign in, pick the "
+        "Organization you are onboarding, then Authorize. View MCP servers in "
+        "Antigravity App via Customizations → Installed → MCP Servers (or "
+        "… → MCP Servers in IDE, /mcp and /hooks in CLI).")
+    if scope == "workspace":
+        scope_note = (
+            "Hook scope: workspace only "
+            f"({antigravity_workspace_root(Path(workspace)) / 'hooks.json'}). "
+            "Global ~/.gemini/config/ was not modified — a global pair and the "
+            "global mcpServers.tortoise entry already installed there still "
+            "fire/connect in EVERY workspace until you remove them "
+            "(`tortoise record off --harness antigravity` and `tortoise install "
+            "antigravity --uninstall --scope global`)."
+        )
+        stop_cmd = ("tortoise record off --harness antigravity --scope workspace "
+                    f"--dir {Path(workspace).resolve()}")
+    else:
+        scope_note = (
+            "Hook scope: global for your current OS user only "
+            "(~/.gemini/config/hooks.json; does not affect other or admin OS "
+            "users). --scope workspace --dir <repo> writes a repo-only pair "
+            "INSTEAD of the global one — it does not limit a global pair that "
+            "is already installed: remove that first with `tortoise record off "
+            "--harness antigravity`."
+        )
+        stop_cmd = "tortoise record off --harness antigravity"
+    print(scope_note)
     print(
         "Capture is opt-in on this machine: without "
         f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
         "Stop hook files nothing (a credential alone never enables capture). "
-        "`tortoise record off --harness antigravity` stops it later without "
-        "disconnecting the tools.")
+        f"`{stop_cmd}` stops it later without disconnecting the tools.")
     return 0
 
 
@@ -7406,11 +7559,23 @@ def _cmd_install_hooks(args) -> int:
             _api_key = getattr(args, "api_key", None)
             if _api_key and _api_key.strip():
                 import os as _os
-                _write_global_credentials(
-                    _api_key.strip(),
-                    _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
-                    preserve_existing=True,
-                )
+                try:
+                    _write_global_credentials(
+                        _api_key.strip(),
+                        _os.environ.get("TORTOISE_API_URL",
+                                        "https://api.premiselabs.co"),
+                        preserve_existing=True,
+                    )
+                except MemoryError:
+                    raise
+                except Exception as e:
+                    # `_write_global_credentials` resolves `~/.tortoise` through
+                    # `Path.home()`, which raises on a literal/relative `$HOME`;
+                    # every other resolution in this verb refuses rather than
+                    # tracebacks (#16102 review).
+                    print(f"install {harness}: could not save the API key: "
+                          f"{e.__class__.__name__}: {e}", file=sys.stderr)
+                    return 1
         return _cmd_install_antigravity(args)
 
     # #15816: explicit `--api-key` handoff persists to ~/.tortoise/credentials.json
@@ -7420,11 +7585,22 @@ def _cmd_install_hooks(args) -> int:
         _api_key = getattr(args, "api_key", None)
         if _api_key and _api_key.strip():
             import os as _os
-            _cred_path = _write_global_credentials(
-                _api_key.strip(),
-                _os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
-                preserve_existing=True,
-            )
+            try:
+                _cred_path = _write_global_credentials(
+                    _api_key.strip(),
+                    _os.environ.get("TORTOISE_API_URL",
+                                    "https://api.premiselabs.co"),
+                    preserve_existing=True,
+                )
+            except MemoryError:
+                raise
+            except Exception as e:
+                # Same boundary as the antigravity arm above: an unresolvable
+                # `$HOME` is a refusal, not a traceback (#16102 review). This
+                # is the arm every OTHER harness takes, so it is pinned too.
+                print(f"install {harness}: could not save the API key: "
+                      f"{e.__class__.__name__}: {e}", file=sys.stderr)
+                return 1
             print(f"Saved API key to {_cred_path} (0600)")
 
     # #15816: Claude and Codex are unified layout-backed seams (capture +
@@ -7929,11 +8105,13 @@ def _install_capture_seam(args, install_capture) -> int:
     """
     from pathlib import Path as _P
 
-    result = install_capture(
-        args.harness,
-        root=_P(getattr(args, "dir", ".")),
-        dry_run=getattr(args, "dry_run", False),
-    )
+    install_kwargs = {
+        "root": _P(getattr(args, "dir", ".")),
+        "dry_run": getattr(args, "dry_run", False),
+    }
+    if args.harness == "antigravity" and getattr(args, "scope", None) == "workspace":
+        install_kwargs["scope"] = "workspace"
+    result = install_capture(args.harness, **install_kwargs)
     if not result.ok:
         # The actions are printed BEFORE the failure line (#10241): a failed
         # install can still have written state — a `.bak` of the user's own
@@ -8158,6 +8336,37 @@ def _cmd_record(args) -> int:
 
     harness = args.harness
     dry_run = bool(getattr(args, "dry_run", False))
+    scope = getattr(args, "scope", None)
+    # ⛔ The install-probe is a MACHINE-WIDE signal (#14958/#15764): it carries
+    # `{harness, active}` and nothing else, and the server keys Settings → Memory
+    # sources off it (a `record_off_` row is what stops Settings offering STOP
+    # permanently). Antigravity has TWO roots, and neither direction of a
+    # one-root toggle is that fact (#16054 review rounds 1 and 4, P1):
+    #
+    # * `on --scope workspace` claims a machine-wide start from ONE checkout;
+    # * `on --scope global` (and `on` with no scope) IS machine-wide for this
+    #   user, because a global hook fires in every workspace;
+    # * `off` cannot be machine-wide AT ALL. Both scopes remove one root, and
+    #   NEITHER proves no repository still carries a `.agents/hooks.json` seam
+    #   (measured: `on --scope workspace` in repoA, then `on` global, then
+    #   `off` global, and repoA's pair is still installed and firing while the
+    #   probe says `active: false`). The roots are not enumerable — every
+    #   checkout on the disk is one — so this verb has no run that can assert
+    #   the machine stopped; it says nothing rather than something false.
+    # ⛔ ONE RULE, BY WHAT THE RUN CAN PROVE (rounds 4/7). The endpoint is
+    # install TELEMETRY (`record_off_<h>` / `install_probe_<h>` on the org's
+    # onboarding state, `hosted_api.session_install_probe`), so:
+    #   * `on` is always true of THIS machine, whatever the scope — a seam was
+    #     just installed here, and clearing `record_off_<h>` is right;
+    #   * `off` is provable only for the single-root harnesses. For antigravity
+    #     both scopes remove ONE of two roots and neither proves no repository
+    #     still carries a `.agents` seam (measured: repoA still firing while the
+    #     probe said `active: false`), so this verb asserts nothing there.
+    #     Residual, stated rather than hidden: the dashboard keeps offering a
+    #     STOP that now no-ops — the safer error than a row that says "stopped"
+    #     over a machine that is still filing (payload has no scope field; see
+    #     #16076).
+    machine_wide_probe = not (harness == "antigravity" and args.state == "off")
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
@@ -8173,12 +8382,13 @@ def _cmd_record(args) -> int:
         # the flag means), so a repair path is unaffected.
         result = install_capture(
             harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
-            introduce_read_seam=False)
+            introduce_read_seam=False, scope=scope)
     else:
         from tortoise.capture_install import remove_capture
 
         result = remove_capture(
-            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
+            scope=scope)
 
     if not result.ok:
         # Actions first, then the failure (#10241): a failed run can still have
@@ -8232,8 +8442,44 @@ def _cmd_record(args) -> int:
             f" in {_root} (a project-local copy that `tortoise install hermes "
             "--dir <project>` wrote is separate — remove it with `tortoise "
             "install hermes --dir <project> --uninstall`)")
+    elif harness == "antigravity":
+        # ⛔ ONE PHRASE PER DIRECTION (#16054 review round 5, P2). Antigravity has
+        # two roots, so `off` must name the OTHER one as still live — while `on`
+        # must not claim a repo-only scope while a global pair survives. The
+        # OFF sentence previously carried the ON advice verbatim: the run that
+        # had just deleted the global pair told the user to delete it.
+        from tortoise.capture_install import antigravity_workspace_root as _ag_root
+        if scope == "workspace":
+            _ws_root = _ag_root(Path(getattr(args, "dir", ".")))
+            scope_phrase = (
+                f" in {_ws_root} (scoped to this repository only; "
+                "global ~/.gemini/config/hooks.json untouched — an "
+                "already-installed global pair, if any, still fires in every "
+                "workspace until `tortoise record off --harness antigravity`)"
+            )
+            scope_phrase_off = (
+                f" in {_ws_root} (this repository only; a global pair in "
+                "~/.gemini/config/hooks.json is separate — stop it with "
+                "`tortoise record off --harness antigravity`)"
+            )
+        else:
+            scope_phrase = (
+                " in ~/.gemini/config/hooks.json (current OS user only, not "
+                "admin or other users — a global pair fires in EVERY "
+                "workspace; `--scope workspace --dir <repo>` writes a "
+                "repo-only pair instead)"
+            )
+            scope_phrase_off = (
+                " in ~/.gemini/config/hooks.json (current OS user only; a "
+                "repo-only pair from `--scope workspace --dir <repo>` is "
+                "separate — stop it with `tortoise record off --harness "
+                "antigravity --scope workspace --dir <repo>`)"
+            )
     else:
         scope_phrase = " on this machine"
+    # Every other harness has ONE root, so both directions carry the same
+    # phrase; antigravity's `off` names the other root as still live.
+    off_phrase = scope_phrase_off if harness == "antigravity" else scope_phrase
 
     if dry_run:
         print("(dry run — nothing was changed)")
@@ -8243,7 +8489,7 @@ def _cmd_record(args) -> int:
         if gated and not opt_in_present:
             # The recorder IS installed (that is what this verb did); recording
             # is not yet happening, and the sentence says exactly that.
-            print(f"{harness}'s recorder is installed on this machine — it "
+            print(f"{harness}'s recorder is installed{scope_phrase} — it "
                   "files nothing until the machine opts in.")
             print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
                   f"launches {harness} (a credential alone never enables it).")
@@ -8269,7 +8515,8 @@ def _cmd_record(args) -> int:
                   "so captures from it are filed.")
         if harness == "pi" and result.changed:
             print(_PI_RESTART_GUIDANCE)
-        _post_install_probe(harness, active=True)
+        if machine_wide_probe:
+            _post_install_probe(harness, active=True)
     else:
         # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
         # decoration (#14907 stage 5 review, P1): a box whose install failed at
@@ -8279,8 +8526,9 @@ def _cmd_record(args) -> int:
         # at that path still loads.
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
-            print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
-            _post_install_probe(harness, active=False)
+            print(f"{harness} no longer records Tortoise sessions{off_phrase}.")
+            if machine_wide_probe:
+                _post_install_probe(harness, active=False)
         elif result.changed:
             print(f"Removed the {harness} recorder this verb owns, but this "
                   "machine may STILL record — see the warning above.")
@@ -8313,12 +8561,27 @@ def _cmd_record(args) -> int:
                 # it, exactly as `_codex_hook_trust_guidance` already does.
                 from tortoise.capture_install import (
                     antigravity_home,
+                    antigravity_workspace_root,
                     codex_home,
                     cursor_home,
                     hermes_plugin_dir,
                     openclaw_home,
                     pi_home,
                 )
+                # #16017: under `--scope workspace` the seam this run read is
+                # the REPOSITORY's, so naming `~/.gemini/config/hooks.json` —
+                # the global file it never inspected and this run explicitly
+                # left alone — is the absence-is-not-a-verdict error this arm
+                # exists to correct.
+                if scope == "workspace":
+                    ag_no_op = (
+                        lambda: antigravity_workspace_root(
+                            Path(getattr(args, "dir", "."))) / "hooks.json",
+                        "the repository is what --dir names")
+                else:
+                    ag_no_op = (
+                        lambda: antigravity_home(Path.home()) / "hooks.json",
+                        "HOME is what relocates it")
                 resolver, hint = {
                     "codex": (lambda: codex_home(Path.home()) / "hooks.json",
                               "set $CODEX_HOME to relocate it"),
@@ -8334,12 +8597,11 @@ def _cmd_record(args) -> int:
                     # while the plugin lives under openclaw_home().
                     "openclaw": (lambda: openclaw_home(Path.home()),
                                  "set $OPENCLAW_STATE_DIR to relocate it"),
-                    # #15607: Antigravity's hooks.json is GLOBAL
-                    # (~/.gemini/config/hooks.json); there is no env var to
-                    # relocate it, which is what the hint says.
-                    "antigravity": (
-                        lambda: antigravity_home(Path.home()) / "hooks.json",
-                        "HOME is what relocates it"),
+                    # #15607: Antigravity's GLOBAL hooks.json is
+                    # ~/.gemini/config/hooks.json, and no env var relocates it;
+                    # a WORKSPACE seam is rooted at <dir>/.agents instead
+                    # (#16017), which is why the pair above is chosen by scope.
+                    "antigravity": ag_no_op,
                 }[harness]
                 scope = str(resolver())
             print(f"No {harness} recorder found in {scope} — nothing to stop "
@@ -8562,16 +8824,19 @@ def _install_read_hook_impl(args) -> int:
               "is the per-turn READ seam and its llm_output hook the capture "
               "seam) + plugins.entries.tortoise.enabled in "
               "~/.openclaw/openclaw.json — discovered is not loaded (#2120)")
-        print("  tortoise install antigravity → ~/.gemini/config/hooks.json "
-              "(the hook pair: Stop = session capture, SessionStart = install "
-              "probe — Antigravity keys that file by HOOK NAME, so ours is a "
-              "hook named `tortoise`) AND mcpServers.tortoise in "
-              "~/.gemini/config/mcp_config.json plus <dir>/.agents/"
-              "mcp_config.json (serverUrl + OAuth; Antigravity documents no "
-              "precedence between the two files, so `--scope both` writes the "
-              "same entry to each). `--scope global|workspace|both` picks the "
-              "config files; the workspace file never carries a token, so "
-              "`--api-key` requires `--scope global` (#15607)")
+        print("  tortoise install antigravity → the hook pair (Stop = session "
+              "capture, SessionStart = install probe; Antigravity keys "
+              "hooks.json by HOOK NAME, so ours is a hook named `tortoise`) in "
+              "~/.gemini/config/hooks.json — applying to every workspace of the "
+              "CURRENT OS user only — plus mcpServers.tortoise in "
+              "~/.gemini/config/mcp_config.json. The default `--scope both` "
+              "ALSO writes that entry to <dir>/.agents/mcp_config.json; "
+              "`--scope workspace --dir <repo>` puts BOTH halves in "
+              "<repo>/.agents/ instead and leaves ~/.gemini/config alone, so "
+              "hooks fire only inside that repository (#16017). OAuth is the "
+              "default on either scope (no API key needed for MCP); the "
+              "workspace files never carry a token, so `--api-key` requires "
+              "`--scope global` (#15607/#16017/#16022)")
         print("Other seams (docs/matrix only, this wave): "
               "gemini, opencode — see "
               "docs/research/2026-09-01-gbrain-learnings/platform-seams.md")
@@ -9963,6 +10228,7 @@ def _cmd_hooks(args) -> int:
         default_root,
         detect_artifact_install,
         detect_install,
+        explicit_dir_root,
         get_layout,
         is_manual_fix,
         is_partial_fix,
@@ -10029,6 +10295,16 @@ def _cmd_hooks(args) -> int:
         # or repair that would otherwise have worked.
         if explicit_dir is not None:
             root = _P(explicit_dir)
+            # ⛔ A WORKSPACE-capable layout reads its project seam under a
+            # SUBDIRECTORY of the workspace (Antigravity: `<repo>/.agents/`), so
+            # an explicit `--dir <repo>` must resolve there.  Resolved to
+            # `<repo>` itself, `hooks upgrade --dir <repo>` wrote
+            # `<repo>/hooks.json` plus a `<repo>/hooks/` script pair that
+            # Antigravity never reads, printed `✅ … upgraded.`, and left the
+            # real `.agents` seam stale — the silent no-capture this command
+            # exists to prevent, reported as a success (#16054 review, P1).
+            if layout is not None:
+                root = explicit_dir_root(layout, root)
         else:
             resolved_home = _P.home()
             # A non-shell seam has no layout to resolve a default from: its
@@ -10187,8 +10463,20 @@ def _cmd_hooks(args) -> int:
                     print("\nUpgrade cannot run until this is fixed: "
                           + obstacle + ".")
                 elif not manual and kinds:
+                    # ⛔ ECHO `--dir` ONLY WHEN THE CALLER GAVE ONE, and echo what
+                    # they TYPED. Echoing the resolved root taught a command that
+                    # re-roots a workspace-capable layout one level down —
+                    # measured: `hooks status --harness antigravity` (no `--dir`)
+                    # printed `--dir ~/.gemini/config`, and the very command it
+                    # recommended then wrote `~/.gemini/config/.agents/…`,
+                    # printed `✅ … upgraded.`, and left the real global seam
+                    # stale — the success-over-a-stale-seam class this PR exists
+                    # to close, reintroduced in the global direction (#16054
+                    # review round 2, P1).
+                    _dir_hint = (f" --dir {explicit_dir}"
+                                 if explicit_dir is not None else "")
                     print("\nRun `tortoise hooks upgrade"
-                          f"{hsel}" f" --dir {root}` to repair.")
+                          f"{hsel}{_dir_hint}` to repair.")
                     # ⛔ AND SAY WHAT THE RUN WILL NOT DO. These kinds are
                     # improved by the upgrade (our handlers are merged beside
                     # the foreign one) but it cannot clear them by design, so
@@ -20585,8 +20873,9 @@ def main(argv: list[str] | None = None) -> int:
         "--dir", default=None,
         help="Install root to verify (claude: project dir; codex: $CODEX_HOME; "
              "cursor: ~/.cursor; pi: ~/.pi/agent/extensions or, when "
-             "PI_CODING_AGENT_DIR is set, <that>/extensions) — default: the "
-             "harness's own root")
+             "PI_CODING_AGENT_DIR is set, <that>/extensions; antigravity: the "
+             "WORKSPACE root — its .agents subdirectory is resolved "
+             "automatically) — default: the harness's own root")
     session_verify.add_argument(
         "--timeout", type=float, default=90.0,
         help="Seconds to wait for the fired seam's capture (default: 90)")
@@ -20715,17 +21004,27 @@ def main(argv: list[str] | None = None) -> int:
     # `${MCP_TORTOISE_API_KEY}` reference — Hermes documents both, and its
     # `MCP_<NAME>_API_KEY` convention is what keeps a secret out of the config.
     # #15607: `--scope` selects WHICH mcp_config.json files the Antigravity
-    # entry goes into. Antigravity documents no precedence between the two, so
-    # `both` is the default and writes the SAME entry to each — the precedence
-    # question then cannot change the answer. `--api-key` forces `global`,
-    # because a token cannot go in a project file (see antigravity_config).
+    # entry goes into. No source settles which of two DIFFERING entries wins, so
+    # `both` is the default and writes the SAME entry to each — the question
+    # then cannot change the answer. `--api-key` forces `global`, because a
+    # token cannot go in a project file (see antigravity_config).
     inst.add_argument(
         "--scope", default="both", choices=["global", "workspace", "both"],
-        help="Antigravity only: which mcp_config.json files to write — the "
-             "global ~/.gemini/config/ one, the workspace <dir>/.agents/ one, "
-             "or both (default: both, with the same entry in each). The "
-             "workspace file is a PROJECT file and never carries an API key, so "
-             "`--api-key` requires `--scope global`")
+        help="Antigravity only. `workspace` writes BOTH halves into "
+             "<dir>/.agents/ — the hook pair (hooks.json) and the mcpServers "
+             "entry — so hooks fire only inside that repository and "
+             "~/.gemini/config/ is left alone. The default `both` writes the "
+             "entry to ~/.gemini/config/mcp_config.json AND "
+             "<dir>/.agents/mcp_config.json, and installs the hook pair in the "
+             "GLOBAL hooks.json (a global hook already fires in every "
+             "workspace, so nothing is lost). `--scope workspace --dir <repo>` "
+             "writes the repo-only pair INSTEAD of the global one; it does not "
+             "neutralise a global pair that is already installed — remove that "
+             "with `tortoise record off --harness antigravity` first. `global` "
+             "writes only the global "
+             "files. The global hooks apply to the CURRENT OS user only, never "
+             "admin or other OS users. The workspace files are PROJECT files and "
+             "never carry an API key, so `--api-key` requires `--scope global`")
     inst.add_argument(
         "--api-key", default=None, metavar="TT_KEY",
         help="Hermes / Antigravity: with Hermes, hold this `tt_…` personal key "
@@ -20758,7 +21057,10 @@ def main(argv: list[str] | None = None) -> int:
         _hp.add_argument(
             "--dir", default=None,
             help="Directory holding the install (default: the harness's own "
-                 "root — cwd for claude, $CODEX_HOME for codex)")
+                 "root — cwd for claude, $CODEX_HOME for codex). For "
+                 "antigravity this is the WORKSPACE root: its `.agents` "
+                 "subdirectory is resolved automatically, so `--dir <repo>` "
+                 "inspects <repo>/.agents/hooks.json")
     hooks_status.add_argument(
         "--json", action="store_true",
         help="Emit a machine-readable drift report")
@@ -20786,9 +21088,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Harness whose recorder to start or stop")
     rec.add_argument(
         "--dir", default=".",
-        help="Project directory the Claude Code recorder installs into "
+        help="Project directory for Claude Code or Antigravity --scope workspace "
              "(default: cwd). Ignored by the HOME-scoped harnesses, which "
              "resolve $CODEX_HOME / ~/.cursor / ~/.pi / $HERMES_HOME")
+    rec.add_argument(
+        "--scope", default=None, choices=["global", "workspace"],
+        help="Antigravity hook scope: global (~/.gemini/config/hooks.json, "
+             "current OS user only) or workspace (<dir>/.agents/hooks.json, "
+             "this repository only). Default: global")
     rec.add_argument(
         "--dry-run", action="store_true",
         help="Print what would change without touching anything")

@@ -566,7 +566,28 @@ def _http_response_body(exc: BaseException) -> str:
     and ``urllib.error.HTTPError`` is itself file-like (``.read()``). This
     never raises (a body-read failure must not mask the ORIGINAL provider
     error) and never hides a real status: no recoverable body → "" — which
-    is why a signature-less 403 stays fatal."""
+    is why a signature-less 403 stays fatal.
+
+    ⛔ CACHED (#16025, and still load-bearing after #16050).
+    ``urllib.error.HTTPError.read()`` DRAINS the stream, so a SECOND read returns
+    ``b""``. The SAME exception is classified MORE THAN ONCE on one pass —
+    ``_call`` asks ``is_billing_exhausted`` (to file/hold the operator alert), and
+    then ``complete`` asks it again for the ROUTING gate that decides failover
+    (and each of those asks ``is_key_limit_403`` for the 403 leg, because
+    ``is_billing_exhausted`` delegates to it) — so without this cache a later
+    question sees no body and answers ``False`` for a key-limit 403 an earlier
+    question just classified as billing. That is not a hypothetical: it is the
+    shape that made ``RoutingModel`` fail over and then report
+    ``has_alternative=False`` on the same refusal. #16050 WIDENS the consequence
+    rather than removing the need: with the full ``is_billing_exhausted`` at the
+    routing gate, a lost body would turn a failover-on-key-limit-403 into a
+    re-raised FATAL. The cache is best-effort — a slotted or immutable exception
+    simply cannot hold it, and the behaviour falls back to the single-read
+    semantics.
+    """
+    cached = getattr(exc, "_cached_http_body", None)
+    if isinstance(cached, str):
+        return cached
     try:
         for obj in (getattr(exc, "response", None), exc):
             if obj is None:
@@ -578,12 +599,19 @@ def _http_response_body(exc: BaseException) -> str:
         if callable(read):
             raw = read()
             if isinstance(raw, (bytes, bytearray)):
-                return bytes(raw).decode("utf-8", "replace").lower()
+                return _cache_http_body(exc, bytes(raw).decode("utf-8", "replace").lower())
             if isinstance(raw, str):
-                return raw.lower()
+                return _cache_http_body(exc, raw.lower())
     except Exception:  # a body-read failure must never mask the provider error
         return ""
     return ""
+
+
+def _cache_http_body(exc: BaseException, body: str) -> str:
+    """Remember a drained body on the exception (best-effort, never raises)."""
+    with contextlib.suppress(Exception):
+        exc._cached_http_body = body
+    return body
 
 
 def _is_network_oserror(exc: BaseException) -> bool:
@@ -631,7 +659,12 @@ def is_transient(exc: BaseException) -> bool:
 
 
 def is_fatal(exc: BaseException) -> bool:
-    """True → M3 aborts immediately, P2 never fails over (FATAL + FATAL_CONFIG)."""
+    """True → M3 aborts immediately. A failover wrapper re-raises this class
+    UNLESS :func:`is_billing_exhausted` also holds (HTTP 402, or a 403 whose
+    body carries the provider's key-limit signature) — that class fails over
+    when a fallback is configured (#16050, ⛔ OVERRIDES the 402 leg of
+    #1987/#1509/#4960), so read the two predicates together before assuming a
+    FATAL status cannot fail over."""
     return classify_llm_error(exc) in (LlmErrorClass.FATAL, LlmErrorClass.FATAL_CONFIG)
 
 
@@ -639,13 +672,15 @@ def is_key_limit_403(exc: BaseException) -> bool:
     """True → an HTTP 403 whose body carries a provider key-limit signature.
 
     The NARROW half of ``is_billing_exhausted`` — it deliberately EXCLUDES
-    HTTP 402. It is a named predicate because ``RoutingModel`` and
-    ``RotatingModel`` must use DIFFERENT classes on purpose: the key-limit
-    403 carve-out is the #4960 fix, while a bare 402 on ``RoutingModel``
-    stays fatal per the recorded #1987/#1509 reader-lane failover decision
-    (docs/plans/2026-08-29-1987-ask-reader.md; E2E-8 in #1509). Do NOT
-    "restore symmetry" by pointing ``RoutingModel`` at ``is_billing_exhausted``
-    — see the comment on ``RoutingModel.complete``'s gate.
+    HTTP 402. Two wrappers consume billing exhaustion, and this predicate is
+    what keeps the 403 leg of that class BODY-discriminated rather than
+    status-blanket: the key-limit 403 carve-out is the #4960 fix.
+
+    ⛔ **OVERRIDES #1987/#1509/#4960** — the retired part is the **402 leg only**;
+    #4960's key-limit-403 carve-out stands exactly as it was. ``RoutingModel``
+    NO LONGER consults the narrow predicate at its own gate — per the owner
+    ruling of 2026-12-12 (@daniel-ospina, #16050: OpenRouter is the automatic
+    backup on a DeepSeek HTTP 402) both wrappers gate on the FULL class.
 
     The BODY, not the status, is the discriminator (``_KEY_LIMIT_SIGNATURES``):
     OpenRouter reports an exhausted key budget as 403
@@ -671,12 +706,24 @@ def is_billing_exhausted(exc: BaseException) -> bool:
       * **HTTP 403 carrying a key-limit body signature** (#4860) —
         ``is_key_limit_403``; the BODY, not the status, is the discriminator.
 
-    CONSULTED BY THREE CALLERS, WITH A DELIBERATE FULL/NARROW SCOPE SPLIT:
-    ``RotatingModel`` uses the FULL class (402 and the key-limit 403 both
-    rotate to an alternative), while ``RoutingModel`` uses only the NARROW
-    ``is_key_limit_403`` — a bare 402 stays fatal there by the recorded
-    #1987/#1509 decision, and must not be "tidied" into symmetry. The
-    predicate itself is unchanged and remains the rotation contract.
+    CONSULTED BY BOTH FAILOVER WRAPPERS, ON THE FULL CLASS: ``RotatingModel``
+    rotates on 402 and the key-limit 403, and since **#16050** ``RoutingModel``
+    fails over on the same full class — ``OVERRIDES #1987/#1509/#4960`` (owner
+    ruling 2026-12-12: OpenRouter is the automatic backup when DeepSeek
+    answers HTTP 402). The full class is therefore ONE contract for both
+    wrappers; the scope split that used to live here (``RoutingModel`` gating
+    on the narrow ``is_key_limit_403``) is retired. What does NOT widen, in
+    either wrapper: a 401, a signature-less 403, and the config 4xx set stay
+    FATAL with no failover — a wrong credential or a malformed request is the
+    same bug on every leg, so failing over would only mask it.
+    ``FATAL_STATUS_CODES``/``is_fatal`` are untouched, so the M2/M3 retry-abort
+    taxonomy is unchanged (a 402 still classifies FATAL). ⛔ What that does NOT
+    buy: a consumer that probes THROUGH a failover-capable wrapper no longer
+    OBSERVES the 402, because the wrapper serves it from the backup lane before
+    it escapes. `tools/longmem_eval/preflight.py` is exactly such a consumer, so
+    its extractor probe reports `ok` with `route` naming the lane that served —
+    keeping `is_fatal` intact does not, by itself, keep a wrapper-grained
+    contract intact.
     The extractor's census classifier (``extractor_v2._classify_error``,
     #4959) consults the SAME seam to map a key-limit 403 to the census's
     billing class, so the extraction-killer gate fires on a key-limited
@@ -699,7 +746,8 @@ def is_billing_exhausted(exc: BaseException) -> bool:
 
 
 def _alert_provider_billing_exhausted(adapter, exc: BaseException,
-                                      pool_size: int) -> None:
+                                      pool_size: int = 1, *,
+                                      has_alternative: bool | None = None) -> None:
     """Best-effort #3873 operator alert for an observed billing exhaustion.
 
     The provider's own refusal (402 / key-limit 403) is the trigger — an
@@ -711,18 +759,32 @@ def _alert_provider_billing_exhausted(adapter, exc: BaseException,
 
     Never raises and never changes the request's outcome: the whole dispatch —
     including the import — is inside the ``try``, so a missing/broken alert
-    plane cannot turn a rotation into a 500. ``has_alternative`` records whether
-    ANOTHER lane was configured (``False`` = the refusal is about to be raised);
-    it says nothing about whether a later lane also refuses.
+    plane cannot turn a rotation into a 500.
+
+    ``has_alternative`` records whether ANOTHER lane was configured (``False`` =
+    the refusal is about to be raised); it says nothing about whether a later lane
+    also refuses. Two callers pass it, and they know different things:
+
+    * ``RotatingModel`` knows its POOL SIZE, and ``pool_size > 1`` is exactly the
+      question "is there another lane" — so it leaves ``has_alternative=None`` and
+      the pool size decides (unchanged behaviour).
+    * ``RoutingModel._call`` knows whether THIS call site has a lane to fail over
+      to (:func:`RoutingModel.complete` decides that), so it passes the answer
+      explicitly (#16025, and #16050 makes it exact: the FULL billing class fails
+      over, so "a fallback is configured" IS the answer). The pool-size default
+      would be wrong there: a routing deployment's ``pool_size`` is 1 even with a
+      fallback configured.
     """
     try:
         from tortoise.operator_alert import alert_provider_billing_exhausted
 
+        resolved = (pool_size > 1 if has_alternative is None
+                    else bool(has_alternative))
         alert_provider_billing_exhausted(
             getattr(adapter, "provider", "") or "",
             exc,
             status=_http_status(exc),
-            has_alternative=pool_size > 1,
+            has_alternative=resolved,
         )
     except Exception:
         _logger.warning(
@@ -1141,14 +1203,23 @@ class RoutingModel:
     """Primary adapter + optional fallback with failover (D4/D5 #1530).
 
     ``complete()`` tries the primary; the exception class decides (D4).
-    Auth (401/403) and FATAL_CONFIG (400/404/unknown 4xx) re-raise
-    immediately — no retry, NO failover. **Failover rule (one line): a 403
-    carrying the provider's key-limit body (#4860) fails over; a bare HTTP
-    402 stays FATAL and does NOT fail over (#1987/#1509 pinned decision),
-    unlike ``RotatingModel`` which rotates on both (#1951).** With no
-    fallback configured it still raises (fail loud, mirrors the rotation
-    pool's n==1 guard); TRANSIENT/UNKNOWN fails over to the fallback when
-    configured. Stickiness (D5): once an in-complete call
+    Auth (401, and a 403 with NO key-limit body) and FATAL_CONFIG
+    (400/404/unknown 4xx) re-raise immediately — no retry, NO failover.
+    **Failover rule (one line): the FULL billing-exhaustion class fails over —
+    a bare HTTP 402 and a 403 carrying the provider's key-limit body (#4860)
+    alike — which is the same class ``RotatingModel`` rotates on.**
+    ⛔ **OVERRIDES #1987/#1509/#4960** (402 leg only — #4960's key-limit 403
+    carve-out stands): the 402 leg is the owner ruling of
+    2026-12-12 (@daniel-ospina, #16050) — OpenRouter is the automatic backup
+    when DeepSeek's credits hit HTTP 402, because a dead primary that keeps
+    being raised is an outage, not a policy. The reversal is DELIBERATE and
+    must not be "restored" from the older reader-lane decision; that decision
+    lives in docs/plans/2026-08-29-1987-ask-reader.md and #1509's E2E-8 (both
+    carry a SUPERSEDED note), and #16050 is where it was reopened and reversed
+    in front of the owner.
+    With no fallback configured it still raises (fail loud, mirrors the
+    rotation pool's n==1 guard); TRANSIENT/UNKNOWN fails over to the fallback
+    when configured. Stickiness (D5): once an in-complete call
     fails over, ``last_route``/``route`` flip to the fallback and STAY there
     for the rest of this extraction (forward-only, never back
     mid-extraction). The DEADLINE-abort path (``note_stall``) is separate:
@@ -1162,7 +1233,18 @@ class RoutingModel:
 
     Exposes the capture meta contract (D8): ``provider`` (the configured
     primary), ``route``/``last_route`` (the active / most-recent route),
-    ``failover_used``, ``errors`` (classified exception traces)."""
+    ``failover_used``, ``errors`` (classified exception traces).
+
+    #16025: a billing exhaustion observed HERE (402 / key-limit 403) also
+    dispatches the ``PROVIDER_BILLING_EXHAUSTED`` operator alert — from
+    :meth:`_call`, once, so a failover cannot double-alert. This is the path
+    hosted production actually runs (2 configured keys ⇒ ``RoutingModel``, not
+    ``RotatingModel``), and it made the #3873 record unreachable in production.
+    The alert is advisory only: it never changes a request's outcome, and it
+    reports truthfully whether a lane remained (``has_alternative``). #16050
+    kept the alert and changed the ROUTING: a 402 now fails over, so the
+    operator is told the primary is out of credits while the call continues on
+    the backup lane."""
     def __init__(self, primary, fallback=None, *, cooldown_s: float = 300.0):
         self.primary = primary
         self.fallback = fallback
@@ -1205,6 +1287,13 @@ class RoutingModel:
         # to attribute the stall to the WEDGED adapter, never to the last
         # successful one (stale ``route``).
         self._in_flight = None
+        # #16050: the provider of the adapter whose call RAISED most recently
+        # (None after a success). ``route`` only flips on a SUCCESSFUL call, so
+        # without this a refusal from the fallback is invisible: every identity
+        # field still names the configured primary, and an operator reading the
+        # failure would re-key the wrong lane. Consumed by the eval pre-flight
+        # probe (`tools/longmem_eval/preflight.py`); nothing else reads it.
+        self.last_error_provider: str | None = None
 
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
@@ -1222,35 +1311,78 @@ class RoutingModel:
                                                  self.cooldown_s)
                     and _primary_in_cooldown(self.fallback.provider,
                                              self.cooldown_s)):
-                return self._call(self.primary, system, user, failover=False,
-                                  max_tokens=max_tokens)
+                # #16050 SITE 1 — the half-open probe. This branch reaches a
+                # primary that was ALSO refused (billing) or stalled before, so
+                # its failure must be CLASSIFIED here instead of escaping raw:
+                # a billing exhaustion re-cools the primary and falls through to
+                # Site 2, while a non-billing fatal (401, signature-less 403,
+                # config 4xx) re-raises untouched. Do NOT narrow this gate to
+                # billing-only: every NON-fatal error (TRANSIENT/UNKNOWN) also
+                # FALLS THROUGH to Site 2, exactly as at Site 3 — suppressing it
+                # would strand the session on a refused primary over a transient
+                # blip (`test_half_open_probe_transient_also_falls_through`). The
+                # fallback is NOT "healthy"
+                # here — it is cooling from its own abort, which is why the
+                # probe was attempted — it is simply the ONLY lane left.
+                #
+                # `except Exception`, never `BaseException`: a
+                # KeyboardInterrupt/SystemExit/CancelledError must propagate, not
+                # be classified as a provider fault and swallowed into a fallback
+                # call. The enclosing branch guarantees `self.fallback is not
+                # None`, so a lane to continue on always exists here.
+                try:
+                    return self._call(self.primary, system, user,
+                                      failover=False, max_tokens=max_tokens,
+                                      can_failover=True)
+                except Exception as e:  # noqa: BLE001, RUF100 — classify first
+                    self.errors.append(f"{type(e).__name__}: {e}")
+                    if is_fatal(e) and not is_billing_exhausted(e):
+                        raise
+                    _note_failure(self.primary.provider, self.cooldown_s)
+                    # Fall THROUGH to Site 2 — same shape as Site 3's failover,
+                    # so a probe that fails on billing ends on the fallback
+                    # rather than stranding the call on the refused primary.
             return self._call(self.fallback, system, user, failover=True,
                               max_tokens=max_tokens)
         try:
             return self._call(self.primary, system, user, failover=False,
-                              max_tokens=max_tokens)
-        except BaseException as e:  # noqa: BLE001, RUF100 — classify first
+                              max_tokens=max_tokens,
+                              # #16025/#16050: THIS site decides whether the
+                              # refusal can still continue the call — the FULL
+                              # billing class (402 + key-limit 403) fails over
+                              # to the fallback below, so `has_alternative` is
+                              # simply "is a fallback configured".
+                              can_failover=self.fallback is not None)
+        except Exception as e:  # noqa: BLE001, RUF100 — classify first
             self.errors.append(f"{type(e).__name__}: {e}")
-            # #4960, in one line: RoutingModel fails over ONLY on the 403
-            # key-limit class; a bare HTTP 402 stays FATAL here.
+            # #16050, SITE 3 — the normal primary call. The gate is the FULL
+            # `is_billing_exhausted` (402 + key-limit 403), which is
+            # ⛔ **OVERRIDES #1987/#1509/#4960**: per the owner ruling of
+            # 2026-12-12 (@daniel-ospina, #16050) OpenRouter is the automatic
+            # backup when DeepSeek answers HTTP 402, because raising a dead
+            # primary is an outage while a configured backup is right there.
+            # The older reader-lane decision (docs/plans/2026-08-29-1987-ask-
+            # reader.md; E2E-8 in #1509) said "402 → no failover"; that
+            # decision was REOPENED and reversed in its own home, on the issue
+            # — do not re-read the retirement as an accident of history.
             #
-            # ⛔ DELIBERATELY ASYMMETRIC with RotatingModel's gate (which uses
-            # the FULL is_billing_exhausted and therefore rotates on 402 too,
-            # #1951). This is NOT an oversight and must NOT be "restored to
-            # symmetry": the ask/reader lane's failover policy is a RECORDED
-            # decision authored AFTER #1951 — #1987 Task 3 pins "RoutingModel
-            # re-raises 401/402/403 as fatal … no failover → 502
-            # reader_unavailable" (docs/plans/2026-08-29-1987-ask-reader.md,
-            # Steps (f)/(c)) and #1509 owns it as E2E-8's negative "fatal 4xx
-            # (401/402/403) → must NOT trigger failover". Adopting the broad
-            # predicate here would silently reverse that decision; reversing a
-            # recorded decision is a REOPEN in its own home, not a fix. The
-            # #4960 defect is the key-limit 403 (#4860), so the carve-out is
-            # scoped to exactly that.
-            if (is_fatal(e) and not is_key_limit_403(e)) or self.fallback is None:
-                # auth (401/403) + config 4xx — never fail over; the no-fallback
-                # case raises regardless. A 402 is fatal by the #1987/#1509
-                # decision (RotatingModel still rotates on it, #1951).
+            # What did NOT move: `FATAL_STATUS_CODES`/`is_fatal` are untouched,
+            # so 402 still CLASSIFIES fatal for M2/M3 — and a single-lane
+            # preflight probe still aborts on it. What that does not keep: a
+            # consumer probing THROUGH this wrapper never OBSERVES the 402 once a
+            # backup is configured (`tools/longmem_eval/preflight.py` now reports
+            # ok + the serving `route`). And a 401, a 403 with
+            # no key-limit body, and the config 4xx set still re-raise with no
+            # failover — the bug there is the same on every leg.
+            #
+            # `except Exception`, never `BaseException` (same reason as Site 1):
+            # a KeyboardInterrupt/SystemExit/CancelledError must PROPAGATE rather
+            # than be classified as a provider fault and turned into a backup
+            # call.
+            if (is_fatal(e) and not is_billing_exhausted(e)) or self.fallback is None:
+                # auth (401, signature-less 403) + config 4xx — never fail over;
+                # the no-fallback case raises regardless, so a billing refusal
+                # with nowhere to go is still loud.
                 raise
             _note_failure(self.primary.provider, self.cooldown_s)
             self._failed_over = True
@@ -1258,11 +1390,39 @@ class RoutingModel:
                               max_tokens=max_tokens)
 
     def _call(self, adapter, system: str, user: str, *, failover: bool,
-              max_tokens: int | None = None) -> str:
+              max_tokens: int | None = None,
+              can_failover: bool = False) -> str:
         self._in_flight = adapter  # #2339: who is serving right now
+        self.last_error_provider = None   # #16050: cleared per call, set on raise
         try:
             out = adapter.complete(system=system, user=user,
                                    max_tokens=max_tokens)
+        except BaseException as e:  # noqa: BLE001, RUF100 — classify, then re-raise
+            # #16050: WHO refused. `route` cannot answer this — it only flips on
+            # a successful failover — so a refusal from the fallback would
+            # otherwise be attributed to the configured primary.
+            self.last_error_provider = getattr(adapter, "provider", None)
+            # #16025: the ONE alert site for this wrapper. Before it, the #3873
+            # record was reachable only from ``RotatingModel`` — which needs >= 3
+            # providers, while the Fly deployment configures 2 and therefore runs
+            # RoutingModel. So production's actual path filed ZERO incidents on the
+            # cliff it was built to report. One site (here) rather than four (one
+            # per caller) is what keeps a failover from double-alerting.
+            #
+            # The alert is ADVISORY and changes nothing: the exception is re-raised
+            # untouched, so the ROUTING decisions stay in ``complete()``.
+            #
+            # #16050: `has_alternative` is now exactly "was a lane available to
+            # continue on" — the whole block already sits inside
+            # ``is_billing_exhausted``, and the FULL billing class (402 + key-limit
+            # 403) fails over, so no second predicate is needed here. (Before
+            # #16050 this read ``can_failover and is_key_limit_403(e)``, which
+            # reported ``False`` on a bare 402 the older gate refused to fail
+            # over.) ⛔ **OVERRIDES #1987/#1509/#4960.**
+            if is_billing_exhausted(e):
+                _alert_provider_billing_exhausted(
+                    adapter, e, has_alternative=bool(can_failover))
+            raise
         finally:
             self._in_flight = None
         if adapter is self.primary:

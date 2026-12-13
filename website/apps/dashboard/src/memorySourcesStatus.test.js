@@ -59,14 +59,14 @@ test('missing nowMs (ticker not yet hydrated) → null', () => {
 
 // ── docsIndexedLabel ─────────────────────────────────────────────
 
-test('indexed + timestamp → "Indexed · <rel time>"', () => {
+test('indexed + timestamp → "Last synced · <rel time>"', () => {
   const label = docsIndexedLabel(
     { github_docs_indexed: true, github_docs_indexed_at: '2026-08-28T11:58:00Z' },
     NOW)
-  assert.equal(label, 'Indexed · 2 min ago')
+  assert.equal(label, 'Last synced · 2 min ago')
 })
-test('indexed, no timestamp → "Indexed" (legacy team — honest, no fabricated time)', () => {
-  assert.equal(docsIndexedLabel({ github_docs_indexed: true }, NOW), 'Indexed')
+test('indexed, no timestamp → "Synced" (legacy team — honest, no fabricated time)', () => {
+  assert.equal(docsIndexedLabel({ github_docs_indexed: true }, NOW), 'Synced')
 })
 test('not indexed → null', () => {
   assert.equal(docsIndexedLabel({ github_docs_indexed: false }, NOW), null)
@@ -78,7 +78,7 @@ test('disconnected-but-indexed still returns the label (no githubConnected depen
     { github_docs_indexed: true, github_docs_indexed_at: '2026-08-28T11:58:00Z',
       github_connected: false },
     NOW)
-  assert.equal(label, 'Indexed · 2 min ago')
+  assert.equal(label, 'Last synced · 2 min ago')
 })
 
 // ── jobElapsedSecs / fmtElapsed ──────────────────────────────────

@@ -79,12 +79,19 @@ type                    candidate search / constraint / decision
    consumes. No second write path is created, so nothing here can reach the graph
    by a door the guards do not already grade.
 
-**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The two
+**The decision ladder is ``#14398``'s, and for the FOUR-WAY NLI question the
+stage-1 rung it reuses is the ``#15834`` one — not ``classify_tail``.** The two
 deterministic guards settle only the PROVABLE minority — a restatement (exact ordered
 identity) and an incompatibility the numbers prove (the arithmetic leg); everything else
 is ambiguous and asks a **closed ``choice``** through the existing seam
-(:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
-no self-consistent answer escalates to the caller's ``escalate`` callable (the
+(:func:`batch_normalise.closed_choice`): the four-way question runs
+``s2_decision_seam.dispatch_decider`` → ``nli_choose`` (1-shot, NLI relation criteria),
+while the non-NLI shapes (``part_of``, ``declared``, ``impl``) still reach
+``s2_decision_seam.classify_tail``. ⛔ Asking ``classify_tail`` the four-way question is
+the wrong-question defect this seam exists to close: it measured 0/11 replacements and
+32/55 false alarms (``#15834``). Every graph-mutating label (``contradiction`` /
+``replacement``) is Stage-2-confirmed or held before it writes (``#14198``); no
+self-consistent answer escalates to the caller's ``escalate`` callable (the
 LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
 Every decision carries ``band`` and ``rung`` so "which decisions need the LLM"
 is a record, not an opinion (``#14911``'s per-decision reliability row).
@@ -394,13 +401,27 @@ MAX_PAIRS_PER_FAMILY = 24
 #: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
-#: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
-#: caller's own chat model). ⛔ The default ladder is escalate-only, which is the
-#: MAXIMUM-network shape (``llm_choice.as_escalate`` — one call per ambiguous pair),
-#: so a batch with many ambiguous pairs would otherwise spend an unbounded number of
-#: paid calls on one capture. A refused escalation is ``held`` (writes nothing), never
-#: a guessed answer and never a silent drop: ``stats["escalate_budget_exhausted"]``
-#: says the ceiling was reached.
+#: ``#15701``/``#15635``: the per-capture ceiling on the ESCALATE rung's calls
+#: (and, since ``#15834``, on Stage-2 confirmations — see below). ⛔ The default
+#: ladder is escalate-only, which is the MAXIMUM-network shape
+#: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
+#: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
+#: capture. A refused escalation is ``held`` (writes nothing), never a guessed answer
+#: and never a silent drop: ``stats["escalate_budget_exhausted"]`` says the ceiling
+#: was reached.
+#: ⛔ IT IS SHARED, and the name understates it: `#15834` routes Stage-2 confirmations
+#: through :func:`_bounded_confirm` on the SAME budget dict, so this ceiling bounds
+#: escalate invocations AND confirm calls TOGETHER. The receipt's
+#: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
+#: be non-zero while the escalate rung itself made zero calls — do not read it as
+#: "escalate calls". Reporting the two separately is tracked as `#16103`.
+#: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
+#: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
+#: armed pays one call per ambiguous NLI pair with no ceiling from this constant. The
+#: order of magnitude: ``evals/claim-relations`` asks 78 pairs over its 83 cases, i.e.
+#: ~80 calls for a capture-sized population (each eval case is its own one-pair
+#: dispatch, so the figure is a population total, NOT one capture's spend).
+#: Do not read this constant as the bound on a capture's paid calls.
 MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
 #: Function words excluded from every token comparison here — the same class
@@ -761,6 +782,66 @@ def _raw_token_seq(text: object) -> list[str]:
     return _tokenise(text)
 
 
+#: The batch sections :func:`dispatch_connections` reads. They are materialised ONCE, at
+#: the entry point — see :func:`_materialised_sections`. ⛔ `edus` is NOT here: this
+#: function never walks it, so materialising it would claim a read it does not do (the
+#: stamper owns that section, #15999). ⛔ `relations` IS here: :func:`_existing_edges`
+#: walks it from BOTH dispatch arms (`_dispatch_part_of` and `_dispatch_declared`), so a
+#: one-shot was drained by the first and the second saw nothing — measured, the same edge
+#: set gave `{('a','b','related')}` on the first read and `set()` on the second, and
+#: `emitted` is what stops an edge the narrative already stated being re-proposed.
+_BATCH_SECTIONS = ("points", "events", "relations")
+
+
+def _materialised_sections(embed_list: Mapping) -> Mapping:
+    """The batch with every one-shot section turned into a list, ONCE.
+
+    ⛔ A GENERATOR HANDED TO :func:`dispatch_connections` WAS CONSUMED BY THE FIRST READER
+    (#16005 review, measured). The four connection families and the NAND stage each walk
+    ``points``/``events`` through :func:`_batch_items` — and so does the batch's own
+    ``_multi_source`` derivation — so a one-shot iterable came back EMPTY for every reader
+    after the first: the same four rows that yielded six NAND verdicts as a list yielded
+    ``nand: []`` with NO warning as a generator. That is a clean-looking receipt over a
+    batch nobody examined — the silent-loss class `#15999` fixed for ``edus`` inside the
+    stamper, here at the dispatcher's own door.
+
+    The caller's mapping is never mutated: a shallow copy is made only when there is
+    something to materialise.
+
+    ⛔ "EVERY ONE-SHOT" MEANS EVERY SECTION IN :data:`_BATCH_SECTIONS`, and that tuple is
+    the claim: it lists the sections THIS function reads more than once (`points`,
+    `events`, and `relations` through :func:`_existing_edges`). A section read once needs
+    no entry, and listing one would claim a read that does not happen.
+
+    ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
+    round). An object whose ``__iter__`` returns one already-started iterator has no
+    ``__next__`` of its own, so an `isinstance(value, Iterator)` check left it unmaterialised
+    and the caller got the very receipt this function exists to prevent: measured, the same
+    three rows gave 3 NAND verdicts as a list, a generator and a ``map``, and **0** for a
+    ``__iter__``-only one-shot, with no warning. Skipping the containers whose iteration is
+    REPEATABLE (a ``Sequence``, a ``Mapping``, text) and materialising everything else covers
+    generators, ``map``/``filter`` and that custom shape in one rule — the same
+    unconditional ``list(...)`` the stamper in ``extractor_v2`` already applies to its own
+    sections.
+    """
+    copied: dict | None = None
+    for section in _BATCH_SECTIONS:
+        value = embed_list.get(section)
+        if isinstance(value, (Sequence, Mapping, str, bytes)) or value is None:
+            continue
+        if copied is None:
+            copied = dict(embed_list)
+        try:
+            copied[section] = list(value)
+        except Exception as exc:  # noqa: BLE001, RUF100 — re-raised with the section named
+            #: ⛔ THE SECTION NAME IS THE ONE THING A READER NEEDS (#16005 review). The
+            #: guard at the call site can only report "the batch's sections could not be
+            #: read" — which is indistinguishable between `points`, `events` and
+            #: `relations`, the three sections a malformed capture can differ in.
+            raise RuntimeError(f"section {section!r}: {type(exc).__name__}: {exc}") from exc
+    return embed_list if copied is None else copied
+
+
 def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
     """The batch's document items in ONE index space — points first, then events.
 
@@ -942,6 +1023,7 @@ def _ask(
     *,
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> tuple[str | None, str, dict]:
     """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
 
@@ -951,34 +1033,69 @@ def _ask(
        handed to this function only when it does NOT: see each dispatch below),
        so the band is decided outside and this function is only reached in the
        ambiguous band;
-    2. **``jev``** — the seam's closed ``choice`` through
-       :func:`batch_normalise.closed_choice`, which asks
-       :data:`~batch_normalise.CHOICE_ROUNDS` times and accepts
-       :data:`~batch_normalise.CHOICE_AGREE` agreeing answers. ⛔ The candidate-name
-       choices (``part_of`` and ``declared``) append :data:`NONE`, so "none of these"
-       is always answerable there. ⛔ The unified FOUR-WAY question does NOT —
-       :func:`_triage_one` passes :data:`TRIAGE_LABELS`, four labels, no escape —
-       because ``neutral`` IS its "nothing" answer (it writes nothing). Do not "fix"
-       that by appending ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung
-       may answer to the question the 2-stage judge was validated on.
+    2. **``jev``** — the closed-choice ``decider`` rung through
+       :func:`batch_normalise.closed_choice` (3 rounds / 2-of-3 by default;
+       1 round for Stage-1 NLI when ``decider.nli_single_round`` is set,
+       ``#15834``). ⛔ The candidate-name choices (``part_of`` and ``declared``)
+       append :data:`NONE`, so "none of these" is always answerable there.
+       ⛔ The unified FOUR-WAY question does NOT — :func:`_triage_one` passes
+       :data:`TRIAGE_LABELS`, four labels, no escape — because ``neutral`` IS
+       its "nothing" answer (it writes nothing). Do not "fix" that by appending
+       ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung may answer
+       to the question the 2-stage judge was validated on.
 
-       ⛔ **A ``decider`` BUILT ON ``s2_decision_seam.classify_decider`` DOES NOT RUN
-       THE STAGE-2 CONFIRM** — the only decider the capture path constructs, so this
-       is the wiring that matters. Stage 2 lives in :func:`llm_choice.ask`, and
-       ``classify_decider`` does not route through it; a ``decider`` built on
-       :func:`llm_choice.as_decider` DOES (``as_decider`` calls ``ask`` with
-       ``confirm_on_write`` defaulting True). So a ``contradiction``/``replacement``
-       from the capture's decider is written UNCONFIRMED. Its 2-of-3 agreement is NOT
-       the same question: it measures self-consistency of the same one-token ask,
-       where Stage 2 poses a different, rule-checking confirmation — a model that
-       consistently mislabels a hedge passes 2-of-3 and writes. The rung is opt-in
-       (``TORTOISE_S3_DISPATCH_JEV``) and the shipped default (``escalate`` only) IS
-       confirmed; the ``jev`` rows in ``evals/claim-relations`` are the RETIRED
-       matcher's, so this seam has no precision measurement for it. Whether 2-of-3 is
-       an acceptable substitute for the recorded confirm-on-write invariant
-       (``#14198``) is an OWNER DECISION — filed as ``#15834``, not invented here;
-    3. **``escalated``** — the caller's LLM rung;
-    4. **``held``** — nothing answered. Reported, never guessed.
+       ⛔ **STAGE-2 CONFIRM-ON-WRITE: WHICH RUNG THIS FUNCTION ENFORCES, AND WHO
+       OWNS THE OTHER (`#14198` / `#15834`).** The invariant holds on every rung in
+       production, but this function is the enforcement point for only ONE of them.
+       The scope is written down here so the next reader does not assume the other
+       (a claim wider than the mechanism is how a fail-open survives a review):
+
+       * **``decider`` — enforced HERE.** When the question is the 4-way NLI triage
+         and an unconfirmed ``decider`` (``not getattr(decider,
+         "confirms_on_write", False)`` — including Jev's
+         :func:`~tortoise.s2_decision_seam.dispatch_decider` and
+         :func:`~tortoise.s2_decision_seam.classify_decider`) proposes a
+         graph-mutating label (``contradiction`` / ``replacement``), this rung
+         NEVER writes it unconfirmed:
+
+         - if a Stage-2 confirm callable is wired (explicit ``confirm=`` or
+           ``escalate.confirm_write`` from :func:`llm_choice.as_escalate`), the
+           proposal routes through Stage-2 reasoned confirmation (including
+           ``#15835``'s ``NEWER:`` direction gate);
+         - if NO confirm callable is wired, or Stage 2 returns ``None`` / off-vocab
+           / raises / exhausts the capture ceiling, the decision FAILS CLOSED to
+           ``(None, "held", stats)`` without falling through to an unconfirmed write.
+
+       * **``escalate`` — enforced in the SLOT, deliberately not here.** The
+         caller's LLM rung runs Stage 1 AND Stage 2 inside :func:`llm_choice.ask`,
+         so the answer it returns is already confirmed;
+         :func:`llm_choice.as_escalate` — which is how production builds this slot
+         (inline in ``extractor_v2.extract_session_v2``, the
+         ``as_escalate(stats=_s3_escalate_stats)`` construction) — advertises that
+         with ``confirms_on_write=True``. Re-confirming it here would spend a second
+         model call re-deciding a decision the slot already took, and would break
+         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT, and it is
+         ENFORCED for the one case that can be detected: a slot that explicitly
+         DECLARES ``confirms_on_write is False``
+         (:func:`llm_choice.as_escalate` with ``confirm_on_write=False``) is held on a
+         mutating answer rather than trusted. A callable carrying NO marker is
+         trusted, because a hand-rolled rung cannot be asked to declare something it
+         has never heard of — build the slot with ``as_escalate`` and it does.
+         ⛔ THE POLARITY DIFFERENCE FROM THE ``decider`` ARM IS DELIBERATE AND
+         TRACKED: ``decider`` treats an absent marker as UNCONFIRMED, this arm
+         treats it as TRUSTED, so a bare-callable ``escalate`` that answers a
+         mutating label writes it unconfirmed. Production cannot reach it (the only
+         arming site builds ``as_escalate``, which always declares), and the
+         contract flip would move ~49 test call sites — so the hardening is
+         ``#16103``, not a silent inversion here.
+
+       Non-mutating answers (``neutral`` / ``entailment``), self-confirming
+       deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
+       questions (``part_of``, ``declared``, ``impl``) pay zero Stage-2 calls;
+    3. **``escalated``** — the caller's LLM rung (when ``decider`` is absent or
+       declined to answer);
+    4. **``held``** — nothing answered, or a proposed write could not be
+       confirmed. Reported, never guessed.
 
     A single candidate is never asked about here: a one-element choice is not a
     choice, and the seam 400s on an empty criteria map (``classify_tail``'s own
@@ -988,10 +1105,64 @@ def _ask(
     if len(offered) < 2:
         return None, "unasked", {}
     from .batch_normalise import closed_choice
+    from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
 
+    is_nli = is_nli_choice(offered)
     if decider is not None:
-        answer, stats = closed_choice(item_id, text, offered, decider)
+        if is_nli and getattr(decider, "nli_single_round", False):
+            answer, stats = closed_choice(
+                item_id, text, offered, decider, rounds=1, agree=1)
+        else:
+            answer, stats = closed_choice(item_id, text, offered, decider)
         if answer is not None:
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and not getattr(decider, "confirms_on_write", False)):
+                confirm_fn = (
+                    confirm if confirm is not None
+                    else getattr(escalate, "confirm_write", None)
+                )
+                if confirm_fn is None:
+                    # ⛔ NAME THE REAL CAUSE. `as_escalate(confirm_on_write=False)`
+                    # also leaves `confirm_write` None, but a model IS wired — the
+                    # SLOT declined to confirm. Reporting "no Stage-2 confirm model
+                    # was wired" there sends an operator to wire one that already
+                    # exists; it is the sibling of the escalate-arm defect fixed
+                    # alongside this one.
+                    if getattr(escalate, "confirms_on_write", None) is False:
+                        return None, "held", {
+                            **stats,
+                            "escalate_declined_confirm": True,
+                            "proposed_unconfirmed": answer,
+                        }
+                    return None, "held", {
+                        **stats,
+                        "unconfirmed_write_held": True,
+                        "proposed_unconfirmed": answer,
+                    }
+                try:
+                    confirmed = confirm_fn(item_id, text, offered, answer)
+                except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                    return None, "held", {
+                        **stats,
+                        "stage2_confirmed": False,
+                        "stage1_proposed": answer,
+                        "confirm_held": True,
+                        "confirm_error": f"{type(exc).__name__}: {exc}",
+                    }
+                if confirmed in offered:
+                    return confirmed, "jev", {
+                        **stats,
+                        "stage2_confirmed": True,
+                        "stage1_proposed": answer,
+                        "stage2_overridden": confirmed != answer,
+                    }
+                return None, "held", {
+                    **stats,
+                    "stage2_confirmed": False,
+                    "stage1_proposed": answer,
+                    "confirm_held": True,
+                }
             return answer, "jev", stats
     else:
         stats = {}
@@ -1002,6 +1173,26 @@ def _ask(
             stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
             answer = None
         if answer in offered:
+            # ⛔ A slot that EXPLICITLY declares it does not confirm
+            # (`as_escalate(confirm_on_write=False)`) is held, not trusted (#15834).
+            # TRI-STATE on purpose: only a literal `False` holds. A callable with no
+            # marker at all is the documented caller contract (see the rung docstring)
+            # and a `True` slot already ran Stage 2 inside `ask` — holding either here
+            # would either break a hand-rolled rung or double-confirm a real one.
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and getattr(escalate, "confirms_on_write", None) is False):
+                # ⛔ DISTINCT KEYS from the decider hold above. Reusing
+                # `unconfirmed_write_held` made the receipt render "the decider proposed
+                # X ... no Stage-2 confirm model was wired" — two false statements on
+                # this path (there is no decider, and the cause is the slot's own
+                # declaration, not a missing model), which sends an operator to wire a
+                # model that is already wired. A held verdict must name its real cause.
+                return None, "held", {
+                    **stats,
+                    "escalate_unconfirmed_held": True,
+                    "proposed_unconfirmed_escalate": answer,
+                }
             return answer, "escalated", stats
     return None, "held", stats
 
@@ -1903,11 +2094,45 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
                 "tokens": tokens, "names": names,
                 # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
                 # `source_ref`) — the standing a replacement must have. Graded by
-                # `_same_source`; an unstated side is not treated as sameness.
-                "source_ref": (item.get("doc_id") or item.get("source_id")
-                               or item.get("source_ref")),
+                # `_same_source`; an unstated side is not treated as sameness. Read
+                # through ONE reader so a `None` / boolean / whitespace-only spelling
+                # is UNSTATED here rather than becoming the string `"None"` — which
+                # would make a single-source capture look cross-source.
+                "source_ref": _clean_source_ref(item),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
+
+
+#: The three keys an assertion may state its source with, in precedence order. ⛔ ONE
+#: spelling per module, ASSERTED equal to `extractor_v2._PROVENANCE_KEYS` in
+#: `tests/test_14198_hybrid_seam.py`: the strip that removes a model's keys and the reader
+#: that grades them must never grow apart — a fourth spelling read-but-not-stripped is the
+#: exact hole `#16005` closed (#16005 review).
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
+def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
+    """An assertion's source identity, or ``None`` when it states none (#15892).
+
+    ⛔ THE CONSUMER'S READER, so *unstated* has one meaning. ``None`` / a boolean /
+    a whitespace-only string is not an identity: `str(True)` is ``"True"`` and
+    `str(None)` is ``"None"``, either of which would reach `_same_source` as a
+    STATED source and make two sides of one capture look like two documents. `""`
+    and `None` collapse to the same answer here because both mean "this row says
+    nothing" — the arm `_same_source` documents as an assumption.
+
+    The keys are the same three `extractor_v2._PROVENANCE_KEYS` names, in the same
+    precedence order: the capture stamps a turn's identity onto every item it emits,
+    and the reader that grades it must not prefer a different key than the writer did.
+    """
+    for key in _PROVENANCE_KEYS:
+        value = item.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
 
 
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
@@ -2225,26 +2450,36 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
-            # identity that proves it. The one production caller (`extractor_v2`'s
-            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
-            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
-            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
-            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
-            # live on the WRITE payload entries those points become — built later and
-            # separately — and never reach this batch. An earlier version of this comment
-            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
-            # P3; asserting reachability the caller does not have is exactly what item 3
-            # of this PR is about).
+            # ⛔ ONE CAPTURE IS ONE SOURCE **BY DEFAULT**, AND THE BATCH SAYS WHEN THAT IS
+            # NOT TRUE — `#15892`/`#16005`. `extractor_v2`'s `extract_session_v2` stamps
+            # every item through `stamp_batch_source_identity` (the turn or document the
+            # point resolved to, else `session:<id>` / `session.md` for a single-session
+            # capture) BEFORE this batch is handed over, and the batch carries
+            # `_multi_source` when a turn OR an item names a second source — so a default
+            # capture really is one source, while a batch that names two is not told it is
+            # one by this function. An earlier version of this comment said the
+            # OUTPUT_CONTRACT shape states no `doc_id` / `source_id` / `source_ref` — true
+            # of the batch as it was WRITTEN, and exactly the defect that left the
+            # production write path on the `#15808` measurement's unlabelled shape. The
+            # `source_ref: "session.md"` stamps on the WRITE payload entries are a
+            # SEPARATE, later and still-true mechanism (the Layer-1 document link); a
+            # caller that reaches this function directly with an unlabelled batch still
+            # takes the both-unstated arm, and `tests/test_14198_hybrid_seam.py` pins that
+            # contract.
             # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
             # grades the two SIDES, refusing a replacement when they differ and refusing
             # one stated on only ONE side — that is what keeps "two different sources
             # disagreeing is a conflict, never a replacement" true for a multi-document
             # batch, rather than only for a single-document capture. ⚠️ The corollary is
-            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # still named rather than hidden: a caller that labels NONE of its items is
             # indistinguishable from a single capture and still replaces across documents.
-            # Threading an episode identity into this batch's items is the fix for that, and
-            # it is not done here.
+            # The capture no longer is one (`#15892`); a hand-built batch can be.
+            # ⛔ `same_author: True` HERE MEANS "NOT ESTABLISHED AS DIFFERENT", not "the
+            # same author" (`#16005` review): neither this module nor the stamper measures
+            # authorship, and only `is False` is ever read (in `_same_source` and
+            # `_provenance_line`), so the default states the absence of a finding rather
+            # than a fact — a scope whose two sides came from two documents reaches this
+            # line too.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -2330,12 +2565,42 @@ def question_scope(embed_list: Mapping,
     return scopes
 
 
+def _names_more_than_one_source(rows: Iterable[object]) -> bool:
+    """Whether these rows state MORE THAN ONE distinct source identity.
+
+    ⛔ THE BATCH FACT ``_same_source``'s both-unstated arm needs (#16005 review). Absence
+    of an identity on one row means *unstated*; absence on BOTH rows does not mean *same
+    source* when the batch demonstrably carries two — it means neither side could be
+    anchored, which is exactly the case a replacement must not be permitted to decide
+    (``#14924``: two sources disagreeing is a conflict, never a replacement).
+
+    ⛔ READ THROUGH :func:`_clean_source_ref`, never ``row.get("source_ref")``: that helper
+    is the consumer's ONE reader over ``doc_id`` / ``source_id`` / ``source_ref``, and a
+    batch that spells its sources with ``doc_id`` was read as SINGLE-source by the narrow
+    form — the both-unstated pair was then allowed to replace, the fail-open this whole
+    rule exists to close, one key spelling away (#16005 review, measured).
+    """
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        src = _clean_source_ref(row)
+        if not src:
+            continue
+        seen.add(src)
+        if len(seen) > 1:
+            return True
+    return False
+
+
 def triage_pairs(
     scopes: Sequence[Mapping],
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
+    multi_source: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -2352,21 +2617,37 @@ def triage_pairs(
     3. **``held`` with no model** — nothing answered, because nothing was asked: the
        pair is reported, never guessed.
     4. **``jev`` / ``escalated``** — the unified four-way seam: ONE question, four
-       labels, whichever rung answers it. ⛔ The two rungs get the SAME PAIR TEXT and the
-       SAME OFFERED LABEL SET, and NOT the same instructions: ``jev`` reaches
-       ``batch_normalise.closed_choice`` → ``s2_decision_seam.classify_tail``, whose wording
-       is the KIND-CLASSIFICATION question, while ``llm_choice.ask`` (the shape the
-       ``escalated`` rung is validated on, and what ``evals/claim-relations`` measures) carries
-       the relation legend in :data:`llm_choice._SYSTEM_NLI_FAST`. So a ``jev``-vs-``escalated``
-       delta mixes MECHANISM with PROMPT and is not a clean measurement of the mechanism. A seam
-       that answers nothing lands back in ``held`` — an inconclusive pair is NOT a clean
-       negative and says so (``verdict: "held"``), and with no model supplied EVERY
-       ambiguous pair lands here: a bag of tokens cannot tell *"a different statement"*
-       from *"a competing one"*, and the measured cost of pretending otherwise is
-       recorded on :func:`_triage_one`.
+       labels, whichever rung answers it. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``, 1-shot
+       Stage-1 with relation criteria) and the ``escalated`` rung
+       (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2 reasoned confirmation
+       (including ``#15835``'s ``NEWER:`` direction gate) on every graph-mutating
+       label (``contradiction`` / ``replacement``); an unconfirmed proposal from
+       ``decider`` with no confirm callable wired fails closed to ``held`` (``#15834``).
+       ⛔ SCOPED: the ``escalated`` half holds *when the slot is built by*
+       :func:`llm_choice.as_escalate`, which is how production builds it. A
+       hand-rolled bare callable is the documented caller contract and is trusted —
+       see ``_ask``'s rung docstring and ``#16103``. Do not read this paragraph as
+       unconditional coverage for an arbitrary callable.
+       A seam that answers nothing lands back in ``held`` — an inconclusive pair is
+       NOT a clean negative and says so (``verdict: "held"``), and with no model
+       supplied EVERY ambiguous pair lands here.
     5. **The provenance downgrade** — a ``replacement`` across two different sources
        comes back as ``contradiction``, enforced here in code whatever the seam said
        (``provenance_downgraded`` on the verdict records it).
+
+    ``multi_source`` is the BATCH fact guard 5's unstated arm needs: when it is ``True``,
+    two sides that each state NO source are not read as one source — an unanchorable or
+    AMBIGUOUS item is unstated by construction (``extractor_v2.stamp_batch_source_identity``
+    refuses to guess), and letting that absence mean *sameness* is the hole this PR's own
+    review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
+    ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
+
+    ``confirm`` is an EXPLICIT Stage-2 confirm callable (``#15834``), for a caller that
+    has a chat model but no ``escalate`` slot to read ``.confirm_write`` from. When it
+    is ``None`` the seam falls back to ``escalate.confirm_write``; when neither is
+    available, an unconfirmed ``decider`` proposal fails closed to ``held`` rather than
+    writing unconfirmed.
 
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
@@ -2374,6 +2655,31 @@ def triage_pairs(
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
+    #: ⛔ ONE MATERIALISATION, BEFORE THE FIRST READER (#16005 review, measured). The
+    #: ``multi_source`` derivation below walks EVERY scope and then the triage loop walks
+    #: them AGAIN, so a one-shot ``scopes`` was drained by the derivation and the loop
+    #: graded an empty sequence: measured, the same scope gave **1** verdict as a list and
+    #: **0** — with ``pairs: 0``, ``pairs_truncated: 0`` and NO warning, i.e. a clean
+    #: receipt over pairs nobody examined. That is this PR's own silent-loss class one
+    #: function away from where it was fixed, so it is fixed the same way
+    #: (:func:`_materialised_sections` does it for the batch's sections; this does it for
+    #: the scopes, and ``triage_pairs`` is in ``__all__``, so a caller can reach it).
+    if not isinstance(scopes, Sequence):
+        scopes = list(scopes)
+    #: ⛔ AND EACH SCOPE'S `assertions` (#16005 review, measured). The `multi_source`
+    #: derivation below reads every scope's assertions and the triage loop reads them
+    #: AGAIN, so a one-shot `assertions` was drained by the derivation and the loop graded
+    #: nothing: measured on three rows — 3 pairs as a list, 0 as a generator, with
+    #: `pairs_truncated: 0` and NO warning. Same silent-loss class as `scopes`, one level
+    #: down, in the same public function.
+    scopes = [
+        scope if isinstance(scope.get("assertions"), Sequence)
+        else {**scope, "assertions": list(scope.get("assertions") or ())}
+        for scope in scopes
+    ]
+    if multi_source is None:
+        multi_source = _names_more_than_one_source(
+            a for scope in scopes for a in (scope.get("assertions") or ()))
     stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
@@ -2384,6 +2690,10 @@ def triage_pairs(
     # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
     # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
+        if multi_source:
+            #: One construction, on the scope, so BOTH readers (`_provenance_line`'s hint
+            #: and `_same_source`'s gate) see the same fact and cannot drift apart.
+            scope = {**scope, "multi_source": True}
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
         # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
@@ -2421,7 +2731,7 @@ def triage_pairs(
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats, constraints=constraints))
+                    stats=stats, constraints=constraints, confirm=confirm))
         # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
         # covers every scope after the one that hit the cap too, because the guard
         # above sets it on the first pair it sees.
@@ -2440,24 +2750,51 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
 
     ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
     batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
-    capture, because nothing on the row says otherwise. It is the arm the one production
-    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
-    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
-    what lets a single-capture replacement land at all. The corollary is named rather than
-    hidden: a multi-document caller that labels NONE of its items is indistinguishable
-    from a single capture and still replaces across documents; threading an episode
-    identity into the batch is what closes that, and it is not done here.
+    capture, because nothing on the row says otherwise. It is what lets a single-capture
+    replacement land at all, and it is the arm a caller that bypasses the capture's
+    stamping still takes — `extractor_v2.stamp_batch_source_identity` puts an identity on
+    every item `extract_session_v2` hands over (`#15892`), so the SHIPPED path grades real
+    sides here rather than this assumption. The corollary is named rather than hidden: a
+    caller that labels NONE of its items is indistinguishable from a single capture and
+    still replaces across documents — the capture no longer is one, a hand-built batch can
+    be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
+
+    ⛔ **THE ASSUMPTION IS NOT TAKEN WHEN THE BATCH CONTRADICTS IT** (``multi_source``,
+    #16005 review). A batch that states two or more sources is a MULTI-source batch even
+    when THIS pair's two sides state none — and a side is unstated for exactly two
+    reasons: its quote could not be anchored, or it was AMBIGUOUS (it matched more than
+    one source, so the stamper refused to pin it). Reading that absence as sameness let
+    the very cross-document replacement this guard exists to refuse land: measured on the
+    two-document batch whose turns share one sentence, the pair stamped `[None, None]` and
+    `supersede_pairs` still held one entry. So in a multi-source batch the both-unstated
+    arm returns ``False`` — the fail-safe direction, since a NAND for two same-source
+    statements over-records a conflict while a CORRECTS edge across two parties is a write
+    the ruling forbids outright.
+
+    ⛔ **WHAT THE REFUSAL IS RECORDED AS, AND WHY IT IS NOT ``held``.** Every refusal here
+    becomes a CONTRADICTION rather than an abstention — for a stated side against an
+    UNSTATED one, and for BOTH sides unstated in a batch that names more than one source.
+    A NAND records that the two statements cannot stand as an update of one another, while
+    ``held`` records NOTHING and additionally vetoes the extraction arm's own declared
+    NANDs on the pair — the silent-drop direction `#14910` measured. The receipt names
+    WHICH case it was, so "different sources" is never claimed for a pair that states none.
     """
     if scope.get("same_author") is False:
         return False
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
+    #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
+    #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
+    #: that spells its identities `doc_id` graded SINGLE-source here and its one-sided
+    #: pair was allowed to replace — `#14924`'s "missing attribution → conflict" failing
+    #: open, one spelling away from the fix made one function over.
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
     if src_a or src_b:
         # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
         # multi-document caller that labels SOME items would otherwise still cross
         # documents — the risky direction — so an unstated side now refuses the
         # replacement rather than assuming it.
         return bool(src_a and src_b and str(src_a) == str(src_b))
-    return True
+    return not scope.get("multi_source")
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
@@ -2655,6 +2992,20 @@ _CROSS_SOURCE_PROVENANCE = (
     "party's claim. Two IMPERSONAL standing records disagreeing on one factual slot is "
     "`contradiction`; a person's report, or a record set against an unattributed world "
     "fact, is `neutral`."
+)
+
+#: ⛔ ONE SIDE STATED, ONE SIDE NOT — a THIRD provenance fact, and it is not
+#: "different sources" (#16005 review, measured). The pair carries a source on one row and
+#: NOTHING on the other, so the honest statement is that sameness cannot be SHOWN — and the
+#: receipt already said exactly that (:func:`_triage_one`'s one-sided arm) while the hint the
+#: model reads said "DIFFERENT authors/sources: never replacement", which is a fact the row
+#: does not carry. The two arms are the same refusal, so the hint and the receipt must name
+#: the same case.
+_ONE_SIDED_PROVENANCE = (
+    "One side states no source, so sameness cannot be shown between them — a replacement "
+    "needs a standing source on BOTH sides, and an unstated side is not the same source. "
+    "Two IMPERSONAL standing records disagreeing on one factual slot is `contradiction`; "
+    "a person's report, or a record set against an unattributed statement, is `neutral`."
 )
 
 
@@ -2871,6 +3222,20 @@ def _ordered_identity(text: object) -> str:
     return " ".join("".join(out).split())
 
 
+def _one_line(value: Any) -> str:
+    """Collapse ALL whitespace in one statement to single spaces.
+
+    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
+    so a statement whose own text contains a line starting ``B: `` makes the
+    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
+    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
+    boundary. Flattening each side at the point the pair is built leaves exactly
+    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
+    for the judge anyway, so nothing is lost.
+    """
+    return " ".join(str(value or "").split())
+
+
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """The provenance sentence the seam's user message carries — the model's ONE hint.
 
@@ -2880,23 +3245,55 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     has no room to work it out, and it is ENFORCED in code below (:func:`_triage_one`'s
     Guard 5): a prompt is a hint, a hard invariant is a gate.
 
-    ⛔ The sentence is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`) so the
-    two cross-source arms cannot drift apart, and so its SCOPE is argued once, next to the
-    ruling's boundary — the defect this closes is an instruction that told the model to
-    write a conflict on the report class the ruling excludes (see the constant's docstring).
+    ⛔ Each cross-source shape is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`
+    for two STATED-and-different sides, :data:`_ONE_SIDED_PROVENANCE` when only one side
+    states a source) so the hint and the receipt cannot drift apart, and so each SCOPE is
+    argued once, next to the ruling's boundary — the defect this closes is an instruction that
+    told the model to write a conflict on the report class the ruling excludes (see the
+    constants' docstrings).
 
-    The three shapes are named apart because two of them are measurements and one is an
-    assumption (:func:`_same_source`'s both-unstated arm). A caller whose items carry no
-    source identity is not told "same source" — it is told that nothing distinguishes
-    the sides, which is what the code then relies on.
+    The FIVE sentences are named apart because four are measurements (SAME, two STATED and
+    different, ONE side stated, and NEITHER stated in a batch that names more than one —
+    the last being the batch fact :func:`_names_more_than_one_source` reads) and one is an
+    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only ONE
+    source). A caller whose items carry no source identity is not told "same source" — it
+    is told that nothing distinguishes the sides, unless the batch itself names more than
+    one, in which case the unstated side is told that absence is not sameness.
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
-    if src_a and src_b and str(src_a) == str(src_b):
-        return "SAME standing source/conversation."
-    if src_a or src_b:
+    #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
+    #: and the gate cannot disagree about whether a side states a source (#16005 review).
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
+    if src_a and src_b:
+        if str(src_a) == str(src_b):
+            return "SAME standing source/conversation."
         return _CROSS_SOURCE_PROVENANCE
+    if src_a or src_b:
+        # ⛔ ONE SIDE UNSTATED: the row does NOT carry "different sources", so telling the
+        # model it does would state a fact the pair does not have — the same defect the
+        # receipt was fixed for (`#16005` review, measured: stamps `['docA', None]` were
+        # told "DIFFERENT authors/sources" while the receipt said "ONE side states no
+        # source"). `_same_source` refuses here for the SAME reason: sameness cannot be
+        # shown, which is a different claim from difference.
+        return _ONE_SIDED_PROVENANCE
+    if scope.get("multi_source"):
+        # ⛔ NEITHER SIDE STATED A SOURCE IN A BATCH THAT NAMES MORE THAN ONE — which is
+        # what an AMBIGUOUS or unanchorable item looks like (`#16005` review). Telling the
+        # model "one conversation" here would state the opposite of what the code then
+        # enforces (:func:`_same_source` refuses the replacement), so the hint says what
+        # the gate does and the model is not invited into a replacement it cannot have.
+        #: ⛔ THE HINT NAMES THE FACT AND THE REFUSAL, AND IN THIS ARM IT DOES NOT NAME THE
+        #: LABEL THIS PAIR WILL BE RECORDED AS (#16005 review). `contradiction` is a
+        #: NAND-WRITING verdict (:data:`NAND_WRITING_VERDICTS`),
+        #: so naming it invites a model that would answer `neutral` into writing a NAND
+        #: between two statements nobody asserted to be in conflict — the fabrication
+        #: direction, and it adds no protection: an answer of `replacement` reaches the
+        #: same refusal. Which label the gate records is the gate's decision, not the
+        #: model's prompt.
+        return ("Neither side states a source, and this batch names more than one — an "
+                "unstated side is not the same source, so a replacement is not available "
+                "between them.")
     return ("No source identity distinguishes the two sides (treat them as one "
             "conversation; a replacement still needs an explicit update cue).")
 
@@ -2907,6 +3304,7 @@ def _triage_one(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
     constraints: Sequence[Any] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
     """One pair's verdict + the cosine baseline it is reported against.
 
@@ -2937,12 +3335,15 @@ def _triage_one(
     3. **Guard 3 — no model, no guess** — with neither a ``decider`` nor an ``escalate``
        callable the pair is HELD and nothing is written.
     4. **Guard 4 — the unified 4-way seam** when a model is supplied — one question, four
-       labels, with provenance stated. Both the ``jev`` rung and the caller's ``escalate``
-       model are accepted and are offered the SAME PAIR TEXT and the SAME LABEL SET; ⛔ they are
-       NOT asked identical instructions — ``jev`` goes through
-       ``s2_decision_seam.classify_tail``'s kind-classification wording, and the relation legend
-       the 2-stage judge was validated on lives only in :func:`llm_choice.ask`, which is the
-       ``escalated`` shape.
+       labels, with provenance stated. Both the ``jev`` rung
+       (:func:`~tortoise.s2_decision_seam.dispatch_decider` → ``nli_choose``) and the
+       caller's ``escalate`` model (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2
+       reasoned confirmation (and ``#15835``'s ``NEWER:`` direction gate) on every
+       proposed graph-mutating label; an unconfirmed ``decider`` with no confirm callable
+       fails closed to ``held`` (``#15834``). ⛔ SCOPED to the ``escalated`` half: it
+       holds *when the slot is built by* :func:`llm_choice.as_escalate` (how production
+       builds it); a hand-rolled bare callable is the documented caller contract and is
+       trusted — see ``_ask``'s rung docstring and ``#16103``.
     5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
        different sources is DOWNGRADED to ``contradiction``. Different sources never
        replace each other (#14924): the prompt is told, and the gate enforces it anyway.
@@ -3114,24 +3515,76 @@ def _triage_one(
     # Section-qualified id: indices restart per section, so a points pair and an
     # events pair both read `nli:0-1` and ONE answer was applied to both questions.
     provenance = _provenance_line(a, b, scope)
+    # ⛔ ONE LINE PER STATEMENT, so the A/B delimiter is UNAMBIGUOUS BY CONSTRUCTION.
+    # The pair is joined with "\n" while `content` arrives only `.strip()`ped, so a
+    # statement whose own text carries a line starting "B: " makes the delimiter
+    # ambiguous — whichever anchor `_nli_text` picks then splits INSIDE a statement
+    # (`find` inside A, `rfind` inside B), and the Stage-1 judge is fed a wrong A/B
+    # boundary. Both sides are flattened for the judge anyway, so collapsing here
+    # leaves exactly ONE "\nB: " in the pair. MEASURED (`#15834` review): with this
+    # guard 154 betas survive the fixture below, without it 61. ⛔ It looks redundant
+    # beside `_nli_text`'s own `" ".join(...)` — it is not, because that flattening
+    # runs AFTER the split.
     answer, rung, choice = _ask(
         f"nli:{a.get('section')}:{a.get('index')}-"
         f"{b.get('section')}:{b.get('index')}",
-        f"A: {a.get('content')}\nB: {b.get('content')}\n\nProvenance: {provenance}",
-        list(TRIAGE_LABELS), decider=decider, escalate=escalate)
+        f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
+        f"Provenance: {provenance}",
+        list(TRIAGE_LABELS), decider=decider, escalate=escalate,
+        confirm=confirm)
     record["choice"] = choice
     record["rung"] = rung
     if answer is None:
+        if choice.get("unconfirmed_write_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and no Stage-2 confirm model was wired "
+                "— held rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_unconfirmed_held"):
+            held_evidence = (
+                "the escalate slot proposed "
+                f"{choice.get('proposed_unconfirmed_escalate')!r}, which mutates "
+                "the graph, and the slot DECLARED it does not confirm writes "
+                "(``confirms_on_write=False``) — held rather than writing "
+                "unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_declined_confirm"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and the wired escalate slot DECLARED it "
+                "does not confirm writes (``confirms_on_write=False``) — held "
+                "rather than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("confirm_held"):
+            held_evidence = (
+                f"the decider proposed {choice.get('stage1_proposed')!r}, and "
+                "Stage-2 confirmation returned no usable label — held rather "
+                "than writing unconfirmed (#14198/#15834)"
+            )
+        else:
+            held_evidence = (
+                "the deterministic guards did not decide and the triage "
+                "returned no label — reported as unresolved, never as a "
+                "clean negative"
+            )
         record |= {
             "verdict": "held", "label": None, "band": "held",
-            "evidence": ("the deterministic guards did not decide and the triage "
-                         "returned no label — reported as unresolved, never as a "
-                         "clean negative"),
+            "evidence": held_evidence,
         }
         stats["held"] += 1
     else:
         verdict = NLI_SUPERSEDE if answer == _PROMPT_SUPERSEDE else str(answer)
-        evidence = f"triage answered {answer} at the {rung} rung"
+        if choice.get("stage2_confirmed"):
+            if choice.get("stage2_overridden"):
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung "
+                    f"(Stage-2 corrected from {choice.get('stage1_proposed')})"
+                )
+            else:
+                evidence = f"triage answered {answer} at the {rung} rung (Stage-2 confirmed)"
+        else:
+            evidence = f"triage answered {answer} at the {rung} rung"
         if verdict == NLI_SUPERSEDE and _same_source(a, b, scope) is False:
             # ⛔ GUARD 5, THE HARD INVARIANT (#14924 owner ruling). The provenance
             # sentence above TELLS the model; this ENFORCES it. A prompt is a hint and
@@ -3142,10 +3595,52 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            evidence = (
-                f"triage answered {answer} at the {rung} rung, but the two sides are "
-                "DIFFERENT sources and different sources never replace each other — "
-                "recorded as a contradiction instead")
+            #: ⛔ THE RECEIPT READS THE SAME THREE KEYS THE GATE AND THE HINT DO
+            #: (:func:`_clean_source_ref`), or a `doc_id`-spelled pair is refused by the
+            #: gate and then described as "neither side states a source" when one side
+            #: plainly does (#16005 review, measured).
+            _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+            if not _a_src and not _b_src:
+                # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
+                # sides are unstated, so "different sources" is not known — and neither
+                # is "one side states no source" (there is no stated side at all). What
+                # supplied the refusal is the SCOPE: `same_author is False` states the
+                # difference there, otherwise the batch is multi-source. (#16005 review)
+                if scope.get("same_author") is False:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "are DIFFERENT authors/sources, so the replacement is refused — "
+                        "recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
+            elif not _a_src or not _b_src:
+                #: ONE side unstated: sameness cannot be SHOWN, which is not the same
+                #: claim as "different sources" (#16005 review).
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but ONE side states "
+                    "no source, so sameness cannot be shown and the replacement is "
+                    "refused — recorded as a contradiction instead")
+            else:
+                #: BOTH sides stated and `_same_source` refused — but a stated EQUALITY
+                #: with `same_author is False` reaches here too (that arm refuses before
+                #: it compares sources), and calling those "DIFFERENT sources" would
+                #: misname the difference the scope actually states (#16005 review).
+                _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+                if str(_a_src) == str(_b_src):
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "share a standing source and are DIFFERENT authors/sources, so "
+                        "the replacement is refused — recorded as a contradiction "
+                        "instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two "
+                        "sides are DIFFERENT sources and different sources never "
+                        "replace each other — recorded as a contradiction instead")
         record |= {"verdict": verdict, "label": verdict, "band": "choice",
                    "evidence": evidence}
         stats[rung if rung in ("jev", "escalated") else "jev"] += 1
@@ -3280,6 +3775,31 @@ def veto_held_operators(
     return kept, refused
 
 
+def _bounded_confirm(
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None,
+    budget: dict,
+) -> Callable[[str, str, Sequence[str], str], str | None] | None:
+    """Wrap a Stage-2 confirm callable behind the SAME per-capture ceiling (#15834).
+
+    A refused confirmation answers ``None``, which :func:`_ask` reads as
+    fail-closed ``held`` (never falling back to an unconfirmed Stage-1 write),
+    and ``budget["exhausted"]`` records the ceiling on the capture receipt.
+    """
+    if confirm is None:
+        return None
+
+    def bounded(item_id: str, text: str, offered: Sequence[str],
+                proposed: str) -> str | None:
+        used = int(budget.get("calls") or 0)
+        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+            budget["exhausted"] = True
+            return None
+        budget["calls"] = used + 1
+        return confirm(item_id, text, offered, proposed)
+
+    return bounded
+
+
 def _bounded_escalate(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     budget: dict,
@@ -3293,6 +3813,11 @@ def _bounded_escalate(
     escalation answers ``None``, which every caller already reads as "this rung did
     not answer" → the decision is ``held`` (writes nothing), and
     ``budget["exhausted"]`` says the ceiling — not the model — is why.
+
+    When ``escalate`` carries ``.confirm_write`` (:func:`llm_choice.as_escalate`),
+    the wrapper propagates it behind the SAME ``budget`` so Stage-2 confirmations
+    of ``decider`` proposals cannot exceed ``MAX_ESCALATE_CALLS_PER_CAPTURE``
+    either (``#15834``).
     """
     if escalate is None:
         return None
@@ -3305,6 +3830,17 @@ def _bounded_escalate(
         budget["calls"] = used + 1
         return escalate(item_id, text, offered)
 
+    raw_confirm = getattr(escalate, "confirm_write", None)
+    if callable(raw_confirm):
+        bounded.confirm_write = _bounded_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+    # ⛔ PROPAGATE THE TRI-STATE MARKER (#15834). Wrapping the slot must not silently
+    # erase what it declares: `_ask` holds a mutating answer from a slot that
+    # declares ``confirms_on_write is False``, and a wrapper that dropped the
+    # attribute would make every bounded slot read as unmarked — i.e. trusted —
+    # which is the one case the check exists to catch. Only copied when the slot
+    # declares it, so a hand-rolled callable stays unmarked on purpose.
+    if hasattr(escalate, "confirms_on_write"):
+        bounded.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
     return bounded
 
 
@@ -3407,6 +3943,7 @@ def dispatch_connections(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -3451,6 +3988,7 @@ def dispatch_connections(
     #: across them (`_bounded_escalate`).
     escalate_budget: dict = {"calls": 0, "exhausted": False}
     bounded_escalate = _bounded_escalate(escalate, escalate_budget)
+    bounded_confirm = _bounded_confirm(confirm, escalate_budget)
     stats: dict = {
         "entities": 0,
         "no_candidate": 0,
@@ -3467,6 +4005,28 @@ def dispatch_connections(
         "store_parents_used": [],
         "store_partners_used": [],
     }
+    #: ⛔ BEFORE ANY READER, AND GUARDED LIKE EVERY OTHER READ HERE. A one-shot
+    #: `points`/`events`/`relations` is exhausted by whichever stage touches it first, so
+    #: the remaining stages see an EMPTY batch and the receipt reads clean over rows never
+    #: examined (`#16005` review, measured). `edus` is deliberately NOT in
+    #: :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
+    #: `extractor_v2` owns it, `#15999`), so naming it would claim a read that does not
+    #: happen.
+    #: ⛔ AND THE CALL IS GUARDED, NOT ONLY THE ITERATION (#16005 review, measured). It sat
+    #: outside every `try`, so a section whose iteration RAISED (a generator streaming from
+    #: a dead driver) propagated out of a function whose own docstring promises "Never
+    #: raises: a dispatch failure must not lose a capture" — the same shape `#14978` review
+    #: F5 fixed for the declared-relations loader. A malformed section (`points: 42`) raised
+    #: `TypeError` the same way.
+    try:
+        embed_list = _materialised_sections(embed_list)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: the batch's sections could not be read "
+            f"({type(exc).__name__}: {exc}) — no connection was proposed for "
+            "this capture")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -3475,7 +4035,7 @@ def dispatch_connections(
             "read, so no connection was proposed — a dispatch must not invent "
             "the vocabulary it is constrained by")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     try:
         entities = batch_entities(embed_list)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
@@ -3484,11 +4044,11 @@ def dispatch_connections(
             f"({type(exc).__name__}: {exc}) — no connection was proposed for "
             "this capture")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     stats["entities"] = len(entities)
     if not entities:
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 
@@ -3570,7 +4130,18 @@ def dispatch_connections(
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
             scopes, decider=decider, escalate=bounded_escalate,
-            constraints=constraints)
+            constraints=constraints,
+            confirm=bounded_confirm,
+            #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
+            #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
+            #: item is AMBIGUOUS, the turns still named several sources and no item carries
+            #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
+            #: not from `scopes`, because `nand_candidates` drops already-seen assertions
+            #: and could lose the second source (#16005 review).
+            multi_source=(bool(embed_list.get("_multi_source"))
+                          or _names_more_than_one_source(
+                              [*(embed_list.get("points") or ()),
+                               *(embed_list.get("events") or ())])))
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "
