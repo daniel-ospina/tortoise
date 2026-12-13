@@ -4526,6 +4526,64 @@ def test_the_reapply_set_covers_every_record_migration_after_the_base_shape():
             f"{name} is excluded but is not a post-base record migration")
 
 
+def test_every_reapplied_key_property_declaration_keys_every_admitted_label():
+    """A re-applied `node_identity.key_property` CASE must key EVERY live label.
+
+    `ALTER TABLE … DROP COLUMN …, ADD COLUMN … GENERATED … NOT NULL` computes the
+    new value for every EXISTING row, so a label the CASE does not name yields
+    NULL and the file dies with `NotNullViolation: column "key_property" of
+    relation "node_identity" contains null values`. Every file in
+    `RECORD_REAPPLY_STEPS` therefore runs against a container that may already
+    hold rows of ANY label the live CHECK admits — including labels a LATER
+    migration added than the file itself was written against.
+
+    Measured (#15783, required check `test-record-postgres`): SKOS `Concept` rows
+    are seeded on the first record write, and the three files that re-declare this
+    CASE before `#15781` named only the six original labels — so the first
+    re-apply AFTER a Concept row existed raised, and every record suite on the
+    container ERRORed at its module `schema` fixture (~150 legs, one cause). A
+    schema-time failure needs no armed DB to pin, which is why this is static.
+
+    Derived, never restated: the label set comes from `key_properties()` (the
+    DDL's LAST declaration, i.e. the contract the record reads bind), so adding a
+    label to `node_identity` extends this check automatically.
+    """
+    contract = record_projection.key_properties()
+    assert "Concept" in contract, (
+        "vacuity guard: the foundation migration's `Concept -> id` declaration "
+        f"is not visible to key_properties(): {sorted(contract)}")
+    expected = set(contract)
+
+    incomplete: dict[str, list[str]] = {}
+    re_declaring = 0
+    for path, _why in RECORD_REAPPLY_STEPS:
+        sql = path.read_text(encoding="utf-8")
+        blocks: list[str] = []
+        for anchor in record_projection._KEY_PROPERTY_ANCHOR_RE.finditer(sql):
+            start = anchor.end()
+            end = sql.find("END", start)
+            if end > start:
+                blocks.append(sql[start:end])
+        if not blocks:
+            continue
+        re_declaring += 1
+        labels = {label for label, _col in
+                  record_projection._KEY_PROPERTY_WHEN_RE.findall(blocks[-1])}
+        missing = sorted(expected - labels)
+        if missing:
+            incomplete[path.name] = missing
+
+    assert re_declaring, (
+        "no re-applied migration re-declares `node_identity.key_property` — this "
+        "check is vacuous")
+    assert not incomplete, (
+        "a re-applied migration re-declares `node_identity.key_property` without "
+        "a key for every label the table admits. On a container that already "
+        "holds one such row, its `ADD COLUMN … GENERATED … NOT NULL` raises "
+        "`NotNullViolation` and takes EVERY record suite down with it "
+        f"(#15783, test-record-postgres): {incomplete}")
+
+
 def _tables_added_since_the_reapply_set() -> list[str]:
     """The record tables a container migrated by an OLDER tree does not have.
 
