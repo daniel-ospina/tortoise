@@ -4270,11 +4270,21 @@ def install_capture(
     refusal = _workspace_dir_refusal(harness, scope, root, home)
     if refusal is not None:
         return InstallResult(harness, error=refusal)
-    ag_target_root = (
-        antigravity_workspace_root(Path(root))
-        if harness == "antigravity" and scope == "workspace"
-        else None
-    )
+    # ⛔ THE ROOT EXPANSION IS A RAISE SITE, so it sits inside a boundary like
+    # every other resolution here: `Path(root).expanduser()` raises on a
+    # literal/relative `$HOME` (the raise-set `hook_install.default_root`
+    # documents), and uncaught it turned `record on --scope workspace --dir
+    # '~/repo'` into a traceback instead of an InstallResult (#16098 review).
+    try:
+        ag_target_root = (
+            antigravity_workspace_root(Path(root))
+            if harness == "antigravity" and scope == "workspace"
+            else None
+        )
+    except MemoryError:
+        raise
+    except Exception as e:
+        return _install_failed(harness, e)
     if harness == "claude":
         try:
             result = _install_claude(
