@@ -382,8 +382,14 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
     with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
         body = _delete(tc)
 
-    residue = [r for r in caplog.records
-               if "#10297" in r.getMessage() or SID in r.getMessage()]
+    # ⛔ THE `#10297` HALF ONLY. `or SID in r.getMessage()` also matched ANY
+    # warning naming the session (e.g. the SESSION-READ lanes' own
+    # `"session %s: %s"` at hosted_api's `served_turn_count` refusal), so a
+    # mutant that moved the residue report elsewhere — or dropped it and left a
+    # different session-naming warning in the delete path — stayed green. The
+    # issue tag is what identifies the message that reports THIS residue
+    # (#10297 review P3, tightened rather than left as a two-way escape).
+    residue = [r for r in caplog.records if "#10297" in r.getMessage()]
     assert residue, (
         "a failed record read left the turn rows in the system of record and "
         "reported NOTHING — the residue is unattributable from the logs "
