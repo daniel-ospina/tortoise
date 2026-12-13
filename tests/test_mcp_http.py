@@ -21,7 +21,6 @@ import json
 import tempfile  # noqa: F401
 import threading
 import time
-from typing import ClassVar
 
 import pytest
 
@@ -3665,6 +3664,17 @@ class TestAgentEnableToolHolderRefusals:
 # customer's agent actually calls.
 
 
+def _assert_hosted_ref(value) -> None:
+    """The #15356 customer contract is the `err_` PREFIX, not the id's width.
+
+    #16026 review: pinning `err_[0-9a-f]{12}` across ~20 assertions makes widening
+    the id a twenty-site edit for a behaviour that did not change — the shape-pin
+    the repo's test rule exists to stop.
+    """
+    assert isinstance(value, str) and value.startswith("err_"), value
+    assert len(value) > len("err_") + 3, value
+
+
 @pytest.fixture
 def hosted_mcp():
     """mcp_server with the ContextVars a HOSTED MULTI-TENANT request carries."""
@@ -3710,7 +3720,7 @@ class TestHostedSafeBoundary16026:
 
     def test_a_foreign_exception_fails_closed_on_hosted(self, hosted_mcp):
         out = hosted_mcp._safe(_raises(RuntimeError(self.RAW_UPSTREAM)))
-        assert re.fullmatch(r"err_[0-9a-f]{12}", out["error_ref"]), out
+        _assert_hosted_ref(out["error_ref"])
         blob = json.dumps(out)
         for leak in ("deepseek", "Payment Required", "Key limit exceeded",
                      "https://"):
@@ -3737,12 +3747,27 @@ class TestHostedSafeBoundary16026:
         assert "kind must be one of" in out["error"], out
         assert "error_ref" not in out, out
 
+    def test_a_validation_error_quoting_the_callers_own_url_stays_readable(
+            self, hosted_mcp):
+        """#16026 review cycle 1: the caller's OWN url or path is not evidence that
+        the message is ours. `_safe` must not turn "Source … does not exist" into a
+        server fault the agent is told to retry."""
+        out = hosted_mcp._safe(_raises(
+            ValueError("Source https://acme.example/doc does not exist")))
+        assert "does not exist" in out["error"], out
+        assert "error_ref" not in out, out
+
+        out = hosted_mcp._safe(_raises(
+            ValueError("no such file: /tmp/report.csv")))
+        assert "no such file" in out["error"], out
+        assert "error_ref" not in out, out
+
     def test_a_config_value_error_fails_closed_on_hosted(self, hosted_mcp):
         """A `ValueError` that names a server switch is a deployment fault wearing
         the validation class — that one fails closed with a ref."""
         out = hosted_mcp._safe(_raises(
             ValueError("DEEPSEEK_API_KEY is not configured — set it and restart")))
-        assert re.fullmatch(r"err_[0-9a-f]{12}", out["error_ref"]), out
+        _assert_hosted_ref(out["error_ref"])
         assert "DEEPSEEK_API_KEY" not in json.dumps(out), out
 
     def test_quota_check_fault_fails_closed_on_hosted(self, hosted_mcp):
@@ -3751,27 +3776,32 @@ class TestHostedSafeBoundary16026:
         out = hosted_mcp._safe(_raises(
             QuotaCheckError("registry row for team X is missing in table teams")))
         assert out["code"] == hosted_mcp.ERR_QUOTA_SERVER, out
-        assert re.fullmatch(r"err_[0-9a-f]{12}", out["error_ref"]), out
+        _assert_hosted_ref(out["error_ref"])
         assert "registry row" not in json.dumps(out), out
 
 
 class TestHostedIngestBoundary16026:
     """#16026 threat class 5: the BYOK notice must not reach a hosted tenant."""
 
-    _RECEIPT: ClassVar[dict] = {
-        "source_url": "https://example.test/doc",
-        "title": "doc",
-        "status": "stored_no_extractor",
-        "points": 0,
-        "operators": 0,
-        "sections": 0,
-        "point_ids": [],
-        "failed_sections": [],
-        "capture_redactions": 0,
-        "warnings": [
-            "document source registered, but no LLM extractor provider is "
-            "configured; set an extractor provider key to extract claims"],
-    }
+    @staticmethod
+    def _receipt() -> dict:
+        """A keyless ingest receipt — its warning taken from the SDK's OWN
+        constant (#16026 review: a hand-copy lets a reworded SDK sentence leave
+        this suite green while the leak returns)."""
+        from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+        return {
+            "source_url": "https://example.test/doc",
+            "title": "doc",
+            "status": "stored_no_extractor",
+            "points": 0,
+            "operators": 0,
+            "sections": 0,
+            "point_ids": [],
+            "failed_sections": [],
+            "capture_redactions": 0,
+            "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
+        }
 
     @pytest.mark.parametrize("arm", [
         {"text": "a document body"},
@@ -3782,7 +3812,7 @@ class TestHostedIngestBoundary16026:
             self, arm, hosted_mcp, monkeypatch):
         sdk = type("_S", (), {
             "ingest_knowledge": staticmethod(
-                lambda **_kw: json.loads(json.dumps(self._RECEIPT)))})()
+                lambda **_kw: self._receipt())})()
 
         monkeypatch.setattr(hosted_mcp, "_get_org_sdk", lambda: sdk)
         monkeypatch.setattr(hosted_mcp, "_enforce_quota", lambda *a, **k: None)
@@ -3791,14 +3821,14 @@ class TestHostedIngestBoundary16026:
         assert not isinstance(out, hosted_mcp._SafeError), out
         blob = json.dumps(out)
         assert "set an extractor provider key" not in blob, out
-        assert any(re.fullmatch(r".*err_[0-9a-f]{12}.*", w) for w in out["warnings"]), out
+        assert any("err_" in w for w in out["warnings"]), out
         assert out["status"] == "stored_no_extractor", out
 
     def test_the_self_host_receipt_keeps_the_byok_notice(
             self, selfhost_mcp, monkeypatch):
         sdk = type("_S", (), {
             "ingest_knowledge": staticmethod(
-                lambda **_kw: json.loads(json.dumps(self._RECEIPT)))})()
+                lambda **_kw: self._receipt())})()
 
         monkeypatch.setattr(selfhost_mcp, "_get_org_sdk", lambda: sdk)
         monkeypatch.setattr(selfhost_mcp, "_enforce_quota", lambda *a, **k: None)
@@ -3862,11 +3892,12 @@ class TestHostedCaptureBoundary16026:
         # NOT a quota refusal: a foreign 402 is the provider's billing state.
         assert out.get("code") != capture_rig[0].ERR_QUOTA, out
         assert out["status"] == 500, out
-        assert re.fullmatch(r"err_[0-9a-f]{12}", out["error_ref"]), out
+        _assert_hosted_ref(out["error_ref"])
         assert "Payment Required" not in json.dumps(out), out
         # ...and the per-harness sub-line gets the ref, never the provider's words.
         assert recorded and "Payment Required" not in json.dumps(recorded), recorded
-        assert "err_" in recorded[0][-1], recorded
+        _assert_hosted_ref(recorded[0][-1].split("(")[-1].split(")")[0])
+        assert "internal capture error" in recorded[0][-1], recorded
 
     def test_a_real_quota_refusal_still_reports_err_quota(self, capture_rig):
         from fastapi import HTTPException
@@ -3912,7 +3943,7 @@ class TestHostedRecordingBoundary16026:
             "ACL provisioning failed: host=graph:6379 https://internal.example/v1")
         out = ms.tortoise_graph_set_recording(recording=True)
         assert out["status"] == 500, out
-        assert re.fullmatch(r"err_[0-9a-f]{12}", out["error_ref"]), out
+        _assert_hosted_ref(out["error_ref"])
         assert "internal.example" not in json.dumps(out), out
         assert "6379" not in json.dumps(out), out
 

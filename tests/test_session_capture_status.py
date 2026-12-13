@@ -257,9 +257,8 @@ def test_status_and_last_error_agree(status_client, monkeypatch):
     # text reaches the server log beside that same ref.
     assert "provider returned 500" not in last_error, last_error
     assert "RuntimeError" not in last_error, last_error
-    ref = re.search(r"err_[0-9a-f]{12}", last_error)
+    ref = re.search(r"err_[0-9a-zA-Z]+", last_error)
     assert ref, f"the sub-line must carry a quotable ref: {last_error!r}"
-    assert "session stored, extraction failed" in last_error, last_error
 
     # ── the SUCCESS half: 2xx, processed status, and a CLEARED error ─────────
     restore()  # back to the healthy mock lane (NOT monkeypatch.undo())

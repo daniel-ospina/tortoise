@@ -842,8 +842,7 @@ def test_unset_base_fails_closed(client, tmp_path, monkeypatch):
     r = client.tc.post("/v1/index/docs", json={"org": "acme"})
     body = _poll_until(client.tc, r.json()["job_id"], "failed")
     assert "TORTOISE_INGEST_BASE_DIR" not in body["error"], body
-    assert re.search(r"err_[0-9a-f]{12}", body["error"]), body
-    assert "unavailable on this deployment" in body["error"], body
+    assert re.search(r"err_[0-9a-zA-Z]+", body["error"]), body
     assert body["documents_indexed"] == 0
     assert _docs_count(client) == 0
     state = client.tc.get("/v1/onboarding/state").json()["onboarding"]

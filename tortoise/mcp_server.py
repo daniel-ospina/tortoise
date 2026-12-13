@@ -34,6 +34,12 @@ from tortoise.sdk import (TortoiseSDK, _type_text,
 # `recall_state`'s own defaults mirror), and this module ALIASES it rather than
 # keeping a second copy that could drift from the `recall=True` arm's resolution.
 from tortoise.sdk import RECALL_STATE_PRESET
+#: ⛔ #16026: the BYOK notice on a keyless ingest receipt is the SDK's OWN
+#: sentence — imported, never copied. A hand-copied prefix goes stale the moment
+#: the SDK rewords it, and the failure is silent and fail-OPEN (a tenant starts
+#: seeing "set an extractor provider key" again with every test still green).
+#: Same one-owner rule `hosted_errors` follows for `_CAPTURE_NO_PROVIDER_WARNING`.
+from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
 # ⛔ THE b13-last-door ARCHIVE'S RESTORE DEPENDENCIES (#14919). The frozen handler at
 # `archive/mcp-tools/b13-last-door/tortoise_ingest.py` carries the banner
 # `# ── verbatim from tortoise/mcp_server.py`, and the archive's restore recipe re-inserts
@@ -4480,9 +4486,11 @@ def _safe(fn, *args, **kwargs):
         hint = _code_freshness.staleness_hint(e)
         # #16026: a symbol-drift hint names our own module/function — a
         # server-side fact with no action a tenant can take. Hosted therefore
-        # falls through to the boundary below (which fails closed with a ref and
-        # logs the hint), while self-host/stdio keeps the full hint, which is
-        # written FOR them.
+        # falls through to the boundary below, while self-host/stdio keeps the
+        # full hint, which is written FOR them. The hosted arm passes the hint
+        # into the fault record, so the one MEASURED drift diagnosis (#9494) is
+        # still in front of the operator — it is a derived string, not an
+        # exception attribute, so it cannot be recovered from `e`.
         if hint is not None and not _is_hosted_mcp():
             return _SafeError({"error": f"{_scrub_error(str(e))}\n\n{hint}",
                                "stale_server": True})
@@ -4528,12 +4536,21 @@ def _safe(fn, *args, **kwargs):
             # fixing its call, so they stay readable. A ``ValueError`` that names
             # our infrastructure or carries an exception-shaped message is a
             # server-config fault wearing the same class, and THAT fails closed.
+            # ⛔ AND the user-input half may quote the CALLER'S OWN url or path
+            # (`ValueError(f"Source {url} does not exist")`), which is not
+            # evidence that the text is ours — hence
+            # `ignore_url_and_path_shapes=True`. What still fails closed is a
+            # server fact: a `TypeName:` message, a provider key name, a
+            # `TORTOISE_*` switch.
             if isinstance(e, ValueError) and not has_internal_error_markers(
-                    str(e)):
+                    str(e), ignore_url_and_path_shapes=True):
                 return _SafeError({"error": _scrub_error(str(e))})
             _ref = record_hosted_fault(
-                surface="mcp_tool_exception", raw=e,
-                org_id=_current_org_id.get(), exc_info=True)
+                surface="mcp_tool_exception",
+                raw=f"{e}\n\n{hint}" if hint is not None else e,
+                org_id=_current_org_id.get(),
+                extra_tags={"code_freshness": hint} if hint is not None else None,
+                exc_info=True)
             return _SafeError({
                 "error": ("The operation could not be completed on the "
                           f"server ({_ref}). Retry it — if this continues, "
@@ -11917,15 +11934,6 @@ def tortoise_graph_set_recording(recording: bool | None,
         })
 
 
-#: The SDK's BYOK notice on a keyless ingest receipt (``sdk.ingest_knowledge``,
-#: the ``stored_no_extractor`` status). Matched by PREFIX because the SDK builds it
-#: as a two-clause sentence and a tenant-visible paraphrase must not be what decides
-#: whether it is replaced. #16026: hosted replaces it — a tenant cannot set a server
-#: provider key, so the instruction is a deployment fact wearing customer words.
-_INGEST_NO_EXTRACTOR_WARNING_PREFIX = (
-    "document source registered, but no LLM extractor provider")
-
-
 def _sanitize_hosted_ingest_result(result):
     """#16026: a hosted ``tortoise_ingest_knowledge`` result, customer-safe.
 
@@ -11958,7 +11966,7 @@ def _sanitize_hosted_ingest_result(result):
     seen: set[str] = set()
     for raw in warnings:
         text = str(raw)
-        if text.startswith(_INGEST_NO_EXTRACTOR_WARNING_PREFIX):
+        if text == _INGEST_NO_EXTRACTOR_WARNING:
             ref = record_hosted_fault(
                 surface="mcp_ingest_no_extractor", raw=text, org_id=org_id,
                 level="warning")

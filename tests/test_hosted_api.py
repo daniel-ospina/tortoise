@@ -49,6 +49,14 @@ from tests._verdict import require_answered, verdict_client
 # patched verdict). Clamp assertions must use the REAL resolver, captured here
 # before any fixture runs.
 import tortoise.hosted_api as _ha_mod
+#: #16026: the boundary's OWN customer-safe sentences, imported rather than typed
+#: out — asserting the module's constant is a behaviour assertion ("this is the
+#: sentence a customer gets"), while a hardcoded copy turns a copyedit into a
+#: five-site edit for a behaviour that did not change.
+from tortoise.hosted_errors import (
+    _HOSTED_EXTRACTION_FALLBACK as hosted_err_sentence,
+    _HOSTED_POST_STEP_FALLBACK as hosted_warn_sentence,
+)
 
 _REAL_HEALTH_PROBE_INTERVAL = _ha_mod._health_probe_interval
 
@@ -3607,9 +3615,9 @@ class TestSessionCapture:
         # text, "RuntimeError: provider returned 500", goes to the log beside it).
         assert not any("provider returned 500" in e for e in body["errors"])
         assert not any("RuntimeError" in e for e in body["errors"])
-        assert any("Extraction could not be completed" in e
+        _assert_hosted_ref(body["error_ref"])
+        assert any(hosted_err_sentence.format(ref=body["error_ref"]) in e
                    for e in body["errors"]), body["errors"]
-        assert re.fullmatch(r"err_[0-9a-f]{12}", body["error_ref"]), body
         assert body["diagnostics"] == [], body["diagnostics"]
         assert body["warnings"] == [], "failure carries errors, never warnings"
         import tortoise.hosted_api as ha_mod
@@ -3648,9 +3656,9 @@ class TestSessionCapture:
         # #16026: same boundary as the v2 arm above — the raw
         # "RuntimeError: provider rate limited mid-run" is logged, not published.
         assert not any("RuntimeError" in e for e in body["errors"])
-        assert any("Extraction could not be completed" in e
+        _assert_hosted_ref(body["error_ref"])
+        assert any(hosted_err_sentence.format(ref=body["error_ref"]) in e
                    for e in body["errors"]), body["errors"]
-        assert re.fullmatch(r"err_[0-9a-f]{12}", body["error_ref"]), body
         assert body["warnings"] == [], "failure carries errors, never warnings"
         import tortoise.hosted_api as ha_mod
         sdk = ha_mod._make_sdk(namespace=TEST_ORG_ID)
@@ -3879,7 +3887,7 @@ class TestSessionCapture:
         assert b["diagnostics"] == [], b["diagnostics"]
         assert "no embed list produced" not in r.text
         # ...and the receipt carries a quotable ref instead.
-        assert re.fullmatch(r"err_[0-9a-f]{12}", b["error_ref"]), b
+        _assert_hosted_ref(b["error_ref"])
         # the report hook rides the errored hosted receipt
         assert b["report_url"].endswith(
             "issues/new?template=bug_report.yml"), b["report_url"]
@@ -15725,6 +15733,17 @@ def test_onboarding_registry_lane_classifies_control_plane_faults(monkeypatch):
 # half lives in `tests/test_mcp_http.py`.
 
 
+def _assert_hosted_ref(value) -> None:
+    """The #15356 customer contract is the `err_` PREFIX, not the id's width.
+
+    #16026 review: pinning `err_[0-9a-f]{12}` across ~20 assertions makes widening
+    the id a twenty-site edit for a behaviour that did not change — the shape-pin
+    the repo's test rule exists to stop.
+    """
+    assert isinstance(value, str) and value.startswith("err_"), value
+    assert len(value) > len("err_") + 3, value
+
+
 class TestHostedErrorBoundary16026:
     """Threat classes 1, 2, 6 and 7 on `POST /v1/sessions` and the job bodies."""
 
@@ -15752,7 +15771,15 @@ class TestHostedErrorBoundary16026:
                 "chain_notes": [], "link_before_create": [], "supersessions": [],
                 "warnings": [], "minted_kinds": [],
                 "errors": [self._UPSTREAM_ERROR],
-                "stats": {"llm": {"calls": 1}, "recovery": {}},
+                # ⛔ The extractor folds a RAW exception into its telemetry on
+                # exactly this failure (`extractor_v2` gap-fill), and the receipt
+                # copies `stats` verbatim — so this is the sibling field the
+                # boundary must reach (review cycle 1, P1).
+                "stats": {"llm": {"calls": 1}, "recovery": {},
+                          "partial_gap_fill": {
+                              "armed": True, "fired": False,
+                              "error": "ConnectError: 402 Payment Required at "
+                                       "https://api.deepseek.com/v1"}},
                 "error_census": {"upstream_payment_required": 1},
             }
 
@@ -15775,14 +15802,20 @@ class TestHostedErrorBoundary16026:
             assert leak not in r.text, (leak, r.text)
         assert body["diagnostics"] == [], body["diagnostics"]
         ref = body["error_ref"]
-        assert re.fullmatch(r"err_[0-9a-f]{12}", ref), body
+        _assert_hosted_ref(ref)
         # The unmapped extractor error has no curated headline → the generic
         # sentence, carrying the ref.
-        assert any("Extraction could not be completed" in e
+        assert any(hosted_err_sentence.format(ref=ref) in e
                    for e in body["errors"]), body["errors"]
         # The late warning became the post-step sentence, under the SAME ref.
-        assert any("A post-extraction step did not complete" in w
+        assert any(hosted_warn_sentence.format(ref=ref) in w
                    for w in body["warnings"]), body["warnings"]
+        # ...and so did the extractor's own telemetry: `stats` is copied onto the
+        # receipt verbatim, so the raw `TypeName: …` the gap-fill stage records
+        # there had to be reached too (review cycle 1, P1).
+        assert "partial_gap_fill" in body["stats"], body["stats"]
+        gap_error = body["stats"]["partial_gap_fill"].get("error")
+        assert gap_error == hosted_warn_sentence.format(ref=ref), gap_error
 
         # 2. The dashboard sub-line is built from the SANITIZED errors.
         state = _ha_mod._get_onboarding_state(TEST_ORG_ID)
@@ -15822,6 +15855,15 @@ class TestHostedErrorBoundary16026:
             coord.advance(TEST_ORG_ID, item, bi.BatchItemState.FAILED,
                           reason=reason)
 
+        # The status door is POLLED: the ref must be the same on every read of one
+        # unchanged failure, or the customer's quotable id changes under them and
+        # every poll re-logs the fault (review cycle 1, P2).
+        first = client.get(f"/v1/batches/{batch_id}").json()
+        second = client.get(f"/v1/batches/{batch_id}").json()
+        raw_first = {i["ref"]: i["reason"] for i in first["items"]}["/d/raw.md"]
+        raw_second = {i["ref"]: i["reason"] for i in second["items"]}["/d/raw.md"]
+        assert raw_first == raw_second, (raw_first, raw_second)
+
         for door in ("get", "cancel"):
             resp = (client.get(f"/v1/batches/{batch_id}") if door == "get"
                     else client.post(f"/v1/batches/{batch_id}/cancel"))
@@ -15832,7 +15874,7 @@ class TestHostedErrorBoundary16026:
                 assert leak not in payload, (door, leak, payload)
             by_ref = {i["ref"]: i for i in resp.json()["items"]}
             assert by_ref["/d/curated.md"]["reason"].startswith("non-UTF-8"), door
-            assert re.search(r"err_[0-9a-f]{12}", by_ref["/d/raw.md"]["reason"]), \
+            assert re.search(r"err_[0-9a-zA-Z]+", by_ref["/d/raw.md"]["reason"]), \
                 door
 
     def test_github_index_job_separates_customer_fetch_errors_from_infra_faults(
@@ -15860,13 +15902,17 @@ class TestHostedErrorBoundary16026:
         job = self._run_index_job(monkeypatch, extra_errors=[
             "acme/api#7: RuntimeError: connect to "
             "postgres://admin:hunter2@db.internal:5432 failed",
+            # A quota-COUNT failure, not a quota refusal: it names our tables, so
+            # the allowlist must be the PROMPT vocabulary, not the word "quota".
+            "acme/api#8: quota check failed: could not read table plans_v2",
             "Team points limit reached: upgrade your plan."])
         assert job["status"] == "completed", job
         joined = json.dumps(job["errors"])
         assert "postgres://" not in joined and "hunter2" not in joined, joined
         assert "db.internal" not in joined, joined
         assert "Team points limit reached" in joined, joined
-        assert re.search(r"err_[0-9a-f]{12}", joined), joined
+        assert "plans_v2" not in joined, joined
+        assert re.search(r"err_[0-9a-zA-Z]+", joined), joined
 
         # ── the wrapped fault: the same class, carrying server-side text ─────
         wrapped = self._run_index_job(
@@ -15877,7 +15923,7 @@ class TestHostedErrorBoundary16026:
         assert wrapped["status"] == "failed", wrapped
         for leak in ("docs staging failed", "TORTOISE_INGEST_BASE_DIR"):
             assert leak not in wrapped["error"], (leak, wrapped)
-        assert re.search(r"err_[0-9a-f]{12}", wrapped["error"]), wrapped
+        assert re.search(r"err_[0-9a-zA-Z]+", wrapped["error"]), wrapped
 
     def test_docs_index_job_fails_closed_on_a_wrapped_staging_fault(
             self, monkeypatch):
@@ -15894,7 +15940,69 @@ class TestHostedErrorBoundary16026:
             assert leak not in blob, (leak, job)
         # Per-repo errors ride the same body — the walk's error was recorded
         # there (the docs walk continues past a bad repo), so check both places.
-        assert re.search(r"err_[0-9a-f]{12}", blob), job
+        assert re.search(r"err_[0-9a-zA-Z]+", blob), job
+
+    def test_every_capture_catch_all_arm_fails_closed_with_a_ref(
+            self, client, monkeypatch):
+        """The three catch-alls the plan names, in one coarse test.
+
+        Both `QuotaCheckError` arms (the points count and the cohort cost cap) and
+        the outer unexpected-exception arm. Each must answer a ref-carrying
+        sentence with none of the store/plan/provider text, and the per-harness
+        sub-line must carry the same ref (it is the surface the dashboard paints).
+        """
+        from tortoise.quota import QuotaCheckError
+
+        conv = {"conversation": [
+            {"role": "user", "content": "I think auth is the top issue."}]}
+
+        # ── arm 1: the points count ──────────────────────────────────────────
+        def _boom_count(*_a, **_k):
+            raise QuotaCheckError(
+                "quota count failed: could not read plan table limits_v2")
+
+        import tortoise.quota as quota_mod
+        monkeypatch.setattr(quota_mod, "count_org_usage", _boom_count)
+        r = client.post("/v1/sessions", json={"harness": "claude", **conv})
+        assert r.status_code == 500, r.text
+        detail = r.json()["detail"]
+        for leak in ("limits_v2", "plan table", "QuotaCheckError", "quota count"):
+            assert leak not in r.text, (leak, r.text)
+        assert "err_" in detail, detail
+        sub = _ha_mod._get_onboarding_state(TEST_ORG_ID).get(
+            "session_capture_last_error_claude")
+        assert sub and "err_" in sub, (sub, r.text)
+
+        # ── arm 2: the cohort cost cap ───────────────────────────────────────
+        monkeypatch.undo()
+        import tortoise.cohort_cost as cc
+
+        def _boom_cap(_org):
+            raise QuotaCheckError("cohort ledger unreadable: table cohort_spend")
+
+        monkeypatch.setattr(cc, "enforce_cohort_cost_cap", _boom_cap)
+        r = client.post("/v1/sessions",
+                        json={"harness": "claude", "session_id": "arm2", **conv})
+        assert r.status_code == 500, r.text
+        assert "cohort_spend" not in r.text and "err_" in r.json()["detail"]
+
+        # ── arm 3: an unexpected exception, straight out of the route ────────
+        monkeypatch.undo()
+
+        def _boom_slot(*_a, **_k):
+            raise RuntimeError(
+                "admission failed: connect to postgres://u:pw@db.internal/db")
+
+        monkeypatch.setattr(_ha_mod, "_reserve_capture_slot", _boom_slot)
+        with _verdict_client(app, raise_server_exceptions=False) as tc:
+            r = tc.post("/v1/sessions",
+                        json={"harness": "claude", "session_id": "arm3", **conv})
+        assert r.status_code == 500, r.text
+        sub = _ha_mod._get_onboarding_state(TEST_ORG_ID).get(
+            "session_capture_last_error_claude")
+        assert sub and "err_" in sub, sub
+        for leak in ("db.internal", "postgres://", "RuntimeError", "pw"):
+            assert leak not in (sub or ""), (leak, sub)
 
     def test_a_fault_is_scrubbed_before_it_reaches_sentry(self, monkeypatch):
         """Threat class 7: the report channel is a sink too.

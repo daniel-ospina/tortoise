@@ -1217,6 +1217,16 @@ _CAPTURE_NO_PROVIDER_WARNING = (
     "searchable, but LLM extraction into memory points was skipped"
 )
 
+#: The keyless-INGEST notice: the SDK registered the document but had no extractor
+#: to pull claims out of it. ONE constant because a second party reads it — the
+#: hosted MCP boundary (`mcp_server._sanitize_hosted_ingest_result`) replaces this
+#: exact sentence for a tenant, and a hand-copied prefix would go stale the moment
+#: the wording changed, silently re-opening the leak it exists to close (#16026).
+_INGEST_NO_EXTRACTOR_WARNING = (
+    "document source registered, but no LLM extractor provider is "
+    "configured; set an extractor provider key to extract claims"
+)
+
 #: #3892: the truthful ``extraction_mode`` for the keyless capture. Named so
 #: a consumer can tell "no provider configured" apart from the other
 #: zero-extraction states ("empty", "error", "replayed").
@@ -70644,10 +70654,7 @@ class TortoiseSDK:
                 "point_ids": [],
                 "failed_sections": [],
                 "capture_redactions": redaction_count,
-                "warnings": [
-                    "document source registered, but no LLM extractor provider is "
-                    "configured; set an extractor provider key to extract claims"
-                ],
+                "warnings": [_INGEST_NO_EXTRACTOR_WARNING],
             }
 
         stats = extractor.extract_from_document(

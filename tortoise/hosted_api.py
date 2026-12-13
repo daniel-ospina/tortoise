@@ -26020,6 +26020,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         from tortoise.hosted_errors import (
             hosted_capture_last_error,
             sanitize_hosted_capture_errors,
+            sanitize_hosted_capture_stats,
             sanitize_hosted_capture_warnings,
         )
 
@@ -27176,18 +27177,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # a detail.
         _attempted_extraction = (
             not store_only and (not session_existed or retry_failed_capture))
-        try:
-            _record_capture_last_error(
-                org["org_id"], capture_harness,
-                hosted_capture_last_error(
-                    safe_errors, skipped, error_ref=capture_error_ref)
-                if (not _capture_ok and _attempted_extraction) else None)
-        except Exception:
-            import logging
-            logging.getLogger("tortoise.api").exception(
-                "capture last-error state write failed (non-fatal)")
-            extraction_warnings.append(
-                "capture last-error state write failed (non-fatal)")
         # #3892: what THIS attempt RECORDS on the Session. A keyed attempt records
         # its real outcome + lane, exactly as before. A KEYLESS attempt records
         # capture_ok=False + lane "none" (no extraction lane ran) — recording
@@ -27372,6 +27361,34 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             session_id=session_id, ref=capture_error_ref)
         if _warning_ref and not capture_error_ref:
             capture_error_ref = _warning_ref
+        # ⛔ #16026: `stats` gets the same treatment — the extractor folds a RAW
+        # `TypeName: …` into `stats.partial_gap_fill.error` on exactly the failure
+        # the receipt's `errors` are sanitized for, so leaving it would re-publish
+        # the leak in a sibling field (review cycle 1, P1).
+        _stats_out, _stats_ref = sanitize_hosted_capture_stats(
+            meta.get("stats") or {}, org_id=org.get("org_id"),
+            session_id=session_id, ref=capture_error_ref)
+        if _stats_ref and not capture_error_ref:
+            capture_error_ref = _stats_ref
+        # ⛔ AND the per-harness sub-line is written HERE, after every ref is
+        # known — it used to be written ~190 lines earlier, so a capture whose
+        # only fault was a late warning published an `error_ref` on the receipt
+        # while the dashboard sub-line carried none, i.e. the two surfaces of one
+        # fact disagreed (review cycle 1, P3). Nothing between the old site and
+        # this one reads the sub-line, and the #3520 rule it encodes is unchanged:
+        # ONE write per request, with a detail only for a genuine attempt that did
+        # not fully succeed.
+        try:
+            _record_capture_last_error(
+                org["org_id"], capture_harness,
+                hosted_capture_last_error(
+                    safe_errors, skipped, error_ref=capture_error_ref)
+                if (not _capture_ok and _attempted_extraction) else None)
+        except Exception:
+            _logger.exception(
+                "capture last-error state write failed (non-fatal)")
+            extraction_warnings.append(
+                "capture last-error state write failed (non-fatal)")
         resp = {"session_id": session_id, "turns": len(body.conversation),
                 "extracted": len(extracted), "points": extracted,
                 "surfaced": surfaced,
@@ -27391,7 +27408,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 **({"report_url": REPORT_HOOK_URL} if extraction_errors else {}),
                 # #2335 WI-1a: the hosted receipt carries the extractor
                 # telemetry (sdk meta stats - real on v2, {} on replayed/M2).
-                "stats": meta.get("stats") or {},
+                # #16026: through the boundary — see `_stats_out` above.
+                "stats": _stats_out,
                 # #15541: the #15473 capture diagnostic, under its OWN key — the
                 # SAME object `GET /v1/sessions/<id>` serves for this session
                 # (both are `sdk._capture_diagnostics` over the same witness).
@@ -52207,11 +52225,20 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # their own connection (401/403/404/429 on their token, an org it cannot
         # see) — those stay readable, byte-identical to before. It stops being
         # customer-actionable when the indexer WRAPPED a server-side fault in it
-        # (`docs staging failed for …`) or when its text carries infra markers;
+        # (`docs staging failed for …`) or when its text carries a server fact;
         # then it fails closed through the shared job boundary.
+        #
+        # ⛔ `ignore_url_and_path_shapes=True` IS LOAD-BEARING (review cycle 1,
+        # P2): every message this class raises about a customer's connection
+        # quotes the API URL it called ("GitHub auth failed (401) for
+        # https://api.github.com/repos/acme/api — token may be expired or lack
+        # repo scope"), so a bare URL must not disqualify it — otherwise the one
+        # actionable sentence in the class is destroyed and the customer is told
+        # to retry work that can never succeed.
         terminal_status = "failed"
         if ("docs staging failed for " in str(e)
-                or has_internal_error_markers(str(e))):
+                or has_internal_error_markers(
+                    str(e), ignore_url_and_path_shapes=True)):
             terminal_error = hosted_job_failure(
                 "index_job_fetch", e, org_id=org_id, job_id=job_id)
         else:
@@ -52825,7 +52852,8 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                 # around an ingest-sandbox/graph failure, which is what turns a
                 # customer-facing class into an internals carrier.
                 if ("docs staging failed for " in str(e)
-                        or has_internal_error_markers(str(e))):
+                        or has_internal_error_markers(
+                            str(e), ignore_url_and_path_shapes=True)):
                     totals["errors"].append(
                         f"{repo_name}: " + hosted_job_failure(
                             "docs_index_stage", e, org_id=org_id,
@@ -52877,9 +52905,11 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         # status with a readable error; the manifest was NOT advanced past
         # the failed run — a re-run resumes without gaps (idempotent
         # staging + file-hash dedup make overlap harmless).
-        # #16026: readable only while it describes the CUSTOMER's connection.
+        # #16026: readable only while it describes the CUSTOMER's connection
+        # (see the `ignore_url_and_path_shapes=True` note in `_run_indexing`).
         if ("docs staging failed for " in str(e)
-                or has_internal_error_markers(str(e))):
+                or has_internal_error_markers(
+                    str(e), ignore_url_and_path_shapes=True)):
             _job(status="failed", error=hosted_job_failure(
                 "docs_index_fetch", e, org_id=org_id, job_id=job_id))
         else:

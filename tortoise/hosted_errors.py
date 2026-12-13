@@ -33,6 +33,7 @@ cycle back through ``hosted_api``).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import re
 import uuid
@@ -137,38 +138,70 @@ def _scrub(raw: object) -> str:
 # for a boundary that fails closed: a match means "replace with a curated
 # message", and the curated message is always safe. The name of this function is
 # the honest one — it detects MARKERS, it does not prove safety.
+#
+# ⛔ TWO CLASSES OF MARKER, because two questions get asked here.
+#   * A CALLER'S OWN TEXT can legitimately carry a URL or a path they passed
+#     in ("Source https://acme.example/doc does not exist", "no such file:
+#     /tmp/report.csv"). Those surfaces pass
+#     ``ignore_url_and_path_shapes=True`` so the URL itself is not disqualifying —
+#     otherwise a hosted agent is told "server error, retry" for a typo it could
+#     fix in one keystroke.
+#   * OUR OWN text may carry the shapes below, and non-url substrings
+#     (`Payment Required`, `Traceback`, a provider key name) are disqualifying
+#     on EVERY surface, because no caller can produce them as their own input.
 
-#: Substrings no hosted response may carry. Provider key names and deployment
-#: switches are here because a misconfigured server must not explain itself to a
-#: tenant; URLs, `host=`, `Traceback` and the filesystem roots are infrastructure;
-#: `Payment Required` / `Key limit exceeded` are the provider's words for OUR
-#: credit, which is the exact class the customer must never see.
-_INTERNAL_SUBSTRINGS: tuple[str, ...] = (
+#: URL / filesystem / socket shapes. Infrastructure, but ALSO what a caller might
+#: have handed us — see the note above.
+_INFRA_URL_PATH_MARKERS: tuple[str, ...] = (
     "http://",
     "https://",
+    "host=",
+    "/app/",
+    "/var/",
+    "/tmp/",
+    "localhost:",
+    "127.0.0.1",
+)
+
+#: Server facts no hosted response may carry on ANY surface. Provider key names
+#: and deployment switches are here because a misconfigured server must not
+#: explain itself to a tenant; `Payment Required` / `Key limit exceeded` are the
+#: provider's words for OUR credit, which is the exact class the customer must
+#: never see. ⚠️ The keyless-capture notice is the ONE deliberate exception —
+#: see `sanitize_hosted_capture_warnings` (recorded decision, #3892).
+_SERVER_FACT_MARKERS: tuple[str, ...] = (
     "DEEPSEEK_API_KEY",
     "OPENROUTER_API_KEY",
     "VENICE_API_KEY",
     "TORTOISE_EXTRACTOR_PROVIDER",
     "TORTOISE_SESSION_LLM_MOCK",
     "TORTOISE_INGEST_BASE_DIR",
-    "host=",
     "Traceback",
     "Payment Required",
     "Key limit exceeded",
-    "/app/",
-    "/var/",
-    "/tmp/",
 )
 
-#: Whole-word exception names that do NOT end in ``Error``/``Exception`` and so
-#: are not covered by the generic shape below — timeouts, DNS, and the driver
-#: classes whose names are the leak.
+#: The SHAPE of a server switch / provider credential, so a switch this list has
+#: never heard of (or one added tomorrow) is still caught: an enumeration of
+#: names is what let `TORTOISE_ASK_PROVIDER` through (#16026 review).
+_SERVER_SWITCH_RE = re.compile(r"\bTORTOISE_[A-Z0-9_]+\b")
+_API_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
+
+#: Whole-word exception class names — the plan's list, spelled out because a bare
+#: class name need not carry the trailing colon (`redis`'s own
+#: `str(ConnectionError)` is "Error 111 connecting to localhost:6379…"). The
+#: `…Error`/`…Exception` half is matched as a WORD, so prose that merely mentions
+#: a class is caught too — a customer-facing sentence has no business naming one.
 _INTERNAL_EXCEPTION_NAMES: frozenset[str] = frozenset({
-    "ReadTimeout",
-    "WriteTimeout",
-    "ConnectTimeout",
-    "PoolTimeout",
+    "RuntimeError", "ValueError", "TypeError", "KeyError", "OSError",
+    "ConnectionError", "TimeoutError", "HTTPError", "URLError",
+    "HTTPStatusError", "OperationalError", "ResponseError", "RedisError",
+    "ProtocolError", "PoolError", "ProgrammingError", "InterfaceError",
+    "DatabaseError", "IntegrityError", "DataError", "ConnectError",
+    "ReadTimeout", "WriteTimeout", "ConnectTimeout", "PoolTimeout",
+    "RemoteProtocolError", "RequestError", "RequestException", "SSLError",
+    "JSONDecodeError", "FileNotFoundError", "PermissionError", "AttributeError",
+    "IndexError", "ImportError", "ModuleNotFoundError", "AssertionError",
     "gaierror",
 })
 
@@ -177,18 +210,27 @@ _INTERNAL_EXCEPTION_NAMES: frozenset[str] = frozenset({
 #: the colon so prose that merely mentions a class name is not swallowed.
 _EXCEPTION_COLON_RE = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\s*:")
 
-#: The bare class names listed by the contract that are not ``…Error``-shaped.
+#: Those names as one whole-word alternation.
 _EXCEPTION_NAME_RE = re.compile(
     r"\b(?:" + "|".join(sorted(_INTERNAL_EXCEPTION_NAMES)) + r")\b")
 
 
-def has_internal_error_markers(text: object) -> bool:
+def has_internal_error_markers(
+    text: object,
+    *,
+    ignore_url_and_path_shapes: bool = False,
+) -> bool:
     """True when ``text`` carries infrastructure/provider detail (#16026).
 
     Used by the surfaces that must PRESERVE a customer-actionable message (a
     ``GitHubFetchError`` on the customer's own token, a ``ValueError`` from SDK
     input validation) while still failing closed on one that describes our
     plumbing. See the note above: a hit is the only thing this proves.
+
+    ``ignore_url_and_path_shapes`` is for those two surfaces: a caller's own URL
+    or path is not evidence that the text is ours. The server PROMISES below
+    (`Payment Required`, `Traceback`, a key name, a switch shape, an exception
+    class name) still disqualify.
     """
     try:
         value = text if isinstance(text, str) else str(text)
@@ -196,9 +238,15 @@ def has_internal_error_markers(text: object) -> bool:
         return True
     if not value:
         return False
-    for marker in _INTERNAL_SUBSTRINGS:
+    for marker in _SERVER_FACT_MARKERS:
         if marker in value:
             return True
+    if not ignore_url_and_path_shapes:
+        for marker in _INFRA_URL_PATH_MARKERS:
+            if marker in value:
+                return True
+    if _SERVER_SWITCH_RE.search(value) or _API_KEY_RE.search(value):
+        return True
     return bool(_EXCEPTION_COLON_RE.search(value)
                 or _EXCEPTION_NAME_RE.search(value))
 
@@ -311,6 +359,68 @@ def sanitize_hosted_capture_warnings(
     return safe, (ref_out if faulted else None)
 
 
+def sanitize_hosted_capture_stats(
+    stats: object,
+    *,
+    org_id: str | None = None,
+    session_id: str | None = None,
+    ref: str | None = None,
+) -> tuple[object, str | None]:
+    """``(stats, ref)`` with any RAW exception copy inside it replaced.
+
+    ⛔ The receipt copies extractor telemetry verbatim (`"stats":
+    meta.get("stats")`), and one stage folds a raw `TypeName: …` into it on the
+    same failure the receipt's `errors` are sanitized for: the partial-gap-fill
+    stage records `gap_fill_stats["error"] = f"{type(e).__name__}: {e}"`
+    (`extractor_v2.run_partial_gap_fill`) and it rides
+    `stats.partial_gap_fill.error` onto the response. So sanitizing `errors`,
+    `warnings` and `diagnostics` is not enough — the boundary has to reach the
+    one nested field the telemetry carries a foreign message in (#16026 review
+    cycle 1, P1).
+
+    Returns the object UNCHANGED when there is nothing to sanitize (so a clean
+    receipt's `stats` is the extractor's own object, byte-identical), and the
+    ref only when something was actually replaced.
+    """
+    if not isinstance(stats, dict) or not stats:
+        return stats, None
+    ref_out = ref
+    out: dict | None = None
+    for key, value in stats.items():
+        if not isinstance(value, dict):
+            continue
+        for sub in ("error", "errors"):
+            raw = value.get(sub)
+            texts = ([raw] if isinstance(raw, str)
+                     else [x for x in raw if isinstance(x, str)]
+                     if isinstance(raw, (list, tuple)) else [])
+            if not texts:
+                continue
+            if not any(has_internal_error_markers(t) for t in texts):
+                continue
+            if ref_out is None:
+                ref_out = error_ref()
+            for text in texts:
+                record_hosted_fault(
+                    surface="capture_stats",
+                    raw=text,
+                    org_id=org_id,
+                    session_id=session_id,
+                    level="warning",
+                    ref=ref_out,
+                )
+            if out is None:
+                out = dict(stats)
+            inner = dict(value)
+            replacement = _HOSTED_POST_STEP_FALLBACK.format(ref=ref_out)
+            inner[sub] = (replacement if isinstance(raw, str)
+                          else [replacement])
+            out[key] = inner
+    if out is None:
+        return stats, None
+    return out, ref_out
+
+
 def hosted_capture_last_error(
     safe_errors: list[str] | None,
     skipped: int,
@@ -344,28 +454,21 @@ def hosted_capture_last_error(
 
 # ── hosted batches / async jobs ──────────────────────────────────────────────
 
-#: The batch/item reasons a customer CAN act on. Exact prefixes from
-#: ``batch_ingest.py``'s own vocabulary — a closed list on purpose, because the
-#: alternative (scan for markers) fails open on the shapes we have not seen yet.
-_BATCH_CURATED_REASON_PREFIXES: tuple[str, ...] = (
-    "non-UTF-8",
-    "refused before any read",
-    "not a path under this team's document storage",
-    "identical content already indexed",
-    "content changed",
-    "resumed after a process restart",
-    "re-claimed by a retry pass",
-    "gave up after",
-    "could not be claimed",
-    "could not be advanced",
-    "retry ceiling",
-    "lock-held",
-    "index lock held",
-    "retryable skip",
-    "skipped by the indexer",
-    "the indexer reported a failure",
-    "the indexer reported a retryable failure",
-)
+#: Refs already minted for a batch-item reason, so a POLL does not mint a new one
+#: on every read (#16026 review): the status endpoint is polled continuously, and
+#: a fresh ref per poll means a fresh WARNING + Sentry event per poll for one
+#: unchanged failure, plus a different ref in every response body for the one
+#: failure a support ticket would quote. Bounded; cleared wholesale when full
+#: (a fault re-logged after a 4096-entry sweep is better than unbounded growth).
+_BATCH_REASON_REFS: dict[str, str] = {}
+_BATCH_REASON_REF_CAP = 4096
+
+
+def _stable_ref(*parts: str) -> str:
+    """A deterministic ``err_<12hex>`` for facts that are re-READ, not re-made."""
+    digest = hashlib.sha256(
+        "\x1f".join(parts).encode("utf-8", "replace")).hexdigest()
+    return "err_" + digest[:12]
 
 
 def sanitize_hosted_batch_reason(
@@ -388,16 +491,29 @@ def sanitize_hosted_batch_reason(
         return ""
     if str(state or "") == "cancelled":
         return text
-    for prefix in _BATCH_CURATED_REASON_PREFIXES:
+    from tortoise.batch_ingest import CURATED_ITEM_REASON_PREFIXES
+
+    for prefix in CURATED_ITEM_REASON_PREFIXES:
         if text.startswith(prefix):
             return text
-    ref = record_hosted_fault(
-        surface="batch_item_reason",
-        raw=text,
-        org_id=org_id,
-        extra_tags={"batch_id": batch_id, "item_id": item_id},
-        level="warning",
-    )
+    # Deterministic per (batch, item, reason): this function runs on the READ
+    # doors, which a customer polls, so the ref must not depend on how many times
+    # the status has been read.
+    key = "\x1f".join((str(batch_id or ""), str(item_id or ""),
+                       str(state or ""), text))
+    ref = _stable_ref(str(batch_id or ""), str(item_id or ""), text)
+    if key not in _BATCH_REASON_REFS:
+        if len(_BATCH_REASON_REFS) >= _BATCH_REASON_REF_CAP:
+            _BATCH_REASON_REFS.clear()
+        _BATCH_REASON_REFS[key] = ref
+        record_hosted_fault(
+            surface="batch_item_reason",
+            raw=text,
+            org_id=org_id,
+            extra_tags={"batch_id": batch_id, "item_id": item_id},
+            level="warning",
+            ref=ref,
+        )
     return (f"This document could not be processed ({ref}). Retry it — if this "
             f"continues, quote the reference when you report it.")
 
@@ -446,8 +562,13 @@ def hosted_index_item_errors(
     quota refusal (the upgrade prompt), so that is the only shape kept; every
     other entry is logged against its own ref and replaced.
 
-    Fail-closed by construction: "is this a quota refusal?" is a positive test,
+    Fail-closed by construction: "is this a quota refusal?" is a positive test
+    over the words ``quota_refusal_payload`` OUR raise sites put in the message,
     so a message shape we have never seen is replaced rather than passed.
+    ⛔ It must be the PROMPT vocabulary, not the word "quota": a `QuotaCheckError`
+    reads "quota check failed: could not read plan table …", which this surface
+    must sanitize, and a bare `"quota" in text` let it through verbatim
+    (#16026 review cycle 1, P2).
     """
     if not errors:
         return []
@@ -455,9 +576,7 @@ def hosted_index_item_errors(
     for raw in errors:
         text = str(raw)
         if not has_internal_error_markers(text) and (
-                "limit reached" in text
-                or "Upgrade your plan" in text
-                or "quota" in text.lower()):
+                "limit reached" in text or "Upgrade your plan" in text):
             safe.append(text)
             continue
         ref = record_hosted_fault(

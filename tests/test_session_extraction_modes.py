@@ -1488,7 +1488,7 @@ def test_openai_only_key_v2_503_not_500(
     # The customer's half: a sentence + a ref, and NO provider key names.
     assert "DEEPSEEK_API_KEY" not in detail, detail
     assert "OPENROUTER_API_KEY" not in detail, detail
-    ref = re.search(r"err_[0-9a-f]{12}", detail)
+    ref = re.search(r"err_[0-9a-zA-Z]+", detail)
     assert ref, f"the 503 must carry a quotable ref: {detail!r}"
     assert "temporarily unavailable" in detail, detail
     # The operator's half: the SAME ref beside the provider-gate text, server-side.
