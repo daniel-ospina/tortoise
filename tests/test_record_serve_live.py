@@ -270,6 +270,8 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 {"id": "logentry", "content": "logbook", "sessionId": "bad] tag",
                  "session_id": "SS13"},
                 {"id": "SS14_t9", "content": "compass", "sessionId": 42},
+                {"id": "portside", "content": "portside"},
+                {"id": "starboard", "content": "starboard"},
             ]
             events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
                        "id": p["id"], "point": {"pointKind": "claim", "status": "live",
@@ -401,6 +403,31 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # No single resident is both asserted and a claim. The eligible
         # record-only runner-up must get the slot.
         combined = claim_hits("logbook", "asserted", kind="claim")
+        assert combined == [("logentry", "asserted", "SS13")]
+        # Two graph nodes can share one logical ID. The lifecycle must
+        # describe the selected content, regardless of insertion order.
+        live = {"content": "current", "cls": "asserted", "status": "live",
+                "ended": False, "slot": "active"}
+        retired = {"content": "withdrawn", "cls": "derived", "status": "retracted",
+                   "ended": True, "slot": "terminal"}
+        for key, pair in (("portside", [live, retired]), ("starboard", [retired, live])):
+            _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                           "pointKind:'claim', claimClass:r.cls, status:r.status, "
+                           "isClosed:r.ended, outdated:r.ended, pipelineSlot:r.slot})",
+                           [{"id": key, **row} for row in pair])
+            current = [("current", "live", False, False, "active")]
+            withdrawn = [("withdrawn", "retracted", True, True, "terminal")]
+            for filters, expected in (
+                ({}, current),
+                ({"claim_class": "asserted"}, current),
+                ({"claim_class": "derived"}, []),
+                ({"claim_class": "derived", "include_terminal": True}, withdrawn),
+                ({"include_terminal": True, "exclude_status": ["retracted"]}, current),
+            ):
+                hits = sdk._tortoise_fts_query(key, _lexical_only=True, limit=1, **filters)
+                assert [(h["content"], h["status"], h.get("outdated", False),
+                         h.get("isClosed", False), h.get("pipelineSlot")) for h in hits] == expected, (
+                    key, filters, hits)
         with monkeypatch.context() as stalled:
             def fail_content(graph, verb, statement, *args, **kwargs):
                 if "OPTIONAL MATCH (sess:Session)" in statement:
@@ -408,9 +435,11 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 return dispatch(graph, verb, statement, *args, **kwargs)
 
             stalled.setattr(projection, "_dispatch_decided", fail_content)
-            status = {}
-            assert claim_hits("quay", "asserted", read_status_out=status) == []
-        assert (combined, status["status"]) == ([("logentry", "asserted", "SS13")], "degraded")
+            for term, filters in (("quay", {"claim_class": "asserted"}),
+                                  ("portside", {"kind": "claim"}), ("nungwi", {})):
+                status = {}
+                assert first(term, read_status_out=status, **filters) == []
+                assert status["status"] == "degraded", (term, status)
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
         assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
         history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}
@@ -450,6 +479,19 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         monkeypatch.setattr(rs, "open_record", disconnect)
         page = sdk._tortoise_fts_query(query, _lexical_only=True, limit=1)
         assert page and page[0]["content"] == needle, page
+
+        # With the record offline, the graph must apply all filters to
+        # one row before paging. Neither sibling qualifies on its own.
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', claimClass:r.cls, status:r.status})", [
+            {"id": "mixed", "content": "rough draft", "cls": "asserted", "status": "draft"},
+            {"id": "mixed", "content": "marina moorage", "cls": "derived", "status": "live"},
+            {"id": "safe", "content": "marina sailing club", "cls": "asserted", "status": "live"},
+        ])
+        assert first("marina moorage") == ["mixed"]
+        allowed = sdk._tortoise_fts_query("marina moorage", claim_class="asserted",
+                                          exclude_status=["draft"], _lexical_only=True, limit=1)
+        assert [(h["id"], h["isClosed"]) for h in allowed] == [("safe", False)]
 
         # A hung connection must leave room for the graph in the same read.
         blocked, release = Event(), Event()

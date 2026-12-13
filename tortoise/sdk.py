@@ -53910,17 +53910,18 @@ class TortoiseSDK:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
         checked_residents: set[str] | None = None
-        if (_record_point_ids and result_ids
+        if (_record_points and result_ids
                 and (expanded_kinds or (len(result_ids) > limit
-                                        and (not include_terminal or claim_class is not None)))):
+                                        and (not include_terminal or claim_class is not None
+                                             or exclude_status)))):
             # An update to a resident Point may be newer than the journal.
-            # Check the kind and lifecycle we'll serve before cutting the page.
+            # Check the same row before paging, including on graph fallback.
             # Only missing IDs keep the record's own kind verdict.
             try:
                 class_column = ", n.claimClass" if claim_class is not None else ""
                 resident_rows = graph.ro_query(
                     "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}{class_column}",
+                    f"{_terminal_expression('n.status')}, n.status{class_column}",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
                 resident = {row[0] for row in resident_rows}
@@ -53930,7 +53931,8 @@ class TortoiseSDK:
                     row[0] for row in resident_rows
                     if (not expanded_kinds or row[1] in expanded_kinds)
                     and (include_terminal or not row[2])
-                    and (claim_class is None or _claim_class.normalize(row[3]) == claim_class)
+                    and (not exclude_status or row[3] not in exclude_status)
+                    and (claim_class is None or _claim_class.normalize(row[4]) == claim_class)
                 }
                 result_ids = [pid for pid in result_ids if pid in allowed or (
                     pid not in resident and (not expanded_kinds or pid in _record_point_ids))]
@@ -54032,10 +54034,13 @@ class TortoiseSDK:
                         f"MATCH (n:{graph_label}) WHERE n.id IN $ids "
                         "AND ($all_residents OR n.status IN $statuses) RETURN n.id, n.status",
                         params={"ids": result_ids, "statuses": sorted(excluded),
-                                "all_residents": bool(_record_point_ids)},
+                                "all_residents": bool(_record_points)},
                     ).result_set
-                if _record_point_ids:
-                    status_excluded_ids = {pid for pid, status in status_rows if status in excluded}
+                if _record_points:
+                    # An excluded sibling does not disqualify a live row.
+                    status_excluded_ids = {row[0] for row in status_rows} - {
+                        pid for pid, status in status_rows if status not in excluded
+                    }
                     status_excluded_ids |= {
                         pid for pid, props in cold_point_rows(row[0] for row in status_rows)
                         if props.get("status") in excluded
@@ -54729,7 +54734,7 @@ class TortoiseSDK:
         # 7. Fetch entity content in BATCH (not N+1)
         entity_data: dict[str, dict] = {}
         filtered_residents: set[str] = set()
-        check_hydrated_class = bool(_record_point_ids and _claim_class_applies)
+        check_hydrated_class = bool(_record_points and _claim_class_applies)
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
         _graph_fetch_failed = False
         try:
@@ -54835,15 +54840,19 @@ class TortoiseSDK:
                 edge_sids: dict[str, list[str]] = {}
                 for row in rows:
                     pid = row[0]
-                    if check_hydrated_class and (
-                        _claim_class.normalize(row[_prov_q + 8]) != claim_class
-                        or (expanded_kinds and row[2] not in expanded_kinds)
-                    ):
-                        # A refill can race the class lookup. Only hydrate
-                        # matching rows of a mixed fan-out, and never fault
-                        # a resident ID back in from its older record.
-                        filtered_residents.add(pid)
-                        continue
+                    if _record_points:
+                        # Match and hydrate one physical row. Siblings can
+                        # share an ID while only one of them has ended.
+                        status, outdated, closed, slot = row[_prov_q + 4:_prov_q + 8]
+                        if ((check_hydrated_class
+                             and _claim_class.normalize(row[_prov_q + 8]) != claim_class)
+                                or (expanded_kinds and row[2] not in expanded_kinds)
+                                or (exclude_status and status in exclude_status)
+                                or (not include_terminal and is_terminal_status(
+                                    status, outdated, is_closed=closed, stage_slot=slot))):
+                            # A rejected resident is not a cache miss.
+                            filtered_residents.add(pid)
+                            continue
                     entity_data[pid] = {
                         "content": row[1],
                         "kind": row[2],
@@ -54859,9 +54868,8 @@ class TortoiseSDK:
                         "session_id": (row[5] or "") if len(row) > 5 else "",
                     }
                     if _record_points:
-                        entity_data[pid] |= dict(zip(
-                            ("status", "outdated", "isClosed", "pipelineSlot"),
-                            row[_prov_q + 4:_prov_q + 8], strict=True))
+                        entity_data[pid] |= {"status": status or "", "outdated": outdated,
+                                             "isClosed": bool(closed), "pipelineSlot": slot}
                     # #8658: verbatim provenance — PRESENT-ONLY, exactly like
                     # the row's other optional fields. A falsy ``at``-style
                     # empty quote and a null ``source_turn_id`` (FalkorDB
@@ -55096,7 +55104,7 @@ class TortoiseSDK:
             # "content is empty" would relabel a whole degraded page as served
             # from the record. Nothing was served from the record here.
             _graph_fetch_failed = True
-            if check_hydrated_class and status_trace is not None:
+            if _record_points and status_trace is not None:
                 status_trace.append(_trace_entry(
                     "point_content", ran=False, degraded=True, reason="query_failed", count=0))
 
@@ -55185,10 +55193,13 @@ class TortoiseSDK:
             content, pt_kind = pt["content"], pt["kind"]
             # A filter read can time out, or a Point can change residency
             # before hydration. Recheck the values we are about to serve.
-            state_status = point_state.get(pid, {}).get("status")
+            # The ID-indexed decoration can describe a different sibling.
+            # Record-backed reads already carry lifecycle with their content.
+            lifecycle = pt if _record_points else point_state.get(pid, pt)
+            state_status = lifecycle.get("status")
             hit_status = state_status or pt.get("status", "")
             if entity_type == "point":
-                if check_hydrated_class and _graph_fetch_failed:
+                if _record_points and _graph_fetch_failed:
                     continue
                 if (_claim_class_applies and pt.get("residency") == "faulted-in"
                         and _claim_class.normalize(pt.get(_claim_class.PROP)) != claim_class):
@@ -55260,7 +55271,7 @@ class TortoiseSDK:
                 # point is dead — carried here so every reader (the ask lane's
                 # decoration gate included) can apply the shared
                 # ``live.is_terminal_status``. Additive in ``to_dict``.
-                outdated=bool(point_state.get(pid, pt).get("outdated")),
+                outdated=bool(lifecycle.get("outdated")),
                 # #14796: the POSITION axis, from the SAME state map as the keys
                 # above. `None` (not projected / absent) keeps `to_dict` additive;
                 # a projected marker rides through as the query read it, and
@@ -55271,8 +55282,8 @@ class TortoiseSDK:
                 # on every production hit (review round 8, #14796).
                 # The record supplies the same property names when eviction
                 # leaves no graph state for this ID (#15546).
-                is_closed=point_state.get(pid, pt).get("isClosed"),
-                pipeline_slot=point_state.get(pid, pt).get("pipelineSlot"),
+                is_closed=lifecycle.get("isClosed"),
+                pipeline_slot=lifecycle.get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
                 # string when undated ⇒ no marker, byte-identical output).
                 # #9741 review P3-2: PRESENT, not truthy — ``x or pt.get(k) or
