@@ -233,15 +233,25 @@ def test_legacy_eventid_event_and_renamed_subject_resolve_by_identity(sdk_env):
     sdk, _, _ = sdk_env
     g = sdk._get_proj().g
 
-    g.query("CREATE (:Event {eventId:'legacy-evt', name:'Legacy Event'})")
+    with _replay_write_scope():
+        g.query("CREATE (:Event {eventId:'legacy-evt', name:'Legacy Event'})")
     event = resolve_structural_target(g, "Event", "legacy-evt", "aboutEvent")
     assert event is not None
     assert _ro(sdk, "MATCH (e:Event {eventId:'legacy-evt'}) RETURN ID(e)") == [
         [event["internal"]]
     ]
 
-    g.query("CREATE (:Subject {id:'sub-canon', name:'Renamed Subject'})")
-    subject = resolve_structural_target(g, "Subject", "sub-canon", "aboutSubject")
+    # `mint=False` is the replay-producer shape (`replay_about_links` passes
+    # `mint=bool(link['mint_if_absent'])`), so this row asserts the id-first READ
+    # alone: the renamed Subject resolves by its canonical `id` and no stub is
+    # minted beside it. (The arm's mint half is pinned separately by
+    # `test_12047_on_match_preserves_survivor_and_legacy_subject_stub`, which reds
+    # when the arm is removed — measured at #16019 review.)
+    with _replay_write_scope():
+        g.query("CREATE (:Subject {id:'sub-canon', name:'Renamed Subject'})")
+    subject = resolve_structural_target(
+        g, "Subject", "sub-canon", "aboutSubject", mint=False
+    )
     assert subject is not None and subject["logical"] == "sub-canon"
     assert _ro(sdk, "MATCH (s:Subject) RETURN s.name") == [["Renamed Subject"]]
 
