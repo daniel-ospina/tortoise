@@ -23243,16 +23243,24 @@ class TortoiseSDK:
                      else _model_adapter("deepseek/deepseek-v4-flash",
                                          max_tokens=None, temperature=0.0))
 
-        # #4897 round 5: WINDOW FIRST, on the raw text — the same contract
-        # ``_extract_session_llm`` carries. Production passes the capture loop's
-        # ``windowed`` conversation, so this is a no-op there; a direct raw
-        # caller is bounded to the stored window the extractor and the turn
-        # store share (#721 parity). The cap is decided here, on pre-redaction
-        # text; ``_redact_turn_contents`` never clips.
-        conversation = _capture_turn_window(conversation)
-        # #4897: the v2 lane's turn view must not admit a cut turn whose only
-        # content is the marker — the transcript lane already skips those.
-        conversation = _blank_unextractable_marked_turns(conversation)
+        if extract_mode != "document":
+            # #4897 round 5: WINDOW FIRST, on the raw text — the same contract
+            # ``_extract_session_llm`` carries. Production passes the capture loop's
+            # ``windowed`` conversation, so this is a no-op there; a direct raw
+            # caller is bounded to the stored window the extractor and the turn
+            # store share (#721 parity). The cap is decided here, on pre-redaction
+            # text; ``_redact_turn_contents`` never clips.
+            #
+            # #14936: Document mode skips `_capture_turn_window` (and its 5,000-char
+            # `_CAPTURE_TURN_CAP`) because `extract_session_v2(..., extract_mode=
+            # "document")` explicitly owns length-bounded piece slicing via
+            # `_split_document_pieces` (`piece_chars`, default 6,000) — clipping
+            # here would silently truncate multi-piece documents to 1 clipped piece
+            # before extraction even starts. `_redact_turn_contents` still runs.
+            conversation = _capture_turn_window(conversation)
+            # #4897: the v2 lane's turn view must not admit a cut turn whose only
+            # content is the marker — the transcript lane already skips those.
+            conversation = _blank_unextractable_marked_turns(conversation)
         out = extract_session_v2(model, _redact_turn_contents(conversation)[0],
                                  sdk=self,
                                  session_id=session_id, master=master,

@@ -5786,32 +5786,25 @@ def _split_document_pieces(text: str, max_chars: int = 6000) -> list[str]:
 
 
 def _piece_items(value: object, *, keep_oddities: bool = False) -> list:
-    """One piece's section as a list of dicts, without inventing or losing one.
+    """One piece's section as a list, without inventing or silently losing entries.
 
-    Two shapes reach here and both are carried: a LIST keeps its dict members,
-    and a MAPPING is ONE item (`"relations": {src, relation, dst}` is a legal
-    single relation — the shape `tools/operating_model_probe.py` accepts with
-    `mapping_ok=True`).
+    Lists and tuples preserve all entries verbatim (including non-dict items) so
+    downstream `execute_embed` / `_assemble_relations` warn and census every
+    malformed entry cleanly rather than letting a piece shape error vanish
+    silently (session-mode parity). A Mapping is wrapped as ONE item
+    (`"relations": {src, predicate, dst}` is a legal single relation — the shape
+    `tools/operating_model_probe.py` accepts with `mapping_ok=True`).
 
-    A non-dict LIST item or present-but-mistyped scalar section value is normally
-    dropped, because the merge cannot carry it and every stage downstream would
-    have to guard it per item. ``relations`` is the ONE exception
-    (``keep_oddities=True``): its S5 consumer drops and **COUNTS** every mistype
-    (`_assemble_relations` → `relations_dropped`, plus a per-item warning), and
-    that census is the only record that such an item was ever emitted. Forwarding
-    non-list scalars too (when `value is not None`, matching `_assemble_relations`'s
-    #11333 `is None` boundary so `"relations": ""` / `0` are censused while
-    `"relations": None` stays empty) prevents garbage edges from vanishing one
-    stage earlier and leaving the published counter reading a clean ``0``. This
-    mirrors `merge_embed_lists`, which passes relation oddities through for the
-    same reason.
+    For ``relations`` (``keep_oddities=True``), present-but-mistyped scalar
+    section values (`value is not None`, matching `_assemble_relations`'s #11333
+    `is None` boundary so `"relations": ""` / `0` are censused while
+    `"relations": None` stays empty) are also forwarded as `[value]` so
+    `relations_dropped` counts them rather than reading `0`.
     """
     if isinstance(value, Mapping):
         return [dict(value)]
     if isinstance(value, (list, tuple)):
-        if keep_oddities:
-            return list(value)
-        return [item for item in value if isinstance(item, dict)]
+        return list(value)
     if keep_oddities and value is not None:
         return [value]
     return []
@@ -5862,6 +5855,9 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
     by_name: dict[str, list[dict]] = {}
     aliases: dict[str, str] = {}
     for row in rows:
+        if not isinstance(row, dict):
+            merged.append(row)
+            continue
         key = _fold_piece_name(row.get("name"))
         if not key:                      # an unnamed row cannot be folded or written
             continue

@@ -372,32 +372,37 @@ class TestDocumentMode:
         ]
 
     def test_a_garbage_relation_reaches_the_stage_that_COUNTS_it(self):
-        """A non-dict relation item OR present-but-mistyped scalar section value
-        (e.g. ``""``, ``0``) is dropped AND CENSUSED by S5; filtering either in
-        the merge would leave the published counter reading a clean zero."""
+        """Non-dict list items in ALL buckets (plus present-but-mistyped scalar
+        ``relations`` values like ``""`` / ``0``) ride through to S5 so
+        ``execute_embed`` / ``_assemble_relations`` warn and census them rather
+        than silently discarding malformed piece entries."""
         merged = v2._merge_piece_embeds([
+            {"entities": ["not an entity"]},
             {"relations": ["not a relation", {"src": "a", "dst": "b",
                                              "predicate": "owns"}]},
             {"relations": {"src": "c", "predicate": "serves", "dst": "d"}},
             {"relations": ""},
             {"relations": 0},
             {"relations": None},
-            # a non-dict in another section is NOT carried (the merge would
-            # 422 the session downstream); relations is the documented exception
             {"points": ["garbage", {"content": "a real claim"}]},
         ])
+        assert merged["entities"] == ["not an entity"]
         assert merged["relations"][0] == "not a relation"
         assert "" in merged["relations"]
         assert 0 in merged["relations"]
         assert None not in merged["relations"]
         assert len(merged["relations"]) == 5
-        assert [p["content"] for p in merged["points"]] == ["a real claim"]
+        assert merged["points"] == ["garbage", {"content": "a real claim"}]
 
-        # Verify S5 (`_assemble_relations`) actually censuses every oddity.
-        warnings: list[str] = []
-        _kept, dropped = v2._assemble_relations(merged, [], warnings)
+        # Verify S5 (`execute_embed`) warns on malformed entity/point/relation
+        # oddities and counts dropped relations rather than hiding them.
+        s5 = v2.execute_embed(merged, {}, session_id="doc-oddities")
+        assert any("non-dict entity entry" in w for w in s5["warnings"])
+        assert any("non-dict point entry" in w for w in s5["warnings"])
+        assert any("non-dict relation entry" in w for w in s5["warnings"])
+        assert [p["content"] for p in s5["payload"]["points"]] == ["a real claim"]
+        _kept, dropped = v2._assemble_relations(merged, [], [])
         assert dropped >= 3
-        assert warnings
 
     def test_a_failed_piece_is_recorded_and_the_rest_is_still_mapped(self):
         """A per-piece S2 failure is non-fatal, numbered, and censused — the
@@ -501,7 +506,7 @@ class TestModeSelection:
         assert model.calls == [], "no stage may run for a rejected front"
 
     def test_the_sdk_forwards_the_document_front(self, monkeypatch, tmp_path):
-        from tortoise.sdk import TortoiseSDK
+        from tortoise.sdk import _CAPTURE_TRUNCATION_SENTINEL, TortoiseSDK
 
         seen: dict = {}
 
@@ -510,6 +515,7 @@ class TestModeSelection:
             # --check` is a RATCHET on untyped `.update(`/`.query(`/`.delete(`
             # receivers, and a test-local dict named for what it records is
             # indistinguishable to that walk from a graph receiver.
+            seen["conversation"] = conversation
             seen["kwargs"] = kwargs
             return {"payload": {"entities": [], "points": [], "events": [],
                                 "operators": []},
@@ -518,12 +524,25 @@ class TestModeSelection:
         monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
         monkeypatch.setattr(v2, "extract_session_v2", fake)
         sdk = TortoiseSDK(str(tmp_path / "sdk14936.db"), namespace="test_14936")
+
+        long_doc = "R" * 7200
         sdk._extract_session_v2(
-            [{"role": "user", "content": "a document"}], "sess-sdk-14936",
+            [{"role": "user", "content": long_doc}], "sess-sdk-14936-doc",
             "2026-12-12T00:00:00+00:00",
             extract_mode="document", piece_chars=2500)
         assert seen["kwargs"]["extract_mode"] == "document"
         assert seen["kwargs"]["piece_chars"] == 2500
+        # Document mode must NOT clip at the 5,000-char session turn window.
+        assert seen["conversation"][0]["content"] == long_doc
+        assert _CAPTURE_TRUNCATION_SENTINEL not in seen["conversation"][0]["content"]
+
+        # Session mode on the same >5,000-char turn keeps the #4897 cap.
+        sdk._extract_session_v2(
+            [{"role": "user", "content": long_doc}], "sess-sdk-14936-sess",
+            "2026-12-12T00:00:00+00:00",
+            extract_mode="session")
+        assert len(seen["conversation"][0]["content"]) == 5000
+        assert _CAPTURE_TRUNCATION_SENTINEL in seen["conversation"][0]["content"]
 
     def test_empty_document_conversation_records_skipped_renarrate_reason(self):
         doc_out = v2.extract_session_v2(
