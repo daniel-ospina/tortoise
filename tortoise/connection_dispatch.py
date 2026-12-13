@@ -2617,6 +2617,12 @@ def triage_pairs(
     review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
     ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
 
+    ``confirm`` is an EXPLICIT Stage-2 confirm callable (``#15834``), for a caller that
+    has a chat model but no ``escalate`` slot to read ``.confirm_write`` from. When it
+    is ``None`` the seam falls back to ``escalate.confirm_write``; when neither is
+    available, an unconfirmed ``decider`` proposal fails closed to ``held`` rather than
+    writing unconfirmed.
+
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
     eval's ``T-nand`` tier compares the two mechanisms on identical inputs. The

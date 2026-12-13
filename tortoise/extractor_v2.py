@@ -19134,8 +19134,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             # so an ambiguous decision goes to the box's chat model and is `held` only
             # when that rung cannot answer. Band-only needs BOTH flags off. The decider
             # is constructed here and called inside the dispatch, so an absent
-            # credential fails closed (`classify_tail` counts `unavailable` and assigns
-            # nothing).
+            # credential fails closed (`nli_choose` / `classify_tail` count `unavailable`
+            # and assign nothing).
             #
             # ⛔ `#15701`: the credential is checked BEFORE arming, so an unkeyed box
             # reports `jev_available: False` instead of a rung that was "armed" and

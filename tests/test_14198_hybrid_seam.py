@@ -2434,6 +2434,14 @@ class TestDeciderRungStage2Confirm15834:
         out_unconf = dispatch_connections(pair, decider=decider,
                                           escalate=esc_unconfirmed)
         assert out_unconf["nand"][0]["verdict"] == "held", out_unconf["nand"][0]
+        # ⛔ The hold must name the DECLINING SLOT, not a missing model: a model IS
+        # wired here and the slot declared it does not confirm. Reporting "no Stage-2
+        # confirm model was wired" would send an operator to wire one that exists.
+        unconf_choice = out_unconf["nand"][0]["choice"]
+        assert unconf_choice.get("escalate_declined_confirm") is True, unconf_choice
+        assert "unconfirmed_write_held" not in unconf_choice, unconf_choice
+        assert "DECLARED" in out_unconf["nand"][0]["evidence"], (
+            out_unconf["nand"][0]["evidence"])
         assert esc_model.calls == [], (
             "an unconfirmed decider fell through to unconfirmed escalate")
 

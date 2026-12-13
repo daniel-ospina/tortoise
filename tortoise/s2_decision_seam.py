@@ -3,9 +3,12 @@
 **What this module is.** The adapter, the prompts and the parser that
 ``EXTRACTOR-V4-ARCHITECTURE.md`` §4.2 names as missing work — *"swapping Jev in
 requires an adapter, a prompt, and a parser … it is work, not a config flag."*
-It is the seam **between** a decision-only model and the two steps that need
-one. It is not a step: it holds no pipeline vocabulary of its own beyond the
-verdict words ``vet_gate`` already declares (``KEEP`` / ``NOOP`` / ``DISCARD``).
+It is the seam **between** a decision-only model and the steps that need one —
+``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v1``
+(``#15834``) for the four-way contradiction/replacement/entailment/neutral relation
+question the ingest seam asks. It is not a step: it holds no pipeline vocabulary
+beyond the verdict words its callers declare (``KEEP`` / ``NOOP`` / ``DISCARD``
+for ``vet_gate``) and the ``_NLI_CRITERIA`` relation legend its own prompt carries.
 
 **The division of labour, which is the whole reason this is safe.**
 The MODEL labels. This module does only mechanics: request construction,
