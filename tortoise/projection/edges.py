@@ -3802,7 +3802,8 @@ class _EdgeHandlers:
         r = self._exec_skos_cypher(
             self.g,
             src_match
-            + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r RETURN count(r)",
+            + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) "
+            + "WITH e, r DELETE r RETURN count(*)",
             {"eid": entity_id, "cid": concept_id},
         )
         deleted = int(r.result_set[0][0]) if r.result_set else 0

@@ -1469,3 +1469,116 @@ def test_mode_tag_all_records_per_label_ledger_and_usage(tmp_path, monkeypatch):
         assert {lbl for lbl, _ in usage_calls} == {"Point", "Object", "Subject", "Event", "Source"}
     finally:
         sdk.close()
+
+
+def test_legacy_tag_visibility_and_live_narrower_arbiter_and_untag_rebuild(tmp_path, monkeypatch):
+    """[P1] Legacy :Tag nodes remain visible alongside :Concept; [P2] live NARROWER wires BROADER; [P3] untag rebuild."""
+    import asyncio
+
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+    from tortoise.ids import normalize_tag_name
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _live_write_scope
+
+    log_path = str(tmp_path / "events.jsonl")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "g"), event_log_path=log_path)
+    try:
+        proj = sdk._get_proj()
+
+        # Seed a legacy un-migrated :Point -> :Tag pair + a second legacy-only tag.
+        p_new = sdk._create_point("statement", "Concept-backed point", tags=["legacy-ml"])
+        with _live_write_scope("test_legacy_tag_fixture"):
+            proj.g.query(
+                "CREATE (p1:Point {id:'pt_legacy_1', content:'Legacy ML', is_operator:false, status:'live', createdAt:'2026-01-01T00:00:00Z'}) "
+                "CREATE (t1:Tag {name:'legacy-ml'}) "
+                "CREATE (p1)-[:TAGGED]->(t1) "
+                "CREATE (p2:Point {id:'pt_legacy_2', content:'Only legacy', is_operator:false, status:'live', createdAt:'2026-01-02T00:00:00Z'}) "
+                "CREATE (t2:Tag {name:'only-legacy'}) "
+                "CREATE (p2)-[:TAGGED]->(t2)"
+            )
+
+        # [P1] _list_tags merges legacy :Tag counts with :Concept counts and includes legacy-only tags.
+        tags_summary = {row["slug"]: row for row in sdk._list_tags()}
+        assert tags_summary["legacy-ml"]["count"] == 2
+        assert tags_summary["only-legacy"]["count"] == 1
+
+        # [P1] search_knowledge(mode="tag") returns both :Concept and legacy :Tag points.
+        ml_hits = {r["id"] for r in sdk.search_knowledge(mode="tag", tag="legacy-ml")["results"]}
+        assert ml_hits == {p_new["id"], "pt_legacy_1"}
+        only_hits = {r["id"] for r in sdk.search_knowledge(mode="tag", tag="only-legacy")["results"]}
+        assert only_hits == {"pt_legacy_2"}
+
+        # [P1] hosted_api.list_points & selfhost_api.list_points include legacy :Tag beside :Concept.
+        from tortoise import hosted_api, selfhost_api
+
+        monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
+        sh_ml = asyncio.run(selfhost_api.list_points(tag="legacy-ml", limit=50))
+        assert {r["id"] for r in sh_ml} == {p_new["id"], "pt_legacy_1"}
+
+        async def _fake_data_sdk(_org, *, attach_projection=True):
+            return sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_data_sdk)
+        ha_ml = asyncio.run(
+            hosted_api.list_points(org={"legacy_full_access": True}, tag="legacy-ml", limit=50)
+        )
+        assert {r["id"] for r in ha_ml["points"]} == {p_new["id"], "pt_legacy_1"}
+
+        # [P2] Live Tier 3b NARROWER arbiter folds ConceptCreated BEFORE ConceptLinked so BROADER lands live.
+        parent_ev = {
+            "type": "ConceptCreated",
+            "id": "cpt_parent_ai",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_role": "topic",
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "parentai",
+            "pref_label": "ParentAI",
+            "alt_labels": [],
+            "status": "live",
+            "origin": "runtime",
+        }
+        with _live_write_scope("test_seed"):
+            proj.apply(parent_ev)
+        sdk._emit_event("ConceptCreated", **{k: v for k, v in parent_ev.items() if k != "type"})
+        sdk._concept_vectors = {"cpt_parent_ai": [1.0, 0.0, 0.0]}
+
+        def _embed_narrower(_self, text: str, context: str | None = None):
+            norm = normalize_tag_name(text)
+            if norm == "subtopic":
+                return [0.85, 0.526, 0.0]  # cosine ~0.85 in [0.80, 0.94)
+            return [1.0, 0.0, 0.0]
+
+        monkeypatch.setattr("tortoise.concept_resolver.ConceptResolver._embed", _embed_narrower)
+        monkeypatch.setattr(
+            "tortoise.concept_resolver.ConceptResolver._arbiter_decide",
+            lambda _self, **kw: ("NARROWER", "cpt_parent_ai"),
+        )
+
+        p_child = sdk._create_point("statement", "Subtopic claim", tags=["SubTopic"])
+        broader_rows = proj.g.ro_query(
+            "MATCH (child:Concept {prefLabel:'SubTopic'})-[:BROADER]->(p:Concept {id:'cpt_parent_ai'}) "
+            "RETURN count(child)"
+        ).result_set
+        assert broader_rows[0][0] == 1
+        # Live downward hierarchy search on parent finds newly created child point immediately.
+        parent_hits = {r["id"] for r in sdk.search_knowledge(mode="tag", tag="ParentAI")["results"]}
+        assert p_child["id"] in parent_hits
+
+        # [P3] Untagging emits EntityUntagged and rebuild(EventLog) removes the TAGGED edge cleanly.
+        sdk._update_point(p_child["id"], tags=[])
+        assert proj.g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN count(c)",
+            params={"pid": p_child["id"]},
+        ).result_set[0][0] == 0
+
+        p_reb = FalkorProjection(path=str(tmp_path / "reb_untag"))
+        try:
+            p_reb.rebuild(EventLog(log_path), confirm_destructive=True)
+            assert p_reb.g.ro_query(
+                "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN count(c)",
+                params={"pid": p_child["id"]},
+            ).result_set[0][0] == 0
+        finally:
+            p_reb.close()
+    finally:
+        sdk.close()

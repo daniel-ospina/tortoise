@@ -335,13 +335,18 @@ async def list_points(
     tag_clause = ""
     if tag:
         _cids = sdk._resolve_filter_concept_ids(proj, tag)
+        _norm_tag = str(tag).strip().lower()
+        params["norm_tag"] = _norm_tag
         if _cids:
-            tag_clause = "-[:TAGGED]->(c:Concept)"
-            conditions.append("c.id IN $cids")
+            tag_clause = "-[:TAGGED]->(tgt)"
+            conditions.append(
+                "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+            )
             params["cids"] = _cids
         else:
-            tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-            params["tag"] = tag
+            tag_clause = "-[:TAGGED]->(t:Tag)"
+            conditions.append("toLower(toString(t.name)) = $norm_tag")
     query = (
         f"MATCH (n:Point){tag_clause} WHERE "
         + " AND ".join(conditions)

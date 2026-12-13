@@ -16303,15 +16303,20 @@ async def list_points(
         q_params = dict(params)
         if tag:
             # Query via TAGGED edges to SKOS Topic :Concepts with downward
-            # BROADER* + EXACT_MATCH expansion (#15782), keeping legacy :Tag read fallback.
+            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
             _cids = sdk._resolve_filter_concept_ids(proj, tag)
+            _norm_tag = str(tag).strip().lower()
+            q_params["norm_tag"] = _norm_tag
             if _cids:
-                tag_clause = "-[:TAGGED]->(c:Concept)"
-                q_conditions.append("c.id IN $cids")
+                tag_clause = "-[:TAGGED]->(tgt)"
+                q_conditions.append(
+                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                )
                 q_params["cids"] = _cids
             else:
-                tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-                q_params["tag"] = tag
+                tag_clause = "-[:TAGGED]->(t:Tag)"
+                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
         else:
             tag_clause = ""
         query = (

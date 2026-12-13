@@ -17439,20 +17439,52 @@ class TortoiseSDK:
             skos_events.extend(res.events)
         return concept_map, skos_events
 
-    def _commit_skos_tag_events(
+    def _apply_skos_tag_events_to_graph(
         self,
         proj: FalkorProjection,
         skos_events: list[dict],
     ) -> None:
-        """Apply concept-level live updates and journal SKOS Concept events BEFORE entity events."""
+        """Apply concept-level SKOS events onto the live graph projection."""
         for ev in skos_events:
             ev_type = ev.get("type")
-            if ev_type in ("ConceptUpdated", "ConceptLinked"):
-                with _live_write_scope("sync_tags"):
-                    if ev_type == "ConceptUpdated":
-                        proj._update_concept(ev)
-                    else:
-                        proj._fold_concept_linked(ev)
+            if ev_type not in (
+                "ConceptSchemeUpserted",
+                "ConceptCreated",
+                "ConceptUpdated",
+                "ConceptLinked",
+            ):
+                continue
+            with _live_write_scope("sync_tags"):
+                if ev_type == "ConceptSchemeUpserted":
+                    proj._upsert_concept_scheme(ev)
+                elif ev_type == "ConceptCreated":
+                    proj._upsert_concept(ev)
+                elif ev_type == "ConceptUpdated":
+                    proj._update_concept(ev)
+                else:
+                    matched, reason = proj._fold_concept_linked(ev)
+                    if matched == 0:
+                        _logger.warning(
+                            "ConceptLinked fold matched 0 rows during tag sync "
+                            "(reason=%s src=%r tgt=%r rel=%r)",
+                            reason,
+                            ev.get("src_id") or ev.get("srcId"),
+                            ev.get("tgt_id") or ev.get("tgtId"),
+                            ev.get("rel_type") or ev.get("relType"),
+                        )
+
+    def _commit_skos_tag_events(
+        self,
+        proj: FalkorProjection,
+        skos_events: list[dict],
+        *,
+        fold_in_graph: bool = True,
+    ) -> None:
+        """Apply concept-level live updates and journal SKOS Concept events BEFORE entity events."""
+        if fold_in_graph:
+            self._apply_skos_tag_events_to_graph(proj, skos_events)
+        for ev in skos_events:
+            ev_type = ev.get("type")
             if ev_type:
                 payload = {k: v for k, v in ev.items() if k != "type"}
                 ev_id = payload.pop("id", None)
@@ -27057,10 +27089,13 @@ class TortoiseSDK:
                              new_content=props.get("content"), **emit_props)
 
         if not _promote_arm:
-            # #15782: commit SKOS Concept events BEFORE PointRevised so replay
-            # sees ConceptCreated before PointRevised._revise_point -> _sync_tags.
+            # #15782: journal SKOS Concept events BEFORE PointRevised so replay
+            # sees ConceptCreated before PointRevised._revise_point -> _sync_tags;
+            # graph fold runs below ONLY once _target_landed proves the Point exists (#10473).
             if _sync_state["skos_events"]:
-                self._commit_skos_tag_events(proj, _sync_state["skos_events"])
+                self._commit_skos_tag_events(
+                    proj, _sync_state["skos_events"], fold_in_graph=False,
+                )
             # The append's OWN per-call outcome is the commit signal — a
             # per-call value, not a delta of the shared
             # `_journal_write_failures` counter, which a CONCURRENT writer on
@@ -27492,6 +27527,9 @@ class TortoiseSDK:
         # abort converges on the caller's tag list.
         if _has_tags_update:
             from .concept_cache import _ro_query
+
+            if not _promote_arm and _sync_state["skos_events"]:
+                self._apply_skos_tag_events_to_graph(proj, _sync_state["skos_events"])
 
             _pre_rows = _ro_query(proj.g)(
                 "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN collect(c.id)",
@@ -35485,22 +35523,84 @@ class TortoiseSDK:
         ]
 
     def _list_tags(self) -> list[dict]:
-        """All live Topic Concepts with count of tagged entities across layers (#15782)."""
-        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
+        """All live Topic Concepts (plus any un-migrated legacy :Tag nodes) (#15782)."""
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID, _ro_query
+        from .ids import normalize_tag_name
 
         proj = self._get_proj()
-        rows = proj.g.query(
+        _ro_q = _ro_query(proj.g)
+        rows = proj.g.ro_query(
             "MATCH (c:Concept) "
             "WHERE (c.schemeId = $scheme_id OR c.schemeRole = 'topic') "
             "AND coalesce(c.status, 'live') = 'live' "
             "OPTIONAL MATCH (e)-[:TAGGED]->(c) "
-            "RETURN c.prefLabel AS name, count(e) AS count, c.id AS id, c.slug AS slug "
+            "RETURN c.prefLabel AS name, collect(DISTINCT ID(e)) AS eids, "
+            "c.id AS id, c.slug AS slug, c.altLabels AS altLabels "
             "ORDER BY name",
             params={"scheme_id": DEFAULT_TOPIC_SCHEME_ID},
         ).result_set
+
+        entries: list[dict] = []
+        by_label: dict[str, dict] = {}
+        for row in rows:
+            pref, raw_eids, cid, slug, alts = row
+            eids = {x for x in (raw_eids or ()) if x is not None}
+            entry = {
+                "name": pref,
+                "eids": eids,
+                "id": cid,
+                "slug": slug,
+            }
+            entries.append(entry)
+            if isinstance(slug, str) and slug:
+                by_label.setdefault(slug, entry)
+            if isinstance(pref, str) and pref.strip():
+                by_label.setdefault(pref.strip().lower(), entry)
+                norm = normalize_tag_name(pref)
+                if norm:
+                    by_label.setdefault(norm, entry)
+            if isinstance(alts, (list, tuple)):
+                for alt in alts:
+                    if isinstance(alt, str) and alt.strip():
+                        by_label.setdefault(alt.strip().lower(), entry)
+                        norm_alt = normalize_tag_name(alt)
+                        if norm_alt:
+                            by_label.setdefault(norm_alt, entry)
+
+        legacy_rows = _ro_q(
+            "MATCH (e)-[:TAGGED]->(t:Tag) "
+            "RETURN toString(t.name) AS name, collect(DISTINCT ID(e)) AS eids",
+        ).result_set
+        for t_name, raw_eids in legacy_rows:
+            if not isinstance(t_name, str) or not t_name.strip():
+                continue
+            leg_eids = {x for x in (raw_eids or ()) if x is not None}
+            raw_lower = t_name.strip().lower()
+            norm = normalize_tag_name(t_name)
+            matched = by_label.get(raw_lower) or (by_label.get(norm) if norm else None)
+            if matched is not None:
+                matched["eids"] |= leg_eids
+            else:
+                entry = {
+                    "name": t_name,
+                    "eids": leg_eids,
+                    "id": None,
+                    "slug": norm or raw_lower,
+                }
+                entries.append(entry)
+                by_label[raw_lower] = entry
+                if norm:
+                    by_label[norm] = entry
+
+        entries.sort(key=lambda item: str(item["name"] or ""))
         return [
-            {"name": row[0], "count": row[1], "id": row[2], "slug": row[3]}
-            for row in rows
+            {
+                "name": e["name"],
+                "count": len(e["eids"]),
+                "id": e["id"],
+                "slug": e["slug"],
+            }
+            for e in entries
         ]
 
     def _resolve_filter_concept_ids(self, proj: FalkorProjection, tag: str) -> list[str]:
@@ -35617,10 +35717,10 @@ class TortoiseSDK:
                 "expected one of: point, operator, object, subject, event, source, all"
             )
 
-        # Compatibility read fallback for raw legacy (:Tag) nodes in un-migrated fixtures.
+        # Compatibility read fallback for raw legacy (:Tag) nodes in un-migrated /
+        # hybrid graphs even when Concepts exist for the same label (#15782).
         if (
-            not cids
-            and etype in ("point", "all", "any")
+            etype in ("point", "all", "any")
             and isinstance(tag, (str, int, float, bool))
         ):
             norm_tag = str(tag).strip().lower()
@@ -35632,8 +35732,14 @@ class TortoiseSDK:
                     "ORDER BY p.createdAt DESC",
                     params={"tag": norm_tag},
                 ).result_set
+                had_concept_rows = bool(rows_out)
                 for r in legacy:
                     _append_row("Point", r[0])
+                if had_concept_rows and legacy:
+                    rows_out.sort(
+                        key=lambda d: str(d.get("createdAt") or d.get("ingestedAt") or ""),
+                        reverse=True,
+                    )
 
         if _record_reads:
             _record_tag_lookup_reads(
