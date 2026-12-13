@@ -1414,8 +1414,11 @@ RECORD_FAILURE_CAUSE_CAP = 8
 
 #: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
 #: refusal is never DROPPED to stay in bounds: the counts must still sum to the
-#: number of refusals, or this channel would silently under-report the thing it
-#: exists to expose.
+#: number of refusals that STATED a cause, or this channel would silently
+#: under-report the thing it exists to expose. (An arm that holds no exception —
+#: or states none deliberately, like ``journal_collision`` and the SDK's own
+#: writer — contributes no bucket at all; read the map BESIDE
+#: ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
 
 #: ``{cause: count}`` over the life of the process — the channel that makes
@@ -1429,7 +1432,7 @@ RECORD_FAILURE_CAUSE_OTHER = "other"
 #: this field. A prometheus label would multiply the series by a value set the
 #: driver owns (unbounded cardinality), while this map is one dict in process
 #: memory with a declared cap — no I/O on ``/health`` (#2850), no new metric
-#: contract, and the counts still sum to the refusals.
+#: contract, and the counts still sum to the refusals that stated a cause.
 RECORD_FAILURE_CAUSES: dict[str, int] = {}
 
 #: Serialises the CAP TEST and the increment below (#12822 review). Every other
@@ -2894,7 +2897,11 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     the exception carries no SQLSTATE. Bounded to
     :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
-    the number of refusals rather than silently dropping the rare class.
+    the number of refusals that STATED a cause rather than silently dropping the
+    rare class. ⚠️ An arm that holds no exception states none (a position
+    refusal, a refused tenant), and ``journal_collision`` and the SDK's own
+    writer state none deliberately — those contribute no bucket, so read this
+    BESIDE :func:`record_write_failure_counts`, which is the total.
 
     Read it as a RATIO over the lifetime counters (``record_write_failures`` /
     this / ``record_writes_applied``), never as a verdict: a class that stopped

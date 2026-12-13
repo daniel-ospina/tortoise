@@ -627,6 +627,10 @@ def test_an_arm_holding_no_exception_names_NO_cause(armed):
     assert result is not None and result.refusal == "write_failed", result
     assert monitoring.record_refusing()["cause"] is None, (
         "a refusal with no exception in scope published an invented cause")
+    assert monitoring.record_write_failure_cause_counts() == {}, (
+        "a cause-less refusal put a bucket in the map — `None` must be a "
+        f"measurement on BOTH surfaces, not only the stamp: "
+        f"{monitoring.record_write_failure_cause_counts()}")
 
 
 def test_the_cause_map_is_BOUNDED_and_never_drops_a_refusal(armed):
@@ -793,3 +797,51 @@ def test_the_cause_map_SUMS_under_concurrent_writers(monkeypatch):
     finally:
         with monitoring._RECORD_FAILURE_CAUSE_LOCK:
             monitoring.RECORD_FAILURE_CAUSES.clear()
+
+
+def test_EVERY_exception_bearing_arm_names_its_class(armed):
+    """The ALLOCATOR and `plan_refused` arms forward the cause too (#12822).
+
+    Only the generic `write_failed` arm was pinned, so deleting either
+    forwarding `cause=` left both suites green — the class could regress to
+    `None` silently on the two arms where it does the most work:
+    `plan_refused` is deterministic per SHAPE (a `DatatypeMismatch` is a payload
+    fix, a `ProgrammingError` for a schema not on disk is a redeploy), and the
+    allocator arm's `CursorNotActive` vs `PositionCollision` are likewise two
+    different repairs that the bare token cannot separate.
+    """
+    from tortoise import record_allocator as ra
+    from tortoise import record_projection as rp
+
+    def _plan_arm(*_a, **_kw):
+        driver_exc = OperationalError("column does not exist", "42703")
+        plan_exc = rp.RecordProjectionError("the plan could not be built")
+        # The phase marker `_plan_refusal_cause` requires (it classifies the
+        # PHASE, never the class — see its docstring).
+        setattr(plan_exc, rp.PLAN_BUILD_PHASE_ATTR, True)
+        try:
+            raise plan_exc from driver_exc
+        except rp.RecordProjectionError as marked:
+            raise rw.RecordWriteError("the record write failed") from marked
+
+    def _allocator_arm(*_a, **_kw):
+        try:
+            raise ra.CursorNotActive("the cursor was not armed")
+        except ra.CursorNotActive as inactive:
+            raise rw.RecordWriteError("the record write failed") from inactive
+
+    for refusal, seam, cause in (
+            ("plan_refused", _plan_arm, "OperationalError/42703"),
+            ("write_failed", _allocator_arm, "CursorNotActive")):
+        monitoring.clear_record_write_failure_counters()
+        monitoring.clear_record_last_refusal()
+        armed.setattr(rw, "write_records", seam)
+        result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                      allocate=True, journal_skipped=True)
+
+        assert result is not None and result.refusal == refusal, (cause, result)
+        assert monitoring.record_refusing()["cause"] == cause, (
+            f"the {refusal} arm published no cause, so the counter cannot "
+            f"choose between its remedies: {monitoring.record_refusing()}")
+        assert monitoring.record_write_failure_cause_counts().get(cause) == 1, (
+            monitoring.record_write_failure_cause_counts())
