@@ -987,7 +987,7 @@ def _cmd_record_reconcile(args):
         namespace_from_control_plane,
     )
     from tortoise.projection import FalkorProjection
-    from tortoise.residency import read_declaration
+    from tortoise.residency import clear_residency, read_declaration, residency_snapshot
 
     # ONE read, so the stated-name warning and the resolution cannot disagree.
     # `None` when the control plane is disabled or cannot answer — which is why
@@ -998,6 +998,25 @@ def _cmd_record_reconcile(args):
         cache_graph=args.cache_graph,
         read_namespace=lambda _org, _gid: namespace_fact)
     cache_graph = declared.name
+    confirmation = getattr(args, "confirm_complete", None)
+    stopped = getattr(args, "writers_stopped", False)
+    recover = confirmation is not None
+    outcome = None
+    if recover or stopped:
+        from tortoise.graph_identity import GraphIdentityError, accepts_as_namespace
+
+        try:
+            valid = (stopped and args.org.strip() and args.graph.strip()
+                     and (args.cache_graph is None or args.cache_graph == confirmation)
+                     and confirmation == namespace_fact == cache_graph
+                     and accepts_as_namespace(args.org, args.graph, cache_graph))
+        except GraphIdentityError:
+            valid = False
+        if not valid:
+            print("Recovery requires --writers-stopped and --confirm-complete "
+                  "with the exact control-plane namespace for this org and graph.",
+                  file=sys.stderr)
+            return EXIT_UNAVAILABLE
     # ⛔ THE WARNING IS ROUTED OFF THE RESOLVED SOURCE, NOT OFF `args.cache_graph`
     # (#14068 review P3-3b). A whitespace-only `--cache-graph "   "` is TRUTHY,
     # so keying on the raw flag both fired a disagreement warning about a name the
@@ -1056,7 +1075,24 @@ def _cmd_record_reconcile(args):
 
     conn = None
     proj = None
+    before = None
     try:
+        if recover:
+            # Snapshot before EITHER scan. Health probes and index setup can
+            # create an absent graph, so leave both off during recovery.
+            try:
+                proj = FalkorProjection.from_uri(
+                    args.db, graph_name=cache_graph, skip_health_check=True,
+                    ensure_indexes=False)
+                if proj.graph_name != cache_graph or not any(
+                        name in (cache_graph, cache_graph.encode()) for name in proj.list_graphs()):
+                    raise ReconciliationUnavailable("confirmed graph is missing or mismatched")
+                before = residency_snapshot(proj.g, timeout_ms=timeout_ms)
+            except ReconciliationUnavailable:
+                raise
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"cache or residency marker could not be verified ({type(e).__name__})") from e
         try:
             # ⛔ `_connect_record`, never `connect(options=…)`: the keyword form
             # REPLACES a DSN's own `options`, which is where the record's
@@ -1073,20 +1109,22 @@ def _cmd_record_reconcile(args):
                 f"record is unreadable ({type(e).__name__}) — divergence is "
                 f"UNKNOWN, not zero") from e
 
-        try:
-            proj = FalkorProjection.from_uri(args.db, graph_name=cache_graph)
-        except Exception as e:
-            raise ReconciliationUnavailable(
-                f"cache {cache_graph!r} could not be opened "
-                f"({type(e).__name__}) — divergence is UNKNOWN, not zero") from e
-        declaration = read_declaration(proj.g)
+        if proj is None:
+            try:
+                proj = FalkorProjection.from_uri(args.db, graph_name=cache_graph)
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"cache {cache_graph!r} could not be opened "
+                    f"({type(e).__name__}) — divergence is UNKNOWN, not zero") from e
+        # An ordinary clean verdict can exclude every missing cold key.
+        declaration = None if recover else read_declaration(proj.g)
         # ONE cache read: the full property maps PLUS, per key, the names the
         # record PLACES for that label. The `placed` half is what keeps §17.5's
         # cache-owned scalars (the EP/derived properties the record schema
         # REFUSES by name) out of `field_mismatches` — without it every
         # journal-projected point reports a permanent mismatch and this verb
         # exits 3 forever on a healthy pair (#9196 review, P1).
-        scan = scan_cache_view(proj.g, timeout_ms=timeout_ms)
+        scan = scan_cache_view(proj.g, timeout_ms=timeout_ms, read_only=recover)
         # #13331 — the THIRD leg: does the record hold every position the JOURNAL
         # holds? A journal position the record never consumed is invisible to the
         # record↔cache comparison (both sides can agree perfectly while a whole
@@ -1162,6 +1200,28 @@ def _cmd_record_reconcile(args):
             placed=scan.placed,
             journal=journal_leg,
         )
+        if recover and result.verdict() == VERDICT_CLEAN:
+            if namespace_from_control_plane(args.org, args.graph) != cache_graph:
+                raise ReconciliationUnavailable("namespace changed during verification")
+            try:
+                if before is not None and before.declaration.partial:
+                    clear_residency(proj.g, expected=before, timeout_ms=timeout_ms)
+                    outcome = "completed"
+                else:
+                    if residency_snapshot(proj.g, timeout_ms=timeout_ms) != before:
+                        raise ValueError("declaration changed")
+                    outcome = "undeclared" if before is None else "already-complete"
+            except Exception as e:
+                raise ReconciliationUnavailable(
+                    f"residency recovery unverified ({type(e).__name__}). Keep "
+                    "writers stopped and recheck the marker before resuming.") from e
+        if recover and before is not None:
+            from dataclasses import replace
+
+            observed = before.declaration
+            if outcome == "completed":
+                observed = replace(result.declaration, source=observed.source)
+            result = replace(result, declaration=observed)
     except ReconciliationUnavailable as e:
         print(f"Record↔cache reconciliation UNAVAILABLE: {e}", file=sys.stderr)
         return EXIT_UNAVAILABLE
@@ -1189,6 +1249,8 @@ def _cmd_record_reconcile(args):
         "cache_graph_source": declared.source,
         "cache_graph_detail": declared.detail,
     }
+    if outcome:
+        declaration_fields["residency_recovery"] = outcome
     if args.json:
         payload = result.as_dict()
         payload.update(declaration_fields)
@@ -1196,6 +1258,8 @@ def _cmd_record_reconcile(args):
     else:
         print(line)
         print(f"  cache graph   {declared.name} ({declared.source})")
+        if outcome:
+            print(f"  residency recovery   {outcome}")
         if result.verdict() == VERDICT_CLEAN:
             # ⛔ `not_hot > 0` means keys were NOT compared: after a `partial`
             # declaration they were removed from the truth side, so this run
@@ -20555,6 +20619,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="Postgres record DSN (default: $TORTOISE_RECORD_DSN)")
     rr.add_argument("--org", required=True, help="Record org_id (the scope)")
     rr.add_argument("--graph", required=True, help="Record graph_id (the scope)")
+    rr.add_argument("--confirm-complete", metavar="NAME",
+                    help="Offline only. Verify every graph-tier record node against "
+                         "this exact control-plane namespace and mark a verified "
+                         "refill complete. Requires --writers-stopped.")
+    rr.add_argument("--writers-stopped", action="store_true",
+                    help="Confirm writers, rebuilds and eviction are stopped for "
+                         "the entire recovery. This takes no lock.")
     rr.add_argument("--cache-graph", default=None,
                     help="Cache graph name — OPTIONAL when the control plane "
                          "can answer; NEVER derived. Without it the name is "

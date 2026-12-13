@@ -781,7 +781,9 @@ class _FakeProjection:
         self.closed = True
 
 
-def _drive_the_verb(monkeypatch, graph, view, *, extra_args=(), graph_wrapper=None):
+def _drive_the_verb(monkeypatch, graph, view, *, extra_args=(), graph_wrapper=None,
+                    opened_name="org_o_g", real_db=None, during_read=None,
+                    available=None):
     """Run ``python -m tortoise record-reconcile`` over a REAL cache graph.
 
     Only the two HANDLES are faked (the record connection and the projection's
@@ -805,21 +807,224 @@ def _drive_the_verb(monkeypatch, graph, view, *, extra_args=(), graph_wrapper=No
     fake_psycopg2 = types.ModuleType("psycopg2")
     fake_psycopg2.connect = _connect                   # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
-    monkeypatch.setattr(
-        cp, "read_record_view",
-        lambda conn, *, org_id, graph_id: view, raising=True)
+    def read_view(conn, *, org_id, graph_id):
+        if during_read:
+            during_read()
+        return view
+
+    monkeypatch.setattr(cp, "read_record_view", read_view)
 
     projection = _FakeProjection(graph_wrapper if graph_wrapper is not None
                                  else graph)
-    monkeypatch.setattr(
-        FalkorProjection, "from_uri",
-        staticmethod(lambda uri, graph_name=None: projection))
+    projection.graph_name = opened_name
+    # The requested graph can exist alongside a wrongly selected graph.
+    projection.list_graphs = lambda: [opened_name] if available is None else available
+    if real_db is None:
+        monkeypatch.setattr(
+            FalkorProjection, "from_uri",
+            staticmethod(lambda uri, graph_name=None, **kw: projection))
 
-    rc = cli.main(["record-reconcile", "--db", "docker://:x@localhost:6379/g",
+    rc = cli.main(["record-reconcile", "--db", real_db or "docker://:x@localhost:6379/g",
                    "--record-dsn", "postgresql://fake/record",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", "org_o_g", *extra_args])
     return rc, conn, projection, connect_kwargs
+
+
+def test_verified_complete_after_refill(monkeypatch, cache_graph, capsys, tmp_path):
+    """An ordinary clean verdict may exclude cold keys. Recovery must not."""
+    from tortoise import cache_graph as names
+    from tortoise.residency import declare_residency, mark_residency
+
+    view = _record_view()
+    _project(view, cache_graph, limit=1)
+    name = "org_o_g_12345678"
+    monkeypatch.setattr(names, "namespace_from_control_plane", lambda *_: name)
+    confirm = ("--writers-stopped", "--confirm-complete", name)
+
+    def run(*flags, source=view, target=name, opened=name, during_read=None, available=None):
+        capsys.readouterr()
+        rc, *_ = _drive_the_verb(
+            monkeypatch, cache_graph, source, opened_name=opened, during_read=during_read,
+            available=available,
+            extra_args=("--graph", "g_12345678", "--cache-graph", target, "--json", *flags))
+        out = capsys.readouterr().out
+        return rc, json.loads(out) if out else {}
+
+    def miss():
+        return mark_residency(read_declaration(cache_graph), hits=0)
+
+    assert run()[0] == 0
+    assert run(*confirm)[0] == 3
+    assert miss() == "not-hot"
+    cp.project_records(cache_graph, cp.record_plan(view.nodes, view.relations))
+    assert run("--confirm-complete", name)[0] == 2
+    assert run("--writers-stopped", "--confirm-complete", "")[0] == 2
+    assert run("--writers-stopped", "--confirm-complete", "wrong")[0] == 2
+    assert run(*confirm, opened="org_other", available=[name, "org_other"])[0] == 2
+    assert run(*confirm, available=[])[0] == 2
+    assert run(*confirm, target="org_other")[0] == 2
+    assert run(*confirm, target=" ")[0] == 2
+    assert miss() == "not-hot"
+    for invalid in (None, "g_12345678", "org_o_g_12345679", "org_other_g_12345678"):
+        with monkeypatch.context() as m:
+            m.setattr(names, "namespace_from_control_plane", lambda *_, value=invalid: value)
+            assert run("--writers-stopped", "--confirm-complete", invalid or name,
+                       target=invalid or name, opened=invalid or name)[0] == 2
+    cache_graph.query("MATCH (n:Point {id:'p-9189-2'}) SET n.content='stale'")
+    assert run(*confirm)[0] == 3
+    cache_graph.query("MATCH (n:Point {id:'p-9189-2'}) SET n.content='beta'")
+    monkeypatch.setattr(_rp, "journal_coverage",
+                        lambda *a, **kw: _rp.JournalCoverage(enumerated=1))
+    journal = _write_journal(tmp_path) / "events.jsonl"
+    assert run(*confirm, "--journal", str(journal))[0] == 3
+    assert miss() == "not-hot"
+
+    scan = rr.scan_cache_view
+    for initial, final in ((name, "org_o"), ("org_o", name)):
+        mapping = {"name": initial}
+
+        def remap(*args, change=final, registry=mapping, **kwargs):
+            result = scan(*args, **kwargs)
+            registry["name"] = change
+            return result
+
+        with monkeypatch.context() as m:
+            m.setattr(names, "namespace_from_control_plane",
+                      lambda *_, registry=mapping: registry["name"])
+            m.setattr(rr, "scan_cache_view", remap)
+            assert run(*confirm)[0] == 2
+            assert miss() == "not-hot"
+
+    # Repeating the same declaration during verification invalidates that scan.
+    def redeclare():
+        declare_residency(cache_graph, read_declaration(cache_graph))
+
+    assert run(*confirm, during_read=redeclare)[0] == 2
+    assert miss() == "not-hot"
+    for outcome in ("completed", "already-complete"):
+        rc, report = run(*confirm)
+        assert rc == 0 and report["residency_recovery"] == outcome
+        assert report["declaration_source"] == "meta:residency"
+        assert miss() == "hot"
+    assert _run(view, cache_graph).checked == 2
+
+
+def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
+    from tests._live_utils import _skip_unless_live_uri
+    from tortoise import cache_graph as names
+
+    _skip_unless_live_uri()
+    if shared_proj is None:
+        pytest.skip("requires a disposable FalkorDB server")
+    name = f"org_o_g_{uuid.uuid4().hex[:16]}"
+    monkeypatch.setattr(names, "namespace_from_control_plane", lambda *_: name)
+    view = _record_view()
+
+    def exists():
+        return any(n in (name, name.encode()) for n in shared_proj.db.list_graphs())
+
+    def run():
+        return _drive_the_verb(
+            monkeypatch, None, view, real_db=os.environ["TORTOISE_DB_URI"],
+            extra_args=("--graph", name.removeprefix("org_o_"), "--cache-graph", name,
+                        "--confirm-complete", name, "--writers-stopped"))[0]
+
+    assert not exists()
+    graph = shared_proj.db.select_graph(name)
+    try:
+        assert run() == 2
+        assert not exists()
+        _project(view, graph, limit=1)
+        cp.project_records(graph, cp.record_plan(view.nodes, view.relations))
+        assert exists() and run() == 0
+        assert not read_declaration(graph).partial
+    finally:
+        if exists():
+            graph.delete()
+
+
+def test_complete_requires_an_unambiguous_marker_and_readback(
+        monkeypatch, cache_graph, capsys):
+    from tortoise import cache_graph as names
+
+    name = "org_o"
+    monkeypatch.setattr(names, "namespace_from_control_plane", lambda *_: name)
+    view = _record_view()
+
+    def run(*, source=view, graph=cache_graph):
+        capsys.readouterr()
+        rc, *_ = _drive_the_verb(
+            monkeypatch, graph, source, opened_name=name,
+            extra_args=("--cache-graph", name, "--confirm-complete", name,
+                        "--writers-stopped", "--json"))
+        return rc, capsys.readouterr().out
+
+    marker = "MATCH (m:Meta {key:'residency'}) "
+    _project(view, cache_graph, limit=1)
+    cache_graph.query("MATCH (n:Point) DELETE n")
+    assert run(source=cp.RecordView(nodes=()))[0] == 2
+    assert read_declaration(cache_graph).partial
+    cp.project_records(cache_graph, cp.record_plan(view.nodes, view.relations))
+    cache_graph.query(marker + "SET m.coverage='unknown'")
+    assert run()[0] == 2
+    cache_graph.query(marker + "SET m.coverage='partial'")
+    cache_graph.query("CREATE (:Meta {key:'residency',coverage:'partial',extra:true})")
+    assert run()[0] == 2
+    assert cache_graph.query(marker + "RETURN m.coverage").result_set == [
+        ["partial"], ["partial"]]
+    cache_graph.query(marker + "WHERE m.extra = true DELETE m")
+    # An existing partial declaration from before revisions were introduced.
+    legacy = marker + ("SET m.residency_revision=null, "
+                       "m.hot_keys=['p-9189-1'], m.owner='fixture'")
+    scan = rr.scan_cache_view
+
+    for edit in ("SET m.residency_revision=''", "SET m.hot_keys=['p-9189-2']",
+                 "CREATE (:Meta {key:'residency',coverage:'partial',extra:true})"):
+        def edit_legacy(*args, statement=edit, **kwargs):
+            result = scan(*args, **kwargs)
+            cache_graph.query(marker + statement)
+            return result
+
+        cache_graph.query(legacy)
+        with monkeypatch.context() as m:
+            m.setattr(rr, "scan_cache_view", edit_legacy)
+            assert run()[0] == 2
+        cache_graph.query(marker + "WHERE m.extra = true DELETE m")
+        assert read_declaration(cache_graph).partial
+    cache_graph.query(legacy)
+
+    class LostReadback:
+        def __getattr__(self, attr):
+            return getattr(cache_graph, attr)
+
+        def ro_query(self, *args, **kwargs):
+            if not read_declaration(cache_graph).partial:
+                raise TimeoutError
+            return cache_graph.ro_query(*args, **kwargs)
+
+    rc, out = run(graph=LostReadback())
+    assert rc == 2 and "completed" not in out
+    assert read_declaration(cache_graph) == ResidencyDeclaration(
+        coverage=COVERAGE_COMPLETE, source="meta:residency")
+    assert cache_graph.query(marker + "RETURN m.owner, m.hot_keys").result_set == [
+        ["fixture", []]]
+    cache_graph.query("CREATE (:Meta {key:'residency',coverage:'complete'})")
+    assert run()[0] == 2
+    cache_graph.query(marker + "DELETE m")
+    rc, out = run()
+    assert rc == 0 and json.loads(out)["residency_recovery"] == "undeclared"
+    assert json.loads(out)["declaration_source"] is None
+
+    def declare_during_scan(*args, **kwargs):
+        result = scan(*args, **kwargs)
+        cp.write_declaration(cache_graph, ResidencyDeclaration(coverage=COVERAGE_PARTIAL))
+        return result
+
+    monkeypatch.setattr(rr, "scan_cache_view", declare_during_scan)
+    rc, out = run()
+    assert rc == 2 and "undeclared" not in out
+    assert read_declaration(cache_graph).partial
 
 
 def test_the_cli_verb_COUNTS_a_divergent_cache(monkeypatch, cache_graph, capsys):

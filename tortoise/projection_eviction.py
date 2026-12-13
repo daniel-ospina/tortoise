@@ -672,15 +672,14 @@ def _declare_partial_residency(graph: Any) -> None:
     ⛔ A REBUILD IS NOT THE WAY BACK. `rebuild_all` deliberately CARRIES this
     declaration (the config-preservation registry in `projection/__init__.py`,
     #7952/§17.2 — `tests/test_rebuild_config_preservation.py::
-    test_rebuild_all_preserves_residency_declaration`), and
-    `residency.clear_residency` — the reset that does work, on any graph — has NO
-    production caller. A record projection DOES re-declare COMPLETE
+    test_rebuild_all_preserves_residency_declaration`). After a full refill,
+    operators can use offline `record-reconcile --confirm-complete` to verify
+    the nodes and reset the marker (infra-runbook §9a, #16070).
+    A record projection DOES re-declare COMPLETE
     (`cache_projection.declaration_for`), but the bulk path to it
     (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
     `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
-    `_assert_test_graph`). So a swept production graph stays PARTIAL. An earlier
-    revision of this docstring named the rebuild as a restore path, which is
-    exactly the repair that leaves the store PARTIAL.
+    `_assert_test_graph`).
     """
     try:
         from .residency import (

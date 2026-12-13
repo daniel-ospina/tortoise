@@ -490,7 +490,8 @@ def read_cache_view(g: Any, *, labels: Iterable[str] | None = None,
 
 
 def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
-                    scope: str = "", timeout_ms: int = CACHE_READ_TIMEOUT_MS
+                    scope: str = "", timeout_ms: int = CACHE_READ_TIMEOUT_MS,
+                    read_only: bool = False
                     ) -> CacheScan:
     """Read the CACHE side ONCE, split into the view and its placement marks.
 
@@ -578,7 +579,7 @@ def scan_cache_view(g: Any, *, labels: Iterable[str] | None = None,
             - RECORD_HELD_VECTOR_COLUMNS.get(NODE_TABLES[label], frozenset())
         ) | {KEY_PROPERTY[label]}
         try:
-            rows = g.query(
+            rows = (g.ro_query if read_only else g.query)(
                 f"MATCH (n:{label}) RETURN properties(n)",
                 timeout=int(timeout_ms),
             ).result_set
