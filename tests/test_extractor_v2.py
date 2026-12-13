@@ -8549,7 +8549,7 @@ class TestCompactReferenceClosure:
         and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
         closure would therefore collapse the narrowing compact mode exists for:
         every `dev:` story would pull dev+product-strategy+pm (29), and a
-        `marketing:` story would pull 33 of the 47 shipped kinds.
+        `marketing:` story would pull 33 of the 46 shipped kinds.
 
         Pinned so a later "generalise it" change is visible rather than silent:
         these kinds are referenced by NO selected pack's endpoint, so their
