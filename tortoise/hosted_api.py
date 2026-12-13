@@ -39985,6 +39985,20 @@ def _export_portable_payload_sync(
     from tortoise.record_writer import record_dsn
 
     dsn = record_dsn()
+    if dsn and not record_graph_id:
+        # ⛔ REFUSED, NOT DEGRADED. With the record armed this export must read the
+        # System of Record; falling through to `_make_sdk()` would answer from the
+        # derived FalkorDB cache and return a document that says "portable export"
+        # while describing a different store — the sibling reader in this module
+        # (`_export_graph_snapshot`, #13094) refuses exactly this shape for exactly
+        # this reason, because a DR/portability artifact a restore would copy is
+        # worse wrong than absent. Callers map a raise to a typed 500 (review P2).
+        raise RuntimeError(
+            "the RECORD is armed but no (org_id, graph_id) tenant is resolvable "
+            f"for this {fmt} export of org {org_id!r} — exporting the FalkorDB "
+            "cache instead would ship a document that claims to be the "
+            "System-of-Record snapshot (#15704)"
+        )
     if dsn and record_graph_id:
         from tortoise.event_record import open_record_for_read
 

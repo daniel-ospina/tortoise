@@ -145,6 +145,11 @@ _ISO_DATETIME_RE = re.compile(
 )
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+#: Turtle PN_LOCAL as this serializer may EMIT it: a legal first char, then any
+#: number of legal inner chars, but ⛔ no trailing `.` — Turtle forbids it, and
+#: emitting `tortoise:foo.` makes the whole document unparseable.
+_PN_LOCAL = re.compile(r"^[A-Za-z_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$")
+
 _LABEL_PRIORITY: tuple[str, ...] = (
     "Point",
     "Subject",
@@ -315,7 +320,17 @@ def _is_episodic_node(labels: Iterable[str], props: Mapping[str, Any]) -> bool:
         if ek in _EPISODIC_EVENT_KINDS:
             return True
     if "Point" in label_set:
-        pk = props.get("pointKind") or props.get("point_kind")
+        # ⛔ `kind` is the EXPORT-SHAPED spelling of `pointKind`: the hosted
+        # snapshot builder renames it (`tortoise/hosted_api.py`,
+        # `_export_graph_snapshot`) before `_filter_tortoise_export_snapshot`
+        # consults this predicate, so a `pointKind`-only read made
+        # `exclude_episodic` a silent no-op for turn Points on the `tortoise`
+        # format while the jsonld/turtle paths filtered correctly (review P1).
+        pk = (
+            props.get("pointKind")
+            or props.get("point_kind")
+            or props.get("kind")
+        )
         if pk == "turn":
             return True
     if "Source" in label_set:
@@ -1317,12 +1332,16 @@ def _turtle_term(term: str) -> str:
         return f"<{term}>"
     if ":" in term:
         prefix, local = term.split(":", 1)
-        if prefix in PREFIXES and re.match(r"^[A-Za-z_][A-Za-z0-9._-]*$", local):
+        # ⛔ A CURIE's local part must not END in `.` (Turtle's PN_LOCAL is
+        # `(PN_CHARS_U|[0-9])((PN_CHARS|'.')* PN_CHARS)?`), and `.` is not a
+        # trailing character either. The loose form admitted `tortoise:foo.`
+        # for a free-form property key, which makes the WHOLE document
+        # unparseable, so a key that cannot be spelled as a CURIE is emitted as
+        # the expanded IRI instead (review P2).
+        if prefix in PREFIXES and _PN_LOCAL.match(local):
             return term
         return f"<{_expand_curie_or_iri(term)}>"
     return f"<{TORTOISE_NS}{quote(term, safe='A-Za-z0-9._~-')}>"
-
-
 def _turtle_literal(val: Any, dt: str | None) -> str:
     if dt == "xsd:boolean":
         return "true" if val else "false"

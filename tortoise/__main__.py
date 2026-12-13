@@ -15843,7 +15843,15 @@ def _cmd_export(args) -> int:
     fmt = getattr(args, "format", "tortoise")
     live_only = bool(getattr(args, "live_only", False))
     exclude_episodic = bool(getattr(args, "exclude_episodic", False))
-    redact = not bool(getattr(args, "no_redact", False))
+    # ⛔ REDACTION IS FOR PUBLICATION, NOT FOR THE DR/LOGICAL DUMP (#15704 review P1).
+    # The `tortoise` artifact is the selfhost→hosted migration / disaster-recovery
+    # copy `docs/quickstart-cloud.md` documents as ingestible by
+    # `POST /v1/organizations/{org_id}/import` — mutating its content silently
+    # would restore `[REDACTED:…]` where the user's data was, with the artifact
+    # as the only copy. That contract predates this verb's portable formats and
+    # is preserved by leaving it UNREDACTED unless asked. `jsonld`/`turtle` are
+    # the sharing formats, so those redact by default and `--no-redact` opts out.
+    redact = fmt != "tortoise" and not bool(getattr(args, "no_redact", False))
     encrypted = not args.no_encrypt
 
     org_id = getattr(args, "org_id", None)
@@ -15965,6 +15973,17 @@ def _cmd_export(args) -> int:
     except Exception as e:
         print(f"Error: export serialization failed: {e}", file=sys.stderr)
         return 1
+
+    # ⛔ A REDACTED ARTIFACT SAYS SO ON STDERR, not only to a `--json` consumer:
+    # redaction MUTATES the user's content, so a `--no-json` run that only printed
+    # "Exported N nodes" would leave the mutation invisible in the one place a
+    # human looks (review P1).
+    if stats.get("redaction_total"):
+        print(
+            f"note: {stats['redaction_total']} credential-shaped value(s) were "
+            "redacted in this export; re-run with --no-redact to keep them",
+            file=sys.stderr,
+        )
 
     try:
         if fmt == "tortoise":
@@ -20407,7 +20426,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ex.add_argument(
         "--no-redact", action="store_true",
-        help="Disable default secret redaction (credentials stay unredacted)",
+        help="Disable secret redaction in jsonld/turtle exports (the tortoise "
+        "logical dump is never redacted unless this verb grows a --redact: it is "
+        "the DR/migration artifact and must restore byte-faithfully)",
     )
     ex.add_argument(
         "--output", "-o", default=None,
@@ -20446,7 +20467,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Base64 32-byte export key (defaults to TORTOISE_BACKUP_KEY env)",
     )
     ex_dec.add_argument(
-        "--json", action=argparse.BooleanOptionalAction, default=True,
+        # ⛔ `default=SUPPRESS`, NOT `default=True`: a duplicated flag on the
+        # subparser overwrote a `--no-json` given BEFORE the subcommand with the
+        # subparser's own default, so `export --no-json decrypt` printed JSON
+        # anyway (review P2). SUPPRESS leaves the parent's parsed value in place
+        # unless this subparser is actually given the flag.
+        "--json", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
         help="Machine-readable JSON stdout (default: on; --no-json for human text)",
     )
     vld = sp.add_parser("validate", help="Advisory domain integrity validation (graph-global rules, read-only)")
