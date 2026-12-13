@@ -16004,6 +16004,36 @@ class TestHostedErrorBoundary16026:
         for leak in ("db.internal", "postgres://", "RuntimeError", "pw"):
             assert leak not in (sub or ""), (leak, sub)
 
+    def test_the_curated_switch_naming_disclosures_are_preserved(self):
+        """#16026: three SDK warnings exist to NAME the setting the customer must
+        change (#3892 keyless, #4007/#4258 refused retry). They are preserved by
+        an EQUALITY test, so the switch-shape marker cannot eat the remedy — and
+        cannot be smuggled past by a paraphrase either.
+        """
+        from tortoise.hosted_errors import sanitize_hosted_capture_warnings
+        from tortoise.sdk import (
+            _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+            _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+            _CAPTURE_NO_PROVIDER_WARNING,
+        )
+
+        kept = [_CAPTURE_NO_PROVIDER_WARNING,
+                _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+                _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING]
+        out, ref = sanitize_hosted_capture_warnings(
+            kept, org_id=TEST_ORG_ID, session_id="s")
+        assert out == kept, out
+        assert ref is None, ref
+
+        # Control: the same sentences with one word changed are NOT the curated
+        # text, so the switch shape catches them.
+        mutated = _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING.replace(
+            "non-convergent", "funky")
+        out, ref = sanitize_hosted_capture_warnings(
+            [mutated], org_id=TEST_ORG_ID, session_id="s")
+        assert mutated not in out, out
+        _assert_hosted_ref(ref)
+
     def test_a_fault_is_scrubbed_before_it_reaches_sentry(self, monkeypatch):
         """Threat class 7: the report channel is a sink too.
 

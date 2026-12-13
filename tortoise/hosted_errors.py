@@ -326,7 +326,25 @@ def sanitize_hosted_capture_warnings(
     """
     if not raw_warnings:
         return [], None
-    from tortoise.sdk import _CAPTURE_NO_PROVIDER_WARNING
+    from tortoise.sdk import (
+        _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_NO_PROVIDER_WARNING,
+    )
+
+    #: The curated disclosures whose JOB is to name the setting the customer must
+    #: change — preserved verbatim by an EQUALITY test (never a "contains", so a
+    #: paraphrase cannot smuggle text through). Recorded decisions: #3892 (the
+    #: keyless notice names the provider keys to set), #4007 / #4258 (the two
+    #: refused-retry disclosures name `TORTOISE_SESSION_EXTRACTOR=m2`, which IS the
+    #: remedy). They are also why the switch-shape marker alone cannot decide this
+    #: surface: the `TORTOISE_*` shape exists to catch an UNWORDED leak, and these
+    #: three are worded for the customer.
+    _preserved = (
+        _CAPTURE_NO_PROVIDER_WARNING,
+        _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+    )
 
     ref_out = ref
     faulted = False
@@ -334,7 +352,7 @@ def sanitize_hosted_capture_warnings(
     seen: set[str] = set()
     for raw in raw_warnings:
         text = str(raw)
-        if text == _CAPTURE_NO_PROVIDER_WARNING:
+        if text in _preserved:
             keep = text
         elif (text.startswith("S5 embed execution failed:")
                 or text.startswith("capture_ok state write failed:")
