@@ -83,9 +83,11 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > test beside it.
 >
 > ⚠️ This note also governs the **heading above** ("failover triggers only on
-> the TRANSIENT class") and the `is_fatal` one-liner lower in this decision
-> (`# True → M3 aborts immediately, P2 never fails over`): both are the ORIGINAL
-> decision and are kept as written for the audit trail, but the shipped gate is
+> the TRANSIENT class"), the `is_fatal` one-liner in the **Error-class taxonomy
+> block below** (`# True → M3 aborts immediately, P2 never fails over`), and the
+> `FATAL` member's comment in the same block (`# deterministic, permanent —
+> abort, no retry, no failover`). All three are the ORIGINAL decision and are
+> kept as written for the audit trail, but the shipped gate is
 > `is_fatal(e) and not is_billing_exhausted(e)`, so the billing half (bare 402 +
 > key-limit 403) fails over and the TRANSIENT **and** UNKNOWN classes fail over
 > exactly as before.
@@ -155,7 +157,7 @@ Classification table (must be exhaustively unit-tested):
 
 Consumer wiring (owned by M2/M3 issues, contract fixed here):
 
-- **M2 pre-flight:** pings each provider from `resolve_extractor_provider()`; probe failure classified — 402 → fatal with the billing-vs-cap message; uses `classify_llm_error`/`is_fatal`.
+- **M2 pre-flight:** ONE S1-sized probe on the extractor model (`ping_model`), plus a reader ping and a judge ping — not a per-provider list. A probe failure is classified with `classify_llm_error`/`is_fatal`: a 402/403 with NO backup lane configured is fatal (the billing-vs-cap message); through a configured fallback the billing class is served by the backup instead and the probe reports `ok` with `route` naming the serving lane (see D4's #16050 note and `docs/plans/2026-08-20-1523-m2-preflight.md` D3).
 - **M3 retry/backoff:** `extractor_v2._complete` (and eval `_call_with_backoff`) gate retries on `is_transient(exc)`; FATAL/FATAL_CONFIG abort immediately — no backoff burn.
 
 ## Implementation steps
@@ -230,7 +232,7 @@ Replace the class bodies with `from tortoise.model_adapters import OpenRouterMod
 
 | Consumer | Contract consumed | Owned by |
 |---|---|---|
-| M2 pre-flight | `tortoise.model_adapters.classify_llm_error` / `is_fatal` + `resolve_extractor_provider()` for the per-provider ping list | M2 issue |
+| M2 pre-flight | `tortoise.model_adapters.classify_llm_error` / `is_fatal` + `ping_model` (one S1-sized extractor probe, reader ping, judge ping) | M2 issue |
 | M3 retry/backoff | `tortoise.model_adapters.is_transient` — retry gate in `extractor_v2._complete` + eval `_call_with_backoff`; FATAL aborts, no backoff burn | M3 issue |
 | P1 fail-closed capture | `_extract_session_v2` → `(extracted, meta)`; `meta["errors"]`/`meta["warnings"]` surfacing; `extraction_mode` value format | P1 issue (coordinate — Gate 1) |
 | P4 parity | Both capture paths updated here symmetrically (SDK + hosted `extraction_mode`/`extraction_provider`) — parity by construction | P2 (this plan) |
