@@ -9180,7 +9180,7 @@ def _record_health() -> dict:
         # absent key reads as "nothing was lost".
         "record_write_failures_durability": None,
         # #12822: WHY the refused writes failed — the failing driver class plus its
-        # SQLSTATE (`OperationalError/57P01`, `QueryCanceled/57014`), keyed over
+        # SQLSTATE (`AdminShutdown/57P01`, `QueryCanceled/57014`), keyed over
         # the life of the process. Seeded ``None`` for the #9548 missing-key class
         # above: an absent key reads as "no class of failure has happened", which
         # is the one reading a failed snapshot must never make.

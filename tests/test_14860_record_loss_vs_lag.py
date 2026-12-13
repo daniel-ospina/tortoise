@@ -496,22 +496,35 @@ def test_health_seeds_the_new_keys_NULL_on_a_failed_snapshot(monkeypatch):
 # six turns blocked on one `flyctl logs` grep, and #15094's own suggested scope is
 # this field. These legs pin the channel, not the diagnosis.
 
-class AdminShutdown(Exception):
-    """The DRIVER's class for ``57P01``, by name — the token the map must carry.
+class _DriverError(Exception):
+    """A fake DRIVER exception carrying the ``pgcode`` the driver sets on it.
 
-    ⛔ Named the way ``psycopg2`` names it, which is NOT ``OperationalError``.
-    psycopg2 maps every SQLSTATE to its CamelCase POSTGRES CONDITION name
-    (``psycopg2.errors.lookup("57P01")`` → ``AdminShutdown``, a subclass of
-    ``OperationalError``), and raises THAT for a coded error; the bare
-    ``OperationalError`` is what a CONNECT-side failure raises, with no
-    ``pgcode`` at all. A fake called ``OperationalError`` carrying a
-    ``pgcode`` would have confirmed a token the driver never emits — and the
-    runbook's own example named exactly that impossible pair.
+    ⛔ THE SUBCLASS NAME IS THE TOKEN, so it must be the class psycopg2 actually
+    raises for that SQLSTATE — its CamelCase POSTGRES CONDITION name, which is
+    NOT the DB-API class. psycopg2 maps every SQLSTATE to the condition class
+    (``psycopg2.errors.lookup(code)``) and raises THAT for a coded error;
+    ``psycopg2.errors.lookup("57P01")`` is ``AdminShutdown`` (a subclass of
+    ``OperationalError``) and ``lookup("42703")`` is ``UndefinedColumn`` (a
+    subclass of ``ProgrammingError``). The bare ``OperationalError`` is what a
+    CONNECT-side failure raises, with no ``pgcode`` at all.
+
+    ⚠️ A fake named after the DB-API class while carrying a ``pgcode`` — or named
+    after one condition class while carrying ANOTHER's code — confirms a token
+    the driver never emits, which is the defect this naming exists to prevent:
+    the map's whole purpose is to name what an operator would grep for.
     """
 
     def __init__(self, message: str, pgcode: str) -> None:
         super().__init__(message)
         self.pgcode = pgcode
+
+
+class AdminShutdown(_DriverError):
+    """The driver's class for ``57P01`` — a coded admin shutdown."""
+
+
+class UndefinedColumn(_DriverError):
+    """The driver's class for ``42703`` — a column the plan-build could not find."""
 
 
 def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts):
@@ -831,7 +844,11 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     from tortoise import record_projection as rp
 
     def _plan_arm(*_a, **_kw):
-        driver_exc = AdminShutdown("column does not exist", "42703")
+        # ⛔ `UndefinedColumn` carries `42703` because THAT is the class psycopg2
+        # raises for it (a `ProgrammingError` subclass). Naming this
+        # `AdminShutdown` was the same defect one rename on: `AdminShutdown` IS
+        # `57P01`, so `AdminShutdown/42703` is a pair the driver never emits.
+        driver_exc = UndefinedColumn("column does not exist", "42703")
         plan_exc = rp.RecordProjectionError("the plan could not be built")
         # The phase marker `_plan_refusal_cause` requires (it classifies the
         # PHASE, never the class — see its docstring).
@@ -848,7 +865,7 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
             raise rw.RecordWriteError("the record write failed") from inactive
 
     for refusal, seam, cause in (
-            ("plan_refused", _plan_arm, "AdminShutdown/42703"),
+            ("plan_refused", _plan_arm, "UndefinedColumn/42703"),
             ("write_failed", _allocator_arm, "CursorNotActive")):
         monitoring.clear_record_write_failure_counters()
         monitoring.clear_record_last_refusal()
