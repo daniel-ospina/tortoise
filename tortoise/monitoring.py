@@ -1394,12 +1394,63 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 #: restart, and the cumulative totals keep the history.
 RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 
-#: ``(monotonic_ts, reason, durability)`` of the most recent counted refusal,
-#: or ``None``. Process memory on purpose — the same lifetime as the counter it
-#: annotates; persisting it would need a store the health path may not touch
-#: (#2850: no I/O on ``/health``). A single tuple assignment is atomic under the
-#: GIL, so the read below can never see a torn value.
-_RECORD_LAST_REFUSAL: tuple[float, str, str] | None = None
+#: ``(monotonic_ts, reason, durability, cause)`` of the most recent counted
+#: refusal, or ``None``. Process memory on purpose — the same lifetime as the
+#: counter it annotates; persisting it would need a store the health path may
+#: not touch (#2850: no I/O on ``/health``). A single tuple assignment is atomic
+#: under the GIL, so the read below can never see a torn value.
+#:
+#: ⛔ THE FOURTH FIELD IS THE CAUSE (#12822), and it is read DEFENSIVELY: a stamp
+#: written by anything that predates it (a test stand-in, a stale tuple) is
+#: three long, and a caller indexing ``[3]`` would turn a monitoring read into an
+#: ``IndexError`` on the endpoint Fly probes. See :func:`record_refusing`.
+_RECORD_LAST_REFUSAL: tuple[float, str, str, str | None] | None = None
+
+#: How many DISTINCT causes the bounded map below keeps (#12822). The reason set
+#: is a closed vocabulary; a cause is a driver class + SQLSTATE, which is
+#: open-ended in principle and must therefore be BOUNDED here rather than
+#: trusted — the same rule every other in-process map in this module keeps.
+RECORD_FAILURE_CAUSE_CAP = 8
+
+#: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
+#: refusal is never DROPPED to stay in bounds: the counts must still sum to the
+#: number of refusals, or this channel would silently under-report the thing it
+#: exists to expose.
+RECORD_FAILURE_CAUSE_OTHER = "other"
+
+#: ``{cause: count}`` over the life of the process — the channel that makes
+#: ``write_failed`` ASKABLE (#12822).
+#:
+#: WHY A SECOND CHANNEL AND NOT A THIRD METRIC LABEL. ``write_failed`` covers
+#: three different faults with three different remedies (a connect, a statement,
+#: a commit) and its only trace was the WARNING line, which lives in the
+#: platform's log. Six turns of #12822 were spent blocked on one ``flyctl logs``
+#: grep because the counter could not be asked; #15094's own suggested scope is
+#: this field. A prometheus label would multiply the series by a value set the
+#: driver owns (unbounded cardinality), while this map is one dict in process
+#: memory with a declared cap — no I/O on ``/health`` (#2850), no new metric
+#: contract, and the counts still sum to the refusals.
+RECORD_FAILURE_CAUSES: dict[str, int] = {}
+
+#: Serialises the CAP TEST and the increment below (#12822 review). Every other
+#: capped map in this module admits under a lock — ``_COMPUTE_LOCK`` (the
+#: compute-label loop bound), ``_EGRESS_LOCK`` (`_admit_egress_label`) and
+#: ``_WAIT_BOUND_RECENT_LOCK`` — for exactly this reason: ``token not in map``
+#: followed by ``len(map) >= CAP`` is a check-then-insert, and
+#: ``map[token] = map.get(token, 0) + 1`` is a read-modify-write. Neither is
+#: atomic (#2051's class), and the record's write path is driven by a worker
+#: POOL (``hosted_api._CAPTURE_EXECUTOR``, up to 8 threads) where refusals arrive
+#: in bursts (#11783: 182 in one window). MEASURED without this lock — 4 threads
+#: x 25 000 increments summed 72 000-86 000 of 100 000: the map under-reported
+#: most when the write path was busiest, which is precisely backwards for the
+#: channel that exists to explain a burst. It sits on an already-failed path, so
+#: the lock costs nothing that matters.
+_RECORD_FAILURE_CAUSE_LOCK = threading.Lock()
+
+#: Longest cause token kept, in characters. A class name plus a SQLSTATE is well
+#: under this; the bound exists because nothing reaching this map may be sized by
+#: the caller (the same rule as `_IDENTITY_VALUE_LIMIT` on the log line).
+RECORD_FAILURE_CAUSE_LIMIT = 60
 # #9231 review P2: an armed record write into a lane whose log is NOT a journal.
 # SEPARATE from ``RECORD_WRITE_FAILURE_COUNT`` on purpose: this is a DECLINE, not
 # a loss. The record is ``replay(journal)``, and these lanes have no journal at
@@ -2829,8 +2880,56 @@ def record_write_durability(lost: bool | None) -> str:
     return RECORD_WRITE_DURABILITY_UNSTATED
 
 
+def record_write_failure_cause_counts() -> dict[str, int]:
+    """``{cause: count}`` — WHY the record's refused writes failed (#12822).
+
+    ``write_failed`` is one token over a connect fault, a statement fault and a
+    failed commit, whose remedies are three different things (retry the
+    statement, fix the statement's CAUSE, or reconnect). Until this channel the
+    class existed only in the WARNING line, so the only way to read it was the
+    platform's log — which is the datum six turns of #12822 were blocked on.
+
+    Cause tokens are the failing driver exception's class plus its SQLSTATE
+    (``OperationalError/57P01``, ``QueryCanceled/57014``), or just the class when
+    the exception carries no SQLSTATE. Bounded to
+    :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
+    folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
+    the number of refusals rather than silently dropping the rare class.
+
+    Read it as a RATIO over the lifetime counters (``record_write_failures`` /
+    this / ``record_writes_applied``), never as a verdict: a class that stopped
+    failing keeps its count here, exactly like the reason counter beside it.
+    """
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        return dict(RECORD_FAILURE_CAUSES)
+
+
+def _note_failure_cause(cause: str | None) -> None:
+    """Count one cause into the BOUNDED map, never raising (#12822).
+
+    ``None`` is not counted: an arm that holds no exception (a position refusal,
+    a refused tenant) states no cause, and inventing one would be a guess this
+    channel would then publish as a measurement.
+    """
+    if not cause:
+        return
+    token = str(cause)[:RECORD_FAILURE_CAUSE_LIMIT]
+    # ⛔ ONE lock over BOTH the cap test and the increment (#12822 review P2):
+    # re-taking the cap inside the lock is what `_admit_bounded_label` does for
+    # the same reason — a check taken outside the lock is a check against a map
+    # another thread is already changing. Without it a burst loses increments
+    # (the sum then under-reports the refusals, the one thing this channel
+    # exists to avoid) and two racing inserts can walk past the cap.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        if token not in RECORD_FAILURE_CAUSES and (
+                len(RECORD_FAILURE_CAUSES) >= RECORD_FAILURE_CAUSE_CAP):
+            token = RECORD_FAILURE_CAUSE_OTHER
+        RECORD_FAILURE_CAUSES[token] = RECORD_FAILURE_CAUSES.get(token, 0) + 1
+
+
 def record_record_write_failure(reason: str, *,
-                                lost: bool | None = None) -> None:
+                                lost: bool | None = None,
+                                cause: str | None = None) -> None:
     """Count one ARMED record write that did not happen (#9188), and SAY whether
     it can be healed (#14860).
 
@@ -2947,19 +3046,25 @@ def record_record_write_failure(reason: str, *,
     """
     durability = record_write_durability(lost)
     RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
+    # #12822: WHY it failed, bounded and in process memory. Counted BEFORE the
+    # stamp below so a reader can never see the newest stamp without the count
+    # that produced it (the same ordering rule the health block keeps).
+    _note_failure_cause(cause)
     # #10185: the CUMULATIVE counter above can never answer "refusing now", so
     # every counted refusal also stamps WHEN and WHY — and, since #14860,
-    # WHETHER it can be healed. `monotonic` (not wall clock) because only the
+    # WHETHER it can be healed, and since #12822 the failing CLASS beside the
+    # reason token. `monotonic` (not wall clock) because only the
     # AGE is published: a wall-clock read would report a negative age across an
     # NTP step and read as "not refusing" — the one direction this signal must
     # never fail in.
     global _RECORD_LAST_REFUSAL
-    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability)
+    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability,
+                            cause[:RECORD_FAILURE_CAUSE_LIMIT] if cause else None)
 
 
-def record_last_refusal() -> tuple[float, str, str] | None:
-    """``(monotonic_ts, reason, durability)`` of the newest counted refusal
-    (#10185, #14860).
+def record_last_refusal() -> tuple[float, str, str, str | None] | None:
+    """``(monotonic_ts, reason, durability, cause)`` of the newest counted
+    refusal (#10185, #14860, #12822).
 
     The RAW stamp, not a verdict — callers that want ``refusing-now`` semantics
     use :func:`record_refusing`, which applies the window.
@@ -2983,8 +3088,9 @@ def record_refusing() -> dict[str, object] | None:
     """The record's CURRENT refusal state, or ``None`` if it is not refusing.
 
     ``{"reason": <the newest counted reason>, "age_s": <seconds since it was
-    counted>, "durability": <its #14860 class>}`` inside
-    :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else ``None``.
+    counted>, "durability": <its #14860 class>, "cause": <the #12822 class +
+    SQLSTATE, or ``None``>}`` inside :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else
+    ``None``.
 
     This is the signal #10185 asks for: it CLEARS on a quiet window with no
     restart and without resetting or hiding any cumulative counter (indicator
@@ -2997,8 +3103,14 @@ def record_refusing() -> dict[str, object] | None:
     age = time.monotonic() - stamp[0]
     if age > RECORD_REFUSAL_WINDOW_SECONDS:
         return None
+    # ⛔ POSITIONAL, WITH A LENGTH TEST (#12822): `_RECORD_LAST_REFUSAL` is a
+    # module global a test stand-in may write, and a three-long stamp is the
+    # pre-#12822 shape. Indexing [3] unguarded would raise on the liveness
+    # endpoint — the contract every read in this module keeps is "must answer,
+    # always".
     return {"reason": stamp[1], "age_s": round(age, 1),
-            "durability": stamp[2]}
+            "durability": stamp[2],
+            "cause": stamp[3] if len(stamp) > 3 else None}
 
 
 def record_non_journal_skip(reason: str = "no_durable_journal") -> None:
@@ -3473,6 +3585,11 @@ def clear_record_write_failure_counters() -> None:
     """
     RECORD_WRITE_FAILURE_COUNT.clear()
     RECORD_WRITE_RETRY_COUNT.clear()
+    # #12822: the cause map is a third cumulative channel on the same subject, so
+    # a leg that resets two of three reads a number from a previous leg and calls
+    # it a measurement — the shape this helper exists to remove.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        RECORD_FAILURE_CAUSES.clear()
 
 
 def record_write_retry(reason: str, outcome: str) -> None:
@@ -9901,6 +10018,13 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # BEHIND (a line exists; a replay owns it). One token could not.
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
+        # #12822: WHY the refused writes failed — the failing driver class plus its
+        # SQLSTATE (``OperationalError/57P01``), or ``None``-less ``{}`` when no
+        # arm that holds an exception has fired. Beside the reason and the class,
+        # never instead of them: ``write_failed`` is one token over a connect, a
+        # statement and a commit fault, whose remedies are three different things
+        # and whose class used to exist only in the platform's log.
+        "record_write_failure_causes": record_write_failure_cause_counts(),
         # #14860: the bounded-retry channel. ``recovered`` is the count of writes
         # the bound SAVED from the loss counter above.
         "record_write_retries": record_write_retry_outcome_counts(),
