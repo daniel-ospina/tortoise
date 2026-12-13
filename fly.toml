@@ -629,9 +629,11 @@ kill_timeout = 30
   #    OPEN — its four-graph drain is what closes it).
   #
   #    ⛔ THE CONVERSE IS THE LOAD-BEARING ONE, because it is what a pass DOES:
-  #    when ONE graph is larger than the excess, `shed_target_mb` returns the
-  #    graph's TARGET, `size - excess` (`projection_eviction.py:512`), and
-  #    `make_room` evicts until the graph measures at or under it (docstring
+  #    when ONE graph is larger than a POSITIVE excess, `shed_target_mb` returns
+  #    the graph's TARGET, `size - excess` (`projection_eviction.py:512`); for
+  #    `excess <= 0` it returns the graph's own `size` (`:506-509`), a target it
+  #    already meets, so nothing is shed. `make_room` evicts until the graph
+  #    measures at or under the target (docstring
   #    `:733`, loop exit `:934`).
   #    ⛔ THE BYTES REMOVED ARE THE EXCESS, NOT the target — the function's own
   #    contract says so (`:427-428`: "Returns the graph's own target in MB ⛔ NOT
@@ -694,7 +696,16 @@ kill_timeout = 30
   # than faulted in. Two doors fault in regardless of the TEXT LEG and are
   # unaffected by its absence: the traversal seed (`_fault_in_seed`, which does
   # read this declaration) and the dense leg (`_fault_in_missing`, which does not
-  # — it keys on ids the graph could not describe).
+  # — it keys on ids the graph could not describe). ⚠️ The dense door's recovery
+  # is conditional on a lever THIS FILE CANNOT SEE: the repair only works on a
+  # candidate generator that READS THE RECORD, i.e. while
+  # `TORTOISE_RECORD_VECTOR_LEG` is armed (`record_vector.ARMING_ENV`, DEFAULT ON
+  # since #13610, a `fly-only:#7879` operator lever). Roll that lever back to `0`
+  # and the dense door reads the graph's own index, which cannot mint an id for a
+  # node it no longer holds — so a swept node is unrecoverable there too and only
+  # the traversal seed reaches it (`docs/architecture/SEARCH-ARCHITECTURE.md`,
+  # §9 "Measurement plan": "The repair is sound only for a candidate generator
+  # that reads the record").
   #
   # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
   # before arming, because it prices a sweep: `residency.clear_residency` is the
