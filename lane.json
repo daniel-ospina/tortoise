@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-feat-14936-core-rule-1797117697-p1737885-d645ec84",
+  "_sha": "e574034e849a909f8295bf31b54fc1e31170dc55",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-14936-core-rule.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14936-core-rule"
+    },
+    {
+      "kind": "sha",
+      "value": "74cb4300bea9b2520589e809e0b4e9113ec53026"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-14936-core-rule"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5665,
+  "ended_at": 1797123362,
+  "exit_code": 0,
+  "heartbeat_at": 1797123362,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-feat-14936-core-rule-1797117697-p1737885-d645ec84",
+  "lease_until": 1797159962,
+  "pid": 1737885,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797117697,
+  "state": "DONE",
+  "tag": "feat-14936-core-rule",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-14936-core-rule"
+}
