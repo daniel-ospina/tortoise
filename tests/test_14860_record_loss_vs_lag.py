@@ -539,6 +539,56 @@ def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts)
         f"the cause map did not record the class: {causes}")
 
 
+def test_the_INNERMOST_coded_frame_wins_over_an_outer_wrap_carrying_a_code(
+        armed, counts):
+    """⛔ The leg that can actually FAIL if the frame ORDERING is removed.
+
+    #12822 review P3: the leg above raises a chain in which ONLY the innermost
+    frame carries a SQLSTATE, so it stays green under either ordering —
+    ``reversed(chain)`` (innermost first, the shipped rule) or ``chain``
+    (outermost first) walk the same 3-deep chain and both find ``57P01`` first.
+    The ordering is the load-bearing half of ``_failure_cause`` ("the outer name
+    describes the wrap"), so it needs a chain where an OUTER frame also carries
+    a code — then the two orderings answer differently and only the shipped one
+    names the driver's class.
+
+    Mutant confirmed by construction: with ``reversed(chain)`` replaced by
+    ``chain`` this asserts against ``RecordStatementError/XX000`` — the WRAP's
+    code — and reds.
+    """
+    from tortoise import record_projection as rp
+
+    def _seam(*_a, **_kw):
+        driver_exc = OperationalError(
+            "server closed the connection unexpectedly", "57P01")
+        statement_exc = rp.RecordStatementError("statement 1/3 failed")
+        # The OUTER wrap carries a code too, so "first coded frame" is no longer
+        # the same frame in both orderings.
+        statement_exc.pgcode = "XX000"
+        statement_exc.__cause__ = driver_exc
+        try:
+            raise statement_exc
+        except rp.RecordStatementError as wrapped:
+            raise rw.RecordWriteError(
+                "the record write failed after 1 journal record(s)") \
+                from wrapped
+
+    armed.setattr(rw, "write_records", _seam)
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=True)
+
+    assert result is not None and result.refusal == "write_failed", result
+    cause = monitoring.record_refusing()["cause"]
+    assert cause == "OperationalError/57P01", (
+        "the cause came from the outer WRAP rather than the innermost coded "
+        f"frame — the frame walk is not innermost-first: {cause!r}")
+    causes = monitoring.record_write_failure_cause_counts()
+    assert causes.get("OperationalError/57P01"), causes
+    assert "RecordStatementError/XX000" not in causes, (
+        "the wrap's own SQLSTATE was counted as a cause class: "
+        f"{causes}")
+
+
 def test_a_TEXT_that_looks_like_a_code_is_not_a_code(armed):
     """Read from the driver's attribute, never parsed out of the message.
 

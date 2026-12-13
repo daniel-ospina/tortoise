@@ -9099,6 +9099,12 @@ def _record_health() -> dict:
                 # #14860: present-and-null for the same reason as every key
                 # above — a missing key must not read as "nothing was lost".
                 "record_write_failures_durability": None,
+                # #12822 review P2-2: the cause map is a SIBLING of the split
+                # above and is seeded on this arm for the same reason — a key
+                # present in one arm and absent in the other reads as "no class
+                # of failure has happened", which is the one reading a failed
+                # snapshot must never make (#9548's missing-key class).
+                "record_write_failure_causes": None,
                 "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
@@ -9132,6 +9138,12 @@ def _record_health() -> dict:
                 # ``null`` meaning — so a consumer keying on
                 # ``b["degraded_durability"]`` must not raise here.
                 "degraded_durability": None,
+                # #12822 review P2-2: ``degraded_cause`` rides ``degraded`` and
+                # ``degraded_durability`` on this arm too, for the same reason
+                # the durability class is seeded here — a consumer keying on
+                # ``b["degraded_cause"]`` must not raise, and ``.get()`` must
+                # not read absence as "the site named no cause".
+                "degraded_cause": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,

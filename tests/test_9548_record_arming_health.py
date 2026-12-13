@@ -805,6 +805,11 @@ def test_the_unimportable_seam_shape_still_carries_the_positive_pair(monkeypatch
     is read as "no writes" by a `.get(...)`. The early return is only reachable
     when the import fails, which no other test exercises; a later edit could drop
     the pair (or seed `0`) and stay green.
+
+    #12822 review P2-2: the key list names EVERY key the normal block seeds
+    alongside these — including `record_write_failure_causes` and
+    `degraded_cause`, whose absence on this arm reads as "no class of failure has
+    happened" (the #9548 missing-key class the durability pair is here for).
     """
     monkeypatch.setenv(record_writer.RECORD_DSN_ENV, RECORD_DSN)
     # `from tortoise.monitoring import …` raises when the module is None in
@@ -814,6 +819,9 @@ def test_the_unimportable_seam_shape_still_carries_the_positive_pair(monkeypatch
     record = hosted_api._record_health()
 
     assert record["ok"] is False, "an unimportable seam reported healthy"
-    for key in ("record_writes_applied", "record_last_write_at"):
+    for key in ("record_writes_applied", "record_last_write_at",
+                "record_write_failures_durability",
+                "record_write_failure_causes",
+                "degraded_durability", "degraded_cause"):
         assert key in record, f"`{key}` is ABSENT — a .get() reads it as 'no writes'"
         assert record[key] is None, f"`{key}` published a value for an unread snapshot"
