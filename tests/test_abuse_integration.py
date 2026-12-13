@@ -2603,8 +2603,20 @@ _STALL_ESTABLISHED_S = 30.0
 
 
 def _default_executor_width() -> int:
-    """The width the loop actually builds for ``run_in_executor(None, ...)``."""
-    return min(32, (os.cpu_count() or 1) + 4)
+    """The width the loop actually builds for ``run_in_executor(None, ...)``.
+
+    ⛔ MIRROR ASYNCIO, DO NOT ESTIMATE FROM ``os.cpu_count()``. 3.13+ derives
+    its default from ``os.process_cpu_count()``, which is CPUSET-AWARE, while
+    3.12 uses ``os.cpu_count()``. On a cpuset-restricted 3.13 host the real pool
+    is SMALLER than a ``cpu_count()`` estimate, so the ``occupied`` barrier
+    would never trip and the test would RED — after ``_STALL_ESTABLISHED_S`` —
+    on a CORRECT implementation. (``pyproject`` allows >=3.12, so both arms
+    matter; CI pins 3.12, which is why this was latent rather than live.)
+    ``getattr`` defaults to ``None`` so the ``or`` yields the FUNCTION and the
+    call is unconditional.
+    """
+    return min(32, ((getattr(os, "process_cpu_count", None)
+                     or os.cpu_count)() or 1) + 4)
 
 
 def _stall_the_default_executor(loop, width: int):

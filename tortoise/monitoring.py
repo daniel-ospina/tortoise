@@ -5548,9 +5548,20 @@ async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
     under a FRESH COPY of the submitting context (``confine_context``, wrapped
     per submission because the wrapper binds the context it was created with —
     #10612/#10642). That reproduces the ``asyncio.to_thread`` copy these hooks
-    relied on (a request's ContextVars, e.g. the #9192 tenant scope, are still
-    visible inside the hook) and guarantees a ContextVar set there cannot leak
-    into the NEXT request the worker serves.
+    relied on (a request's ContextVars — the **#2600/C5 org/graph** ones the
+    caller sets on the loop, e.g. ``_current_org_id``/``_current_graph_id`` —
+    are still visible inside the hook) and guarantees a ContextVar set there
+    cannot leak into the NEXT request the worker serves.
+
+    ⛔ WHAT IS **NOT** IN THAT COPY: the #9192 RECORD tenant scope. For the
+    `/mcp` caller (``mcp_auth.OrgResolutionMiddleware.dispatch``) that scope's
+    ``tenant_scope``/``recording_scope`` are entered ~45 lines BELOW the hook,
+    wrapping only ``call_next``, so no record-layer scope is active inside a
+    hook submitted from there. Stated here, at the seam both surfaces share,
+    because it is load-bearing: a RECORD write added inside one of these hooks
+    would be written UNATTRIBUTED. (Review round 4 surfaced that this docstring
+    still carried the old, wrong example after both callers had been
+    corrected.)
 
     A raise from the callable ITSELF still propagates to the caller's own guard
     — same as the direct ``to_thread``/``await`` it replaces.
