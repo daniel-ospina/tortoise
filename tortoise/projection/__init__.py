@@ -21150,7 +21150,13 @@ class FalkorProjection(
             src_key = rel.get("src_key")
             tgt_key = rel.get("tgt_key")
             if src_label == "Concept" and tgt_label == "Concept":
-                self._fold_concept_linked(rel)
+                self._fold_concept_linked(
+                    {
+                        "src_id": src_key,
+                        "tgt_id": tgt_key,
+                        "rel_type": rel_type,
+                    }
+                )
                 continue
             if (
                 src_label in TOPIC_ENTITY_LABELS

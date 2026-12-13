@@ -21054,9 +21054,14 @@ class TortoiseSDK:
         tags = props.get("tags") or []
         _cp_concept_map: dict = {}
         _cp_tags_for_sync = tags
+        _cp_committed_skos: list[dict] = []
         if isinstance(tags, (list, tuple)):
             _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
-            _, _cp_failed_cids = self._commit_skos_tag_events(proj, _cp_skos_events)
+            # #15782 + #13829: journal SKOS events before PointAdded, deferring graph fold
+            # until after _cache_denial checks below so cache-denied writes mutate zero graph state.
+            _cp_committed_skos, _cp_failed_cids = self._commit_skos_tag_events(
+                proj, _cp_skos_events, fold_in_graph=False,
+            )
             if _cp_failed_cids:
                 _cp_tags_for_sync, _cp_concept_map = self._exclude_failed_concept_tags(
                     tags, _cp_concept_map, _cp_failed_cids,
@@ -21141,6 +21146,8 @@ class TortoiseSDK:
                 pid, getattr(_cache_denial, "detail", _cache_denial))
         else:
             with _live_write_scope("create_point"):
+                if _cp_committed_skos:
+                    self._apply_skos_tag_events_to_graph(proj, _cp_committed_skos)
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
                         "CREATE (n:Point {" + _create_fields.lstrip(", ") + "})",

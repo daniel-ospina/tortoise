@@ -8827,7 +8827,7 @@ class _EntityHandlers:
                 params={"tid": target_id},
             ).result_set
             if cur_rows:
-                t_pref = str(cur_rows[0][0] or "").strip().lower()
+                t_pref = " ".join(str(cur_rows[0][0] or "").strip().lower().split())
                 existing_alts = self._skos_alt_labels(cur_rows[0][1])
                 merged: list[str] = []
                 seen: set[str] = set()
@@ -8850,9 +8850,58 @@ class _EntityHandlers:
             "RETURN count(e)",
             {"cid": source_id, "tid": target_id},
         )
-        # Re-point SKOS hierarchy/association edges (BROADER, RELATED, EXACT_MATCH)
-        # in both directions, avoiding self-loops and duplicates.
-        for rel in ("BROADER", "RELATED", "EXACT_MATCH"):
+        # Re-point BROADER hierarchy edges with transitive [:BROADER*1..16] cycle prevention
+        # (matching _fold_concept_linked) before unconditionally deleting victim BROADER edges.
+        anc_rows = self._exec_skos_cypher(
+            self.g,
+            "MATCH (t:Concept {id:$tid})-[:BROADER*1..16]->(anc:Concept) "
+            "RETURN collect(DISTINCT anc.id)",
+            {"tid": target_id},
+        ).result_set
+        blocked_parents = {
+            x for x in (anc_rows[0][0] if anc_rows and anc_rows[0] else ())
+            if isinstance(x, str)
+        } | {target_id}
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (c2:Concept)-[r:BROADER]->(c:Concept {id:$cid}), (t:Concept {id:$tid}) "
+            "WHERE NOT c2.id IN $blocked "
+            "MERGE (c2)-[:BROADER]->(t) "
+            "RETURN count(c2)",
+            {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_parents)},
+        )
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (:Concept)-[r:BROADER]->(c:Concept {id:$cid}) "
+            "DELETE r RETURN count(r)",
+            {"cid": source_id},
+        )
+        desc_rows = self._exec_skos_cypher(
+            self.g,
+            "MATCH (desc:Concept)-[:BROADER*1..16]->(t:Concept {id:$tid}) "
+            "RETURN collect(DISTINCT desc.id)",
+            {"tid": target_id},
+        ).result_set
+        blocked_children = {
+            x for x in (desc_rows[0][0] if desc_rows and desc_rows[0] else ())
+            if isinstance(x, str)
+        } | {target_id}
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (c:Concept {id:$cid})-[r:BROADER]->(c2:Concept), (t:Concept {id:$tid}) "
+            "WHERE NOT c2.id IN $blocked "
+            "MERGE (t)-[:BROADER]->(c2) "
+            "RETURN count(c2)",
+            {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_children)},
+        )
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (c:Concept {id:$cid})-[r:BROADER]->(:Concept) "
+            "DELETE r RETURN count(r)",
+            {"cid": source_id},
+        )
+        # Re-point symmetric association edges (RELATED, EXACT_MATCH) avoiding self-loops.
+        for rel in ("RELATED", "EXACT_MATCH"):
             self._exec_skos_cypher(
                 self.g,
                 f"MATCH (c2:Concept)-[r:{rel}]->(c:Concept {{id:$cid}}), (t:Concept {{id:$tid}}) "

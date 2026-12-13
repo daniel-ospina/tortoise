@@ -1676,3 +1676,218 @@ def test_journal_first_append_failure_and_document_tag_search(tmp_path, monkeypa
         monkeypatch.setattr(sdk, "_get_proj", orig_get_proj)
     finally:
         sdk.close()
+
+
+def test_record_restore_concept_links_cycle_safe_merge_and_cache_denial(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """[P1/P2/P3] record-restore Concept links, cycle-safe supersession merge, #13829 denial, load warnings."""
+    import logging
+    from types import SimpleNamespace
+
+    from tortoise import cache_projection as cp
+    from tortoise.concept_cache import (
+        DEFAULT_TOPIC_SCHEME_ID,
+        DEFAULT_TOPIC_SCHEME_SLUG,
+        ConceptCache,
+    )
+    from tortoise.ids import deterministic_concept_id
+    from tortoise.projection import FalkorProjection, _live_write_scope
+    from tortoise.sdk import TortoiseSDK
+
+    # 1. [P1] rebuild_from_record translates public.relation Concept->Concept rows for _fold_concept_linked.
+    c_parent = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "rec-parent")
+    c_child = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "rec-child")
+    c_peer = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "rec-peer")
+    c_exact = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "rec-exact")
+    concepts = [
+        {"id": cid, "node_key": cid, "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+         "slug": slug, "pref_label": label, "alt_labels": [], "definition": None,
+         "status": "live", "origin": "runtime", "pack_id": None, "behavior": {},
+         "superseded_by": None, "props": {}}
+        for cid, slug, label in (
+            (c_parent, "rec-parent", "Rec Parent"),
+            (c_child, "rec-child", "Rec Child"),
+            (c_peer, "rec-peer", "Rec Peer"),
+            (c_exact, "rec-exact", "Rec Exact"),
+        )
+    ]
+    fake_tables = {
+        "point": [], "object": [], "subject": [], "event": [],
+        "source": [], "session": [], "journal_event": [],
+        "concept_scheme": [
+            {"id": DEFAULT_TOPIC_SCHEME_ID, "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+             "role": "topic", "governance_mode": "open", "title": "Topics", "description": None},
+        ],
+        "concept": concepts,
+        "relation": [
+            {"rel_type": "BROADER", "src_label": "Concept", "src_key": c_child,
+             "tgt_label": "Concept", "tgt_key": c_parent, "idx": 0, "props": {}},
+            {"rel_type": "RELATED", "src_label": "Concept", "src_key": c_child,
+             "tgt_label": "Concept", "tgt_key": c_peer, "idx": 0, "props": {}},
+            {"rel_type": "EXACT_MATCH", "src_label": "Concept", "src_key": c_child,
+             "tgt_label": "Concept", "tgt_key": c_exact, "idx": 0, "props": {}},
+        ],
+    }
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._rows: list = []
+            self._last = ""
+            self._tenant = None
+
+        def execute(self, sql, params=None):
+            self._last = sql
+            if sql == cp._rp.TENANT_GUC_SQL:
+                self._tenant = params[0] if params else None
+                return
+            m = re.search(r"FROM public\.(\w+)", sql)
+            tbl = m.group(1) if m else None
+            rows = list(fake_tables.get(tbl, []))
+            if tbl == "relation":
+                if "src_label <> 'Concept' AND tgt_label <> 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] != "Concept" and r["tgt_label"] != "Concept"]
+                elif "src_label = 'Concept' AND tgt_label = 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] == "Concept" or r["tgt_label"] == "Concept"]
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def fetchone(self):
+            if self._last == cp._rp.TENANT_SCOPE_SQL:
+                return (self._tenant, False)
+            return (self._tenant,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+    rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+    p_rec = FalkorProjection(path=str(tmp_path / "rec_links.db"))
+    try:
+        p_rec.rebuild_from_record(rec_view, confirm_destructive=True)
+        for rel in ("BROADER", "RELATED", "EXACT_MATCH"):
+            cnt = p_rec.g.ro_query(
+                f"MATCH (a:Concept {{id:$a}})-[:{rel}]->(b:Concept) RETURN b.id",
+                params={"a": c_child},
+            ).result_set
+            assert len(cnt) == 1, f"expected restored {rel} edge"
+    finally:
+        p_rec.close()
+
+    # 2. [P2] Supersession repointing prevents transitive [:BROADER*1..16] cycles so load_from_graph never raises.
+    p_cyc = FalkorProjection(path=str(tmp_path / "cycle_guard.db"))
+    try:
+        with _live_write_scope("test_cycle_guard"):
+            p_cyc.apply({
+                "type": "ConceptSchemeUpserted",
+                "id": DEFAULT_TOPIC_SCHEME_ID,
+                "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "role": "topic",
+                "governance_mode": "open",
+            })
+            for cid, lbl in (
+                ("cpt_surv", "Survivor"),
+                ("cpt_vic", "Victim"),
+                ("cpt_mid", "Middle"),
+                ("cpt_safe", "SafeChild"),
+                ("cpt_surv2", "Survivor2"),
+                ("cpt_vic2", "Victim2"),
+                ("cpt_low", "Lower"),
+            ):
+                p_cyc.apply({
+                    "type": "ConceptCreated",
+                    "id": cid,
+                    "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                    "scheme_role": "topic",
+                    "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                    "slug": lbl.lower(),
+                    "pref_label": lbl,
+                    "status": "live",
+                    "origin": "runtime",
+                })
+            # Incoming cycle risk: survivor -> mid -> victim (repointing mid -> survivor would cycle).
+            p_cyc.apply({"type": "ConceptLinked", "src_id": "cpt_surv", "rel_type": "BROADER", "tgt_id": "cpt_mid"})
+            p_cyc.apply({"type": "ConceptLinked", "src_id": "cpt_mid", "rel_type": "BROADER", "tgt_id": "cpt_vic"})
+            # Safe edge that MUST still repoint: safe_child -> victim => safe_child -> survivor.
+            p_cyc.apply({"type": "ConceptLinked", "src_id": "cpt_safe", "rel_type": "BROADER", "tgt_id": "cpt_vic"})
+            # Outgoing cycle risk: victim2 -> low -> survivor2 (repointing survivor2 -> low would cycle).
+            p_cyc.apply({"type": "ConceptLinked", "src_id": "cpt_vic2", "rel_type": "BROADER", "tgt_id": "cpt_low"})
+            p_cyc.apply({"type": "ConceptLinked", "src_id": "cpt_low", "rel_type": "BROADER", "tgt_id": "cpt_surv2"})
+
+            p_cyc._fold_concept_superseded(
+                {
+                    "type": "ConceptSuperseded",
+                    "id": "cpt_vic",
+                    "superseded_by": "cpt_surv",
+                    "merged_into": "cpt_surv",
+                    "absorbed_alt_labels": ["Victim"],
+                },
+                repoint_edges=True,
+            )
+            p_cyc._fold_concept_superseded(
+                {
+                    "type": "ConceptSuperseded",
+                    "id": "cpt_vic2",
+                    "superseded_by": "cpt_surv2",
+                    "merged_into": "cpt_surv2",
+                    "absorbed_alt_labels": ["Victim2"],
+                },
+                repoint_edges=True,
+            )
+        loaded = ConceptCache.load_from_graph(p_cyc.g)
+        assert "cpt_surv" in loaded.broader_parents("cpt_safe")
+        assert p_cyc.g.ro_query(
+            "MATCH (c:Concept)-[r:BROADER]-(:Concept) WHERE c.id IN ['cpt_vic', 'cpt_vic2'] RETURN count(r)"
+        ).result_set[0][0] == 0
+    finally:
+        p_cyc.close()
+
+    # 3. [P2] #13829 cache-denial on _create_point writes ZERO graph nodes/edges.
+    sdk = TortoiseSDK(db_path=str(tmp_path / "denied.db"), event_log_path=str(tmp_path / "denied.jsonl"))
+    try:
+        orig_emit = sdk._emit_event
+        monkeypatch.setattr(
+            sdk,
+            "_emit_event",
+            lambda etype, *a, **kw: (orig_emit(etype, *a, **kw), True)[1],
+        )
+        monkeypatch.setattr(
+            "tortoise.sdk._published_cache_fold_denial",
+            lambda: SimpleNamespace(
+                dimension="graph_storage",
+                detail="storage cap reached",
+                used=100,
+                limit=50,
+                estimated=False,
+            ),
+        )
+        sdk._create_point("statement", "Cache denied claim", tags=["CacheDeniedTopic"])
+        g_den = sdk._get_proj().g
+        assert g_den.ro_query("MATCH (c:Concept) RETURN count(c)").result_set[0][0] == 0
+        assert g_den.ro_query("MATCH (s:ConceptScheme) RETURN count(s)").result_set[0][0] == 0
+        assert g_den.ro_query("MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+    # 4. [P3] ConceptCache.load_from_graph logs warning on truncated rows instead of silent continue.
+    class _MalformedGraph:
+        def ro_query(self, cypher, params=None):
+            if "MATCH (s:ConceptScheme)" in cypher:
+                return SimpleNamespace(result_set=[("bad_scheme",)])
+            if "MATCH (c:Concept)" in cypher:
+                return SimpleNamespace(result_set=[("bad_concept",)])
+            return SimpleNamespace(result_set=[("bad_edge",)])
+
+    with caplog.at_level(logging.WARNING, logger="tortoise.concept_cache"):
+        ConceptCache.load_from_graph(_MalformedGraph())
+    assert "skipping malformed ConceptScheme row" in caplog.text
+    assert "skipping malformed Concept row" in caplog.text
+    assert "skipping malformed Concept relation row" in caplog.text

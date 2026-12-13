@@ -22,6 +22,7 @@ Key invariants enforced here:
 from __future__ import annotations
 
 import json
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -33,6 +34,8 @@ from tortoise.ids import (
     deterministic_scheme_id,
     mint_concept_id,
 )
+
+_logger = logging.getLogger(__name__)
 
 VALID_SCHEME_ROLES = frozenset({"kind", "topic"})
 VALID_GOVERNANCE_MODES = frozenset({"open", "governed", "locked"})
@@ -959,6 +962,7 @@ class ConceptCache:
         ).result_set
         for row in schemes:
             if not isinstance(row, (list, tuple)) or len(row) < 6:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed ConceptScheme row: %r", row)
                 continue
             sid, slug, role, gov, title, desc = row[:6]
             cache.upsert_scheme(
@@ -977,6 +981,7 @@ class ConceptCache:
         ).result_set
         for row in concepts:
             if not isinstance(row, (list, tuple)) or len(row) < 13:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed Concept row: %r", row)
                 continue
             cid, sid, srole, slug, pref, alts, status, origin, pack_id, beh_json, sup_by, defn, scope_note = row[:13]
             beh = json.loads(beh_json) if isinstance(beh_json, str) and beh_json else None
@@ -1001,6 +1006,7 @@ class ConceptCache:
         ).result_set
         for row in edges:
             if not isinstance(row, (list, tuple)) or len(row) < 3:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed Concept relation row: %r", row)
                 continue
             src_id, rel, tgt_id = row[:3]
             cache.link_concepts(src_id, rel, tgt_id, strict_endpoints=False)
