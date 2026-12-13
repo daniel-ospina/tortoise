@@ -213,7 +213,12 @@ def _cypher(proj, cypher: str, params: dict | None = None) -> list:
 
 
 def _absent(proj, cypher: str, **params) -> bool:
-    """True when this statement returns no row (a READ — `ro_query`)."""
+    """True when this statement returns no row.
+
+    A READ by intent, issued through `_cypher` (`query`, not `ro_query`) — the
+    ratchet counts the RECEIVER, so a fixture read uses the same one door as a
+    fixture write here.
+    """
     return not _cypher(proj, cypher, params)
 
 
@@ -331,14 +336,18 @@ def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
 
 
 def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
-        hosted, monkeypatch):
+        hosted, monkeypatch, caplog):
     """A record that cannot be read WARNS; it never 500s a received delete.
 
     The graph destruction is irreversible and happens first, so turning a record
     outage into a failed request would leave the caller believing the session
     survived while it is gone. The residue is reported at WARNING — the same
     posture `_reconcile_capture_receipts` takes in this lane — and the delete
-    answers 200 with the graph half done.
+    answers 200 with the graph half done. ⛔ The WARNING is ASSERTED, not
+    described: it is the only channel that reports an incomplete erasure, so a
+    future edit that drops it (or downgrades it, or returns `[]` where `None`
+    belongs) must red this suite rather than leave it green over a user's
+    transcript still sitting in the system of record (#10297 review P2).
     """
     tc, sdk = hosted
     proj = sdk._get_proj()
@@ -350,8 +359,15 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
     _arm_record(monkeypatch, None)
     monkeypatch.setattr("tortoise.record_serve.open_record", _unreachable)
 
-    body = _delete(tc)
+    with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
+        body = _delete(tc)
 
+    residue = [r for r in caplog.records
+               if "#10297" in r.getMessage() or SID in r.getMessage()]
+    assert residue, (
+        "a failed record read left the turn rows in the system of record and "
+        "reported NOTHING — the residue is unattributable from the logs "
+        f"(captured: {[r.getMessage() for r in caplog.records]!r})")
     assert body["deleted"] is True
     assert _absent(proj, "MATCH (s:Session {id:$sid}) RETURN s.id", sid=SID)
     # The graph half is still recorded, so a replay agrees with the live graph.
