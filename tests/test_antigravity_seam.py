@@ -41,6 +41,7 @@ that payload are not.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1312,3 +1313,318 @@ def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
     assert argv[argv.index("--file") + 1] == str(transcript), argv
     assert argv[argv.index("--harness") + 1] == "antigravity", argv
     assert argv[argv.index("--session-id") + 1] == "verify-1", argv
+
+
+def test_workspace_scoped_hooks_install_and_remove_without_touching_global(tmp_path):
+    """#16017: `--scope workspace` installs Antigravity hooks ONLY under
+    `<repo>/.agents/hooks.json` and leaves `~/.gemini/config/` untouched.
+    """
+    home = tmp_path / "home"
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    global_root = capture_install.antigravity_home(home)
+    ws_root = capture_install.antigravity_workspace_root(repo)
+
+    res = install_capture("antigravity", root=repo, home=home, scope="workspace")
+    assert res.ok and res.changed, res
+    assert (ws_root / "hooks.json").is_file()
+    assert (ws_root / "hooks" / "tortoise-session-end.sh").is_file()
+    assert (ws_root / "hooks" / "tortoise-session-start.sh").is_file()
+    assert not (global_root / "hooks.json").exists(), (
+        "workspace-scoped install must not touch ~/.gemini/config/hooks.json")
+
+    # Install a separate global hook and verify workspace removal leaves it intact.
+    g_res = install_capture("antigravity", home=home, scope="global")
+    assert g_res.ok and g_res.changed, g_res
+    assert (global_root / "hooks.json").is_file()
+
+    removed = remove_capture("antigravity", root=repo, home=home, scope="workspace")
+    assert removed.ok and removed.changed, removed
+    assert not (ws_root / "hooks" / "tortoise-session-end.sh").exists()
+    assert (global_root / "hooks" / "tortoise-session-end.sh").is_file(), (
+        "workspace removal must not touch global ~/.gemini/config hooks")
+
+
+def test_cli_install_and_record_antigravity_workspace_scope(tmp_path):
+    """#16017: `tortoise install antigravity --scope workspace --dir <repo>` and
+    `tortoise record on|off --harness antigravity --scope workspace --dir <repo>`
+    scope BOTH MCP config and hooks to `<repo>/.agents/` and report scope clearly.
+    """
+    import os
+    import sys
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": str(home), "TORTOISE_CAPTURE": "1"}
+
+    # 1. `tortoise install antigravity --scope workspace --dir <repo>`
+    p_install = subprocess.run(
+        [sys.executable, "-m", "tortoise", "install", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_install.returncode == 0, p_install.stderr + p_install.stdout
+    assert (repo / ".agents" / "mcp_config.json").is_file()
+    assert (repo / ".agents" / "hooks.json").is_file()
+    assert not (home / ".gemini" / "config" / "mcp_config.json").exists()
+    assert not (home / ".gemini" / "config" / "hooks.json").exists()
+    assert "workspace only" in p_install.stdout.lower()
+
+    # 2. `tortoise record off --harness antigravity --scope workspace --dir <repo>`
+    p_off = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "off",
+         "--harness", "antigravity", "--scope", "workspace", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_off.returncode == 0, p_off.stderr + p_off.stdout
+    assert not (repo / ".agents" / "hooks" / "tortoise-session-end.sh").exists()
+    assert (repo / ".agents" / "mcp_config.json").is_file(), (
+        "`record off` must leave workspace MCP config intact")
+
+    # 3. `tortoise record on --harness antigravity --scope workspace --dir <repo>`
+    p_on = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on",
+         "--harness", "antigravity", "--scope", "workspace", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_on.returncode == 0, p_on.stderr + p_on.stdout
+    assert (repo / ".agents" / "hooks" / "tortoise-session-end.sh").is_file()
+    assert "scoped to this repository only" in p_on.stdout.lower()
+
+    # 4. `tortoise install antigravity --uninstall --scope workspace --dir <repo>`
+    p_un = subprocess.run(
+        [sys.executable, "-m", "tortoise", "install", "antigravity",
+         "--uninstall", "--scope", "workspace", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_un.returncode == 0, p_un.stderr + p_un.stdout
+    assert not (repo / ".agents" / "hooks" / "tortoise-session-end.sh").exists()
+
+    # 5. Global install clarifies current-OS-user-only scope (never admin/other users)
+    p_global = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on",
+         "--harness", "antigravity"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_global.returncode == 0, p_global.stderr + p_global.stdout
+    assert "current os user" in p_global.stdout.lower()
+
+
+def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_path):
+    """#16017: `hooks status|upgrade --dir <repo>` and `session verify --dir`
+    resolve the seam at `<repo>/.agents`, the root the workspace install wrote.
+
+    Resolved to `<repo>` itself, `hooks upgrade --dir <repo>` wrote a
+    `<repo>/hooks.json` + `<repo>/hooks/` pair Antigravity never reads, printed
+    `✅ … upgraded.`, and left the real `.agents` seam stale — a success message
+    over a silent no-capture.
+    """
+    from tortoise.session_verify import resolve_install_root
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+    ws_root = capture_install.antigravity_workspace_root(repo)
+
+    assert install_capture("antigravity", root=repo, home=home,
+                           scope="workspace").ok
+    assert resolve_install_root("antigravity", home=home,
+                               install_dir=repo) == ws_root
+
+    p_status = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status",
+         "--harness", "antigravity", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_status.returncode == 0, p_status.stderr + p_status.stdout
+    assert "missing" not in p_status.stdout.lower(), p_status.stdout
+
+    p_up = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(repo)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_up.returncode == 0, p_up.stderr + p_up.stdout
+    # NO litter beside the seam: `<repo>/hooks.json` + `<repo>/hooks/` is a
+    # path Antigravity never reads, written into the user's git working tree.
+    assert not (repo / "hooks.json").exists(), p_up.stdout
+    assert not (repo / "hooks").exists(), p_up.stdout
+    assert (ws_root / "hooks.json").is_file()
+
+
+def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
+        tmp_path, monkeypatch):
+    """#16017: `record on|off --scope workspace` posts no install-probe.
+
+    The probe carries `{harness, active}` and nothing else, and the server keys
+    Settings off it — a `record_off_` row is what stops Settings offering STOP
+    permanently. One repository's toggle is not that fact: the global recorder
+    can still be installed and filing (#16054 review).
+    """
+    import tortoise.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(cli, "_post_install_probe",
+                        lambda harness, *, active: calls.append((harness, active)))
+
+    # The endpoint is INSTALL telemetry: `on` is true of this machine whatever
+    # the scope (a seam was just installed here), so it is reported.
+    assert cli.main(["record", "on", "--harness", "antigravity",
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
+    assert calls == [("antigravity", True)], calls
+
+    # …but NO run of this verb can assert the machine STOPPED: `off` removes
+    # ONE of two roots, and neither scope proves no repository still carries a
+    # `.agents` seam (#16054 review rounds 4 and 7).
+    assert cli.main(["record", "off", "--harness", "antigravity",
+                     "--scope", "workspace", "--dir", str(repo)]) == 0
+    assert calls == [("antigravity", True)], calls
+    assert cli.main(["record", "on", "--harness", "antigravity",
+                     "--scope", "global"]) == 0
+    assert calls == [("antigravity", True), ("antigravity", True)], calls
+    assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
+    assert calls.count(("antigravity", False)) == 0, calls
+
+
+def test_a_scope_the_primitives_cannot_honour_is_refused_not_silently_narrowed():
+    """#16017: `both` is the CLI's per-root EXPANSION, not a primitive scope.
+
+    Accepting it in `install_capture`/`remove_capture` did the GLOBAL half only
+    and reported success, so a `remove_capture(..., scope="both")` left a
+    workspace seam installed; and `--scope` on a non-antigravity harness must
+    say so rather than being ignored.
+    """
+    for scope in ("both", "nonsense"):
+        r = install_capture("antigravity", scope=scope)
+        assert not r.ok and "scope" in (r.error or "").lower(), r.error
+        r = remove_capture("antigravity", scope=scope)
+        assert not r.ok and "scope" in (r.error or "").lower(), r.error
+    r = install_capture("codex", scope="workspace")
+    assert not r.ok and "only supported for antigravity" in (r.error or "")
+
+
+def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path):
+    """#16017: `hooks status` on the GLOBAL seam recommends a command that repairs it.
+
+    The hint used to echo the RESOLVED root back as `--dir`, and an explicit
+    `--dir` now means the WORKSPACE for this harness — so the recommended command
+    wrote `~/.gemini/config/.agents/…`, printed `✅ … upgraded.`, and left the
+    global seam stale (#16054 review round 2).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+    global_root = capture_install.antigravity_home(home)
+    assert install_capture("antigravity", home=home, scope="global").ok
+    (global_root / "hooks" / "tortoise-session-start.sh").unlink()
+
+    p_status = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status",
+         "--harness", "antigravity"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    # `hooks status` exits 1 on drift (the seam IS stale here) — what this test
+    # grades is the COMMAND it recommends, not the exit code.
+    assert "tortoise hooks upgrade" in p_status.stdout, p_status.stdout
+    assert "--dir" not in p_status.stdout, (
+        "the hint named a --dir for a seam resolved from HOME, which re-roots "
+        f"it one level down: {p_status.stdout}")
+
+    p_up = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_up.returncode == 0, p_up.stderr + p_up.stdout
+    assert (global_root / "hooks" / "tortoise-session-start.sh").is_file(), p_up.stdout
+    assert not (global_root / ".agents").exists(), "the repair wrote outside the seam"
+
+    # Naming the GLOBAL root explicitly is a round trip too: `--dir` must not
+    # append `.agents` to the layout's own $HOME-scoped root and "upgrade" a
+    # seam it invented while the real one stays stale.
+    (global_root / "hooks" / "tortoise-session-end.sh").unlink()
+    p_explicit = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_explicit.returncode == 0, p_explicit.stderr + p_explicit.stdout
+    assert (global_root / "hooks" / "tortoise-session-end.sh").is_file(), (
+        p_explicit.stdout)
+    assert not (global_root / ".agents").exists(), (
+        "an explicit --dir naming the global root was re-rooted into a seam "
+        f"the client never reads: {p_explicit.stdout}")
+
+    # …and a WRITER must REFUSE that same path rather than answer it: reading it
+    # as a workspace invented `<global>/.agents`, and reading it as the global
+    # root installed the MACHINE-WIDE recorder for a user who asked for
+    # repo-only (#16054 review round 6).
+    p_write = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on", "--harness",
+         "antigravity", "--scope", "workspace", "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_write.returncode == 1, p_write.stdout + p_write.stderr
+    assert "GLOBAL config root" in p_write.stderr, p_write.stderr
+    assert not (global_root / ".agents").exists()
+    p_install = subprocess.run(
+        [sys.executable, "-m", "tortoise", "install", "antigravity",
+         "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_install.returncode == 1, p_install.stdout + p_install.stderr
+    assert "GLOBAL config root" in p_install.stderr, p_install.stderr
+    assert not (global_root / ".agents").exists()
+
+
+def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
+    """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.
+
+    The hook half tolerated that path (`workspace_scope_root` round-trips it)
+    while the MCP half looked at `<repo>/.agents/.agents/mcp_config.json`, so
+    `install antigravity --uninstall --scope workspace --dir <repo>/.agents`
+    removed the hooks, said the tools were removed too, and left
+    `<repo>/.agents/mcp_config.json` still listing them (#16054 review round 2).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "marketing-repo"
+    repo.mkdir()
+    ws_dir = repo / ".agents"
+    ws_dir.mkdir()
+    env = {**os.environ, "HOME": str(home)}
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                              env=env, capture_output=True, text=True, check=False)
+
+    p_on = run("install", "antigravity", "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_on.returncode == 0, p_on.stderr + p_on.stdout
+    assert (ws_dir / "hooks.json").is_file()
+    assert (ws_dir / "mcp_config.json").is_file(), (
+        "the MCP half must use the same normalised workspace as the hooks half")
+    assert not (ws_dir / ".agents").exists(), p_on.stdout
+    assert str(ws_dir) + "/.agents/.agents" not in p_on.stdout
+
+    p_off = run("record", "off", "--harness", "antigravity",
+                "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_off.returncode == 0, p_off.stderr + p_off.stdout
+    assert str(ws_dir) + "/.agents/.agents" not in p_off.stdout, p_off.stdout
+
+    p_un = run("install", "antigravity", "--uninstall",
+               "--scope", "workspace", "--dir", str(ws_dir))
+    assert p_un.returncode == 0, p_un.stderr + p_un.stdout
+    assert not list((ws_dir / "hooks").glob("tortoise-session-*.sh"))
+    data = json.loads((ws_dir / "mcp_config.json").read_text())
+    assert "tortoise" not in data.get("mcpServers", {}), (
+        "the report said the tools were removed while the workspace "
+        f"mcp_config.json still lists them: {data}")
