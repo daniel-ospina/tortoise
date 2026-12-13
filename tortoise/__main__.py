@@ -2554,6 +2554,32 @@ def _load_regular_store_json(path: Path):
         return None
 
 
+def _trusted_store_candidates() -> tuple[Path, ...]:
+    """The credential stores this CLI may treat as an identity source (#10796).
+
+    Delegates to `mcp_client.trusted_store_paths()` on purpose: the question
+    "is this store repo-controlled?" has ONE answer in the tree, and the first
+    fix for #10796 is what happens when it has several. `resolve_connection` and
+    `_resolve_config_path` were guarded; the three stored-token/`api_url`
+    readers below were not, and `tortoise recover` then POSTed the user's `st_`
+    recovery token — a full-org credential (#1709) — to whatever `api_url` a
+    committed `./.tortoise` named. Routing every reader through this means a new
+    reader cannot re-open it by enumerating the paths by hand.
+
+    Precedence is untouched (#1708 D5): an UNTRACKED `./.tortoise` — what
+    `tortoise init --api-key` writes, gitignored — is still first, then
+    `~/.tortoise/credentials.json`. Only a store a REPOSITORY can have committed
+    is dropped, and the drop is warned about by name.
+
+    NEVER RAISES: the readers that use it document "a store that cannot be read
+    is not a store", and `Path.cwd()`/`Path.home()` both raise in states this
+    module survives elsewhere (a reaped worktree, an unresolvable HOME).
+    """
+    from tortoise import mcp_client as _mcp_client
+
+    return _mcp_client.trusted_store_paths()
+
+
 def _read_stored_signup_token_with_source() -> tuple[str | None, Path | None]:
     """Stored st_ token from the active configs (#1709), WITH its source.
 
@@ -2564,9 +2590,7 @@ def _read_stored_signup_token_with_source() -> tuple[str | None, Path | None]:
     divergence (revoke/recover read the token from a DIFFERENT config
     than the auth key).
     """
-    from pathlib import Path
-    for path in (Path.cwd() / ".tortoise",
-                 Path.home() / ".tortoise" / "credentials.json"):
+    for path in _trusted_store_candidates():
         cfg = _load_regular_store_json(path)
         tok = cfg.get("signup_token") if isinstance(cfg, dict) else None
         if isinstance(tok, str) and tok:
@@ -2637,9 +2661,7 @@ def _read_stored_config_api_url() -> str | None:
     carries no api_key — recover authenticates with the signup token and
     only needs the URL, so a keyless config must not block recovery.
     """
-    from pathlib import Path
-    for path in (Path.cwd() / ".tortoise",
-                 Path.home() / ".tortoise" / "credentials.json"):
+    for path in _trusted_store_candidates():
         cfg = _load_regular_store_json(path)
         url = cfg.get("api_url") if isinstance(cfg, dict) else None
         if isinstance(url, str) and url.strip():
@@ -2666,9 +2688,7 @@ def _token_only_config_path():
     legacy token-only file shadows it); None when the key is genuinely
     lost.
     """
-    from pathlib import Path
-    candidates = (Path.cwd() / ".tortoise",
-                  Path.home() / ".tortoise" / "credentials.json")
+    candidates = _trusted_store_candidates()
     seen_token_only = None
     for path in candidates:
         # Regular-file gate: `read_text()` on a FIFO blocks forever (#10655
@@ -5529,17 +5549,19 @@ def _resolve_config_path(include_env: bool = True, *,
             return None, {"api_key": env_key, "api_url": env_url}, env_key, env_url
 
     if global_only:
-        candidates = (Path.home() / ".tortoise" / "credentials.json",)
+        candidates = ((Path.home() / ".tortoise" / "credentials.json", False),)
     else:
-        candidates = (Path.cwd() / ".tortoise",
-                      Path.home() / ".tortoise" / "credentials.json")
-    for path in candidates:
+        candidates = ((Path.cwd() / ".tortoise", True),
+                      (Path.home() / ".tortoise" / "credentials.json", False))
+    for path, repo_controlled in candidates:
         if not path.is_file():
             continue
         # #10796 / #15816: a git-tracked credential store is repo-controlled
-        # and must NEVER be trusted as an identity source (GIT_* scrubbed).
+        # and must NEVER be trusted as an identity source (GIT_* scrubbed). The
+        # predicate is `mcp_client`'s, not a local restatement — one answer for
+        # the whole tree is what stops a new reader from re-opening this.
         from tortoise import mcp_client as _mcp_client
-        if _mcp_client._git_tracks(path):
+        if _mcp_client._is_repo_controlled(path, repo_controlled):
             _mcp_client._warn_if_store_is_git_tracked(path)
             continue
         try:
