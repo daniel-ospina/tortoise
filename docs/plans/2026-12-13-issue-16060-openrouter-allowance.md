@@ -18,7 +18,7 @@ remain outside the scope of this check.
 | Boundary | Flow | Verification | Failure cases |
 |---|---|---|---|
 | OpenRouter key API | Authenticated GET to `/api/v1/key` | Parse finite USD limits and remaining allowance with the standard library | Missing, unlimited, invalid, exhausted, inaccessible and timed-out keys |
-| Private R2 storage | Read and write one object per provider | Repeat polls against isolated state, then simulate a monthly reset | Duplicate alerts, cross-provider interference, lost recovery |
+| Private R2 storage | Read and write one object per provider | Repeat polls against isolated state, then simulate a window reset | Duplicate alerts, cross-provider interference, lost recovery |
 | Telegram and Resend | Outbound private alerts | Capture both requests at the transport boundary | Partial delivery, replay, misleading account wording |
 | GitHub Actions | Scheduled and manual invocations | Validate workflow and run both commands with simulated endpoints | Failed first poll, public disclosure, dry-run writes |
 
@@ -36,7 +36,7 @@ No browser, SQL, or live notification delivery is involved.
 | `.github/workflows/provider-balance-watch.yml` | Retain the schedule and concurrency group. Allow both polls to finish independently and bind each provider key only to its polling step. |
 | `tortoise/provider_balance.py` | Select the fetcher and USD thresholds at the CLI, reuse the existing monitor, and identify the provider in failure messages, private alerts and state. |
 | `tortoise/email_notify.py`, `tortoise/notify.py`, `tortoise/operator_alert.py` | Preserve the shared mail functions and constants. |
-| `docs/ops/registry-backup-dr.md` | Explain key allowance, monthly recovery, and missing-cap handling. |
+| `docs/ops/registry-backup-dr.md` | Explain key allowance, window recovery, and missing-cap handling. |
 
 ## Task 1 — Monitor the backup key
 

@@ -13,7 +13,7 @@
 # TWO PROVIDERS, TWO JOBS (#16060)
 # --------------------------------
 # OpenRouter is the automatic backup when DeepSeek refuses on billing exhaustion
-# (#16050), and its own key carries a monthly allowance — so a healthy DeepSeek
+# (#16050), and its own key carries a key-level allowance — so a healthy DeepSeek
 # account does not mean the safety net is funded. The owner decision (2026-12-13)
 # monitors the EXISTING inference key's remaining allowance at $100 (warning) and
 # $50 (urgent); account credits and a management credential are out of scope.
@@ -184,8 +184,8 @@ jobs:
           python-version: '3.12'
       - name: Poll the OpenRouter backup key allowance and page the operator
         env:
-          # The EXISTING inference key (#16060): its key-level monthly allowance
-          # is what this poll reads. Account credits would need a Management API
+          # The EXISTING inference key (#16060): its key-level allowance is what
+          # this poll reads (the window is the key's own `limit_reset`). Account credits would need a Management API
           # key, which is deliberately out of scope — no new credential.
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           # Same two channels and the same private ratchet store as DeepSeek.

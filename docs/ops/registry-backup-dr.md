@@ -1324,16 +1324,25 @@ revoked DeepSeek credential must not skip the OpenRouter poll.
   fails loudly, because a missing cap must not silently disarm the monitor.
 - **Window reset — recovery:** a key-level limit resets on the key's OWN
   `limit_reset` window; the monitor never reads the cadence, it is level-triggered
-  on the number. The ratchet re-arms when the new allowance is back above
-  `threshold + hysteresis` — or at the key's own cap when that cap sits inside the
-  cushion (a $104 cap against $100 + $5 can never reach $105, and waiting for it
-  would make the warning a once-ever page), with no manual state edit. The first
-  poll of the new window clears the latches, and the next descent pages again
-  under a NEW delivery identifier.
+  on the number. The ratchet re-arms when the allowance is back at or above
+  `threshold + hysteresis` — or AT the key's own cap when that cap sits at or
+  inside the cushion (a $104 cap against $100 + $5 can never reach $105, and a
+  key capped at exactly $100 can never exceed its own line: waiting for the
+  cushion would make the warning a once-ever page). This is per tier: `warn` and
+  `urgent` breach strictly below their line, so reaching a cap equal to the line
+  is a full recovery; `critical` breaches at or below its line, so a key whose
+  cap is 0 stays latched (it is permanently exhausted) rather than paging every
+  poll. The first poll of the new window clears the latches, and the next descent
+  pages again under a NEW delivery identifier.
 - **State:** `ops/provider-balance/openrouter.json`, private and separate from
   `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
 - **Dedup, channels, blindness and the drill** behave exactly as documented above;
   `dry_run: true` disarms BOTH jobs.
+- **A configuration refusal reaches NO channel.** A bad threshold or a non-USD
+  `OPENROUTER_BALANCE_CURRENCY` exits 2 after one metadata-only JSON line: no
+  monitor is built, so neither Telegram nor email is attempted. That red run IS
+  the signal (the same is true of the DeepSeek knobs) — fix the variable rather
+  than waiting for a page.
 
 ## Alert taxonomy + triage
 
