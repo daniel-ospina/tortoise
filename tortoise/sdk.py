@@ -3513,7 +3513,7 @@ _TURN_WRITE_CYPHER = (
     # the raw-only node, never leaving an enriched text a vector no longer
     # describes (#4194).
     "    t.embeddingText=turn.et, "
-    "    t.pointKind=turn.k, t.is_operator=false, "
+    "    t.pointKind=turn.k, t.kindConceptId=turn.kcid, t.is_operator=false, "
     "    t.speaker=turn.speaker, t.is_episodic=true, "
     "    t.status=coalesce(t.status, turn.s), "
     "    t.createdAt=coalesce(t.createdAt, $now), "
@@ -4086,6 +4086,9 @@ def _write_capture_turns(
             "does not hold)", len(embedding_texts), len(turn_texts))
         embedding_texts = None
         enrich_on = False
+    from .skos_kind_resolver import resolve_kind_concept_id as _resolve_turn_kcid
+
+    _turn_kcid = _resolve_turn_kcid("event", table="point")
     turn_rows: list[dict] = []
     turn_hashes: list[str] = []
     for i, _turn in enumerate(windowed):
@@ -4143,6 +4146,7 @@ def _write_capture_turns(
             # value (an ON→OFF re-capture reverts to the raw-only node).
             "et": embedding_texts[i] if enrich_on else None,
             "k": "event",
+            "kcid": _turn_kcid,
             # #5445: derived from the SCRUBBED stored text, not from the raw
             # ``turn["role"]`` — the role is caller-controlled and the `role`
             # sink must inherit `_redact_turn_contents`'s scrub. Going through
@@ -20519,6 +20523,12 @@ class TortoiseSDK:
             "is_operator": "false", "status": "$st",
             "createdAt": "$now", "updatedAt": "$now",
         }
+        from .skos_kind_resolver import resolve_kind_concept_id as _resolve_pt_kcid
+
+        _pt_kcid = _resolve_pt_kcid(props.get("pointKind") or kind, table="point")
+        if _pt_kcid and "kindConceptId" not in props:
+            _create_params["_pk_kcid"] = _pt_kcid
+            _create_map["kindConceptId"] = "$_pk_kcid"
         if not _born_terminal:
             _create_map["ep_dirty"] = "true"
             _create_map["ep_dirty_at"] = "$_epv"
@@ -24639,9 +24649,13 @@ class TortoiseSDK:
         # yields no text, mirroring the merge semantics `_upsert_source` applies
         # on the indexer side.
         search_text = _source_search_text(topics=topics)
+        from .skos_kind_resolver import resolve_kind_concept_id as _resolve_src_kcid
+
+        _session_src_kcid = _resolve_src_kcid("agentSession", table="source")
         params = {
             "url": url,
             "sk": "agentSession",
+            "kcid": _session_src_kcid,
             "sid": session_id,
             "cap": now,
             "ch": content_hash,
@@ -24656,6 +24670,7 @@ class TortoiseSDK:
             # where `_mint_source_stub` returned None and minted nothing.
             "s.url=coalesce(s.url, $url)",
             "s.sourceKind=$sk",
+            "s.kindConceptId=$kcid",
             "s.sessionId=$sid",
             "s.capturedAt=$cap",
             # Lane L5 (#5097): the update instant, GATED EXACTLY AS THE FOLD GATES
@@ -24872,6 +24887,7 @@ class TortoiseSDK:
             "SourceCreated", id=params["src_id"],
             url=source_key,
             sourceKind="agentSession",
+            kindConceptId=_session_src_kcid,
             contentHash=content_hash,
             title=None,
             ingestedAt=stored_ingested_at,
@@ -26090,6 +26106,15 @@ class TortoiseSDK:
         # non-str is refused here for the same reason ``None`` was
         # diagnosable only from a helper — it would die at ``.encode`` a frame
         # away too.
+        if ("pointKind" in props
+                and "kindConceptId" not in props
+                and isinstance(props["pointKind"], str)
+                and props["pointKind"].strip()):
+            from .skos_kind_resolver import resolve_kind_concept_id as _resolve_upd_pk
+
+            _upd_kcid = _resolve_upd_pk(props["pointKind"], table="point")
+            if _upd_kcid:
+                props["kindConceptId"] = _upd_kcid
         if "content" in props:
             _c = props["content"]
             if _c is None:
@@ -63471,6 +63496,35 @@ class TortoiseSDK:
                     #     (`properties(n)` returns a vector as a plain list;
                     #     re-applying it would demote it and break the vector leg).
                     keys = list(props)
+                    label_props = props
+                    from .skos_kind_resolver import resolve_kind_concept_id as _resolve_mut_kcid
+
+                    _mut_kind_keys = {
+                        "Object": ("objectKind", "object_kind"),
+                        "Subject": ("subjectKind", "subject_kind"),
+                        "Event": ("eventKind", "event_kind"),
+                        "Source": ("sourceKind", "source_kind"),
+                    }.get(label, ())
+                    for _mk in _mut_kind_keys:
+                        if _mk in label_props and "kindConceptId" not in label_props:
+                            _rk = label_props.get(_mk)
+                            if isinstance(_rk, str) and _rk.strip():
+                                _rk_cid = _resolve_mut_kcid(_rk, entity_label=label)
+                                if _rk_cid:
+                                    if label_props is props:
+                                        label_props = dict(props)
+                                    label_props["kindConceptId"] = _rk_cid
+                            break
+                    if (label == "Source"
+                            and ("documentKind" in label_props or "document_kind" in label_props)
+                            and "genreConceptId" not in label_props):
+                        _dg = label_props.get("documentKind") or label_props.get("document_kind")
+                        if isinstance(_dg, str) and _dg.strip():
+                            _dg_cid = _resolve_mut_kcid(_dg, entity_label="Document")
+                            if _dg_cid:
+                                if label_props is props:
+                                    label_props = dict(props)
+                                label_props["genreConceptId"] = _dg_cid
                     res = None
                     # #4649: OR-SET — primary identity key first, then the label's
                     # secondary key(s) only if the primary matched nothing.
@@ -63478,7 +63532,7 @@ class TortoiseSDK:
                         res = proj.g.query(
                             f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props "
                             "RETURN [k IN $keys | properties(n)[k]] AS vals",
-                            params={"id": id_val, "props": props, "keys": keys},
+                            params={"id": id_val, "props": label_props, "keys": keys},
                         )
                         # No match => [] for THIS form. Do NOT add `count(n)`: beside
                         # `properties(n)` it becomes a grouping key, so a miss yields
@@ -63489,10 +63543,10 @@ class TortoiseSDK:
                             break
                     if not keys or not res.result_set:
                         continue
-                    if isinstance(props.get(match_prop), str):
+                    if isinstance(label_props.get(match_prop), str):
                         # Same re-key case as the `id`-addressed branch above: the
                         # matched key is one this write rewrote.
-                        post_write_id = props[match_prop]
+                        post_write_id = label_props[match_prop]
                     # #15691: the write LANDED on this label, at the address THIS
                     # label's statement used. ⛔ NOT `post_write_id`: that is the
                     # call-wide re-key accumulator, so on a call that re-keyed an

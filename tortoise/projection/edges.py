@@ -466,15 +466,18 @@ def _mint_source_stub(
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    _sk_cid = resolve_kind_concept_id(source_kind, table="source")
     params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
-              "sk": source_kind, "now": now or _now_iso()}
+              "sk": source_kind, "kcid": _sk_cid, "now": now or _now_iso()}
     ep_clause = ""
     if str(key).startswith("session:"):
         params["ep"] = True
         ep_clause = ", s.is_episodic=$ep"
     g.query(
         "MERGE (s:Source {id:$id}) "
-        "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.title=$url, "
+        "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
         "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
         f"    s.contentHash='', s.ingestedAt=$now{ep_clause} "
         # The `url` is the LOOKUP property, so it is healed rather than
@@ -484,6 +487,7 @@ def _mint_source_stub(
         # the one this identity resolves under — otherwise it would become
         # invisible to every by-url reader.
         "ON MATCH SET s.url = coalesce(s.url, $url), "
+        "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
         "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
         "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
         "        THEN s.urlAliases "
@@ -3211,18 +3215,22 @@ class _EdgeHandlers:
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _sk_cid = resolve_kind_concept_id(source_kind or "document", table="source")
         self.g.query(
             "MERGE (s:Source {id:$id}) "
-            "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.title=$url, "
+            "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
             "    s.canonicalUrl=$cu, s.urlAliases=[$raw_url], "
             "    s.contentHash='', s.ingestedAt=$now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
+            "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
             params={"id": sid, "url": key, "raw_url": _src.alias,
-                    "cu": canonical, "sk": source_kind, "now": _now_iso()},
+                    "cu": canonical, "sk": source_kind, "kcid": _sk_cid, "now": _now_iso()},
         )
         # D10/#15702 slice 2: a document is a :Source, and a Source is now
         # addressed by its canonical ``id`` — like every other label. ⛔ But

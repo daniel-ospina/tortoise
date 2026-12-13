@@ -945,6 +945,26 @@ def not_landed_arm_detail(write_sink: list | None) -> str:
         f"staying 0 is the healthy shape of this arm, not a false green")
 
 
+def replay_seed_events(
+    events: list[dict[str, Any]],
+    record_conn: Any,
+    *,
+    org_id: str = "",
+    graph_id: str = "",
+) -> int:
+    """Project deterministic SKOS Type Scheme seed events into Postgres (#15783).
+
+    Routed through :mod:`tortoise.live_write` so ``tortoise/live_write.py`` and
+    ``tortoise/sdk.py`` remain the sole shipped callers of the record write seam
+    (#13331 / ``tools/record_wiring_check.py``), with literal ``position=False``
+    because taxonomy seeding emits no journal ordinal (#9190).
+    """
+    from .record_projection import replay
+
+    replay(events, record_conn, org_id=org_id, graph_id=graph_id, position=False)
+    return len(events)
+
+
 def raise_write_not_landed(point_id: str, graph: str | None,
                            write_sink: list | None, *,
                            operation: str = "create_point") -> None:

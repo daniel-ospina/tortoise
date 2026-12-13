@@ -1936,6 +1936,16 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
                         _prev_content, _prev_keys)
                     if stale:
                         retracted_out.setdefault(_pid0, set()).update(stale)
+    from .skos_kind_resolver import resolve_kind_concept_id
+
+    for _entry in by_id.values():
+        if not isinstance(_entry, dict) or "kindConceptId" in _entry:
+            continue
+        _pk = _entry.get("pointKind")
+        if isinstance(_pk, str) and _pk.strip():
+            _kcid = resolve_kind_concept_id(_pk, table="point")
+            if _kcid:
+                _entry["kindConceptId"] = _kcid
     return by_id
 
 

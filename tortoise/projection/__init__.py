@@ -25160,6 +25160,18 @@ class FalkorProjection(
                 set_clauses.append(
                     "n.baseline_system_default = $baseline_system_default")
                 params["baseline_system_default"] = ev["baseline_system_default"]
+        if not skip_content:
+            _rev_pk = ev.get("pointKind")
+            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            if isinstance(_rev_pk, str) and _rev_pk.strip():
+                set_clauses.append("n.pointKind = $pointKind")
+                params["pointKind"] = _rev_pk
+                if not (isinstance(_rev_kcid, str) and _rev_kcid.strip()):
+                    from ..skos_kind_resolver import resolve_kind_concept_id
+                    _rev_kcid = resolve_kind_concept_id(_rev_pk, table="point")
+            if isinstance(_rev_kcid, str) and _rev_kcid.strip():
+                set_clauses.append("n.kindConceptId = $kindConceptId")
+                params["kindConceptId"] = _rev_kcid
 
         # #4042: every clause can now be suppressed at once (a superseded
         # props-only revision carrying no dims). FalkorDB rejects a `SET` with

@@ -7277,15 +7277,25 @@ class _EntityHandlers:
             # `_upsert_document` for the disclosed residual (a fold-minted stub
             # arriving first) and for why re-keying it is unsound.
             _evt_doc_id = _evt_doc.id if _evt_doc.exists else obj
+            from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+            _evt_doc_kcid = resolve_kind_concept_id("document", table="source")
+            _evt_doc_gcid = resolve_kind_concept_id("transcript", table="document")
             self.g.query(
                 "MERGE (s:Source {id:$id}) "
                 "ON CREATE SET s.url=$id, s.title=$id, "
                 "              s.sourceKind=coalesce(s.sourceKind, 'document'), "
+                "              s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
                 "              s.documentKind='transcript', "
+                "              s.genreConceptId=coalesce(s.genreConceptId, $gcid), "
                 "              s.ingestedAt=$iat "
                 "ON MATCH SET s.sourceKind=coalesce(s.sourceKind, 'document'), "
+                "             s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
+                "             s.genreConceptId=coalesce(s.genreConceptId, $gcid), "
                 "             s.ingestedAt=coalesce(s.ingestedAt, $iat)",
                 params={"id": _evt_doc_id,
+                        "kcid": _evt_doc_kcid,
+                        "gcid": _evt_doc_gcid,
                         "iat": record_ts if _usable_instant(record_ts) else _now_iso()},
             )
             self.g.query(
@@ -7618,9 +7628,13 @@ class _EntityHandlers:
             ).result_set
             if any(_is_real_source_url(row[0]) for row in existing):
                 return
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _conn_sk = sk or "document"
+        _conn_kcid = resolve_kind_concept_id(_conn_sk, table="source")
         self.g.query(
             "MERGE (s:Source {id: $id}) "
-            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.title = $url, "
+            "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, s.title = $url, "
             "    s.canonicalUrl = $cu, s.urlAliases = [$raw_url], "
             # #5214: the placeholder stays — the real content version, when one
             # exists, is written by the gated statement below (ONE home for the
@@ -7629,13 +7643,14 @@ class _EntityHandlers:
             "    s.contentHash = '', s.ingestedAt = $now "
             "ON MATCH SET s.url = coalesce(s.url, $url), "
             "    s.sourceKind = coalesce(s.sourceKind, $sk), "
+            "    s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
             "    s.canonicalUrl = coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
-                    "sk": sk or "document", "now": _now_iso()},
+                    "sk": _conn_sk, "kcid": _conn_kcid, "now": _now_iso()},
         )
         # #5214: the connector content version — see the docstring. `ch` is
         # `''` for a container-level fallback key (no per-item identity → no

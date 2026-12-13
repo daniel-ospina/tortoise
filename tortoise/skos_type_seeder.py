@@ -1008,11 +1008,13 @@ def seed_type_schemes_to_store(
             projection.apply(ev)
             applied += 1
     if record_conn is not None:
-        from tortoise.record_projection import replay
+        from tortoise.live_write import replay_seed_events
 
-        replay(events, record_conn, org_id=org_id, graph_id=graph_id, position=False)
+        projected = replay_seed_events(
+            events, record_conn, org_id=org_id, graph_id=graph_id,
+        )
         if applied == 0:
-            applied = len(events)
+            applied = projected
     if projection is None and record_conn is None and journal is None:
         applied = len(events)
     return {
