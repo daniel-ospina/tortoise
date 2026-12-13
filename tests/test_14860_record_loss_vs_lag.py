@@ -805,7 +805,7 @@ def test_the_cause_map_SUMS_under_concurrent_writers(monkeypatch):
             monitoring.RECORD_FAILURE_CAUSES.clear()
 
 
-def test_EVERY_exception_bearing_arm_names_its_class(armed):
+def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     """The ALLOCATOR and `plan_refused` arms forward the cause too (#12822).
 
     Only the generic `write_failed` arm was pinned, so deleting either
@@ -815,6 +815,17 @@ def test_EVERY_exception_bearing_arm_names_its_class(armed):
     fix, a `ProgrammingError` for a schema not on disk is a redeploy), and the
     allocator arm's `CursorNotActive` vs `PositionCollision` are likewise two
     different repairs that the bare token cannot separate.
+
+    Scope, stated so the name is not read as wider than the leg (#16157 review
+    F1/F3): it is NOT every exception-bearing arm — `journal_collision` and the
+    SDK's own writer both hold an exception and name no class, the former
+    deliberately. And the allocator half pins what the channel PUBLISHES for a
+    `CursorNotActive` failure, not the arm's identity: it shares the
+    `write_failed` token and the same `_failure_cause` with the generic fallback
+    below it, so its assertions are equally satisfied by that fallback (the
+    arm's own identity is pinned by its warning text, in
+    `tests/test_12894_record_cursor_live.py`). The `plan_refused` half IS
+    arm-bound, because its refusal token differs.
     """
     from tortoise import record_allocator as ra
     from tortoise import record_projection as rp
