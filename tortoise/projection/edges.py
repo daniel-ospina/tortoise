@@ -148,6 +148,17 @@ def stub_key(rel: str, target: dict):
     legacy natural keys (``url`` for Sources, ``eventId``/``name`` for Events,
     ``name`` for Subject/Object/Point) only when ``id`` is absent. Returns None
     for a rel outside the derivable set or an unresolvable empty/non-str key.
+
+    ⚠️ DISCLOSED CONSEQUENCE of preferring ``id``, for a target that is ABSENT at
+    replay (#16019 review, P3): the key handed to ``_mint_subject_stub`` is the
+    target's canonical ``id``, so the replay-time ``:Subject`` stub is
+    ``{id:<id>, name:<id>, canonical_name:<folded id>}`` where the pre-#15736
+    key was the display ``name`` (which gave that stub a human name). The name is
+    not recoverable from the descriptor — it was never in it — and the ``id`` is
+    what makes the descriptor rename-proof, so the trade is taken deliberately
+    and stated here rather than silently changed. It is reachable only where the
+    target is missing while its descriptor survives (an unjournaled producer, a
+    truncated creation line, or a hard delete folded before pass-2b).
     """
     label = STRUCTURAL_REL_LABELS.get(rel)
     if label is None:

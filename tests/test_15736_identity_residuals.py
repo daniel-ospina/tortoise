@@ -19,8 +19,13 @@ _TORTOISE_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tortoise"
 )
 
+# The node variable is OPTIONAL (Cypher allows the anonymous `MERGE (:Object {name:$n})`),
+# and `{expr}` stands for an interpolation the resolver could not pin to a constant. Both
+# shapes were measured misses before #16019 review: the regex required a `\w+` variable and
+# an entity label literal, so neither form was ever scanned.
 _NON_ID_MERGE_RE = re.compile(
-    r"MERGE\s*\(\s*\w+\s*:\s*(Point|Subject|Object|Event|Source|Session)\s*"
+    r"MERGE\s*\(\s*(?:\w+\s*)?:\s*"
+    r"(Point|Subject|Object|Event|Source|Session|\{expr\})\s*"
     r"\{(?:[^}]*,)?\s*(?:[\"'\`]?)(name|eventId|url)(?:[\"'\`]?)\s*:",
     re.IGNORECASE,
 )
@@ -28,7 +33,14 @@ _PCT_FMT_RE = re.compile(
     r"%(?:\(([^)]+)\))?[#0\- +]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa%]"
 )
 _BRACED_FMT_RE = re.compile(r"\{\{|\}\}|\{([^}]*)\}")
-_MAX_STR_VARIANTS = 16
+#: Work bound on interpolation expansion (a cartesian product over string fragments).
+#: It must stay comfortably above the number of constants a scope binds to ONE name — a
+#: cap BELOW that silently discards candidates, and when the discarded candidate is the
+#: violating property key the guard reports zero violations over a real residual (#16019
+#: review, measured: 17 candidates with `"name"` sorting last were dropped at 16). The
+#: bound is therefore stated as combinatorial protection, not as a filter: with the whole
+#: `tortoise/` tree expanded under it the largest observed expansion is a handful.
+_MAX_STR_VARIANTS = 64
 
 
 @pytest.fixture()
@@ -211,6 +223,27 @@ def test_12047_fa_approve_merge_survives_alias_reregistration(sdk_env):
     resolved = sdk.create_entity("subject", "Acme Holdings")["node"]["id"]
     assert resolved == acme_id
     assert _ro(sdk, "MATCH (s:Subject) RETURN count(s)") == [[2]]
+
+
+def test_legacy_eventid_event_and_renamed_subject_resolve_by_identity(sdk_env):
+    """#15736 replay resolution: an `aboutEvent` descriptor carrying a legacy
+    `eventId` (the only key a pre-#15734 Event holds) must resolve that Event,
+    and an `aboutSubject` descriptor carrying a canonical `id` must resolve a
+    renamed Subject by that id — without minting a phantom stub beside it."""
+    sdk, _, _ = sdk_env
+    g = sdk._get_proj().g
+
+    g.query("CREATE (:Event {eventId:'legacy-evt', name:'Legacy Event'})")
+    event = resolve_structural_target(g, "Event", "legacy-evt", "aboutEvent")
+    assert event is not None
+    assert _ro(sdk, "MATCH (e:Event {eventId:'legacy-evt'}) RETURN ID(e)") == [
+        [event["internal"]]
+    ]
+
+    g.query("CREATE (:Subject {id:'sub-canon', name:'Renamed Subject'})")
+    subject = resolve_structural_target(g, "Subject", "sub-canon", "aboutSubject")
+    assert subject is not None and subject["logical"] == "sub-canon"
+    assert _ro(sdk, "MATCH (s:Subject) RETURN s.name") == [["Renamed Subject"]]
 
 
 def _combine_parts(parts_list: list[list[str]]) -> list[str]:
@@ -465,6 +498,17 @@ def test_non_id_merge_guard_catches_dynamic_patterns():
         'def f():\n    return "MERGE (e:Event {" + "eventId" + ":$eid})"\n',
         'def f():\n    return "MERGE (o:Object {%s:$n})" % "name"\n',
         'def f():\n    return "MERGE (p:Point {{id:$id, {k}:$n}})".format(k="name")\n',
+        # Anonymous node — no variable to match on.
+        'def f():\n    return "MERGE (:Object {name:$n})"\n',
+        # Interpolated LABEL whose binding is not a constant: the label resolves to the
+        # `{expr}` placeholder, and a non-`id` key under an unknown label still has to be
+        # reported rather than assumed safe.
+        'def f(lbl):\n    return f"MERGE (x:{lbl} {{name:$k}})"\n',
+        # More constant candidates for ONE name than any expansion bound may drop: the
+        # violating key sorts LAST, which is exactly the shape a truncating cap hides.
+        'def f():\n'
+        + "".join(f'    k = "a{i:02d}"\n' for i in range(16))
+        + '    k = "name"\n    return f"MERGE (s:Subject {{{k}:$n}})"\n',
     ]
     for snippet in cases:
         assert find_non_id_merges_in_source(snippet), f"AST guard missed pattern:\n{snippet}"
