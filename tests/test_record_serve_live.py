@@ -23,21 +23,8 @@ passing vacuously — the #3339 rule. ⚠️ The two live halves are separate sk
 purpose: each names the one store that is missing, so an unarmed lane says which
 one to provision instead of reporting a single opaque 'needs a database'.
 
-⚠️ **THE LIVE TESTS SKIP IN EVERY CI LEG TODAY — this file has no CI coverage of
-anything, and that is a measured fact, not a gap someone forgot.** No job
-provides both stores: `test-record-postgres` (
-`.github/workflows/python-ci.yml`) runs only the POSTGRES-ONLY record legs
-(`tests/test_9078_record_written_by_production_path.py`,
-`tests/test_9555_narrative_carrier.py`,
-`tests/test_9664_capstone_connector_to_record.py`) and exports no
-`TORTOISE_DB_URI` by design (`.github/actions/postgres-provision`, #9551), and
-the FalkorDB jobs export no record DSN. So this file is registered in
-`config/ci-surfaces.yml` so that it is CLASSIFIED (an unclassified test file
-reds `integrity_problems`), NOT because a leg runs it. Until a cross-store job
-exists it must be run BY HAND on a lane with both stores armed — measured there
-2026-10-24: 2 passed (parity clean, cache 11 fields / record 8; S9
-answered `served_from=record` with the cache copy destroyed). Do not read a
-green CI run as this file passing.
+The two-store CI job selects the Fly keyword journey. Run the whole file
+with both stores provisioned to check parity and anchored reads as well.
 
 REUSED, NOT RE-DECLARED: ``TEST_RECORD_DB_URI``, its schema application, its
 tenant seeding and the app-role DSN all come from
@@ -224,6 +211,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
     from tests.test_13989_eviction_arming import _by_node_count, _fold
     from tools.projection_eviction_shadow import _unwind_create
+    from tortoise.extractor_v2 import search_graph
     from tortoise.projection_eviction import _open_record_probe, make_room
     from tortoise.record_projection import replay
     from tortoise.residency import clear_residency
@@ -249,19 +237,33 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         lag = {"id": "lag", "content": "charter charter availability"}
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
                        "pointKind:'claim', status:'live', isClosed:true})", [lag])
-        changed = {"id": "changed", "content": "canvas canvas"}
+        changed = {"id": "sess_t7", "content": "canvas canvas quay"}
+        revised = {"id": "sess_t8", "content": "harbor harbor"}
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
-                       "pointKind:'decision', status:'live'})", [changed])
+                       "pointKind:r.kind, status:r.status})",
+                       [{**changed, "kind": "decision", "status": "live"},
+                        {**revised, "kind": "event", "status": "draft"}])
         with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
             ended = [{"id": "ended", "status": "retracted"},
                      {"id": "legacy", "outdated": True},
                      {"id": "closed", "isClosed": True},
                      {"id": "terminal", "pipelineSlot": "terminal"}]
             prior = {"id": "prior", "content": "charter charter charter"}
+            # The record still matches the claim filter and the transcript
+            # prefix, while the projection now carries a live decision.
+            older = {**changed, "content": "[user] canvas canvas quay", "status": "draft"}
+            cold_hits = [
+                {"id": "sess_t0", "pointKind": "event", "content": "skiff skiff dinghy dinghy"},
+                {"id": "sess_t1", "content": "[user] skiff skiff"},
+                {"id": "sess_t2", "content": "skiff mooring ballast dinghy"},
+                {"id": "other_t0", "pointKind": "event", "content": "[user] skiff"},
+                {"id": "draft", "status": "draft", "content": "mooring mooring"},
+                {"id": "withdrawn", "status": "retracted", "content": "ballast ballast"},
+            ]
             events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
                        "id": p["id"], "point": {"pointKind": "claim", "status": "live",
                                                 "content": "charter schedule", **p}}
-                      for p in [*points, lag, changed, *ended, prior]]
+                      for p in [*points, lag, older, revised, *ended, prior, *cold_hits]]
             events.append({"type": "PointSuperseded", "ts": "2026-12-13T00:01:00Z",
                            "id": "prior", "new_id": "cold"})
             replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
@@ -269,7 +271,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
         probe, close = _open_record_probe(*tenant)
         try:
-            sweep = make_room(proj, target_mb=len(residents) + 2, measure=_by_node_count(proj, 1),
+            sweep = make_room(proj, target_mb=len(residents) + 3, measure=_by_node_count(proj, 1),
                               record_probe=probe, folded=_fold(["cold"]), dry_run=False)
             assert sweep.removed == 1, sweep.as_dict()
         finally:
@@ -290,6 +292,39 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         assert all(r["id"] != "cold" for r in sdk.search_knowledge("nungwi", kind="decision"))
         scoped = sdk._tortoise_fts_query("canvas", kind="claim", limit=1, _lexical_only=True)
         assert [r["id"] for r in scoped] == ["cold"], scoped
+        # Capture and Volunteer exclude rows from the fused pool before paging.
+        # A matching ID alone isn't a transcript marker. Other sessions survive.
+        priors = search_graph(sdk, {"points": [{"content": "skiff"}]}, "", session_id="sess")
+        assert not priors["degraded"], priors
+
+        def first(text, **filters):
+            rows = sdk._tortoise_fts_query(text, limit=1, _lexical_only=True, **filters)
+            return [row["id"] for row in rows]
+
+        assert first("mooring") == ["draft"]
+        assert first("dinghy") == ["sess_t0"]
+        assert first("dinghy", exclude_turn_echo_session="sess") == ["sess_t2"]
+        assert first("harbor") == ["sess_t8"]
+        assert first("harbor", exclude_status=["draft"]) == []
+        assert first("harbor", exclude_turn_echo_session="sess") == []
+        assert first("ballast", include_terminal=True) == ["withdrawn"]
+        observed = {
+            "capture": {p["id"] for p in priors["points"]},
+            "current": first("mooring", exclude_status=["draft"]),
+            "history": first("ballast", include_terminal=True,
+                             exclude_status=["retracted", "draft"]),
+            "resident": first("quay", exclude_status=["draft"], exclude_turn_echo_session="sess"),
+        }
+        assert observed == {"capture": {"sess_t2", "other_t0"}, "current": ["sess_t2"],
+                            "history": ["sess_t2"], "resident": ["sess_t7"]}
+        # An unavailable residency probe is not proof the Point is absent.
+        with monkeypatch.context() as stalled:
+            def timeout(*args, **kwargs):
+                raise TimeoutError("resident lookup unavailable")
+
+            stalled.setattr(type(proj.g), "ro_query", timeout)
+            assert first("quay", exclude_status=["draft"],
+                         exclude_turn_echo_session="sess") == ["sess_t7"]
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
         assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
         history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}

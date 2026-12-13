@@ -53962,6 +53962,15 @@ class TortoiseSDK:
                     traversal_path,
                 )
 
+        def cold_point_rows(graph_rows):
+            # Use a successful filter read to establish absence. A timeout
+            # cannot tell us whether a newer graph value supersedes the record.
+            if _record_point_ids:
+                resident_ids = {row[0] for row in graph_rows}
+                for pid in result_ids:
+                    if pid in _record_point_ids and pid not in resident_ids and pid in _text_props:
+                        yield pid, _text_props[pid]
+
         # 5d. Apply exclude_status BEFORE truncation (#898): filtering after the
         #     limit cut would silently shrink results when superseded/deprecated
         #     points dominate the pool. Points with no status are kept; only
@@ -53978,11 +53987,17 @@ class TortoiseSDK:
                     ).result_set
                 else:
                     status_rows = graph.query(
-                        f"MATCH (n:{graph_label}) WHERE n.id IN $ids AND n.status IN $statuses "
-                        "RETURN n.id",
-                        params={"ids": result_ids, "statuses": sorted(excluded)},
+                        f"MATCH (n:{graph_label}) WHERE n.id IN $ids "
+                        "AND ($all_residents OR n.status IN $statuses) RETURN n.id, n.status",
+                        params={"ids": result_ids, "statuses": sorted(excluded),
+                                "all_residents": bool(_record_point_ids)},
                     ).result_set
-                status_excluded_ids = {row[0] for row in status_rows}
+                if _record_point_ids:
+                    status_excluded_ids = {pid for pid, status in status_rows if status in excluded}
+                    status_excluded_ids |= {pid for pid, props in cold_point_rows(status_rows)
+                                            if props.get("status") in excluded}
+                else:
+                    status_excluded_ids = {row[0] for row in status_rows}
                 if status_excluded_ids:
                     result_ids = [pid for pid in result_ids if pid not in status_excluded_ids]
             except Exception:
@@ -54052,6 +54067,10 @@ class TortoiseSDK:
                     "RETURN n.id, n.pointKind, n.content",
                     params={"ids": result_ids},
                 ).result_set
+                echo_rows = [*echo_rows, *(
+                    (pid, props.get("pointKind"), props.get("content"))
+                    for pid, props in cold_point_rows(echo_rows)
+                )]
                 echo_ids = {
                     row[0] for row in echo_rows
                     if is_turn_echo_row(exclude_turn_echo_session, {
@@ -55098,6 +55117,15 @@ class TortoiseSDK:
             if not pt:
                 continue
             content, pt_kind = pt["content"], pt["kind"]
+            # A Point can be evicted between filtering and hydration. Check
+            # the actual fault-in too, including hits unique to the dense leg.
+            if entity_type == "point" and pt.get("residency") == "faulted-in":
+                if exclude_status and pt.get("status") in exclude_status:
+                    continue
+                if exclude_turn_echo_session and is_turn_echo_row(exclude_turn_echo_session, {
+                    "id": pid, "point_kind": pt_kind, "content": content,
+                }):
+                    continue
             ep = ep_breakdowns.get(pid) if entity_type == "point" else None
             # #125 capture metadata (document entity_type)
             cap_topics = pt.get("topics", [])
