@@ -5,7 +5,7 @@
 
 > Use executing-plans for this work.
 
-### Scope + Plan — #15914, automatic multi-graph drain
+## Scope + Plan — #15914, automatic multi-graph drain
 
 **Goal** — Restore progress when no one graph can absorb the org excess. Keep automatic eviction enabled and Postgres authoritative per Daniel’s #13989 decision. No operator CLI, restore, search, production actions or hosted graph access in this change.
 
@@ -34,31 +34,37 @@ High architecture risk. Run unit and full local integration, plus write-door smo
 
 | Caller | Action |
 | --- | --- |
-| quota._graph_storage_write_seams → build_production_make_room → _run_production_pass | Retain arming, independent meter re-read, nonblocking org mutex and triggering-graph cooldown. Refuse org and carried/explicit tenant conflicts. |
-| _run_production_pass → hosted control plane query_with_total + measure_org_live_storage | Require one complete active snapshot matching measured names and the write tenant. Validate stable IDs, active status, exact canonical or supported legacy locator and unique names. Never infer IDs from names, never use the default sentinel. Outside hosted mode use only the explicitly bound write graph, never registry IDs as sibling authority. |
-| coordinator → rank_from_usage_signal → make_room | Rotate measured nonempty graphs over attempts, bounded to four graph slots, share 5,000 scan rows, four 250-candidate batches and one monotonic deadline. Give labels separate shares and reserve graph slots so a held graph cannot starve siblings. If a ranked batch is entirely held, advance a bounded per-graph continuation over the cold candidates next time, resetting after exhaustion. A full unservable Point batch must not block a later eligible label forever. No per-graph reset of the overall budgets. Use guarded sibling handles on the same DB. |
-| _open_record_probe → scope_connection → read_node | Take pg_try_advisory_xact_lock on an org-derived key before refreshing the full org and revalidating identity. Keep it through that graph’s work and invalidation, roll back before pool return. Recompute remaining target as max(0, graph size minus current org excess). Stop under target, on bad measurement or unknown mutation. A failed SQL probe can abort the lock transaction. Cancel the entire pending batch and halt on probe exception or lost transaction, including earlier positive probes. Verify transaction health just before mutation. No lock acquisition past the deadline. |
-| make_room → cache_evictor.evict_selected → _delete_nodes | Require unique label/key resolution (read up to two IDs and reject duplicates), keep pins, existing executor-level leases, PARTIAL, snapshot invalidation. Require a single matching label alongside internal ID and record key in the delete for this path only. Check the deadline during planning and before mutation. Keep census callers unchanged. Lease coverage is confined to the executor when supplied a registry, as at base (cache_evictor.py:1769, `held_leased = ReadLeases() if leases is None else leases`). Test a lease acquired during probing there. |
+| `quota._graph_storage_write_seams → build_production_make_room → _run_production_pass` | Retain arming, independent meter re-read, nonblocking org mutex and triggering-graph cooldown. Refuse org and carried/explicit tenant conflicts. |
+| `_run_production_pass → hosted control plane query_with_total + measure_org_live_storage` | Require one complete active snapshot matching measured names and the write tenant. Validate stable IDs, active status, exact canonical or supported legacy locator and unique names. Never infer IDs from names, never use the default sentinel. Outside hosted mode use only the explicitly bound write graph, never registry IDs as sibling authority. |
+| `coordinator → rank_from_usage_signal → make_room` | Rotate measured nonempty graphs over attempts, bounded to four graph slots, share 5,000 scan rows, four 250-candidate batches and one monotonic deadline. Give labels separate shares and reserve graph slots so a held graph cannot starve siblings. If a ranked batch is entirely held, advance a bounded per-graph continuation over the cold candidates next time, resetting after exhaustion. A full unservable Point batch must not block a later eligible label forever. No per-graph reset of the overall budgets. Use guarded sibling handles on the same DB. |
+| `_open_record_probe → scope_connection → read_node` | Take pg_try_advisory_xact_lock on an org-derived key before refreshing the full org and revalidating identity. Keep it through that graph’s work and invalidation, roll back before pool return. Recompute remaining target as max(0, graph size minus current org excess). Stop under target, on bad measurement or unknown mutation. A failed SQL probe can abort the lock transaction. Cancel the entire pending batch and halt on probe exception or lost transaction, including earlier positive probes. Verify transaction health just before mutation. No lock acquisition past the deadline. |
+| `make_room → cache_evictor.evict_selected → _delete_nodes` | Require unique label/key resolution (read up to two IDs and reject duplicates), keep pins, existing executor-level leases, PARTIAL, snapshot invalidation. Require a single matching label alongside internal ID and record key in the delete for this path only. Check the deadline during planning and before mutation. Keep census callers unchanged. Lease coverage is confined to the executor when supplied a registry, as at base (cache_evictor.py:1769, `held_leased = ReadLeases() if leases is None else leases`). Test a lease acquired during probing there. |
 | tools/projection_eviction_shadow.py, tools/fault_in_13103.py and direct make_room callers | Keep independent arithmetic and generic executor defaults compatible. |
 
 ### Task 1 — Bound scans and validate deletes
+
 **Intent** — Keep each candidate in the identity domain the record can answer.
 **Acceptance** — All five eligible labels get a scan share. Unsupported labels, conflicting identities and expired batches survive.
 **Files** — Modify `tortoise/projection_eviction.py`, `tortoise/cache_evictor.py` and `tests/test_13989_live_eviction_wiring.py`.
+
 1. Write dense-label and identity-race behavior tests and run them red.
 2. Limit the production scan to Point, Event, Source, Object and Subject. Bind identity at deletion and test again.
 
 ### Task 2 — Coordinate the org pass
+
 **Intent** — Reduce a four-graph org under target safely across attempts.
 **Acceptance** — The gate sees fresh bytes, protected keys stay resident and peer workers cannot both act on one excess.
 **Files** — Modify `tortoise/projection_eviction.py` and `tests/test_13989_live_eviction_wiring.py`.
+
 1. Add failing four-graph and contention checks with disposable Postgres and FalkorDB plus invalid metadata cases.
 2. Wire the coordinator and scoped probes as above. Run `uv run --extra postgres python tools/test_lane.py run -- tests/test_13989_live_eviction_wiring.py tests/test_13989_projection_eviction.py tests/test_13989_eviction_arming.py -q` with disposable TEST_RECORD_DB_URI via worktree_report. Expect green. Mutate refusal branches, restore and repeat, lint and typecheck.
 
 ### Review Scope Contract
+
 **Class:** code
 
-**Risk surface**
+#### Risk surface
+
 - R1 Multi-graph stall or stale excess → four-graph before/after storage and gate re-read, stop once under target.
 - R2 Unlicensed deletion → wrong org/graph, invalid active identity, missing record, two identical single-label keys, executor lease taken during probe, ambiguous or recycled node, hot and pinned survivors.
 - R3 Unsupported or starved labels → dense Point and real record-backed eligible labels, excluded populations untouched, progress beyond a full batch of held Points.
