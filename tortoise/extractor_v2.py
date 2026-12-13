@@ -1130,7 +1130,8 @@ def _needs_gloss(kind: str, desc: str) -> bool:
 
 
 def _select_pack_kinds(story: str | None, pack_kinds: dict,
-                       pack_refs: dict | None = None) -> dict:
+                       pack_refs: dict | None = None,
+                       installed_ns: frozenset[str] | None = None) -> dict:
     """Selective pack injection: only sections whose domain words appear in
     the story. Conservative fallback — if nothing matches, return all so no
     needed kind is ever dropped (the flag-on path never calls this — the
@@ -1189,6 +1190,19 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     in the list, i.e. exactly the unspellable state this fix exists to remove;
     `TestCompactReferenceClosure::test_no_relation_is_left_half_offered` pins the
     metric.
+
+    ``installed_ns`` (#14936 review, P2) is the brief's AUTHORITATIVE installed
+    namespace set — ``_installed_pack_ns(master)``, i.e. ``None`` for the
+    ungated default path and a ``"ns:"`` frozenset for a graph-gated one. It
+    exists so the fallback's question is answered against the namespaces THIS
+    BRIEF can offer. Without it, "nothing matched" was judged against the whole
+    engine trigger table, which names namespaces the brief does not carry: a
+    `dev:` story against a `product-strategy`+`pm` (graph-approved) brief
+    matched a `dev:` trigger, was therefore read as "something matched", and
+    returned an EMPTY pack-kind selection where the pre-#14936 code returned the
+    brief's 19 kinds — measured, main 19 / unfixed head 0. The ungated path
+    (``installed_ns is None``) uses the CATALOGUE union, which is the same
+    answer there: every shipped namespace is installed by definition.
     """
     if not story:
         return dict(pack_kinds)
@@ -1222,9 +1236,23 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
         # from inverting the mode's purpose. Falling through to `selected` (which
         # may be empty) loses nothing: every core kind is still rendered by the
         # core section, which this function never touches.
-        if not any(t in low for triggers in _PACK_TRIGGERS.values()
-                   for t in triggers):
-            return dict(pack_kinds)  # nothing matched → all (safe)
+        #
+        # ⛔ …but the match must be judged against the namespaces THIS BRIEF can
+        # offer, never the whole engine table (#14936 review, P2). A gated brief
+        # (#2714 approval set / #2031 tenant master) does not carry every shipped
+        # namespace, so a `dev:` story against a `product-strategy`+`pm` brief hit
+        # a `dev:` trigger the brief cannot offer, passed the test above, and
+        # returned NOTHING where main returned the brief's 19 kinds (measured).
+        # `installed_ns is None` = no gate, so the offerable set is the catalogue
+        # union — the same answer there, since every shipped namespace is
+        # installed.
+        matched_ns = {ns for ns, triggers in _PACK_TRIGGERS.items()
+                      if any(t in low for t in triggers)}
+        offerable_ns = set(_PACK_TRIGGERS if installed_ns is None
+                           else installed_ns)
+        offerable_ns |= {k.split(":")[0] + ":" for k in pack_kinds}
+        if not (matched_ns & offerable_ns):
+            return dict(pack_kinds)  # nothing THIS brief offers matched → all (safe)
         return selected
     # #9733: reference closure over the SELECTED kinds' declared pairings,
     # iterated to a fixpoint — a kind added by the closure brings the kinds ITS
@@ -1673,7 +1701,8 @@ def _render_master_compact(master: dict, story: str | None,
     lines.append(_group("POINTS", master["points"], shuffle=True))
     lines.append(_group("EVENTS", master["events"], shuffle=True))
     selected = _select_pack_kinds(story, master["pack_kinds"],
-                                  master.get("pack_refs"))
+                                  master.get("pack_refs"),
+                                  _installed_pack_ns(master))
     lines.append(_group("PACK KINDS", selected, shuffle=True,
                         suffixes=_values))
     # THE COMPACTION RULE — story selection may drop HINTS, never the GUARANTEE

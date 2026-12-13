@@ -8492,6 +8492,52 @@ class TestCompactReferenceClosure:
             "the promoted kind must still be offered — the PACK KINDS section is "
             "where it left, never the core section")
 
+    def test_a_gated_brief_keeps_its_own_kinds_when_the_story_matches_another(
+            self):
+        """#14936 review, P2 — the counterpart of the pin above.
+
+        On a GRAPH-GATED brief (#2714 approval set / #2031 tenant master) the
+        brief carries only the graph's installed namespaces. The `agent-ops` fix
+        above judged "nothing matched" against the WHOLE ENGINE trigger table, so
+        a `dev:` story against a `product-strategy`+`pm` brief matched a `dev:`
+        trigger the brief cannot offer, passed that test, and returned an EMPTY
+        selection — where main returned the brief's own kinds. Measured on main
+        `19`, on the unfixed head `0`. The conservative fallback exists exactly
+        so no needed kind is dropped, so an empty answer here is the defect.
+
+        Both halves are asserted, because the fix must not resurrect the
+        `agent-ops` inversion: a matched namespace that IS installed and offers
+        no pack kinds still renders nothing in this section (the core section
+        carries it), while a matched namespace the brief does NOT carry falls
+        back to the brief's own kinds.
+        """
+        m = v2.build_master_list()
+        gated_ns = {"product-strategy", "pm"}
+        gated = {k: v for k, v in m["pack_kinds"].items()
+                 if k.split(":")[0] in gated_ns}
+        refs = {k: v for k, v in (m.get("pack_refs") or {}).items()
+                if k.split(":")[0] in gated_ns}
+        assert gated  # the premise: a non-empty gated brief
+        installed = frozenset(f"{ns}:" for ns in gated_ns)
+
+        dev_story = "deploy the hotfix and fix the CI test failure"
+        assert set(v2._select_pack_kinds(dev_story, gated, refs, installed)) \
+            == set(gated), (
+            "a story matching a namespace the brief does not carry must fall "
+            "back to the brief's OWN kinds, never to nothing")
+
+        rendered = v2._render_master_compact(
+            dict(m, pack_kinds=gated, pack_refs=refs,
+                 _installed_namespaces=installed), dev_story)
+        assert "product-strategy:product" in rendered
+
+        policy_story = "the standing rule on destructive action is a policy"
+        assert v2._select_pack_kinds(
+            policy_story, gated, refs, installed | {"agent-ops:"}) == {}, (
+            "agent-ops IS installed here and offers no pack kind — the core "
+            "section carries it, so this section stays empty rather than "
+            "widening to the catalog")
+
     def test_the_namespace_closure_is_deliberately_not_taken(self):
         """RECORDED DECISION (#9733): the closure is over REFERENCES, not over
         `depends_on` NAMESPACES.
