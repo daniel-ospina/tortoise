@@ -581,7 +581,7 @@ class TestTheInventoryTheScopeCites:
         # falsify is a MISSING kind (or a missing `core:` spelling), and that is what it now
         # compares: drop `core:role` from `SUBJECTS` in memory and this reds.
         from tortoise.extractor_v2 import SUBJECTS
-        expected = {"Subject", "core:Subject"}
+        expected = {"Subject", "core:Subject", "product-strategy:customer", "product-strategy:competitor"}
         for kind in SUBJECTS:                       # the `core:<kind>` §6 rows
             expected |= {kind, kind.split(":", 1)[1]}
         assert set(expanded) == expected, (

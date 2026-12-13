@@ -717,16 +717,8 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
     # `kind_index.cache_key_for` serializes with `sort_keys=True`, so key order
     # cannot reach the digest (#9964 review — the old "#2818 hashes the spec
     # JSON" rationale was measured false and is corrected, not repeated).
-    for k, section in core_sections().items():
-        desc = _declared_desc[section](k)
-        c_rec = _concept_for_slug(k)
-        c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
-        # #14936: a core kind's near-miss partners ride here — see
-        # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
-        spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
-                   "description": desc, "synonyms": c_syns, "examples": [],
-                   "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
     from tortoise.pack_registry import PackRegistry
+
     reg = PackRegistry(packs_dir)
     reg.load_all()
     cache = reg.concept_cache
@@ -748,9 +740,11 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         desc = _declared_desc[section](k)
         c_rec = _concept_for_slug(k)
         c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
+        # #14936: a core kind's near-miss partners ride here — see
+        # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
         spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
                    "description": desc, "synonyms": c_syns, "examples": [],
-                   "nearMisses": []}
+                   "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
     # Phase 3 (#15783): core:budget carries altLabels in core:objectTypes and
     # sits after the historic core_sections() prefix so key-order invariants stay
     # exact while semantic retrieval resolves spending/cost budget phrases.
