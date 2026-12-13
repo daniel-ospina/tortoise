@@ -5585,10 +5585,15 @@ def _terminal_point_sql(alias: str) -> str:
             # disagree.
             # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
             # absent prop) coalescing to `false`.
-            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
+            f"OR {_terminal_position_sql(alias)})")
+
+
+def _terminal_position_sql(alias: str) -> str:
+    """Position endings shared by the supersession walk and keyword reads."""
+    return (f"coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
             f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({alias}.props ->> '{_POSITION_PROP_PIPELINE_SLOT}', '')"
-            f" = '{_TERMINAL_POINT_SLOT}')")
+            f" = '{_TERMINAL_POINT_SLOT}'")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,

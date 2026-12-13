@@ -3317,8 +3317,7 @@ def run_fts_query(
     # it does not weaken any status/kind predicate — `record_lexical` applies the
     # same `#689` and D10 cages in SQL — and it never turns a retrieval
     # accelerator into a 500: an unarmed, unreachable or declining record falls
-    # through to the graph branch below, which is byte-identical to the pre-#15597
-    # path.
+    # through to the graph branch below with the remaining read budget.
     # ⚠️ READ THAT WITH THE PLACEMENT (#15597 review round 3): on an ARMED store
     # `graph_text_index` has RETIRED the graph's fulltext indexes, so this
     # fall-through is a PROJECTION-LAG path, not a safety net. A record outage
@@ -3336,6 +3335,11 @@ def run_fts_query(
     # RRF discards leg scores, so a fused read is unaffected; the single-leg arm
     # compares a caller's `threshold` against it, and a floor above 0 was already
     # inert against the graph's scale. Declared, not hidden.
+    from .graph_text_index import enabled as graph_fts_enabled
+
+    _reserve_graph = pg_text is not None and graph_fts_enabled()
+    _started = time.monotonic() if _reserve_graph else 0.0
+
     def _record_primary() -> list[tuple[str, float]] | None:
         """The RECORD's lexical page, or ``None`` when it could not answer.
 
@@ -3355,9 +3359,23 @@ def run_fts_query(
         _why_from = getattr(pg_text, "residency_source", None)
         _why_read = getattr(pg_text, "residency_declaration_read", None)
         try:
-            rows = pg_text(entity_type, query, int(limit), excluded_statuses,
-                           keep_numeric=keep_numeric,
-                           expansion_terms=expansion_terms)
+            if _reserve_graph:
+                # #15546: statement_timeout cannot bound connection setup or
+                # the whole transaction. Leave a third of the shared deadline
+                # for graph FTS. Only the tenant-bound read may outlive this
+                # wait. The worker never writes to the trace or uses the graph.
+                pending: dict = {}
+                with _leg_executor(1, pending) as pool:
+                    future = pool.submit(pg_text, entity_type, query, int(limit),
+                                         excluded_statuses, keep_numeric=keep_numeric,
+                                         expansion_terms=expansion_terms)
+                    pending[future] = "record_text"
+                    wait_ms = remaining_read_ms(_started, timeout_ms * 2 // 3)
+                    rows = future.result(timeout=wait_ms / 1000)
+            else:
+                rows = pg_text(entity_type, query, int(limit), excluded_statuses,
+                               keep_numeric=keep_numeric,
+                               expansion_terms=expansion_terms)
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             logger.info(
                 "record lexical leg did not answer (%s: %s) — falling back to "
@@ -3384,6 +3402,8 @@ def run_fts_query(
     if _primary:
         _record(ran=True, degraded=False, reason="ok", count=len(_primary))
         return _primary
+    if _reserve_graph:
+        timeout_ms = remaining_read_ms(_started, timeout_ms)
 
     if not _breaker_allow("fts"):
         logger.warning("FTS circuit breaker OPEN — skipping FTS strategy")
@@ -5798,10 +5818,11 @@ def _leg_executor(max_workers: int, futures: dict):
     ⚠️ DECLARED RESIDUAL: these are non-daemon ``ThreadPoolExecutor`` threads,
     and ``concurrent.futures`` joins them at interpreter exit. Pre-change the
     request thread had already waited them out, so a SIGTERM found none; now a
-    graceful shutdown can wait out **one straggler per leg still running at the
-    deadline — up to three**, since the pool is ``max_workers=3`` and all three
+    graceful shutdown can wait out **one straggler per worker still running at the
+    deadline**. The outer pool is ``max_workers=3`` and all three
     legs (fts, vector, structural) are submitted together and can all be
-    outstanding when ``as_completed`` raises. ``hosted_api.py`` records this
+    outstanding when ``as_completed`` raises. With graph fallback enabled the FTS
+    leg can also leave a single record read outstanding (#15546). ``hosted_api.py`` records this
     class for the offload pools (*"ThreadPoolExecutor workers can delay
     interpreter exit by up to ~85 s"*).
 

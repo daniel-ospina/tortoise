@@ -487,6 +487,9 @@ def text_statement(
     *,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
+    excluded_statuses: tuple | None = None,
+    point_kinds: Sequence[str] | None = None,
+    include_point_props: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
@@ -517,8 +520,16 @@ def text_statement(
     if where is None:
         from .record_vector import _status_predicates
 
-        where = list(_status_predicates(entity_type, None))
+        where = _status_predicates(entity_type, excluded_statuses)
         key_params = ()
+    if entity_type == "point":
+        if excluded_statuses != ():
+            from .record_projection import _terminal_position_sql
+
+            where = [*where, f"NOT ({_terminal_position_sql('t')})"]
+        if point_kinds:
+            where = [*where, "t.point_kind = ANY(%s)"]
+            key_params = (*key_params, list(point_kinds))
     if extra:
         # The label's own fixed predicate (the D10 split). Appended to the
         # caller's list rather than replacing it: a label can need both.
@@ -599,8 +610,15 @@ def text_statement(
     elif created:
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
+    # The SDK can hydrate an evicted Point from this same scoped snapshot.
+    # Project only the display and lifecycle fields, never vectors or raw props.
+    detail = ""
+    if include_point_props and entity_type == "point":
+        detail = (", t.content, t.point_kind, t.status, t.outdated, "
+                  "t.props->'isClosed', t.props->>'pipelineSlot', "
+                  "t.props->>'superseded_by'")
     sql = (
-        f"SELECT {key_column} AS key, {score} AS score "
+        f"SELECT {key_column} AS key, {score} AS score{detail} "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"AND {match} "
@@ -626,6 +644,8 @@ def text_search(
     *,
     record_dsn: str | None = None,
     excluded_statuses: tuple | None = None,
+    point_kinds: Sequence[str] | None = None,
+    point_props: dict[str, dict] | None = None,
     timeout_ms: int | None = None,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
@@ -708,6 +728,9 @@ def text_search(
                 key_params = (terminal_keys,)
         statement = text_statement(entity_type, scope, query, limit,
                                   where=where, key_params=key_params,
+                                  excluded_statuses=excluded_statuses,
+                                  point_kinds=point_kinds,
+                                  include_point_props=point_props is not None,
                                   keep_numeric=keep_numeric,
                                   expansion_terms=expansion_terms)
         if statement is None:  # unreachable — LABEL_SERVED was checked above
@@ -732,6 +755,10 @@ def text_search(
             continue
         if key is None:
             continue
+        if point_props is not None and entity_type == "point":
+            point_props[str(key)] = dict(zip(
+                ("content", "pointKind", "status", "outdated", "isClosed",
+                 "pipelineSlot", "superseded_by"), row[2:], strict=True))
         out.append((str(key), float(score or 0.0)))
     return out
 
@@ -743,6 +770,8 @@ def searcher(
     record_dsn: str | None = None,
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
+    point_kinds: Sequence[str] | None = None,
+    point_props: dict[str, dict] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -779,6 +808,8 @@ def searcher(
             scope, entity_type, query, limit,
             record_dsn=record_dsn,
             excluded_statuses=excluded_statuses,
+            point_kinds=point_kinds,
+            point_props=point_props,
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,

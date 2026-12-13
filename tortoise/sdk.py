@@ -1355,7 +1355,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
-                            out=None):
+                            out=None, point_kinds=None, point_props=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1472,6 +1472,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         provenance: dict = out if out is not None else {}
         if projection is not None:
             route = set_read_route(projection.g, provenance)
+            if route.fetches_record:
+                provenance["miss_marker"] = route.marker
             # ⛔ WHICH DECLARATION PRODUCED THE VERDICT (#15546 review). The route
             # carries the REASON, not the provenance, and the two are not the
             # same fact: on an armed deployment with no `:Meta` node the marker
@@ -1507,7 +1509,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                     out["route_reason"] = route.reason
                 return None
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
-                          timeout_ms=timeout_ms)
+                          timeout_ms=timeout_ms, point_kinds=point_kinds,
+                          point_props=point_props)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
@@ -1519,7 +1522,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         return None
 
 
-def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
+def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
+                      point_props: dict | None = None) -> dict:
     """The hits the GRAPH could not describe, read from the RECORD — the fault-in (#13103).
 
     WHY THIS IS WHERE THE FAULT-IN LIVES. After the batch content fetch, a result
@@ -1578,13 +1582,33 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
 
     from .record_projection import scope_connection
 
+    def point_entry(props: dict) -> dict:
+        # Ranking interprets a bare string as a name.
+        successor = props.get("superseded_by")
+        return {"content": props.get("content") or "",
+                "kind": props.get("pointKind") or "",
+                "status": props.get("status") or "",
+                "outdated": props.get("outdated"),
+                "isClosed": props.get("isClosed"),
+                "pipelineSlot": props.get("pipelineSlot"),
+                "superseded_by": {"id": successor} if successor else None,
+                "residency": "faulted-in"}
+
     out: dict = {}
+    if entity_type == "point" and point_props:
+        for pid in missing_ids:
+            if pid in point_props:
+                out[pid] = point_entry(point_props[pid])
+                note_fallback(FALLBACK_NOT_RESIDENT)
+        missing_ids = [pid for pid in missing_ids if pid not in out]
+        if not missing_ids:
+            return out
     try:
         conn = open_record()
     except Exception:  # noqa: BLE001, RUF100 — no record, no fault-in, no false label
         _logger.debug("fault-in: the record door did not open — leaving the "
                       "undescribed hits unlabelled", exc_info=True)
-        return {}
+        return out
     try:
         cur = scope_connection(conn, org_id)
         del cur  # the scope is installed; `read_node` opens its own cursor
@@ -1605,8 +1629,7 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str]) -> dict:
                 # indistinguishable from a right one.
                 continue
             if entity_type == "point":
-                entry = {"content": props.get("content") or "",
-                         "kind": props.get("pointKind") or ""}
+                entry = point_entry(props)
             else:
                 entry = {"content": props.get("name") or "",
                          "kind": props.get(f"{entity_type}Kind") or "",
@@ -52344,6 +52367,7 @@ class TortoiseSDK:
         # lets ``status`` carry the impairment, rather than guessing `not-hot`
         # for a store that is merely down (§17.3's S5 failure mode).
         _residency: _ResidencyDeclaration | None = None
+        _text_miss_marker: str | None = None
 
         # #7983 (§17.4.4): the READ LEDGER — the instrument the hot fraction `f`
         # has never had. ONE product read = ONE funnel (`tortoise_fts_query`),
@@ -52417,6 +52441,11 @@ class TortoiseSDK:
                         for _entry in (status_trace or ()))
                     marker = _mark_residency(
                         _residency, hits=len(rows), key=_residency_key)
+                    # The text router treats arming as a partial declaration
+                    # when :Meta is absent or unreadable. Its set-read miss
+                    # must survive the status reader's default of complete.
+                    if not rows and _residency_key is None and _text_miss_marker:
+                        marker = _text_miss_marker
                     status = _apply_residency(
                         status, marker, record_consulted=_record_answered)
                     read_status_out[_RESIDENCY_FIELD] = marker
@@ -53142,8 +53171,20 @@ class TortoiseSDK:
         # not a verdict (#15546 review). Hoisted above the call so the sink is in
         # scope where the trace entry is written, below.
         _text_route: dict = {}
+        # Request-local to this one searcher. Read only after a successful
+        # record result, never when the worker timed out and may still run.
+        _text_props: dict[str, dict] = {}
         _pg_text = _record_lexical_searcher(
-            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route)
+            self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
+            point_kinds=tuple(expanded_kinds or ()), point_props=_text_props)
+        if _asked_legs["fts"]:
+            _text_miss_marker = _text_route.get("miss_marker")
+        # A record-backed Point search needs the graph fallback's verdict even
+        # when the caller requests no diagnostics. Only this read's entries count.
+        _record_points = _pg_text is not None and entity_type == "point" and _asked_legs["fts"]
+        if _record_points and status_trace is None:
+            status_trace = []
+        _chain_start = len(status_trace) if status_trace is not None else 0
         raw_results = degradation_chain(
             graph, query, struct_kind, query_vec, strategies,
             entity_type=entity_type, limit=str_limit,
@@ -53205,6 +53246,13 @@ class TortoiseSDK:
             # covers it.
             pg_text=_pg_text,
         )
+        # The record checked these Point kinds before LIMIT. Remember only
+        # its own matches, before expansion or reranking changes the FTS leg.
+        _record_point_ids = set()
+        if (_record_points and status_trace is not None
+                and any(e.get("reason") == "record_text"
+                        for e in status_trace[_chain_start:])):
+            _record_point_ids = {pid for pid, _ in raw_results.get("fts", ())}
 
         # ⛔ AND ONLY WHEN THE LEG WAS ASKED (#15546 review). A `query=None` full
         # scan activates `structural` alone (`classify_query`) and asks no text leg,
@@ -53316,12 +53364,22 @@ class TortoiseSDK:
             _asked_legs, status_trace, skip_from=_bm25_trace_start)
 
         if not raw_results:
+            # #15546: the record found nothing or declined, then the graph
+            # answered with no matches. Ranking the entire cache with TF-IDF
+            # here manufactures zero-score hits (#15555). Preserve the miss:
+            # residency distinguishes a failed record read from a true empty.
+            # If graph FTS itself failed, keep the existing recovery path.
+            _keyword_miss = _record_points and status_trace is not None and any(
+                entry.get("leg") == "fts" and entry.get("reason") == "empty_results"
+                and not entry.get("provenance")
+                for entry in status_trace[_chain_start:_bm25_trace_start]
+            )
             # #4028: the vector leg RAN and the relevance floor removed every
             # near neighbour. That is an ANSWER (nothing relevant), not a leg
             # failure — so the in-memory TF-IDF fallback, which returns a hit
             # for almost any query, must NOT fire here.
-            if "vector" in _floored_legs:
-                if leg_trace is not None:
+            if _keyword_miss or "vector" in _floored_legs:
+                if leg_trace is not None and "vector" in _floored_legs:
                     leg_trace.append(_trace_entry(
                         "fallback", ran=False, degraded=False,
                         reason="relevance_floor_empty", count=0))
@@ -53818,7 +53876,26 @@ class TortoiseSDK:
             except Exception as e:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
-        if (kind or _kinds) and expanded_kinds and query is not None and result_ids:
+        if (_record_point_ids and result_ids
+                and (expanded_kinds or (not include_terminal and len(result_ids) > limit))):
+            # An update to a resident Point may be newer than the journal.
+            # Check the kind and lifecycle we'll serve before cutting the page.
+            # Only missing IDs keep the record's own kind verdict.
+            try:
+                resident_rows = graph.ro_query(
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, n.pointKind, "
+                    f"{_terminal_expression('n.status')}",
+                    params={"ids": result_ids}, timeout=_leg_budget_ms,
+                ).result_set
+                resident = {row[0] for row in resident_rows}
+                allowed = {pid for pid, current_kind, ended in resident_rows
+                           if (not expanded_kinds or current_kind in expanded_kinds)
+                           and (include_terminal or not ended)}
+                result_ids = [pid for pid in result_ids if pid in allowed or (
+                    pid not in resident and (not expanded_kinds or pid in _record_point_ids))]
+            except Exception:
+                _logger.warning("Could not check resident Point filters", exc_info=True)
+        elif (kind or _kinds) and expanded_kinds and query is not None and result_ids:
             expanded = expanded_kinds
             kind_ids = set()
             extra_clause = "AND n.is_operator = true" if entity_type == "operator" else ""
@@ -54662,13 +54739,18 @@ class TortoiseSDK:
                 # byte-identical. Placed AFTER ``_prov_cols`` so the #3837
                 # provenance indices above never shift.
                 _prov_q = 9 if _prov else 7   # first #8658 column index
+                # A resident closure can be newer than the record. Fetch its
+                # lifecycle with the content even if optional decoration fails.
+                _lifecycle_cols = (", n.status, n.outdated, n.isClosed, n.pipelineSlot"
+                                   if _record_points else "")
                 rows = _gq(
                     "MATCH (n:Point) WHERE n.id IN $ids "
                     "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
                     "RETURN n.id, n.content, n.pointKind, "
                     "       coalesce(n.has_answer, false), n.sessionId, "
                     "       n.session_id, sess.id" + _prov_cols
-                    + ", n.quote, n.source_turn_id, n.span_start, n.span_end",
+                    + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
+                    + _lifecycle_cols,
                     params={"ids": result_ids},
                 ).result_set
                 # A Point contained by MORE THAN ONE :Session yields one row
@@ -54695,6 +54777,10 @@ class TortoiseSDK:
                         # wire key stays camel ``sessionId``).
                         "session_id": (row[5] or "") if len(row) > 5 else "",
                     }
+                    if _record_points:
+                        entity_data[pid] |= dict(zip(
+                            ("status", "outdated", "isClosed", "pipelineSlot"),
+                            row[_prov_q + 4:], strict=True))
                     # #8658: verbatim provenance — PRESENT-ONLY, exactly like
                     # the row's other optional fields. A falsy ``at``-style
                     # empty quote and a null ``source_turn_id`` (FalkorDB
@@ -54949,7 +55035,9 @@ class TortoiseSDK:
                 # and `update` is one of the retired-name receivers the SDK sweep
                 # ratchets — a dict here, but the sweep cannot tell it from an SDK
                 # handle, so the spelling that carries no ambiguity is the union.
-                entity_data |= _fault_in_missing(self, entity_type, _missing)
+                entity_data |= _fault_in_missing(
+                    self, entity_type, _missing,
+                    point_props=_text_props if _record_point_ids else None)
 
         # 7.5. Fetch relationships for result Points (Point only) — bounded,
         #      state-centric decoration (#1353 D2/D3/D4; D12 keeps the shared
@@ -54992,7 +55080,10 @@ class TortoiseSDK:
             # honestly reporting ``degraded=False`` (an ordering impairment is
             # not a degradation), the honest home for "the decoration did not
             # run" is this read, where ``degraded`` means exactly that.
+            # A successful record fault-in expects no graph decoration.
             if (status_trace is not None and result_ids
+                    and any(entity_data.get(pid, {}).get("residency") != "faulted-in"
+                            for pid in result_ids)
                     and not any(pid in point_state for pid in result_ids)):
                 status_trace.append(_trace_entry(
                     "epistemic_state", ran=False, degraded=True,
@@ -55068,7 +55159,7 @@ class TortoiseSDK:
                 # point is dead — carried here so every reader (the ask lane's
                 # decoration gate included) can apply the shared
                 # ``live.is_terminal_status``. Additive in ``to_dict``.
-                outdated=bool(point_state.get(pid, {}).get("outdated")),
+                outdated=bool(point_state.get(pid, pt).get("outdated")),
                 # #14796: the POSITION axis, from the SAME state map as the keys
                 # above. `None` (not projected / absent) keeps `to_dict` additive;
                 # a projected marker rides through as the query read it, and
@@ -55077,17 +55168,10 @@ class TortoiseSDK:
                 # hit dict for these two keys, and until this line NOTHING wrote
                 # them onto a hit, so the gate answered from the word axis alone
                 # on every production hit (review round 8, #14796).
-                # ⛔ COVERAGE, stated rather than implied: no test exercises THESE
-                # TWO kwargs. `tests/test_13034…::
-                # test_the_hit_wire_carries_the_position_axis` builds its own
-                # `SearchResult`, so a wrong STATE-MAP KEY here would leave the
-                # gate inert with the suite green — the same class F1 closes, one
-                # level down. The keys are `isClosed`/`pipelineSlot` because that
-                # is what `fetch_point_epistemic_state` emits; closing this gap
-                # needs a stub-graph test of that query, which the round-8 review
-                # records as owed (its F4/F6).
-                is_closed=point_state.get(pid, {}).get("isClosed"),
-                pipeline_slot=point_state.get(pid, {}).get("pipelineSlot"),
+                # The record supplies the same property names when eviction
+                # leaves no graph state for this ID (#15546).
+                is_closed=point_state.get(pid, pt).get("isClosed"),
+                pipeline_slot=point_state.get(pid, pt).get("pipelineSlot"),
                 # E6 (#1538) D7: promoted window fields (additive — empty
                 # string when undated ⇒ no marker, byte-identical output).
                 # #9741 review P3-2: PRESENT, not truthy — ``x or pt.get(k) or
@@ -55175,6 +55259,14 @@ class TortoiseSDK:
                 # answer is COMPLETE.
                 residency=pt.get("residency", ""),
             )
+            # Catch a closure observed during hydration, including when the
+            # earlier resident check was unavailable.
+            if _record_points and expanded_kinds and pt_kind not in expanded_kinds:
+                continue
+            if (_record_points and not include_terminal and is_terminal_status(
+                    result.status, result.outdated, is_closed=result.is_closed,
+                    stage_slot=result.pipeline_slot)):
+                continue
             results.append(result)
 
         # #4889: make a structurally-empty Subject layer loud instead of

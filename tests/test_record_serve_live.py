@@ -23,7 +23,7 @@ passing vacuously — the #3339 rule. ⚠️ The two live halves are separate sk
 purpose: each names the one store that is missing, so an unarmed lane says which
 one to provision instead of reporting a single opaque 'needs a database'.
 
-⚠️ **BOTH LEGS SKIP IN EVERY CI LEG TODAY — this file has no CI coverage of
+⚠️ **THE LIVE TESTS SKIP IN EVERY CI LEG TODAY — this file has no CI coverage of
 anything, and that is a measured fact, not a gap someone forgot.** No job
 provides both stores: `test-record-postgres` (
 `.github/workflows/python-ci.yml`) runs only the POSTGRES-ONLY record legs
@@ -58,6 +58,9 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -66,14 +69,10 @@ from tests.test_9078_record_written_by_production_path import (
     RECORD_DB_ENV,
     _app_role_dsn,
     _ensure_record_schema,
+    _new_tenant,
     _seed_tenant,
 )
 from tortoise import record_serve as rs
-
-GRAPH_NAME = "test_7970_record_serve"
-#: A tenant only this file uses, so a re-run is repeatable without clearing a
-#: table another leg asserts a delta on (#9307's rule).
-TENANT = ("org_7970_readpath", "g_7970_readpath")
 
 
 def _record_admin():
@@ -96,18 +95,18 @@ def _record_app_dsn() -> str:
     return _app_role_dsn(dsn)
 
 
-def _seed(conn) -> None:
+def _seed(conn, tenant) -> None:
     """The scope's two FK parents — plus the full-migrations shape's NOT NULL."""
     psycopg2 = pytest.importorskip("psycopg2")
     try:
-        _seed_tenant(conn, TENANT)
+        _seed_tenant(conn, tenant)
     except psycopg2.errors.NotNullViolation:
         # A database carrying EVERY migration (not only the record's, as CI
         # provisions) declares `organizations.graph_name NOT NULL`; a record-only
         # database does not. Supply it rather than depend on which shape ran —
         # after clearing the aborted transaction the refusal left behind.
         conn.rollback()
-        org, graph = TENANT
+        org, graph = tenant
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO public.organizations (id, name, graph_name) "
@@ -119,26 +118,15 @@ def _seed(conn) -> None:
                 (graph, org, graph, f"test-{graph}"))
 
 
-def _sdk():
+def _sdk(tenant):
     """The CACHE side, on a live FalkorDB named for this test."""
     _skip_unless_live_uri()
-    from tortoise.projection import FalkorProjection
-    from tortoise.residency import clear_residency
     from tortoise.sdk import TortoiseSDK
 
-    proj = FalkorProjection.from_uri(os.environ["TORTOISE_DB_URI"],
-                                     graph_name=GRAPH_NAME)
-    proj._wipe_all_nodes(confirm_destructive=True, operation="test-setup")
-    clear_residency(proj.g)
-    proj.close()
-    # ⚠️ The SDK MUST target the graph that was just wiped: `TortoiseSDK()`
-    # derives its graph from the URI (default `tortoise`), so the wipe would be
-    # dead work and the point would land in a SHARED graph. The house pattern
-    # (tests/test_cache_projection_live.py) is to use the projection it wiped.
-    return TortoiseSDK(graph_name=GRAPH_NAME)
+    return TortoiseSDK(graph_name="test_" + tenant[1].replace("-", "_"))
 
 
-def _write_and_read_record(point_id: str, snapshot: dict) -> dict:
+def _write_and_read_record(tenant, point_id: str, snapshot: dict) -> dict:
     """Write through the PRODUCTION projection; read back through the record."""
     from tortoise.record_projection import replay
 
@@ -148,10 +136,10 @@ def _write_and_read_record(point_id: str, snapshot: dict) -> dict:
         report = replay(
             [{"type": "PointAdded", "ts": "2026-10-24T00:00:00Z",
               "id": point_id, "point": dict(snapshot)}],
-            conn, org_id=TENANT[0], graph_id=TENANT[1])
+            conn, org_id=tenant[0], graph_id=tenant[1])
         conn.commit()
         assert report.events == 1, report
-        props = rs.read_point(conn, org_id=TENANT[0], graph_id=TENANT[1],
+        props = rs.read_point(conn, org_id=tenant[0], graph_id=tenant[1],
                               point_id=point_id)
     finally:
         conn.close()
@@ -160,15 +148,15 @@ def _write_and_read_record(point_id: str, snapshot: dict) -> dict:
     return props
 
 
-def _prepare() -> None:
-    """Migrate + seed the record scope (idempotent)."""
-    conn = _record_admin()
-    try:
+@pytest.fixture
+def tenant():
+    """Each replay starts at position 1 in its own append-only journal."""
+    pair = _new_tenant()
+    with closing(_record_admin()) as conn:
         _ensure_record_schema(conn)
-        _seed(conn)
+        _seed(conn, pair)
         conn.commit()
-    finally:
-        conn.close()
+    return pair
 
 
 def _fresh_point(sdk, key: str, content: str) -> str:
@@ -178,15 +166,14 @@ def _fresh_point(sdk, key: str, content: str) -> str:
     return point_id
 
 
-def test_parity_a_record_served_read_equals_the_cache_answer():
+def test_parity_a_record_served_read_equals_the_cache_answer(tenant):
     """S4/S5 — the same answer, with every difference EXPLAINED."""
-    _prepare()
-    sdk = _sdk()
+    sdk = _sdk(tenant)
     point_id = _fresh_point(sdk, "T7970-PARITY",
                             "the record serves anchored reads")
     cache_props = sdk._get_point(point_id)
 
-    record_props = _write_and_read_record(point_id, cache_props)
+    record_props = _write_and_read_record(tenant, point_id, cache_props)
     diff = rs.parity_difference(cache_props, record_props, label="Point")
     print("\nPARITY MEASUREMENT " + json.dumps(
         {"cache_fields": len(cache_props), "record_fields": len(record_props),
@@ -203,13 +190,12 @@ def test_parity_a_record_served_read_equals_the_cache_answer():
     assert not (set(record_props) & _refused("point"))
 
 
-def test_s9_the_record_answers_with_the_cache_destroyed():
+def test_s9_the_record_answers_with_the_cache_destroyed(tenant):
     """S9 — delete the cache's copy; the record still answers, unchanged."""
-    _prepare()
-    sdk = _sdk()
+    sdk = _sdk(tenant)
     point_id = _fresh_point(sdk, "T7970-S9", "the record outlives the cache")
     cache_props = sdk._get_point(point_id)
-    record_props = _write_and_read_record(point_id, cache_props)
+    record_props = _write_and_read_record(tenant, point_id, cache_props)
 
     # DESTROY the cache's copy. The graph is now unable to answer this id.
     sdk._get_proj().g.query(
@@ -219,7 +205,7 @@ def test_s9_the_record_answers_with_the_cache_destroyed():
     def _cache_was_touched():  # pragma: no cover - must never run here
         raise AssertionError("the cache was consulted while serving S9")
 
-    answer = rs.serve_point(tenant=TENANT, point_id=point_id,
+    answer = rs.serve_point(tenant=tenant, point_id=point_id,
                             cache_answer=_cache_was_touched,
                             record_dsn=_record_app_dsn(), mode=rs.MODE_RECORD)
     assert answer.served_from == "record"
@@ -230,3 +216,137 @@ def test_s9_the_record_answers_with_the_cache_destroyed():
                                 "served_from": answer.served_from,
                                 "fields": sorted(answer.props)},
                                sort_keys=True))
+
+
+def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
+    """#15546 — exercise the deployed switches through ranking and hydration."""
+    from threading import Event
+
+    from tests.test_13989_eviction_arming import _by_node_count, _fold
+    from tools.projection_eviction_shadow import _unwind_create
+    from tortoise.projection_eviction import _open_record_probe, make_room
+    from tortoise.record_projection import replay
+    from tortoise.residency import clear_residency
+    from tortoise.retrieval import DEFAULT_POOL_SIZE
+    from tortoise.search_engine import run_fts_query
+
+    fly = tomllib.loads((Path(__file__).parents[1] / "fly.toml").read_text())["env"]
+    for key in ("TORTOISE_RESIDENCY", "TORTOISE_RECORD_TEXT_LEG",
+                "TORTOISE_GRAPH_FULLTEXT_INDEX"):
+        monkeypatch.setenv(key, fly.get(key, ""))
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _record_app_dsn())
+    query = "dhow nungwi"
+    needle = "dhow nungwi charter canvas"
+    residents = [{"id": f"warm{i}", "content": "dhow sailing"}
+                 for i in range(DEFAULT_POOL_SIZE)]
+    points = [*residents, {"id": "cold", "content": needle}]
+    with closing(_sdk(tenant)) as sdk:
+        sdk._bind_record_tenant(*tenant)
+        proj = sdk._get_proj()
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', status:'live'})", points)
+        # A graph-only closure may be newer than the last journal snapshot.
+        lag = {"id": "lag", "content": "charter charter availability"}
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', status:'live', isClosed:true})", [lag])
+        changed = {"id": "changed", "content": "canvas canvas"}
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'decision', status:'live'})", [changed])
+        with closing(pytest.importorskip("psycopg2").connect(_record_app_dsn())) as conn:
+            ended = [{"id": "ended", "status": "retracted"},
+                     {"id": "legacy", "outdated": True},
+                     {"id": "closed", "isClosed": True},
+                     {"id": "terminal", "pipelineSlot": "terminal"}]
+            prior = {"id": "prior", "content": "charter charter charter"}
+            events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
+                       "id": p["id"], "point": {"pointKind": "claim", "status": "live",
+                                                "content": "charter schedule", **p}}
+                      for p in [*points, lag, changed, *ended, prior]]
+            events.append({"type": "PointSuperseded", "ts": "2026-12-13T00:01:00Z",
+                           "id": "prior", "new_id": "cold"})
+            replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
+            conn.commit()
+
+        probe, close = _open_record_probe(*tenant)
+        try:
+            sweep = make_room(proj, target_mb=len(residents) + 2, measure=_by_node_count(proj, 1),
+                              record_probe=probe, folded=_fold(["cold"]), dry_run=False)
+            assert sweep.removed == 1, sweep.as_dict()
+        finally:
+            close()
+
+        # The graph can fill even the candidate pool with partial matches.
+        warm = run_fts_query(proj.g, query, entity_type="point", limit=len(residents))
+        assert len(warm) == len(residents) and all(pid != "cold" for pid, _ in warm)
+        page = sdk.search_knowledge(query, limit=5)
+        assert any(row["id"] == "cold" and row["content"] == needle
+                   and row.get("residency") == "faulted-in"
+                   and row.get("servedFrom") == "record"
+                   and row.get("fallbackReason") == "record-not-resident"
+                   for row in page), page
+        # The record alone knows these points' kinds and lifecycle markers.
+        claims = sdk.search_knowledge("nungwi", kind="claim")
+        assert any(r["id"] == "cold" for r in claims), claims
+        assert all(r["id"] != "cold" for r in sdk.search_knowledge("nungwi", kind="decision"))
+        scoped = sdk._tortoise_fts_query("canvas", kind="claim", limit=1, _lexical_only=True)
+        assert [r["id"] for r in scoped] == ["cold"], scoped
+        assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
+        assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
+        history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}
+        assert list(history).index("cold") < list(history).index("prior")
+        assert history["prior"]["superseded_by"]["id"] == "cold"
+        assert history["lag"]["isClosed"]
+        for state in ended:
+            assert state.items() <= history[state["id"]].items()
+        # Losing optional graph annotations must never resurrect a closed hit.
+        with monkeypatch.context() as no_state:
+            no_state.setattr("tortoise.search_engine.fetch_point_epistemic_state",
+                             lambda *args, **kwargs: {})
+            assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
+
+        # Isolate the keyword leg so a missing embedder cannot degrade an honest miss.
+        def keyword(text):
+            status = {}
+            rows = sdk._tortoise_fts_query(text, _lexical_only=True, read_status_out=status)
+            return rows, status["status"]
+
+        cold, status = keyword("nungwi")
+        assert cold[0]["content"] == needle and status == "available"
+        assert keyword("absentword") == ([], "empty")
+        assert sdk.search_knowledge("absentword") == []
+
+        # Losing the record after ranking must not cost a one-slot page.
+        open_record = rs.open_record
+        online = True
+
+        def disconnect(*args, **kwargs):
+            nonlocal online
+            if not online:
+                raise ConnectionError("offline after ranking")
+            online = False
+            return open_record(*args, **kwargs)
+
+        monkeypatch.setattr(rs, "open_record", disconnect)
+        page = sdk._tortoise_fts_query(query, _lexical_only=True, limit=1)
+        assert page and page[0]["content"] == needle, page
+
+        # A hung connection must leave room for the graph in the same read.
+        blocked, release = Event(), Event()
+
+        def unavailable(*args, **kwargs):
+            blocked.set()
+            release.wait(3)
+            raise ConnectionError("record offline")
+
+        monkeypatch.setattr(rs, "open_record", unavailable)
+        try:
+            fallback, _ = keyword(query)
+            assert blocked.is_set()
+            assert fallback and all(row["content"] == "dhow sailing"
+                                    and row["match_source"] == "fts" for row in fallback)
+        finally:
+            release.set()
+        assert keyword("nungwi") == ([], "degraded")
+        # With no declaration, arming itself tells the router to ask Postgres.
+        assert clear_residency(proj.g)
+        assert keyword("nungwi") == ([], "degraded")
