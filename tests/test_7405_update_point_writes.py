@@ -332,7 +332,7 @@ def test_a_half_landed_tag_sync_is_not_a_success(tmp_path, monkeypatch):
             sdk.close()
 
 
-def test_the_orphan_sweep_is_a_retry_only_cost(tmp_path):
+def test_untagging_preserves_concept_without_orphan_sweep(tmp_path):
     """#15782 / #3856 OD-4: Topic Concepts are durable — untagging NEVER GCs Concepts."""
     sdk = _sdk(tmp_path, "sweep")
     try:

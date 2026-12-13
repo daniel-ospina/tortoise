@@ -865,7 +865,7 @@ def test_a_rebuild_abort_on_delete_point_is_retried(tmp_path):
             sdk.close()
 
 
-def test_a_rebuild_abort_on_the_orphan_tag_gc_is_retried(tmp_path):
+def test_delete_point_preserves_concept_without_orphan_gc(tmp_path):
     """#15782 OD-4: ``delete_point`` deletes the Point without deleting Topic Concepts."""
     sdk = _sdk(tmp_path, "taggc")
     try:

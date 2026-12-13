@@ -275,7 +275,7 @@ class ConceptResolver:
         limit: int = TOPIC_ARBITER_MAX_CANDIDATES,
     ) -> list[tuple[str, float]]:
         scored: list[tuple[str, float]] = []
-        for cid, vec in self._in_memory_vectors.items():
+        for cid, vec in list(self._in_memory_vectors.items()):
             rec = self.cache.get_concept(cid)
             if rec is None or rec.scheme_id != scheme_id or rec.status != "live":
                 continue

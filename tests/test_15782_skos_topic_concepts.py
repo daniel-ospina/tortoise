@@ -1909,3 +1909,50 @@ def test_record_restore_concept_links_cycle_safe_merge_and_cache_denial(
 
     assert "skos_revision" in _EXPORT_SKIP_META_KEYS
     assert _is_export_skip_node(["Meta"], {"key": "skos_revision"}) is True
+
+
+def test_in_memory_candidates_tolerates_concurrent_vector_mutation() -> None:
+    """[P2] _in_memory_candidates iterates a snapshot so concurrent vector updates never raise."""
+    from tortoise.concept_cache import (
+        DEFAULT_TOPIC_SCHEME_ID,
+        DEFAULT_TOPIC_SCHEME_SLUG,
+        ConceptCache,
+    )
+    from tortoise.concept_resolver import ConceptResolver
+
+    cache = ConceptCache()
+    cache.upsert_scheme(
+        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+        slug=DEFAULT_TOPIC_SCHEME_SLUG,
+        role="topic",
+        governance_mode="open",
+        title="Topics",
+    )
+    c1 = cache.create_governed_concept(
+        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+        slug="alpha",
+        pref_label="Alpha",
+    )
+    vecs: dict[str, list[float]] = {c1.id: [1.0, 0.0, 0.0]}
+
+    class _MutatingCache:
+        def __init__(self, inner: ConceptCache) -> None:
+            self._inner = inner
+            self._mutated = False
+
+        def get_concept(self, cid: str):
+            if not self._mutated:
+                self._mutated = True
+                vecs["cpt_concurrent_add"] = [0.0, 1.0, 0.0]
+            return self._inner.get_concept(cid)
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+    resolver = ConceptResolver(_MutatingCache(cache), in_memory_vectors=vecs)  # type: ignore[arg-type]
+    hits = resolver._in_memory_candidates(
+        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+        query_vec=[1.0, 0.0, 0.0],
+    )
+    assert hits == [(c1.id, 1.0)]
+    assert "cpt_concurrent_add" in vecs
