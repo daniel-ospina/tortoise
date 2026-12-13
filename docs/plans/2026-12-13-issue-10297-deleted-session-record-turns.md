@@ -51,7 +51,7 @@ added or removed).
 |---|---|---|
 | `hosted_api.delete_session` → `_delete_session_sync` | integration (real route, journal-backed SDK, embedded graph) | the journal carries one `EntityMutated op=delete` per record-held turn id, and the graph-side statements still run unchanged |
 | `record_projection.mutations_for` fold of those records | unit (DB-free, deterministic) | the fold emits `DELETE FROM public.node_identity …` + the `public.point` row removal for that key — i.e. the row really leaves the record |
-| `record_read.session_text` / `source_narrative` | unit (fake conn) | already proven to answer `None` with no narrative row and no turn rows; the delete test asserts the END STATE (no rows left) rather than re-pinning the reader |
+| `record_read.session_text` / `source_narrative` | unit (fake conn) | already proven to answer `None` with no narrative row and no turn rows; the delete test asserts the JOURNAL record and the fold statements it feeds — not a populated row, because the record write seam is stubbed in CI — rather than re-pinning the reader |
 | replay (`rebuild` / `rebuild_all`) | integration | the delete is a record, so replay does not resurrect the turns (the #7951 pins already drive this door; my delete records ride the same fold) |
 
 ## 5. Research

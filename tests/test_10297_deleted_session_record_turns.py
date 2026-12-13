@@ -17,11 +17,14 @@ established #3299 hard-delete record per turn, whose fold removes the
 `node_identity` parent and (by cascade) the `public.point` row.
 
 Why three tests and not ten: each one is a FUNCTIONALITY, not a facet of this
-implementation. (1) the erasure really happens end-to-end through the real
-route; (2) a lane whose turns are in the graph is byte-identically unaffected and
-pays no record read; (3) a record outage degrades to a warning instead of a 500
-after the irreversible graph delete. The fold's own SQL shape is asserted once,
-inside test 1, because that is the half the endpoint cannot show.
+implementation. (1) the real route's delete journals one hard-delete record per
+turn the record holds and leaves the graph half unchanged; (2) a lane whose
+turns are in the graph is byte-identically unaffected and pays no record read;
+(3) a record outage degrades to a warning instead of a 500 after the irreversible
+graph delete. The fold's own SQL shape is asserted once, inside test 1, because
+that is the half the endpoint cannot show: the record WRITE seam is stubbed here
+(no Postgres in CI), so this file proves the journal record and the fold's
+statements, not a populated row that later disappears.
 """
 
 from __future__ import annotations
@@ -233,7 +236,11 @@ def _delete(tc, sid: str = SID):
 
 
 def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatch):
-    """The erasure, end-to-end through the real route.
+    """The real route journals a hard-delete record per record-held turn.
+
+    The route and the graph half are real; the record write seam is stubbed (no
+    Postgres in CI), so the record's end state is proven through the journal
+    record and the fold it feeds, asserted below.
 
     RED before the fix: the graph walk finds `LEGACY_TURN` and NOTHING of
     `ARMED_TURNS` (no node exists for them), so the armed session's transcript
