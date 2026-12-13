@@ -4946,8 +4946,9 @@ def write_live_record(record: Mapping[str, Any], *,
             # could not previously be asked for. ⚠️ It is not a read-back of the
             # state above: `_allocator_refusal_cause` classifies by TYPE, not by
             # SQLSTATE, so the two do not always agree in shape. On
-            # `PositionCollision` the allocator raises named `from exc`, so the
-            # chain reaches the driver's own coded frame (`UniqueViolation/23505`);
+            # `PositionCollision` the allocator's `raise_named` re-raises it `from
+            # exc`, so the chain reaches the driver's own coded frame
+            # (`UniqueViolation/23505`);
             # on `CursorNotActive` nothing in the chain carries a code at all, and
             # the token is the bare class — which is what
             # `tests/test_14860_record_loss_vs_lag.py`'s allocator leg asserts.

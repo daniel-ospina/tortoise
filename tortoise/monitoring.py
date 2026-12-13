@@ -1428,8 +1428,11 @@ RECORD_FAILURE_CAUSE_CAP = 8
 #: ``journal_collision`` states none deliberately: its REASON token already
 #: names its class. ⚠️ Two more hold an exception and still name no class: the
 #: SDK's own writer and the door's ``malformed_dsn`` arm — GAPS rather than
-#: decisions, filed as #16159, and the ``RecordWriteError`` sealed into them adds
-#: nothing over the reason token. (``plan_refused`` is NOT one of them: it states
+#: decisions, filed as #16159, and the exception each seals adds nothing over the
+#: reason token (only the SDK's ``malformed_dsn`` site holds a
+#: ``RecordWriteError``; its seam import passes an ``ImportError`` and its arming
+#: probe an inline ``RuntimeError``, so do not name one class for all three).
+#: (``plan_refused`` is NOT one of them: it states
 #: the PROJECTOR's class — see :func:`record_write_failure_cause_counts`.) Read the
 #: map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
@@ -2907,8 +2910,12 @@ def record_write_failure_cause_counts() -> dict[str, int]:
 
     Cause tokens are the innermost frame's class plus its SQLSTATE
     (``AdminShutdown/57P01``, ``QueryCanceled/57014``) where that frame carries
-    one, or just the class where none does — the driver's on the ``write_failed``
-    arm, the projector's on ``plan_refused`` (which holds no connection). Bounded to
+    one, or just the class where none does. On ``plan_refused`` it is the
+    projector's (that arm holds no connection); on ``write_failed`` it is
+    USUALLY the driver's, but not always — a refusal raised AFTER the plan was
+    built (the tenant-GUC read-back raises a bare ``RecordProjectionError``, no
+    ``from``) lands on this same token with a PROJECTOR class, so a bare bucket
+    names a fault and never proves which layer raised it. Bounded to
     :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
     :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
@@ -2921,8 +2928,10 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     ``journal_collision`` states none deliberately — its REASON token already
     names its class. Two more hold an exception and name no class: the SDK's own
     writer and the door's ``malformed_dsn`` arm (both GAPS, not decisions, filed
-    as #16159 — the ``RecordWriteError`` they seal adds nothing over the reason
-    token). None of those contributes a bucket, so read this BESIDE
+    as #16159 — the exception each seals adds nothing over the reason token, and
+    it is not one class: only the SDK's ``malformed_dsn`` site holds a
+    ``RecordWriteError``, while its seam import passes an ``ImportError`` and its
+    arming probe an inline ``RuntimeError``). None of those contributes a bucket, so read this BESIDE
     :func:`record_write_failure_counts`, which is the total. ⚠️ The
     ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
     driver one: the plan build runs before any statement and holds no
