@@ -89,7 +89,8 @@ export const INTEGRATION_TILES = Object.freeze([
   },
   {
     key: 'github_issues',
-    name: 'GitHub issues',
+    name: 'GitHub Issues',
+    tooltip: 'Syncs GitHub issues, pull requests, and status history from your repositories.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'issues',
     logo: '/marks/github.svg',
@@ -97,7 +98,8 @@ export const INTEGRATION_TILES = Object.freeze([
   },
   {
     key: 'github_documents',
-    name: 'GitHub documents',
+    name: 'GitHub Docs',
+    tooltip: 'Syncs markdown files from the docs/ folder in your repositories.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'docs',
     logo: '/marks/github.svg',

@@ -717,18 +717,18 @@ function SettingsTab(props) {
           below; this home owns the OAuth connection state. Connect errors
           surface on the issues row (one mechanism — no drift). ── */}
       <section className="settings-home" aria-labelledby="settings-github-heading">
-        <h3 id="settings-github-heading" tabIndex={-1}>GitHub connect</h3>
+        <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
         {loading ? (
           <p className="dim">Loading GitHub status…</p>
         ) : githubConnected ? (
           <p className="dim small">
-            <span className="live">Connected</span>{reposNote ? ` — ${reposNote}. ` : '. '}
-            Issues and docs index to this Organization's graph. Manage scope and re-index under Memory sources below.
+            <span className="live">Connected</span>{reposNote ? ` (${reposNote}). ` : '. '}
+            Choose which repositories to sync under Data sources below.
           </p>
         ) : (
           <>
             <p className="dim small">
-              Connect GitHub to bring issues and repo docs into your Organization as memory sources.
+              Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
             </p>
             <div style={{ marginTop: '0.5rem' }}>
               <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
@@ -772,8 +772,8 @@ function SettingsTab(props) {
         {/* #3890: tabIndex -1 makes the heading a programmatic focus target —
             the deep link from the Overview empty state moves focus here
             (WCAG 2.4.3 / 2.4.11) and scroll-margin-top keeps it clear. */}
-        <h3 id="settings-memory-heading" tabIndex={-1}>Memory sources</h3>
-        <p className="dim small">Choose what Tortoise remembers — sources you switch on index to this Organization's graph. Session recording is permission for this Organization: it is on unless you switch it off, but each machine's Claude Code, Codex or Cursor hooks still opt in separately (<code>{CAPTURE_OPT_IN_LINE}</code>) before they file anything — on a Pi machine, installing the extension is the opt-in. Turning this on grants the permission; it is not the switch.</p>
+        <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
+        <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
       </section>
 
@@ -784,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Memory sources.
+          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Memory sources above.
+            Extraction into memory is off. New captures are stored and searchable, but not extracted. They stay unextracted until extraction is turned back on under Data sources above and they are captured again.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -800,10 +800,10 @@ function SettingsTab(props) {
         {sessionsLoading ? (
           <p className="dim">Loading capture status…</p>
         ) : !state ? (
-          <p className="dim">Couldn't load capture status — refresh to retry.</p>
+          <p className="dim">Couldn't load capture status. Refresh to retry.</p>
         ) : !sessionsOn ? (
           <p className="dim">
-            Session recording is off — new sessions are not captured. Turn it on under Memory sources above.
+            Session recording is off, so new sessions are not captured. Turn it on under Data sources above.
           </p>
         ) : !sessionsLoaded ? (
           /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
@@ -1489,7 +1489,7 @@ function WizardPromptCard({ text, label, region, onCopied }) {
 // connect step (a Back/Continue round trip keeps it), is never persisted to
 // localStorage, and is dropped by wizardComplete, any wizard exit, or the key
 // row's revoke/rotate.
-const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.`
+const KEY_VISIBILITY_NOTE = `Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.`
 
 // #2912: one numbered block of the connect step ("1 Get your API key" →
 // "2 Set up Claude Code"). Before this the step was a flat run of captions,
@@ -4992,14 +4992,14 @@ function claimIntentInFlight() {
       setIndexJob(null)
       setIssuesWantOn(false)
       await setSourceEnabled('issues_enabled', false, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       return
     }
     // ON: clear any persisted off-intent first, so the switch, the row and the
     // server never disagree about what the user asked for.
     if (onboarding && onboarding.issues_enabled === false) {
       const ok = await setSourceEnabled('issues_enabled', true, 'issues',
-        'Could not update GitHub issues — try again.')
+        'Could not update GitHub Issues — try again.')
       if (!ok) return
     }
     if (onboarding && onboarding.github_connected) {
@@ -5024,12 +5024,12 @@ function claimIntentInFlight() {
       setDocsJob(null)
       setDocsWantOn(false)
       await setSourceEnabled('docs_enabled', false, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       return
     }
     if (onboarding && onboarding.docs_enabled === false) {
       const ok = await setSourceEnabled('docs_enabled', true, 'docs',
-        'Could not update GitHub docs — try again.')
+        'Could not update GitHub Docs — try again.')
       if (!ok) return
     }
     // #1835/#1894: toggle-on reveals the explicit Index-docs action (T1-P7) —
@@ -5074,7 +5074,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('issues', (e && e.message) || 'Could not start GitHub indexing — try again.')
+      setRowError('issues', (e && e.message) || 'Could not start GitHub Issues sync — try again.')
       setIndexJob(null)
     } finally {
       setIndexBusy(false)
@@ -5119,7 +5119,7 @@ function claimIntentInFlight() {
         maxTries: 100,
       })
     } catch (e) {
-      setRowError('docs', (e && e.message) || 'Could not start docs indexing — try again.')
+      setRowError('docs', (e && e.message) || 'Could not start GitHub Docs sync — try again.')
       setDocsJob(null)
     } finally {
       setDocsBusy(false)
@@ -9890,9 +9890,9 @@ function claimIntentInFlight() {
                         && (onboarding.capture_extract !== false)
                       // #14907: the prompt MODE for `wizardPromptText`. Until a key
                       // is in hand the prompt must carry the existing KEYLESS
-                      // variant ("I'll give you the API key when you need it") —
-                      // passing 'included' with an empty key rendered a bare
-                      // `Key: ` line.
+                      // variant (`SEPARATE_KEY_GUIDANCE`, #16016: keep the key out
+                      // of chat, store it in a password manager) — passing
+                      // 'included' with an empty key rendered a bare `Key: ` line.
                       const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
                       // #14907: block numbering is DERIVED from the blocks
                       // actually rendered, never hand-assembled per branch (the
@@ -9975,7 +9975,7 @@ function claimIntentInFlight() {
                         )
                       } else if (leaf === 'codexDesktop') {
                         // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "give your agent this prompt"
+                        // the HUMAN pastes, so the "Paste this into your agent"
                         // caption would lie there — and there is no agent-facing
                         // verify to order against a restart. #3232: it is the ONE
                         // config-writing leaf that stays single-block.
@@ -10182,13 +10182,13 @@ function claimIntentInFlight() {
                                           aria-pressed={wizardKeyMode === 'included'}
                                           onClick={() => setWizardKeyMode('included')}>
                                           <strong>Key included in prompt</strong>
-                                          <span>Simple — easiest</span>
+                                          <span>Fastest, puts the key in the prompt</span>
                                         </button>
                                         <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
                                           aria-pressed={wizardKeyMode === 'separate'}
                                           onClick={() => setWizardKeyMode('separate')}>
                                           <strong>Key separate from prompt</strong>
-                                          <span>Manual — more secure</span>
+                                          <span>More secure, store in your password manager</span>
                                         </button>
                                       </div>
                                     )}
@@ -10231,8 +10231,9 @@ function claimIntentInFlight() {
                                   rendered unless a key was in the browser's
                                   memory — the only user who ever saw them was a
                                   first-run org creator. The keyless prompt
-                                  variant already exists ("I'll give you the API
-                                  key when you need it"), and the prompt mode is
+                                  variant already exists (SEPARATE_KEY_GUIDANCE,
+                                  #16016: keep the key out of chat and store it
+                                  in a password manager), and the prompt mode is
                                   derived from the key actually being in hand. */}
                               <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}
@@ -10319,18 +10320,19 @@ function claimIntentInFlight() {
                                       that need it — a claim the page can support. */}
                                   <p>
                                     When on, sessions this machine records are filed to your
-                                    Organization&apos;s graph and extracted into memory.
+                                    Organization and extracted into memory. Hooks record future
+                                    sessions only; past chats are not imported automatically.
                                     {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]] && (
                                       <> For {displayName} that also requires{' '}
                                         <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
                                     )}
                                   </p>
                                   <p>
-                                    This is the Organization-wide setting, not a per-machine one: off
-                                    stops session recording for every machine and member — not only this
-                                    one — and turns extraction off with it. It reads off whenever either
-                                    half is off, so an Organization that stores sessions without
-                                    extracting them shows off here too.
+                                    This is the Organization-wide setting, not a per-machine switch.
+                                    Turning it off stops session recording and extraction for every
+                                    machine and member in this Organization. It also reads off whenever
+                                    either half is off, so an Organization that stores sessions
+                                    without extracting them shows off here too.
                                   </p>
                                   {/* GAP-7 (moved here by #14907): the
                                       disclosure is product transparency, not
@@ -10340,7 +10342,7 @@ function claimIntentInFlight() {
                                       page, above sources this switch has
                                       nothing to do with. */}
                                   <p className="dim small integration-disclosure">
-                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Captured sessions are filed to your Organization&apos;s graph. View or delete them anytime in
                                     Settings → Captured sessions.
                                   </p>
                                   {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
@@ -10402,7 +10404,7 @@ function claimIntentInFlight() {
 
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
-  // connect step exposes it behind "I already have a key — paste it instead"
+  // connect step exposes it behind "Paste a saved key" (#16016)
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
   //
@@ -10503,7 +10505,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
       </div>
       {wizardShowPaste && wizardPasteRow}
@@ -10536,8 +10538,7 @@ function claimIntentInFlight() {
         Your organization already has an API key
         {connectGate.existing && connectGate.existing.key_prefix
           ? <> (<code>{connectGate.existing.key_prefix}</code>, created {fmtDateShort(connectGate.existing.created_at)})</>
-          : null}{' '}
-        — its value can&apos;t be shown here: keys are displayed once, when they are created.
+          : null}. Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys.
       </p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         {/* Every connect-step exit clears the in-memory plaintext + cap state
@@ -10550,7 +10551,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
         <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
           {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}
@@ -11471,8 +11472,8 @@ function claimIntentInFlight() {
                   {wizardStep === 3 && (
                     <div className="data-sources">
                       <p className="dim" style={{ lineHeight: 1.6 }}>
-                        Choose what Tortoise should remember. Everything here is optional and can be
-                        changed any time from Settings → Memory sources.
+                        Choose what Tortoise should remember. Everything here is optional, and you can
+                        change it anytime in Settings → Data sources.
                       </p>
                       <MemorySources
                         {...memorySourcesProps}
@@ -11604,8 +11605,12 @@ function claimIntentInFlight() {
                         // again here would say one thing twice in one viewport.
                         // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
                         // Step 5 keeps the clean success screen and adds a lightweight
-                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // starter prompt switcher (Product / Engineering / Founder)
                         // plus a 1-line persistent-memory payoff note (no em dashes).
+                        // ⛔ #16018 (owner-authored, 2026-12-12) adds a 4th Day-1 seeding
+                        // chip, so the switcher is no longer 3 chips.
+                        // OVERRIDES: #15763 DECISION 3's 3-chip count. The owner asked for a
+                        // starter onboarding/seeding prompt covering distilled repo docs.
                         (() => {
                           const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
                           return (
@@ -13331,7 +13336,7 @@ function claimIntentInFlight() {
                         <span
                           title={teamAutoInjectEnabled(team)
                             ? undefined
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           <select
                             className="graph-recording-select"
@@ -13351,7 +13356,7 @@ function claimIntentInFlight() {
                           className="dim small"
                           title={teamAutoInjectEnabled(team)
                             ? 'Only owners and admins can change per-graph memory injection.'
-                            : 'Disabled at the Organization level (Settings → Memory sources)'}
+                            : 'Disabled at the Organization level (Settings → Data sources)'}
                         >
                           {graphAutoInjectLabel(g, teamAutoInjectEnabled(team))}
                         </span>
@@ -14376,6 +14381,26 @@ function MemorySources(props) {
   // dialog rather than an inline panel below the fold, while 'sessions' stays
   // inline on Settings so opening/closing a GitHub modal never collapses it.
   const [sourceModal, setSourceModal] = React.useState(null)
+  // #16013 review: a hover/focus tooltip is "content on hover or focus", so
+  // WCAG 2.1 SC 1.4.13 requires a way to DISMISS it without moving the pointer
+  // or focus, and the APG Tooltip Pattern lists Escape as a required keyboard
+  // interaction. A pure-CSS `:hover` reveal has no dismiss path at all. Holding
+  // the dismissed tile's key here is what makes Escape work; it clears on the
+  // next focus, so re-focusing the tile shows the tooltip again.
+  const [tooltipDismissed, setTooltipDismissed] = React.useState(null)
+  const [tooltipHovered, setTooltipHovered] = React.useState(null)
+  // SC 1.4.13 "dismissible", HOVER path: the tile's own `onKeyDown` fires only
+  // when the tile has keyboard FOCUS, and hovering a button does not focus it —
+  // so Escape did nothing for the pointer user, who is exactly the one a hover
+  // tooltip is shown to. While a tooltip tile is hovered, listen at the document
+  // and close it there. (The modal's own Escape listener is separate and is
+  // registered only while `sourceModalArmed`, and no tile is hoverable then.)
+  React.useEffect(() => {
+    if (!tooltipHovered) return undefined
+    const onKeyDown = (e) => { if (e.key === 'Escape') setTooltipDismissed(tooltipHovered) }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [tooltipHovered])
   const sourceModalArmed = !loading && !!state && (sourceModal === 'issues' || sourceModal === 'docs')
   const sourceModalRestoreRef = React.useRef(null)
   const sourceModalDialogRef = React.useRef(null)
@@ -14537,12 +14562,12 @@ function MemorySources(props) {
   }, [comingSoonKey, comingSoonStatus])
 
   if (loading) {
-    return <div className="memory-sources"><p className="dim">Loading memory sources…</p></div>
+    return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
   }
   if (!state) {
     return (
       <div className="memory-sources">
-        <p className="error" role="alert">Couldn't load memory sources — refresh to try again.</p>
+        <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
       </div>
     )
   }
@@ -14619,14 +14644,28 @@ function MemorySources(props) {
           and `.harness-surface` (the button-tile interaction). Every tile is a
           real <button> in the tab order — not a roving-tabindex composite —
           because these are independent actions, not a data grid. */}
-      <ul className="integrations-grid" aria-label="Memory sources">
+      <ul className="integrations-grid" aria-label="Data sources">
         {gridTiles.map((t) => {
           const isComingSoon = t.state === INTEGRATION_STATE.COMING_SOON
           const isSourceModal = !isComingSoon && (t.source === 'issues' || t.source === 'docs')
           const mark = tileMark(t)
           const open = isSourceModal ? sourceModal === t.source : (!isComingSoon && openTile === t.source)
+          const tooltipId = t.tooltip ? `integration-tooltip-${t.key}` : undefined
           return (
-            <li key={t.key}>
+            <li
+              key={t.key}
+              className="integration-tile-cell"
+              data-tooltip-dismissed={t.tooltip && tooltipDismissed === t.key ? 'true' : undefined}
+              onMouseEnter={() => { if (t.tooltip) setTooltipHovered(t.key) }}
+              onMouseLeave={() => {
+                // Re-arm on leave: a tooltip is dismissed for THIS hover/focus
+                // episode, not forever — WCAG 2.1's "persistent" requirement is
+                // that it stays until dismissed or the trigger is no longer
+                // hovered/focused.
+                setTooltipHovered((cur) => (cur === t.key ? null : cur))
+                setTooltipDismissed((cur) => (cur === t.key ? null : cur))
+              }}
+            >
               <button
                 type="button"
                 className={'integration-tile'
@@ -14635,12 +14674,22 @@ function MemorySources(props) {
                 data-integration-key={t.key}
                 data-state={tileStatus(t, tileStatusInputs)}
                 aria-label={tileAriaLabel(t, tileStatusInputs)}
+                aria-describedby={tooltipId}
                 aria-haspopup={isComingSoon || isSourceModal ? 'dialog' : undefined}
                 aria-expanded={isComingSoon || isSourceModal ? undefined : open}
                 aria-controls={isComingSoon || isSourceModal ? undefined : `integration-panel-${t.source}`}
                 onClick={(e) => (isComingSoon
                   ? openComingSoon(t.key, e.currentTarget)
                   : (isSourceModal ? openSourceModal(t.source, e.currentTarget) : setOpenTile(t.source)))}
+                onKeyDown={(e) => {
+                  // SC 1.4.13 dismissible: Escape hides the tooltip while focus
+                  // stays on the tile. No `stopPropagation` — the document-level
+                  // Escape listener belongs to the source modal, and the tile is
+                  // never focused while that modal is open.
+                  if (t.tooltip && e.key === 'Escape') setTooltipDismissed(t.key)
+                }}
+                onFocus={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
+                onBlur={() => setTooltipDismissed((cur) => (cur === t.key ? null : cur))}
               >
                 {/* the fixed-size logo slot: a REAL logo when the tile
                     declares one (a vendored mark under `public/marks/`, per
@@ -14651,7 +14700,12 @@ function MemorySources(props) {
                   ? <img className="integration-mark" src={mark.src} alt="" aria-hidden="true" />
                   : <span className="integration-mark" aria-hidden="true">{mark.text}</span>}
                 <span className="integration-tile-body">
-                  <span className="integration-name">{t.name}</span>
+                  <span className="integration-name-row">
+                    <span className="integration-name">{t.name}</span>
+                    {t.tooltip && (
+                      <span className="integration-info-dot" aria-hidden="true">i</span>
+                    )}
+                  </span>
                   {/* #14907: the tile SUBTITLE (one-line description) is removed.
                       It restated the name in a sentence, made every tile two
                       lines tall, and the state badge below carries the only
@@ -14674,6 +14728,21 @@ function MemorySources(props) {
                   </span>
                 </span>
               </button>
+              {/* #16013 review: the tooltip is a SIBLING of the tile button, not a
+                  descendant. `<button>` has `Children Presentational: true`
+                  (WAI-ARIA 1.2), so a `role="tooltip"` element nested inside it
+                  never reaches the accessibility tree; as a sibling the role is
+                  real, while `aria-describedby` (above) still binds its text to
+                  the tile. There is deliberately NO `title` attribute: `title`
+                  is consulted only when no `aria-describedby` exists, so it
+                  could never be the fallback the first version claimed — it just
+                  produced a second, native browser tooltip saying the same
+                  thing. */}
+              {t.tooltip && (
+                <span id={tooltipId} role="tooltip" className="integration-tooltip">
+                  {t.tooltip}
+                </span>
+              )}
             </li>
           )
         })}
@@ -14730,7 +14799,7 @@ function MemorySources(props) {
           >
             <div className="integration-source-modal-head">
               <h3 id="integration-source-modal-title">
-                {sourceModal === 'issues' ? 'GitHub issues' : 'GitHub docs'}
+                {sourceModal === 'issues' ? 'GitHub Issues' : 'GitHub Docs'}
               </h3>
               <button
                 type="button"
@@ -14750,20 +14819,20 @@ function MemorySources(props) {
           role="switch"
           aria-checked={issuesOn}
           data-on={issuesOn ? 'true' : 'false'}
-          aria-label="GitHub issues as a memory source"
+          aria-label="GitHub Issues as a data source"
           onClick={() => onToggleIssues(!issuesOn)}
           disabled={memoryBusy === 'issues'}
         />
         <div className="toggle-body">
-          <h4>GitHub issues</h4>
-          <p>Issues become work items with a lifecycle record.</p>
+          <h4>GitHub Issues</h4>
+          <p>Syncs issues, pull requests, and status history from your repositories.</p>
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
-                {availableReposCount != null ? `Connected — ${availableReposCount} repo${availableReposCount === 1 ? '' : 's'} available. ` : 'Connected. '}
-                {githubLastIndexed ? `Last indexed ${githubLastIndexed}. ` : ''}
+                {availableReposCount != null ? `Connected (${availableReposCount} ${availableReposCount === 1 ? 'repo' : 'repos'} available). ` : 'Connected. '}
+                {githubLastIndexed ? `Last synced ${githubLastIndexed}. ` : ''}
                 <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
-                  {indexJob && indexJob.status === 'started' ? 'Indexing…' : 'Re-index'}
+                  {indexJob && indexJob.status === 'started' ? 'Syncing…' : 'Sync now'}
                 </button>
               </p>
               {/* #1845 / #16014: repo-scope selector (explicit All repos vs
@@ -14773,8 +14842,8 @@ function MemorySources(props) {
               {!(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started')) && (
                 <div className="scope-selector">
                   <fieldset className="scope-fieldset">
-                    <legend className="dim small">Repos to index</legend>
-                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub issues repository scope">
+                    <legend className="dim small">Repos to sync</legend>
+                    <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Issues repository scope">
                       <label className="scope-option">
                         <input
                           type="radio"
@@ -14827,8 +14896,8 @@ function MemorySources(props) {
                     )}
                     {reposLoaded && reposList.length === 0 && (
                       reposLoadFailed
-                        ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                        : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                        ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                        : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                     )}
                   </fieldset>
                   <span className="dim small" aria-live="polite">
@@ -14847,12 +14916,12 @@ function MemorySources(props) {
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to bring issues in as memory sources.
+              to sync issues and pull requests.
             </p>
           ) : githubConnected ? (
             // #1924: Issues off is NOT a GitHub disconnect — say so, so the
             // off state never reads as "your connection was torn down".
-            <p className="dim small">Issues are off. GitHub stays connected for docs — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Issues is paused. Your GitHub connection stays active for GitHub Docs, and you can turn issues back on anytime.</p>
           ) : null}
           {issuesOn && indexJob && <GithubIndexStatus job={indexJob} now={now} />}
           {memoryErrors.issues && <p className="error" role="alert">{memoryErrors.issues}</p>}
@@ -14867,29 +14936,29 @@ function MemorySources(props) {
           role="switch"
           aria-checked={docsOn}
           data-on={docsOn ? 'true' : 'false'}
-          aria-label="GitHub docs as a memory source"
+          aria-label="GitHub Docs as a data source"
           onClick={() => onToggleDocs(!docsOn)}
           disabled={memoryBusy === 'docs'}  // #1924: NOT terminal once indexed — docs can be turned off independently of the GitHub connection (and of issues)
         />
         <div className="toggle-body">
-          <h4>GitHub docs</h4>
-          <p>Your repos' docs/ folders are fetched server-side and indexed as Sources.</p>
+          <h4>GitHub Docs</h4>
+          <p>Syncs markdown files from your repositories' docs/ folders.</p>
           {!githubConnected && !docsIndexed && docsWantOn ? (
             <p className="dim small">
               <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
-              to index docs/ as memory sources.
+              to sync docs from your repositories.
             </p>
           ) : !githubConnected && !docsIndexed ? (
-            <p className="dim small">Connect GitHub first to index docs.</p>
+            <p className="dim small">Connect GitHub first to sync docs.</p>
           ) : null}
           {docsOn && docsIndexed && docsLabel && (
             <p className="memory-source-state" aria-live="polite">{docsLabel}</p>
           )}
           {githubConnected && !docsOn && docsIndexed && (
             // #1924: docs off is a source choice, not a disconnect or a delete.
-            <p className="dim small">Docs are off. Your indexed docs stay in the graph — turn this back on any time; no re-authorization needed.</p>
+            <p className="dim small">GitHub Docs is paused. Previously synced docs stay in your Organization, and you can turn syncing back on anytime.</p>
           )}
           {githubConnected && docsOn && !docsJob && (
             <>
@@ -14898,8 +14967,8 @@ function MemorySources(props) {
                   picked, each gets its own branch picker. */}
               <div className="scope-selector">
                 <fieldset className="scope-fieldset">
-                  <legend className="dim small">Repos to index</legend>
-                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub docs repository scope">
+                  <legend className="dim small">Repos to sync</legend>
+                  <div className="scope-mode-row" role="radiogroup" aria-label="GitHub Docs repository scope">
                     <label className="scope-option">
                       <input
                         type="radio"
@@ -14989,8 +15058,8 @@ function MemorySources(props) {
                   )}
                   {reposLoaded && reposList.length === 0 && (
                     reposLoadFailed
-                      ? <span className="dim small">Couldn't load the repo list — re-check your GitHub connection.</span>
-                      : <span className="dim small">No repos listed — the index will run org-wide.</span>
+                      ? <span className="dim small">Couldn't load your repository list. Check your GitHub connection and try again.</span>
+                      : <span className="dim small">No repositories listed yet. Syncing will cover all accessible repositories.</span>
                   )}
                 </fieldset>
                 <span className="dim small" aria-live="polite">
@@ -15002,12 +15071,18 @@ function MemorySources(props) {
                   })}
                 </span>
               </div>
-              <p className="dim small">Parts you want to keep private stay out — scope the index to the repos you choose.</p>
+              {/* #16013 review: this sentence replaced an INVITATION ("scope the
+                  index to the repos you choose") with an absolute claim, and the
+                  absolute is false in the DEFAULT scope — the summary one line
+                  above reads "Syncing all N repos." under `All repos`, so the
+                  same viewport contradicted itself on a privacy question. State
+                  the mechanism, which is true in both modes. */}
+              <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
                 <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
-                  {memoryBusy === 'docs' ? 'Indexing…' : docsIndexed ? 'Re-index docs' : 'Index docs'}
+                  {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
                 </button>{' '}
-                {docsIndexed ? 'to refresh indexed docs.' : 'to bring your repo docs in as memory sources.'}
+                {docsIndexed ? 'to refresh your synced docs.' : 'to bring docs from your repositories into your Organization.'}
               </p>
             </>
           )}
@@ -15043,10 +15118,8 @@ function MemorySources(props) {
         <div className="toggle-body">
           <h4>Agent session recording</h4>
           <p>
-            When on, sessions from machines that opted in — Claude Code, Codex
-            and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine
-            with the extension installed — are filed to your Organization's
-            graph as memory sources{onToggleCaptureExtract
+            When on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to your Organization's
+            graph as memory sources. Past chats are not imported automatically{onToggleCaptureExtract
               ? '; whether they are also extracted into memory is controlled below.'
               : '.'}
           </p>
@@ -15276,16 +15349,16 @@ function GithubIndexStatus({ job, now }) {
     // #1894: live progress line (elapsed + repos + ETA from REAL signal —
     // ETA suppressed until progress > 0, never fabricated).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Indexing… · ${line}` : 'Indexing in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Syncing… · ${line}` : 'Syncing in progress…'}</p>
   }
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
     const beyond = job.issues_beyond_window ? `; ${job.issues_beyond_window} issues beyond window` : ''
-    const quota = job.quota_hit ? ' (plan quota reached — index more later)' : ''
-    return <p className="dim small" aria-live="polite">Indexing complete{repos}{beyond}{quota}.</p>
+    const quota = job.quota_hit ? ' (plan quota reached — sync more later)' : ''
+    return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.</p>
   }
   if (job.status === 'failed') {
-    return <p className="error small" role="alert">Indexing failed — {job.error || 'retry'}</p>
+    return <p className="error small" role="alert">Sync failed — {job.error || 'retry'}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>
@@ -15305,7 +15378,7 @@ function DocsIndexStatus({ job, now }) {
     // review P2-10: 'starting' is the pre-POST state — same in-progress line.
     // #1894: live progress line (elapsed + repos + ETA).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Docs indexing… · ${line}` : 'Indexing docs in progress…'}</p>
+    return <p className="dim small" aria-live="polite">{line ? `Docs syncing… · ${line}` : 'Syncing docs in progress…'}</p>
   }
   if (job.status === 'completed') {
     const quota = job.quota_hit ? ' (plan quota reached)' : ''
@@ -15321,7 +15394,7 @@ function DocsIndexStatus({ job, now }) {
         : /in[- ]flight|already running/i.test(err)
           ? 'a docs job is already running'
           : 'retry'
-    return <p className="error small" role="alert">Docs indexing failed — {reason}</p>
+    return <p className="error small" role="alert">Docs sync failed — {reason}</p>
   }
   if (job.status === 'expired') {
     return <p className="dim small" aria-live="polite">Status expired — re-check</p>

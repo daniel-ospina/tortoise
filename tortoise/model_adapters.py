@@ -566,7 +566,22 @@ def _http_response_body(exc: BaseException) -> str:
     and ``urllib.error.HTTPError`` is itself file-like (``.read()``). This
     never raises (a body-read failure must not mask the ORIGINAL provider
     error) and never hides a real status: no recoverable body → "" — which
-    is why a signature-less 403 stays fatal."""
+    is why a signature-less 403 stays fatal.
+
+    ⛔ CACHED (#16025). ``urllib.error.HTTPError.read()`` DRAINS the stream, so a
+    SECOND read returns ``b""``. Two consumers ask about the same exception on the
+    same pass — ``is_billing_exhausted`` (is this a billing cliff?) and
+    ``is_key_limit_403`` (did this lane fail over?) — so without this cache the
+    second question sees no body and answers ``False`` for a key-limit 403 the
+    first question just classified as billing. That is not a hypothetical: it is
+    the shape that made ``RoutingModel`` fail over and then report
+    ``has_alternative=False`` on the same refusal. The cache is best-effort — a
+    slotted or immutable exception simply cannot hold it, and the behaviour falls
+    back to the single-read semantics.
+    """
+    cached = getattr(exc, "_cached_http_body", None)
+    if isinstance(cached, str):
+        return cached
     try:
         for obj in (getattr(exc, "response", None), exc):
             if obj is None:
@@ -578,12 +593,19 @@ def _http_response_body(exc: BaseException) -> str:
         if callable(read):
             raw = read()
             if isinstance(raw, (bytes, bytearray)):
-                return bytes(raw).decode("utf-8", "replace").lower()
+                return _cache_http_body(exc, bytes(raw).decode("utf-8", "replace").lower())
             if isinstance(raw, str):
-                return raw.lower()
+                return _cache_http_body(exc, raw.lower())
     except Exception:  # a body-read failure must never mask the provider error
         return ""
     return ""
+
+
+def _cache_http_body(exc: BaseException, body: str) -> str:
+    """Remember a drained body on the exception (best-effort, never raises)."""
+    with contextlib.suppress(Exception):
+        exc._cached_http_body = body
+    return body
 
 
 def _is_network_oserror(exc: BaseException) -> bool:
@@ -699,7 +721,8 @@ def is_billing_exhausted(exc: BaseException) -> bool:
 
 
 def _alert_provider_billing_exhausted(adapter, exc: BaseException,
-                                      pool_size: int) -> None:
+                                      pool_size: int = 1, *,
+                                      has_alternative: bool | None = None) -> None:
     """Best-effort #3873 operator alert for an observed billing exhaustion.
 
     The provider's own refusal (402 / key-limit 403) is the trigger — an
@@ -711,18 +734,30 @@ def _alert_provider_billing_exhausted(adapter, exc: BaseException,
 
     Never raises and never changes the request's outcome: the whole dispatch —
     including the import — is inside the ``try``, so a missing/broken alert
-    plane cannot turn a rotation into a 500. ``has_alternative`` records whether
-    ANOTHER lane was configured (``False`` = the refusal is about to be raised);
-    it says nothing about whether a later lane also refuses.
+    plane cannot turn a rotation into a 500.
+
+    ``has_alternative`` records whether ANOTHER lane was configured (``False`` =
+    the refusal is about to be raised); it says nothing about whether a later lane
+    also refuses. Two callers pass it, and they know different things:
+
+    * ``RotatingModel`` knows its POOL SIZE, and ``pool_size > 1`` is exactly the
+      question "is there another lane" — so it leaves ``has_alternative=None`` and
+      the pool size decides (unchanged behaviour).
+    * ``RoutingModel._call`` knows whether THIS call site has a lane to fail over
+      to (:func:`RoutingModel.complete` decides that), so it passes the answer
+      explicitly (#16025). The pool-size default would be wrong there: a routing
+      deployment's ``pool_size`` is 1 even with a fallback configured.
     """
     try:
         from tortoise.operator_alert import alert_provider_billing_exhausted
 
+        resolved = (pool_size > 1 if has_alternative is None
+                    else bool(has_alternative))
         alert_provider_billing_exhausted(
             getattr(adapter, "provider", "") or "",
             exc,
             status=_http_status(exc),
-            has_alternative=pool_size > 1,
+            has_alternative=resolved,
         )
     except Exception:
         _logger.warning(
@@ -1162,7 +1197,14 @@ class RoutingModel:
 
     Exposes the capture meta contract (D8): ``provider`` (the configured
     primary), ``route``/``last_route`` (the active / most-recent route),
-    ``failover_used``, ``errors`` (classified exception traces)."""
+    ``failover_used``, ``errors`` (classified exception traces).
+
+    #16025: a billing exhaustion observed HERE (402 / key-limit 403) also
+    dispatches the ``PROVIDER_BILLING_EXHAUSTED`` operator alert — from
+    :meth:`_call`, once, so a failover cannot double-alert. This is the path
+    hosted production actually runs (2 configured keys ⇒ ``RoutingModel``, not
+    ``RotatingModel``), and it made the #3873 record unreachable in production.
+    The alert is advisory only: the 402 no-failover rule above is UNCHANGED."""
     def __init__(self, primary, fallback=None, *, cooldown_s: float = 300.0):
         self.primary = primary
         self.fallback = fallback
@@ -1228,7 +1270,13 @@ class RoutingModel:
                               max_tokens=max_tokens)
         try:
             return self._call(self.primary, system, user, failover=False,
-                              max_tokens=max_tokens)
+                              max_tokens=max_tokens,
+                              # #16025: THIS site is the only one whose refusal
+                              # can still continue the call — a key-limit 403
+                              # fails over to the fallback below. A bare 402 does
+                              # NOT (#1987/#1509), and `has_alternative` records
+                              # that truthfully (see _call).
+                              can_failover=self.fallback is not None)
         except BaseException as e:  # noqa: BLE001, RUF100 — classify first
             self.errors.append(f"{type(e).__name__}: {e}")
             # #4960, in one line: RoutingModel fails over ONLY on the 403
@@ -1258,11 +1306,29 @@ class RoutingModel:
                               max_tokens=max_tokens)
 
     def _call(self, adapter, system: str, user: str, *, failover: bool,
-              max_tokens: int | None = None) -> str:
+              max_tokens: int | None = None,
+              can_failover: bool = False) -> str:
         self._in_flight = adapter  # #2339: who is serving right now
         try:
             out = adapter.complete(system=system, user=user,
                                    max_tokens=max_tokens)
+        except BaseException as e:  # noqa: BLE001, RUF100 — classify, then re-raise
+            # #16025: the ONE alert site for this wrapper. Before it, the #3873
+            # record was reachable only from ``RotatingModel`` — which needs >= 3
+            # providers, while the Fly deployment configures 2 and therefore runs
+            # RoutingModel. So production's actual path filed ZERO incidents on the
+            # cliff it was built to report. One site (here) rather than four (one
+            # per caller) is what keeps a failover from double-alerting.
+            #
+            # The alert is ADVISORY and changes nothing: the exception is re-raised
+            # untouched, so #1987/#1509's bare-402 no-failover decision is exactly
+            # where it was. Only the ROUTING continuation differs between the
+            # calls, and that is reported as `has_alternative`.
+            if is_billing_exhausted(e):
+                _alert_provider_billing_exhausted(
+                    adapter, e,
+                    has_alternative=bool(can_failover and is_key_limit_403(e)))
+            raise
         finally:
             self._in_flight = None
         if adapter is self.primary:

@@ -297,8 +297,20 @@ def batch_for(case: dict) -> dict:
       ``{"role", "content"}`` turns when both sides are one author), then
       ``extractor_v2._edus_from_conversation``, then
       ``extractor_v2.stamp_batch_source_identity(..., session_id=f"eval-{id}")``. Each
-      point carries the ``quote`` / ``source_turn_id`` the OUTPUT_CONTRACT shape carries,
-      so ``_resolve_source_turn`` anchors it to its turn the way a real point is anchored.
+      point carries the ``quote`` the OUTPUT_CONTRACT shape carries, so the capture's own
+      verbatim-quote anchor resolves it to its turn the way a real point's is resolved.
+
+    ⛔ **THE PRECONDITION, STATED PLAINLY: THE MULTI-SOURCE ARM NEEDS A CALLER THAT LABELS
+    TURNS.** A capture is a conversation, and the default conversation contract is
+    ``{"role", "content"}`` (what the capture spool writes —
+    ``capture_spool._serialise_turn``), so a DEFAULT capture is ONE source and Guard 5
+    correctly cannot fire on it — there is no second source to disagree. The gate is reachable
+    exactly when a caller states a turn's OR an item's identity (``doc_id`` > ``source_id`` >
+    ``source_ref``), which is the contract `extractor_v2._PROVENANCE_KEYS` now reads — an
+    explicit identity on one item alone already makes the batch name two sources. This shape
+    models that caller, because it is the only shape on which the cross-source question is
+    decidable at all; the plain-turn capture is the single-source answer (``session:<id>``),
+    and the eval's one-author cases are it.
 
     ⛔ BEFORE ``#15892`` THE ``production`` SHAPE STAMPED NOTHING, and that was a
     MEASUREMENT of the shipped path, not a modelling choice: the capture handed
@@ -357,9 +369,11 @@ def batch_for(case: dict) -> dict:
         {"role": "user", "content": case["b"],
          **(({"doc_id": _doc("b")}) if _doc else {})},
     ]
-    # ⛔ The OUTPUT_CONTRACT fields a real point carries (§`quote` is the anchor E3
-    # resolves against; `source_turn_id` is the model's ADVISORY index), so the stamping is
-    # exercised through `_resolve_source_turn` rather than handed an already-labelled item.
+    # ⛔ The OUTPUT_CONTRACT fields a real point carries (§`quote` is the anchor the
+    # capture's own stamping resolves against; `source_turn_id` is the model's ADVISORY
+    # index, which `stamp_batch_source_identity` never consults), so the item is stamped by
+    # a UNIQUE VERBATIM quote match rather than handed an already-labelled one — and a
+    # quote that matches more than one source is left unstated instead of pinned.
     raw_batch = {
         "points": [
             {"content": case["a"], "about_entities": [entity["name"], *resolved],
@@ -374,20 +388,23 @@ def batch_for(case: dict) -> dict:
         raw_batch, edus, session_id=f"eval-{case['id']}")
 
 
-def scopes_for(case: dict) -> list[dict]:
-    """The case's scopes, built by the PRODUCTION candidate generators.
+def scopes_of_batch(batch: dict, case: dict) -> list[dict]:
+    """The case's scopes over an ALREADY-STAMPED batch — the PRODUCTION generators.
 
-    ``dispatch_connections`` builds the scopes with
+    ``dispatch_connections`` builds its scopes with
     :func:`~tortoise.connection_dispatch.nand_candidates` over the capture batch —
     the recall-first set (``shared_constraint`` → ``shared_question`` → the rest),
     NOT :func:`question_scope` alone, which is only its exact-entity-set generator.
-    Calling that generator directly (this function's previous shape) let the eval ask
+    Calling that generator directly (an earlier shape of this file) let the eval ask
     and answer a pair production never forms, and left the ``shared_constraint``
     generator, the content-duplicate skip and the declared-cardinality hint
-    unexercised — a false-PASS class for any future case, and a review finding on
-    this PR.
+    unexercised — a false-PASS class for any future case.
+
+    ⛔ ONE entry point, taking the SAME batch the caller then passes to
+    ``triage_pairs``. A convenience wrapper that re-stamps the case would silently drop
+    the batch's ``_multi_source`` marker and grade the case on the row-derived fallback —
+    the eval/production divergence this PR is fixing (#16005 review).
     """
-    batch = batch_for(case)
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
     return connection_dispatch.nand_candidates(
         batch, batch["entities"], constraints=constraints)
@@ -467,9 +484,16 @@ def verdict_for(case: dict, mechanism: str = "none", *,
                 decider=None, escalate=None) -> dict:
     """ONE case through ``triage_pairs`` — the row this eval reports."""
     constraints = CONSTRAINTS.get(str(case.get("constraint") or ""), ())
+    #: ⛔ THE BATCH'S OWN EVIDENCE, not only what the rows can be asked (#16005 review):
+    #: a pair whose two sides are BOTH unstated carries no `source_ref` for the row-derived
+    #: fallback to read, so an eval case of exactly the shape the guard now refuses would be
+    #: graded on the old both-unstated arm while production refuses it. Read the same fact
+    #: `dispatch_connections` reads, and keep the fallback when the marker is absent.
+    batch = batch_for(case)
     verdicts, stats = connection_dispatch.triage_pairs(
-        scopes_for(case), decider=decider, escalate=escalate,
-        constraints=constraints)
+        scopes_of_batch(batch, case), decider=decider, escalate=escalate,
+        constraints=constraints,
+        multi_source=bool(batch.get("_multi_source")) or None)
     verdict = verdicts[0] if verdicts else {}
     return {
         "id": case["id"],

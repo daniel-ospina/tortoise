@@ -602,6 +602,12 @@
         "verify-legal"
       ]
     ],
+    "watch": [
+      [
+        "provider-balance-watch.yml",
+        "watch"
+      ]
+    ],
     "website-functions-typecheck": [
       [
         "ci.yml",
@@ -625,7 +631,7 @@
       ]
     ]
   },
-  "gate_digest": "3031bf91c2e4c053ef9ce2ad69dd63cc0bf7642639ecc708883519924f8c6832",
+  "gate_digest": "7b72e804d89ef171ff0a998261fccabae95b71593244f630906467c7b284e471",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -653,5 +659,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-12T14:52:08Z"
+  "verified_at": "2026-12-13T00:01:50Z"
 }

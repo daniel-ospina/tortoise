@@ -50,7 +50,7 @@ export function docsSourceOn(state, wantOn) {
   )
 }
 
-// Docs indexed label: "Indexed" always (truthful ON-state), with the
+// Docs synced label: "Last synced" always (truthful ON-state), with the
 // relative-time suffix ONLY when a persisted timestamp exists (legacy
 // indexed teams have no timestamp — honest omission, no fabricated time).
 // Deliberately does NOT depend on githubConnected — the label is a
@@ -58,14 +58,14 @@ export function docsSourceOn(state, wantOn) {
 // SEMANTICS (parity with the github_docs_indexed bool): the timestamp is
 // stamped whenever indexing "made progress" (>=1 repo processed) — incl.
 // quota-partial / mid-walk-error runs that the job card shows as failed.
-// The label reads "Indexed · just now" beside a failed card on purpose:
+// The label reads "Last synced · just now" beside a failed card on purpose:
 // content WAS indexed before the run errored (resumable-cursor behavior,
 // same claim the bool already made pre-#1894). The job card is the
 // failure surface; this label is the progress surface.
 export function docsIndexedLabel(state, nowMs) {
   if (!state || !state.github_docs_indexed) return null
   const rel = formatRelativeTime(state.github_docs_indexed_at, nowMs)
-  return rel ? `Indexed · ${rel}` : 'Indexed'
+  return rel ? `Last synced · ${rel}` : 'Synced'
 }
 
 // Elapsed seconds from the job dict (epoch started_at/created_at — the

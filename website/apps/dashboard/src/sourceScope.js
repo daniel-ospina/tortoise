@@ -131,11 +131,11 @@ export function repoScopeSummary({ mode, selectedCount, totalCount, reposLoaded 
       return 'No repos selected — pick at least one repo, or switch to All repos. '
         + 'Your saved selection is kept until you do.'
     }
-    return `Indexing ${selectedCount} selected repo${selectedCount === 1 ? '' : 's'}.`
+    return `Syncing ${selectedCount} selected repo${selectedCount === 1 ? '' : 's'}.`
   }
   return reposLoaded && totalCount > 0
-    ? `Indexing all ${totalCount} repo${totalCount === 1 ? '' : 's'}.`
-    : 'Indexing all repos.'
+    ? `Syncing all ${totalCount} repo${totalCount === 1 ? '' : 's'}.`
+    : 'Syncing all repos.'
 }
 
 // #16014: once the scoped repo list has loaded cleanly, display its length so

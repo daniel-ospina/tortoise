@@ -1792,9 +1792,9 @@ const COPY_READ_CENSUS = Object.freeze({
   // `DECIDE_PROMPT` (the end page's copyable block) and `COPY_PROMPT_LABEL` (the
   // one control that copies it). Both are live reads of a rendered string — the
   // #3802 reason this census exists.
-  // #15763 (amending #14907 wave 3): Step 5 renders the 3-option starter prompt
-  // switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`) and the
-  // 1-line payoff note (`DECIDE_PAYOFF_NOTE`).
+  // #15763 (amending #14907 wave 3): Step 5 renders the starter prompt
+  // switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`; 4 options
+  // since #16018) and the 1-line payoff note (`DECIDE_PAYOFF_NOTE`).
   DECIDE_PROMPT_OPTIONS: [3, 0],
   DECIDE_PAYOFF_NOTE: [1, 0],
   // #14907 wave 3 adds the advance warning's diagnosis prompt: ALSO a live read of
