@@ -631,19 +631,22 @@ kill_timeout = 30
   # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
   # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
   # `ResidencyDeclaration.covers()` is False for every key from that write on.
-  # A zero-hit armed read is therefore MARKED `not-hot`, and an honestly-empty
-  # one is reported `status: degraded` (`residency.apply_residency`), not
-  # `empty` — the §17.2 rule that a partial store may never serve a miss as
-  # absence. The marker rides as a TOP-LEVEL `residency` field on the response
-  # (`hosted_api.py`) whenever a verdict was reached.
+  # A ZERO-HIT armed read is therefore MARKED `not-hot` (a read that returns rows
+  # is `hot` — `residency.mark_residency` short-circuits on `hits > 0`), and a
+  # zero-hit one is reported `status: degraded` UNLESS the record answered and
+  # held nothing too (`record_consulted`), which keeps `empty` — the §17.2 rule
+  # that a partial store may never serve an unconsulted miss as absence. The
+  # marker rides as a TOP-LEVEL `residency` field (`hosted_api.py`) whenever a
+  # verdict was reached.
   #
   # ⛔ THE DOOR THAT ROUTES A SET-READ TO THE RECORD IS THE TEXT LEG, not armed
   # here: `record_lexical.set_read_route` is reached only under
   # `record_lexical.armed()` (`TORTOISE_RECORD_TEXT_LEG`, above). So on THIS
-  # deployment a swept graph's set-reads are MARKED `not-hot` rather than faulted
-  # in. The traversal seed (`_fault_in_seed`) and the dense leg
-  # (`_fault_in_missing`, which keys on ids the graph could not describe) fault
-  # in through their own doors and do not read the declaration.
+  # deployment a swept graph's zero-hit set-reads are MARKED `not-hot` rather
+  # than faulted in. Two doors fault in regardless of this declaration and are
+  # unaffected: the traversal seed (`_fault_in_seed`, which does read it) and the
+  # dense leg (`_fault_in_missing`, which does not — it keys on ids the graph
+  # could not describe).
   #
   # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
   # before arming, because it prices a sweep: `residency.clear_residency` is the
