@@ -234,7 +234,7 @@ function gridOpening() {
     const opening = node.openingElement
     return hasClass(node, 'integrations-grid')
       && !overriddenAfter(node, 'className')
-      && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
+      && staticAttributeValue(opening, 'aria-label') === 'Data sources'
   })
   return grids.length === 1 ? grids[0].node : undefined
 }
@@ -612,9 +612,10 @@ test('#14907 w3: the done step is the success screen and holds NO navigation', (
     'the way back to the sources belongs to the connection report, which is gone')
   assert.doesNotMatch(branch, /!githubConnected/,
     'the incomplete-setup variant is gone with its sentence')
-  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the 3-chip
-  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`)
-  // plus the 1-line persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`).
+  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the
+  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`;
+  // 4 chips since #16018) plus the 1-line persistent-memory payoff note
+  // (`DECIDE_PAYOFF_NOTE`).
   assert.match(branch, /DECIDE_PROMPT_OPTIONS/,
     'the end page renders the starter prompt switcher options')
   assert.match(branch, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
@@ -684,13 +685,56 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
     'the sr-only region still renders the announced string, in a LIVE branch')
 })
 
+test('#16013: the tooltip tiles BIND their description and expose a real tooltip role', () => {
+  // The user-observable contract is two structural facts about the RENDERED tree:
+  // the tile's `aria-describedby` resolves to the tooltip element, and that
+  // element's `role="tooltip"` is not inert. Both are decided on the AST, because
+  // every text pin ever written is satisfied by the mutant that motivated this
+  // test: a `role="tooltip"` nested INSIDE the `<button>` — `<button>` is
+  // `Children Presentational: true` (WAI-ARIA 1.2), so that tooltip never reaches
+  // an accessibility tree — and by an `aria-describedby` naming an id that no
+  // element carries, which no source scan can see at all.
+  const ast = mainAst()
+  const attrExprName = (node, name) => {
+    const attr = node.openingElement.attributes.find((a) =>
+      a.type === 'JSXAttribute' && a.name.name === name)
+    const value = attr && attr.value
+    return value && value.type === 'JSXExpressionContainer' && value.expression.type === 'Identifier'
+      ? value.expression.name
+      : null
+  }
+  const tooltips = jsxElementsNamed(ast, 'span').filter(({ node }) => node.openingElement.attributes.some((a) =>
+    a.type === 'JSXAttribute' && a.name.name === 'role'
+      && a.value && a.value.type === 'StringLiteral' && a.value.value === 'tooltip'))
+  assert.equal(tooltips.length, 1,
+    'the grid renders exactly one `role="tooltip"` element (it repeats per tooltip-bearing tile)')
+  const [{ node: tooltip, ancestors }] = tooltips
+  assert.ok(!ancestors.some((a) => a.type === 'JSXElement' && a.openingElement.name.name === 'button'),
+    'the tooltip must NOT be a descendant of the tile `<button>` — the role is presentational there')
+  const tooltipIdName = attrExprName(tooltip, 'id')
+  assert.ok(tooltipIdName, 'the tooltip carries an `id` expression that the tile can reference')
+  assert.match(mainCode.slice(tooltip.start, tooltip.end), /\{t\.tooltip\}/,
+    'the tooltip renders the tile metadata\'s own `tooltip` text')
+  const describedBy = jsxElementsNamed(ast, 'button').filter(({ node }) =>
+    attrExprName(node, 'aria-describedby') === tooltipIdName)
+  assert.equal(describedBy.length, 1,
+    `exactly one tile button names aria-describedby={${tooltipIdName}} — the id the tooltip actually sets`)
+  // The association lives on the tile at ALL, and no `title` rides along: `title`
+  // is consulted only where no `aria-describedby` exists, so carrying both made
+  // the browser paint a second, native tooltip with the same words (verified
+  // against the WAI-ARIA APG tooltip pattern, whose description precedence the
+  // HTML-AAM accname computation follows).
+  assert.equal((mainCode.match(/\btitle=\{t\.tooltip/g) || []).length, 0,
+    'no `title` duplicate of the tooltip — aria-describedby wins and the native tooltip is pure noise')
+})
+
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
   // …and located by AST, not by spelling: `<ul` + its two STATIC attributes, so
   // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
   // class is judged on the element rather than on its formatting (#14960 cycles
   // 5-6: a reflow reddened the same three rows a DELETED grid does).
   assert.ok(gridOpening(),
-    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
+    'exactly one `<ul className="integrations-grid" aria-label="Data sources">` — the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -718,7 +762,7 @@ function gridSlice(source) {
   // slicing at the wrong byte.
   assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
   const grid = gridOpening()
-  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Memory sources">`)')
+  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Data sources">`)')
   const start = grid.start
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness

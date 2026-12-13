@@ -128,7 +128,7 @@ test('#16014: repoScopeMode, deselection summary, and persist/run gates prevent 
   assert.equal(canRunScopedIndex({ repos: [] }), true)
   assert.equal(
     repoScopeSummary({ mode: REPO_SCOPE_ALL, selectedCount: 0, totalCount: 18, reposLoaded: true }),
-    'Indexing all 18 repos.',
+    'Syncing all 18 repos.',
   )
 
   // Switching to "Select specific repos" starts at 0 selected — does NOT auto-select all repos
@@ -149,13 +149,13 @@ test('#16014: repoScopeMode, deselection summary, and persist/run gates prevent 
   assert.equal(isScopePersistable({ repos, mode: REPO_SCOPE_SELECTED }), true)
   assert.equal(
     repoScopeSummary({ mode: REPO_SCOPE_SELECTED, selectedCount: repos.length, totalCount: 18, reposLoaded: true }),
-    'Indexing 2 selected repos.',
+    'Syncing 2 selected repos.',
   )
   repos = toggleScopeRepo(repos, 'podcast', false)
   assert.deepEqual(repos, ['marketing'])
   assert.equal(
     repoScopeSummary({ mode: REPO_SCOPE_SELECTED, selectedCount: repos.length, totalCount: 18, reposLoaded: true }),
-    'Indexing 1 selected repo.',
+    'Syncing 1 selected repo.',
   )
   repos = toggleScopeRepo(repos, 'marketing', false)
   assert.deepEqual(repos, [])

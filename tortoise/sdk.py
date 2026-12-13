@@ -23096,14 +23096,9 @@ class TortoiseSDK:
         _fingerprint: str | None = None
         _fingerprint_hit: dict | None = None
         if document_fingerprint is None:
-            # #4097: the DECLARED truthy contract, not a private copy of it. The
-            # ad-hoc `in ("1", "true", "yes")` this replaced was a third
-            # vocabulary (V3: no `on`), which made the operator-documented
-            # `TORTOISE_DOCUMENT_FINGERPRINT=on` silently do nothing while the
-            # same spelling worked on every knob that already routed through the
-            # contract.
             document_fingerprint = is_truthy(
-                os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT"))
+                os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT", "")
+            )
         if document_fingerprint and not force_reextract and conversation:
             try:
                 from tortoise.dedup_service import (

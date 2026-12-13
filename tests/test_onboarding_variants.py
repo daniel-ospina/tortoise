@@ -1207,9 +1207,9 @@ def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
         "the committed rendered snapshot is stale — regenerate it with "
         "`cd website/apps/dashboard && node scripts/gen-wizard-prompts-snapshot.mjs`")
     sentence = snap["onboardingInstructions"]
-    assert sentence.startswith("Onboarding is instructions, not a skill"), (
-        "the shared onboarding sentence must say onboarding is INSTRUCTIONS, "
-        "not a skill")
+    assert "do not install them as a skill" in sentence.lower() and "instructions" in sentence.lower(), (
+        "the shared onboarding sentence must state that setup instructions are "
+        "read once and not installed as a skill")
     assert url in sentence, (
         "the shared onboarding sentence must name the served instructions "
         "document — that is what makes onboarding reachable with no skill "
