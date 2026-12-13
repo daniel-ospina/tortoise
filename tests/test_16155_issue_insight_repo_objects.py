@@ -262,6 +262,61 @@ class TestImportedIssuesAreRecognized:
             "the position axis wins over the leftover legacy word")
 
 
+class TestTheLedgerSeesOnlyRealReads:
+    """#7983: an internal population scan is not usage; a served hit is.
+
+    Replaces the deleted source census in `tests/test_read_ledger.py`
+    (`test_the_internal_readers_pass_record_reads_false`, which pinned
+    `len(sites) >= 10` in `sdk.py`). That test constrained HOW the readers are
+    built — it reddened when #16155 removed the dead observation query — while
+    the claim it stood for is about OUTCOMES: an internal population scan or a
+    candidate pool must not inflate the hot fraction, and a row the caller is
+    actually served must. This measures both through the ledger itself.
+    """
+
+    def test_internal_readers_do_not_inflate_usage_but_a_served_hit_counts(
+            self, imported, tmp_path, monkeypatch):
+        import json
+
+        ledger = tmp_path / "read-ledger.jsonl"
+        monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+        sdk = imported
+        decision = sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+
+        def read_events() -> list[dict]:
+            if not ledger.exists():
+                return []
+            return [event for event in map(json.loads,
+                                           ledger.read_text().splitlines())
+                    if event.get("event") == "read"]
+
+        # (a) A query that matches NO Point still runs BOTH internal stages: the
+        # repo aggregate (2 imported issues) and the candidate pool. Neither is
+        # usage, so the ledger must record no read — the aggregate counts Objects
+        # and the pool opted out (`_record_reads=False`).
+        unrelated = sdk._issue_insight(title="xylophone quokka", repo="acme/widget")
+        assert unrelated["repo_stats"]["prior_issues"] == 2, (
+            "precondition: the repo aggregate RAN — "
+            f"got {unrelated['repo_stats']!r}")
+        assert read_events() == [], (
+            "an internal population scan is not a read of the caller's rows: "
+            f"{read_events()!r}")
+
+        # (b) The SAME graph, a query the caller is SERVED an answer for: the
+        # surviving hit IS usage, and it is recorded exactly once (the wider
+        # candidate pool that produced it is not).
+        served = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+        assert served["data_points"], served["data_points"]
+        keys = [event.get("key") for event in read_events()]
+        assert keys == [decision["id"]], (
+            "exactly the served hit is recorded — the pool that produced it is "
+            f"not usage, got {keys!r}")
+
+
 class TestScoping:
     def test_no_cross_repo_bleed(self, imported):
         """`acme/widget` must not match `acme/widgets` (the prefix terminator)."""

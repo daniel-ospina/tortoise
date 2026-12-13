@@ -1117,27 +1117,15 @@ def test_the_funnel_does_not_import_the_ledger_unless_the_flag_is_set():
     assert flag_at < import_at
 
 
-def test_the_internal_readers_pass_record_reads_false():
-    """A CENSUS, not an invariant: the call sites are not driven by fixtures.
-
-    Deleting one of these arguments leaves every behavioural test green — the
-    sites are population scans and candidate pools — so their presence is pinned
-    here. The count is a FLOOR on purpose: a new pool reader should add a site,
-    not turn this red.
-    """
-    root = Path(__file__).resolve().parents[1] / "tortoise"
-    src = (root / "sdk.py").read_text()
-    sites = [ln for ln in src.splitlines() if ln.strip().startswith("_record_reads=False")]
-    assert len(sites) >= 10, sites
-    # The three functions that accept the flag (query, the FTS funnel, the tag
-    # accessor): a new one is fine, losing one is not.
-    assert src.count("_record_reads: bool = True") >= 3, "query / funnel / tag accessor"
-    assert (
-        "session_continuity.py"
-        and "_record_reads=False" in (root / "session_continuity.py").read_text()
-    )
-    # The extractor's link-before-create prior is a write-path self-read.
-    assert "_record_reads=False" in (root / "extractor_v2.py").read_text()
+# ⛔ `test_the_internal_readers_pass_record_reads_false` (a source CENSUS pinning
+# `len(sites) >= 10` in sdk.py) was DELETED by #16155. It reddened on a
+# legitimate change — removing the dead `_query(kind="observation", …)` repo stage
+# — and its only repair was re-pinning the number: a test that constrains HOW the
+# code is built, not what it does (owner ruling, 2026-12-03; AGENTS.md "Tests
+# prove the product works"). Its genuine claim — an internal population scan or
+# candidate pool is NOT usage, while a real read IS — is now measured
+# BEHAVIOURALLY through the read ledger in
+# `tests/test_16155_issue_insight_repo_objects.py::test_internal_readers_do_not_inflate_usage_but_a_served_hit_counts`.
 
 
 def test_an_unknown_tenant_with_the_env_path_does_not_crash(tmp_path, monkeypatch, capsys):

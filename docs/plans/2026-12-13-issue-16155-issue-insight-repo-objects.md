@@ -136,6 +136,25 @@ See the `<!-- research: v1 -->` comment on #16155. Decisions this supports:
    private FalkorDB; mutation-prove the fail-closed arms: delete the object-count gate → the
    "wrong repo" test reddens; delete the empty-graph object count → the zero-Points E2E reddens;
    delete the `_STATUS_TO_STATE` arm → the position-less legacy-row assertion reddens.
+5. **The one pre-existing test this change legitimately reddens — DELETED, not re-pinned.**
+   `tests/test_read_ledger.py::test_the_internal_readers_pass_record_reads_false` was a SOURCE
+   CENSUS: `len([ln for ln in sdk.py if ln.strip().startswith("_record_reads=False")]) >= 10`.
+   Removing the dead `_query(kind="observation", …)` repo stage removes one of those argument
+   lines, so the floor reddens — and its only repair would be re-pinning `9`, which is the
+   re-pin treadmill AGENTS.md's test rule names (the count constrains HOW the readers are built,
+   never what they do; a legitimate re-arrangement reddens it while a lost property stays green).
+   **Classification:** `design-pin / census` (not behaviour, not a contract surface) → delete.
+   **Timing (measured before deleting, per "Measure before deleting"):** the deleted body is one
+   `Path.read_text()` of `sdk.py` + a line scan = **0.026 s** average over 20 runs; the whole
+   `tests/test_read_ledger.py` file runs **5.90 s** of test time (11 s wall incl. lane start), so
+   the deletion buys no meaningful CI time — it is a correctness-of-the-test decision, not a speed
+   one. Its genuine claim is re-measured BEHAVIOURALLY in
+   `tests/test_16155_issue_insight_repo_objects.py::TestTheLedgerSeesOnlyRealReads`: with the read
+   ledger armed, an `_issue_insight` call whose internal stages RAN (repo aggregate = 2 imported
+   issues, candidate pool) records **no** `read` event, while the same graph's SERVED hit is
+   recorded exactly once. A second, separate `main`-red test in that file
+   (`test_key_fields_match_the_record_identity_contract`: `Concept: id` missing from
+   `read_ledger.KEY_FIELDS`) is pre-existing, untouched by this change, and filed as **#16160**.
 
 ## 8. Rounds
 
