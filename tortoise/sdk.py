@@ -35757,32 +35757,7 @@ class TortoiseSDK:
         from .concept_cache import ConceptCache
 
         cache = ConceptCache.load_from_graph(proj.g)
-        tag_str = str(tag).strip()
-        if not tag_str:
-            return []
-        roots = []
-        if tag_str.startswith("cpt_"):
-            rec = cache.get_concept(tag_str)
-            if rec is not None:
-                roots.append(rec)
-        if not roots:
-            roots = list(
-                cache.resolve_by_label(tag_str, include_draft=False, include_superseded=True)
-            )
-        expanded: set[str] = set()
-        for root in roots:
-            cur = root
-            seen_sup = {cur.id}
-            while cur is not None and cur.status == "superseded" and cur.superseded_by:
-                if cur.superseded_by in seen_sup:
-                    cur = None
-                    break
-                seen_sup.add(cur.superseded_by)
-                cur = cache.get_concept(cur.superseded_by)
-            if cur is None or cur.status != "live":
-                continue
-            expanded |= set(cache.read_filter_concepts(cur.id, include_superseded=False))
-        return sorted(expanded)
+        return sorted(cache.resolve_filter_concepts_for_label(tag))
 
     def _query_points_by_tag(self, tag: str, *,
                             entity_type: str = "point",

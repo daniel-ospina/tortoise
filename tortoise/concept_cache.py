@@ -731,6 +731,41 @@ class ConceptCache:
                     queue.append(nxt)
         return frozenset(visited)
 
+    def follow_superseded(self, concept_id: str) -> ConceptRecord | None:
+        """Follow ``superseded_by`` links from *concept_id* to its live survivor."""
+        cur = self._concepts.get(concept_id)
+        seen: set[str] = {concept_id}
+        while cur is not None and cur.status == "superseded" and cur.superseded_by:
+            if cur.superseded_by in seen:
+                return None
+            seen.add(cur.superseded_by)
+            cur = self._concepts.get(cur.superseded_by)
+        if cur is None or cur.status != "live":
+            return None
+        return cur
+
+    def resolve_filter_concepts_for_label(self, tag: str) -> frozenset[str]:
+        """Resolve *tag* (ID or label) to downward ``BROADER*`` + ``EXACT_MATCH`` live Concept IDs."""
+        tag_str = str(tag).strip()
+        if not tag_str:
+            return frozenset()
+        roots: list[ConceptRecord] = []
+        if tag_str.startswith("cpt_"):
+            rec = self.get_concept(tag_str)
+            if rec is not None:
+                roots.append(rec)
+        if not roots:
+            roots = list(
+                self.resolve_by_label(tag_str, include_draft=False, include_superseded=True)
+            )
+        expanded: set[str] = set()
+        for root in roots:
+            cur = self.follow_superseded(root.id)
+            if cur is None:
+                continue
+            expanded |= set(self.read_filter_concepts(cur.id, include_superseded=False))
+        return frozenset(expanded)
+
     def expand_membership(
         self,
         concept_id: str,
