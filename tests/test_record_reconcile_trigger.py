@@ -969,11 +969,13 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
     padded = f" {name} "
     namespace = name
     duplicate = False
+    page_size = 2
+    owner = "o"
     status = "active"
 
     def lookup(*args, filters, **kwargs):
         row = {"id": name.removeprefix("org_o_"), "namespace": namespace,
-               "org_id": "o", "status": status}
+               "org_id": owner, "status": status}
         rows = [row]
         if duplicate:
             rows.append({**row, "id": "g_87654321", "status": "active"})
@@ -981,7 +983,7 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
 
     def lookup_with_total(*args, **kwargs):
         rows = lookup(*args, **kwargs)
-        return rows, len(rows)
+        return rows[:page_size], len(rows)
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(supabase_control, "get_control_plane",
@@ -1011,13 +1013,20 @@ def test_complete_never_creates_a_missing_graph(monkeypatch, shared_proj):
         for target in (graph, other):
             _project(view, target, limit=1)
             cp.project_records(target, cp.record_plan(view.nodes, view.relations))
-        duplicate = True
-        assert run() == 2
-        status = "deleted"
-        assert run() == 2
-        status = "active"
-        assert all(read_declaration(target).partial for target in (graph, other))
-        duplicate = False
+        marker = "MATCH (m:Meta {key:'residency'}) RETURN id(m), properties(m)"
+        before = [_cache_rows(target, marker) for target in (graph, other)]
+        assert all(before)
+        # A one-row page can hide a second owner. A unique row can still
+        # belong to another org or be the successor of a retired graph.
+        for duplicate, page_size, owner, status in (
+            (True, 2, "o", "active"),
+            (True, 1, "o", "active"),
+            (True, 2, "o", "deleted"),
+            (False, 2, "foreign", "active"),
+        ):
+            assert run() == 2, (duplicate, page_size, owner, status)
+            assert [_cache_rows(target, marker) for target in (graph, other)] == before
+        duplicate, page_size, owner, status = False, 2, "o", "active"
         namespace = padded
         assert run() == 2
         namespace = name
@@ -1076,8 +1085,11 @@ def test_complete_requires_an_unambiguous_marker_and_readback(
     swap = ("CREATE (replacement:Meta {key:'residency',coverage:'partial',"
             "hot_keys:['p-9189-1'],owner:'fixture'}) DELETE m")
     corrupt = "SET m.coverage='unknown'"
-    for edit in ("SET m.residency_revision=''", "SET m.hot_keys=['p-9189-2']", swap, corrupt,
-                 "CREATE (:Meta {key:'residency',coverage:'partial',extra:true})"):
+    duplicate = "CREATE (:Meta {key:'residency',coverage:'partial',extra:true})"
+    # Test both allocation orders. After replacement a duplicate may reuse
+    # the original's lower ID and incidentally fail the identity check.
+    for edit in ("SET m.residency_revision=''", "SET m.hot_keys=['p-9189-2']",
+                 duplicate, swap, duplicate, corrupt):
         def edit_legacy(*args, statement=edit, **kwargs):
             result = scan(*args, **kwargs)
             _cache_rows(cache_graph, marker + statement)
@@ -1088,6 +1100,9 @@ def test_complete_requires_an_unambiguous_marker_and_readback(
         with monkeypatch.context() as m:
             m.setattr(rr, "scan_cache_view", edit_legacy)
             assert run()[0] == 2
+        if edit == duplicate:
+            assert _cache_rows(cache_graph, marker + "RETURN m.coverage") == [
+                ["partial"], ["partial"]]
         if edit == swap:
             assert _cache_rows(cache_graph, marker + "RETURN id(m)") != before
         if edit == corrupt:
