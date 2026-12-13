@@ -1510,7 +1510,11 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
     result, calls = poll(99)
     assert result.summary["tier"] == "warn_100"
     assert [call[0] for call in calls] == ["telegram", "email"]
-    assert "WARNING" in calls[0][1] and "key allowance" in calls[0][1]
+    # The TIER LABEL itself must name the key allowance: the owner decision forbids
+    # an operator mistaking this for the prepaid account balance.
+    assert calls[0][1].splitlines()[0] == (
+        "[provider-balance] WARNING — OpenRouter backup key allowance below the "
+        "warning threshold")
     assert "remaining: USD" not in calls[0][1]
     assert "not the prepaid account balance" in calls[0][1]
     first_key = calls[1][3]
@@ -1521,7 +1525,9 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(45)                    # jump-skip to urgent
     assert result.summary["tier"] == "urgent_50"
-    assert "URGENT" in calls[0][1] and "key allowance" in calls[0][1]
+    assert calls[0][1].splitlines()[0] == (
+        "[provider-balance] URGENT — OpenRouter backup key allowance below the "
+        "urgent threshold")
     assert [call[0] for call in calls] == ["telegram", "email"]
 
     result, calls = poll(30)                    # still inside urgent: silent
@@ -1537,7 +1543,8 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(0)                     # allowance exhausted
     assert result.summary["tier"] == "critical_0"
-    assert "EXHAUSTED" in calls[0][1] and "key allowance" in calls[0][1]
+    assert calls[0][1].splitlines()[0] == (
+        "[provider-balance] CRITICAL — OpenRouter backup key allowance EXHAUSTED")
 
     # Its own private state object; the DeepSeek object is untouched and absent.
     assert storage.list("ops/provider-balance/") == [
@@ -1687,7 +1694,7 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(monkeypatch):
     balance may reach stdout, and the blindness page must name the credential to
     fix without quoting the key.
     """
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-SENTINEL-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "zk-sentinel-allowance-cred")
     monkeypatch.setenv("BILLING_NOTIFY_TO", "ops-SENTINEL@example.com")
 
     def explode(*_args, **_kwargs):
@@ -1715,11 +1722,19 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(monkeypatch):
     assert len(recorder.calls) == 2
     telegram_text = recorder.calls[0][1]
     assert "OpenRouter" in telegram_text and "key allowance" in telegram_text
-    assert "sk-or-SENTINEL-key" not in telegram_text
+    assert "zk-sentinel-allowance-cred" not in telegram_text
     email_body = recorder.calls[1][2]
     assert "OPENROUTER_API_KEY" in email_body
-    assert "sk-or-SENTINEL-key" not in email_body
+    assert "zk-sentinel-allowance-cred" not in email_body
     assert "SENTINEL" not in pb.public_summary(blind)
+    # The credential scrub itself: anything that quotes the key is redacted, so a
+    # traceback or an upstream body cannot publish it into the Actions log.
+    assert "SENTINEL" not in pb.scrub(
+        "Authorization: Bearer zk-sentinel-allowance-cred rejected")
+    # A bare echo of the credential value (no auth-scheme shape for the pattern
+    # redactor to catch) must still be scrubbed by NAME.
+    assert "zk-sentinel-allowance-cred" not in pb.scrub(
+        "upstream echoed zk-sentinel-allowance-cred")
 
     # An unlimited key is healthy: no tier, no page, even with no state store.
     unlimited = _openrouter_monitor(
