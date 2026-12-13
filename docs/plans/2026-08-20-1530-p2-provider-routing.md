@@ -81,6 +81,7 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > single-lane pre-flight probe still aborts on it. Live pins:
 > `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402
 > test beside it.
+
 `RoutingModel.complete()`: try primary; classify the exception:
 
 - **FATAL (401/402/403)** → re-raise immediately. No retry, **no failover**. (E2E-8 owned negative.)
