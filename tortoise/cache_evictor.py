@@ -199,6 +199,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -477,6 +478,7 @@ class EvictionReport:
     budget_exhausted: bool = False
     dry_run: bool = True
     passes: int = 0
+    deferred: int = 0  # unexamined suffix of a time-limited selection
 
     def metric(self) -> dict[str, Any]:
         """Flat, stable keys — the surface a monitor or dashboard reads."""
@@ -634,6 +636,7 @@ def _delete_nodes(
     rows: Sequence[Candidate],
     key_prop: str,
     *,
+    match_label: bool = False,
     snapshot_graph: str | None = None,
     snapshot_out: dict[str, bool | None] | None = None,
 ) -> tuple[int, set[int], bool | None]:
@@ -693,7 +696,12 @@ def _delete_nodes(
     mapping as an answer (``evict`` guards with ``snapshot_outcome.get(...) is not None``,
     which is correct for both reasons: absent and ``None`` both mean "no answer here").
     """
-    payload = [{"id": c.node_id, "key": c.key} for c in rows if c.key is not None]
+    # Selected projection keys are scoped by label. A concurrent replacement
+    # may reuse both the internal id and the same string key on another label.
+    # Census callers use population names rather than graph labels.
+    payload = [{"id": c.node_id, "key": c.key, **({"label": c.population} if match_label else {})}
+               for c in rows if c.key is not None]
+    identity = "AND labels(n) = [r.label] " if match_label else ""
     if not payload:
         return 0, set(), None
     quote = _key_property(key_prop)
@@ -709,7 +717,7 @@ def _delete_nodes(
 
     try:
         result = graph.query(
-            f"UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key "
+            f"UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key {identity}"
             f"DETACH DELETE n RETURN count(n)",
             {"rows": payload},
         )
@@ -729,7 +737,7 @@ def _delete_nodes(
         # One extra read, only on the divergent path: name exactly which candidates
         # are still resident so the metric cannot over-report.
         still = graph.query(
-            f"UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key "
+            f"UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key {identity}"
             f"RETURN id(n)",
             {"rows": payload},
         ).result_set
@@ -1709,6 +1717,8 @@ def evict_selected(
     resolve: SelectedResolver | None = None,
     leases: ReadLeases | None = None,
     dry_run: bool = True,
+    deadline: float | None = None,
+    before_delete: Callable[[], None] | None = None,
 ) -> EvictionReport:
     """Evict an EXPLICITLY SELECTED batch. Gates 3/4/6 apply; 1/2 are not asked.
 
@@ -1775,7 +1785,20 @@ def evict_selected(
     held_pin_unanswerable: list[Candidate] = []
     unresolvable: list[Candidate] = []
 
-    for candidate in selected:
+    def check_time() -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("projection eviction deadline expired")
+
+    # Leave time for the lock check and mutation. With remote I/O a full
+    # batch can otherwise time out on every attempt without committing a
+    # single positive probe. The hard deadline still applies to the delete.
+    finish_probing = (time.monotonic() + deadline) / 2 if deadline is not None else None
+    deferred = 0
+    for index, candidate in enumerate(selected):
+        if index and finish_probing is not None and time.monotonic() >= finish_probing:
+            deferred = len(selected) - index
+            break
+        check_time()
         if candidate.key is None:
             unresolvable.append(candidate)
             continue
@@ -1811,9 +1834,14 @@ def evict_selected(
             held_leased_out.append(target)
             continue
         # Gate 3 — asked immediately before deletion; only an explicit True passes.
+        check_time()
         try:
             servable = record_probe(target) is True
         except Exception:
+            # A SQL error can release the transaction lock. Never commit
+            # earlier positive probes from a failed transaction.
+            if before_delete is not None:
+                raise
             servable = False
         if not servable:
             held_record.append(target)
@@ -1844,6 +1872,11 @@ def evict_selected(
     # last hop for the same reason ("a lease taken DURING the probe must still
     # win"). Without this, a batch planned over an unleased set deletes a node a
     # reader is now holding.
+    if planned:
+        check_time()
+        if before_delete is not None:
+            before_delete()
+            check_time()
     holds = held_leased.held()
     if holds:
         still_planned = [c for c in planned if c.node_id not in holds]
@@ -1854,6 +1887,7 @@ def evict_selected(
     if not planned:
         return EvictionReport(
             verdict="HELD",
+            deferred=deferred,
             # ⛔ THE REASON IS COMPOSED FROM THE CAUSES THAT ARE ACTUALLY PRESENT.
             # `planned` is empty for EVERY all-held cause — pinned, pin predicate
             # unanswerable, record cannot serve, unresolvable, keyless, lease race —
@@ -1876,7 +1910,7 @@ def evict_selected(
     # "never raise" for a store fault.
     try:
         removed, survivors, invalidated = _delete_nodes(
-            graph, planned, key_prop,
+            graph, planned, key_prop, match_label=before_delete is not None,
         # ⛔ BOTH spellings of the handle's name, because the projection exposes
         # `graph_name` and NOT `name` (`FalkorProjection.graph_name`). With
         # `name` alone a door following this module's own example passes a handle
@@ -1944,4 +1978,5 @@ def evict_selected(
         degraded_snapshot_invalidated=invalidated,
         dry_run=False,
         passes=1,
+        deferred=deferred,
     )
