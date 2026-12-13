@@ -324,7 +324,7 @@ def test_rendered_connect_prompt_names_the_plugin_route_before_the_fallback():
     # The three-step fallback is KEPT, and it FOLLOWS the plugin route: the
     # plugin is the primary path on a current CLI, the fallback is what an older
     # CLI or a plugin-less surface still uses.
-    fallback = "connect the long way instead"
+    fallback = "connect manually instead"
     assert fallback in prompt, (
         "the three-step flow must stay in the same prompt for users whose Claude "
         "Code cannot install plugins")

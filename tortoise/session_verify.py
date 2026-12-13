@@ -440,14 +440,13 @@ def _write_probe_transcript(harness: str, directory: Path) -> Path:
             for role, content in _PROBE_TURNS
         ]
     elif harness == "antigravity":
-        # The UNION shape `parse_antigravity` accepts, written as the
-        # record-level form. The LIVE shape is now known (`USER_INPUT` /
-        # `PLANNER_RESPONSE`, #16011/#16012) and is read first by
-        # `_antigravity_role_content`; this probe still writes the `role`
-        # fallback, so it exercises the tolerant path rather than the shape a
-        # real transcript uses.
+        # Real Antigravity transcript.jsonl record shape (#16011/#16012/#16022):
+        # USER_INPUT / PLANNER_RESPONSE records with string content.
         lines = [
-            _json.dumps({"role": role, "content": content})
+            _json.dumps({
+                "type": "USER_INPUT" if role == "user" else "PLANNER_RESPONSE",
+                "content": content,
+            })
             for role, content in _PROBE_TURNS
         ]
     else:  # cursor

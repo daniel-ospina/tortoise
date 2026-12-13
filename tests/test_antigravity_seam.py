@@ -1294,6 +1294,9 @@ def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
     # The verifier's transcript must parse with OUR parser, or a healthy seam
     # would be reported as "0 turns".
     from tortoise.session_import.parsers import parse_antigravity
+    raw_records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r.get("type") for r in raw_records] == ["USER_INPUT", "PLANNER_RESPONSE"], (
+        "the verifier's probe transcript must emit Antigravity's live USER_INPUT/PLANNER_RESPONSE schema (#16022)")
     assert len(parse_antigravity(transcript)) == 2, (
         "the verifier's probe transcript must be a shape parse_antigravity reads")
 

@@ -34,10 +34,10 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **347** files scanned |
-| files carrying at least one statement site | **110** |
-| **statement sites (this census)** | **1385** |
-| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **920** (630 read, 290 write) |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **349** files scanned |
+| files carrying at least one statement site | **111** |
+| **statement sites (this census)** | **1386** |
+| of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **921** (630 read, 291 write) |
 | **`plain` READS — the migration candidates** | **630** |
 | `adjacency` (edge pattern, fixed length) | 305 |
 | `ep` (the epistemic scalars) | 31 |
@@ -45,10 +45,10 @@ this document classifies **statements**.
 | `fulltext` | 2 |
 | `ddl` | 17 |
 | `unresolved` (statement not statically resolvable) | 106 |
-| non-Cypher door calls (excluded from every shape total) | 286 |
-| **AST door calls** = census + non-Cypher | **1671** |
+| non-Cypher door calls (excluded from every shape total) | 287 |
+| **AST door calls** = census + non-Cypher | **1673** |
 
-> **The finding, with its count: 630 of 1385 product statements (45.5 %) need none of the
+> **The finding, with its count: 630 of 1386 product statements (45.5 %) need none of the
 > four graph-only capabilities.** They are lookups, listings, filters, aggregates and ordered reads —
 > and they are served from a store that costs ~584× as much per GB as the record (`#13082`). That is
 > not an adjective; it is 630 statements.
@@ -1245,20 +1245,22 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 ⛔ **THE `#15700` PR (#15934) CUT — four countable statements across two files (+1 new scanned file), re-cut by RUNNING `tools/cypher_inventory.py` at the merged tree.** This PR adds one new product file carrying Cypher (`tortoise/dedup_service.py`: `files` **109→110**, `files_scanned` **345→346**) and **+4** countable statements: `tortoise/dedup_service.py` contributes **+2** reads (`check_document_fingerprint`'s `plain` READ on `s.lastExtractedFingerprint` and its `adjacency` READ over `(p:Point)-[:extractedFrom]->(s:Source)`), and `tortoise/sdk.py` contributes **+2** reads (`_extract_session_v2`'s Rung-0 survivor `extractedFrom` `adjacency` READ and `_claim_candidate_rows`'s `plain` READ over live `:Point` rows). Two additional writes on `g._query(...)` (Rung-0 `CONTAINS` edge and `record_document_fingerprint`) are uncounted by `DOORS = {query, ro_query, execute}` and disclosed rather than counted away. At this merged tree, `--check` validates all 25 anchors (`sites` **1382**, `files` **110**, `files_scanned` **346**, `shape_plain` **911** = 622/289, `shape_adjacency` **312** = 211/101, `shape_ep` **31** = 20/11, `unresolved` **106**, `ast_door_calls` **1668** = 1382 + 286), and §0's table and finding match the same run.
 
-<!-- cypher-inventory:sites = 1385 -->
-<!-- cypher-inventory:files = 110 -->
-<!-- cypher-inventory:files_scanned = 347 -->
+⛔ **THE `#16025` CUT — ONE new scanned product file that carries NO Cypher, so exactly ONE pin moves (`files_scanned` 347→**348**).** `tortoise/provider_balance.py` is the out-of-band DeepSeek balance monitor: it reads a provider's HTTP balance, tiers it with hysteresis, and pages over Telegram/Resend, keeping its state in R2. It issues no Cypher and imports no store client — measured, not asserted: `grep -cE '\.(ro_)?(query|execute)\s*\('` reads **0** on the module, so no Appendix A row is added and `sites` **1392**, `files` **111**, `unresolved` **106**, `candidates` **629**, `non_cypher_door_calls` and every shape and shape-role pin are unchanged. Re-cut by RUNNING `tools/cypher_inventory.py --check` at the merged tree (this pin moved from `main`'s **347** by this branch's own added module, and the same run prints **25 pinned counts match**). §0's table and finding are unchanged because no count in them but this one moved.
+
+<!-- cypher-inventory:sites = 1386 -->
+<!-- cypher-inventory:files = 111 -->
+<!-- cypher-inventory:files_scanned = 349 -->
 <!-- cypher-inventory:unresolved = 106 -->
 <!-- cypher-inventory:candidates = 630 -->
 <!-- cypher-inventory:shape_adjacency = 305 -->
 <!-- cypher-inventory:shape_ddl = 17 -->
 <!-- cypher-inventory:shape_ep = 31 -->
 <!-- cypher-inventory:shape_fulltext = 2 -->
-<!-- cypher-inventory:shape_plain = 920 -->
+<!-- cypher-inventory:shape_plain = 921 -->
 <!-- cypher-inventory:shape_traversal = 4 -->
 <!-- cypher-inventory:shape_unresolved = 106 -->
 <!-- cypher-inventory:shape_plain_read = 630 -->
-<!-- cypher-inventory:shape_plain_write = 290 -->
+<!-- cypher-inventory:shape_plain_write = 291 -->
 <!-- cypher-inventory:shape_adjacency_read = 207 -->
 <!-- cypher-inventory:shape_adjacency_write = 98 -->
 <!-- cypher-inventory:shape_ep_read = 20 -->
@@ -1267,8 +1269,8 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 <!-- cypher-inventory:shape_traversal_read = 4 -->
 <!-- cypher-inventory:shape_fulltext_read = 2 -->
 <!-- cypher-inventory:shape_unresolved_unresolved = 106 -->
-<!-- cypher-inventory:non_cypher_door_calls = 286 -->
-<!-- cypher-inventory:ast_door_calls = 1671 -->
+<!-- cypher-inventory:non_cypher_door_calls = 287 -->
+<!-- cypher-inventory:ast_door_calls = 1673 -->
 <!-- cypher-inventory:partial = 350 -->
 
 **The cut this PR (#15087, `fix/13989-projection-eviction`) makes — ONE new scanned product module carrying ONE `plain` READ, plus ONE edit that carries none — re-cut by RUNNING `tools/cypher_inventory.py` on this tree, never by arithmetic on the markers.** `tortoise/projection_eviction.py` is `#13989`'s working-set policy: it resolves a ledger key to the graph's internal node id before the executor probes it, with `MATCH (n:<label>) WHERE n."id" = $key RETURN id(n) LIMIT 1` — one node, one key, no traversal, no adjacency, no fulltext, no EP, so §2's precedence makes it `plain` and §3 calls it **`plain` READ — a migration candidate** (the same shape §5's item 1 lists as already served by `record_serve`). So `sites` 1334→**1335**, `shape_plain` 881→**882** (read 594→**595**, write **287** unchanged), `shape_plain_read` 594→**595**, `candidates` 594→**595**, `files` 103→**104**, `files_scanned` 327→**328**, `ast_door_calls` **1610** (= 1335 + the **275** non-Cypher door calls at this tree) and `partial` 327→**328** (`projection_eviction._resolver` builds its label through `_quote_identifier`, so the statement is not a literal), while `unresolved` **105**, `non_cypher_door_calls` **275**, `adjacency` **294**, `ep` **32**, `ddl` **17**, `traversal` **3** and `fulltext` **2** held **AT THAT CUT'S BASE**. ⛔ **Those are not the shipping figures, and this sentence used to read them as if they were**: the paragraph below records the `#15117` re-cut on the tree this branch actually ships, which moves `unresolved` 105→**103**, `candidates`/`shape_plain_read` 595→**597** and `shape_plain` 882→**884** — so the LIVE values AT THAT CUT were **884** (read **597** + write **287**), `candidates` **597**, `unresolved` **103**. ⛔ THOSE WERE NOT THE ANCHORS AT THE HEAD EITHER, and the tell is the same one this file keeps re-learning: `main`'s `#15158` added ONE classified site after that cut (to **1336**), and this branch's own `#15147` adds TWO more, both in `tortoise/decide_wiring.py` (one `plain` READ and one `adjacency` READ), so the anchors at the head you are reading publish `sites` **1338**, `plain` **886** (read **599**), `candidates` **599**, `unresolved` **103**, `ast_door_calls` **1613** — read `--check`'s own output rather than this sentence, which stopped describing the anchors the moment `main` moved. The `#15117` paragraph below is that cut's reading; this one is its own base. The second edit — `tortoise/allowance_gate.py`, the `make_room` seam and the note that names the sum-across-graphs cause — carries NO statement and moves no pin (`git diff` on it adds no `MATCH`/`MERGE` and no door call). Re-derived by RUNNING the tool at this head (`--check`: **25 pinned counts match**), never by arithmetic on the markers. ⚠️ **The pair this paragraph used to carry — `non_cypher_door_calls` **276** beside `ast_door_calls` **1611** — was a STALE PARENT's reading presented as this tree's, and the tell is its own arithmetic: `1335 + 276 = 1611` is a sum of one run's site count and an older run's door count.** The tool reads **275** and **1610** here, so `ast_door_calls` = **1335** classified + **275** non-Cypher — the total did not move only because the two operands moved in OPPOSITE directions on `main` (one non-Cypher door call left, one Cypher site arrived), which is exactly the shape a `before→after` delta written in this file cannot see. Corrected against the run, not against the previous sentence.

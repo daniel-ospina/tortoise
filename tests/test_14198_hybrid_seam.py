@@ -34,6 +34,7 @@ from tortoise.connection_dispatch import (
     _is_dash,
     _is_prose_punct,
     _ordered_identity,
+    _provenance_line,
     _same_source,
     dispatch_connections,
     question_scope,
@@ -1414,11 +1415,18 @@ class TestCaptureProvenanceThreading15892:
     LEASE = ("The lease says 1000.", "The lease now says 1200.")
 
     @classmethod
-    def _capture(cls, monkeypatch, *, document: bool = False):
+    def _capture(cls, monkeypatch, *, document: bool = False,
+                 extra_point: dict | None = None,
+                 model_point_identity: tuple[str, str] | None = None,
+                 model_supersede_pairs: list[dict] | None = None,
+                 s4_empty_delta: bool = False,
+                 model_batch_keys: dict | None = None):
         """One real `extract_session_v2` run; `(result, [text the rung was asked])`.
 
         ``document=True`` gives each turn its own ``doc_id`` — two documents in one
-        conversation, which is the shape the ruling is about.
+        conversation, which is the shape the ruling is about. ``extra_point`` is a third
+        point the model emits that NO turn contains, so the batch has a multi-source set
+        and an unanchorable item — the case whose warning has to reach the receipt.
         """
         import json as _json
 
@@ -1431,20 +1439,50 @@ class TestCaptureProvenanceThreading15892:
             return row
 
         turns = [turn(0, cls.LEASE[0]), turn(1, cls.LEASE[1])]
+        _points = [{"content": text, "pointKind": "statement",
+                    "about_entities": ["the lease"], "quote": text}
+                   for text in cls.LEASE]
+        if model_point_identity is not None:
+            #: ⛔ THE MODEL'S OWN KEY. `_OUTPUT_SCHEMA` accepts unknown keys and the
+            #: stamper keeps an identity an item already states, so this is the shape a
+            #: self-report takes on the shipped path (#16005 review). The KEY SPELLING is a
+            #: parameter because the reader accepts three and the strip must cover all
+            #: three — a one-spelling mutant stayed green in the first version of this arm.
+            _key, _value = model_point_identity
+            for _p in _points:
+                _p[_key] = _value
+        if extra_point:
+            _points.append(extra_point)
         embed = {
             "entities": [{"name": "the lease", "kind": "core:workflow"}],
             "events": [],
-            "points": [{"content": text, "pointKind": "statement",
-                        "about_entities": ["the lease"], "quote": text}
-                       for text in cls.LEASE],
+            "points": _points,
             "operators": [], "chain_notes": [], "link_before_create": [],
             "relations": [],
         }
+        if model_batch_keys:
+            #: NOT `embed.update(...)`: an untyped `.update(`/`.query(`/`.delete(` receiver is
+            #: counted by `tools/sdk_privatise.py`'s ratchet, and this one raised the untyped
+            #: count by 1 (baseline 12043 -> 12044) which REDS the required `surface-guard`
+            #: check. Spreading keeps the same semantics — `model_batch_keys` still wins.
+            embed = {**embed, **model_batch_keys}
+        if model_supersede_pairs is not None:
+            #: ⛔ A MODEL-EMITTED TOP-LEVEL STATE-CHANGE CHANNEL. `supersede_pairs` is read by
+            #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`),
+            #: it is not in `_OUTPUT_SCHEMA`, and unknown top-level keys are VALID — so the
+            #: model could write CORRECTS records the `#14924` gate never saw (#16005 review).
+            embed["supersede_pairs"] = model_supersede_pairs
 
         class _Model:
             route = "mock"
 
             def complete(self, *, system: str, user: str, max_tokens=None) -> str:
+                #: ⛔ THE GAP REVIEWER ANSWERS THE EMPTY DELTA (its documented "no changes"
+                #: answer). `merge_embed_lists` is then SKIPPED, so the model's own batch is
+                #: what the write leg reads — the path on which a model-seeded top-level key
+                #: reaches `_resolve_dispatch_supersessions` (#16005 review).
+                if s4_empty_delta and "GAP REVIEWER" in system:
+                    return "{}"
                 if "STORY SUMMARIZER" in system:
                     return " ".join(cls.LEASE)
                 if "ENTITY RESOLUTION" in system:
@@ -1466,6 +1504,112 @@ class TestCaptureProvenanceThreading15892:
         monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
         out = extractor_v2.extract_session_v2(_Model(), turns, session_id="s-15892")
         return out, asked
+
+    def test_a_model_supplied_source_key_cannot_decide_the_write(self, monkeypatch) -> None:
+        """⛔ A MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — asserted on the WRITE.
+
+        `complete_list`'s items are the extraction model's JSON, `_OUTPUT_SCHEMA` lets
+        unknown keys ride through, and the stamper keeps any identity an item already
+        states — so a model that emitted `doc_id` decided its own item's source, and the
+        cross-document replacement the `#14924` ruling forbids landed through the guard
+        that exists to refuse it. Measured before `_without_model_provenance` existed, on
+        exactly this two-document capture: `stamps=[None, None]`, verdict `supersedes`,
+        one `supersede_pairs` entry, and a CORRECTS record in the payload.
+
+        The control right beside it is the same capture with `document=True` and NO model
+        key: two documents still refuse (`contradiction`, no supersession), while a
+        one-source capture still replaces (`test_one_session_…` above). So the fix cannot
+        be read as "no replacement ever".
+        """
+        #: ⛔ AND THE ONE SPELLING IS SHARED, NOT COPIED. The strip that removes the model's
+        #: keys and the reader that grades them are two modules; a fourth spelling
+        #: read-but-not-stripped is the hole this whole commit closes (#16005 review).
+        from tortoise import connection_dispatch as _cd_keys
+        from tortoise.extractor_v2 import _PROVENANCE_KEYS
+        assert tuple(_cd_keys._PROVENANCE_KEYS) == tuple(_PROVENANCE_KEYS), (
+            "the reader and the strip disagree about which keys carry a source: "
+            f"{_cd_keys._PROVENANCE_KEYS} vs {_PROVENANCE_KEYS}")
+
+        #: ⛔ THE MODEL MAY NOT DECIDE A BELIEF-STATE WRITE EITHER. `supersede_pairs` is read
+        #: by the WRITE leg, is not in `_OUTPUT_SCHEMA`, and an unknown top-level key is
+        #: VALID — so a model that emitted one wrote CORRECTS records with its own `reason`,
+        #: never touching the `#14924` gate, and the dispatch receipt stayed empty
+        #: (#16005 review, measured). Asserted on the WRITE the capture would perform.
+        #: `document=True` so the DISPATCH refuses its own replacement — any supersession in
+        #: the payload is then the model's, which is the write under test.
+        #: ⛔ AND THE BATCH'S OWN FACT IS NOT THE MODEL'S TO SUPPLY EITHER. `_multi_source`
+        #: is written by the stamper; a model that supplied it flipped its own permissible
+        #: CORRECTS into a fabricated NAND (#16005 review, measured) — a NAND for two
+        #: same-source statements over-records a conflict, the expensive direction.
+        out_ms, _ = self._capture(monkeypatch, model_batch_keys={"_multi_source": True})
+        assert not out_ms["errors"], out_ms["errors"]
+        assert out_ms["embed_list"].get("_multi_source") is False, (
+            "the model's `_multi_source` reached the batch the dispatch grades; got "
+            f"{out_ms['embed_list'].get('_multi_source')!r}")
+        assert not [v for v in out_ms["connection_dispatch"]["nand"]
+                    if v.get("verdict") == NLI_CONTRADICTION], (
+            "a model-supplied batch fact fabricated a NAND on a one-source capture; got "
+            f"{out_ms['connection_dispatch']['nand']}")
+        assert len(out_ms["embed_list"].get("supersede_pairs") or ()) == 1, (
+            "the one-source replacement this capture is entitled to did not land; got "
+            f"{out_ms['embed_list'].get('supersede_pairs')!r}")
+
+        #: …AND A QUOTE-LESS ITEM IS NOT PINNED BY ITS CONTENT ALONE. `content` is evidence
+        #: for the turn the QUOTE matched, never an anchor of its own: measured before this
+        #: was gated, a quote matching no turn but whose content was a substring of doc-A was
+        #: stamped doc-a, and a cross-document replacement landed with no warning.
+        out_ql, _ = self._capture(
+            monkeypatch, document=True,
+            extra_point={"content": "says 1000", "pointKind": "statement",
+                         "about_entities": ["the lease"]})
+        stray = [p for p in out_ql["embed_list"]["points"]
+                 if p.get("content") == "says 1000"]
+        assert stray and stray[0].get("source_ref") in (None, ""), (
+            "a quote-less item was pinned to a source by its CONTENT alone; got "
+            f"{stray}")
+        assert list(out_ql["embed_list"].get("supersede_pairs") or ()) == [], (
+            "a content-only pin let a cross-document replacement land; got "
+            f"{out_ql['embed_list'].get('supersede_pairs')!r}")
+
+        out_sup, _ = self._capture(monkeypatch, document=True, s4_empty_delta=True,
+                                   model_supersede_pairs=[{
+            "superseded_content": self.LEASE[0],
+            "supersedes_by_content": self.LEASE[1],
+            "reason": "the model says so"}])
+        assert not out_sup["errors"], out_sup["errors"]
+        assert list((out_sup.get("payload") or {}).get("supersessions") or ()) == [], (
+            "a model-emitted `supersede_pairs` wrote a CORRECTS record the provenance gate "
+            f"never saw; got {(out_sup.get('payload') or {}).get('supersessions')!r}")
+        assert not (out_sup["embed_list"].get("supersede_pairs")), (
+            "the model's state-change channel survived into the batch the write leg reads")
+
+        for key in _PROVENANCE_KEYS:
+            out, _ = self._capture(monkeypatch, document=True,
+                                   model_point_identity=(key, "doc-a"))
+            assert not out["errors"], out["errors"]
+            #: The identity on each item must be the TURN's — `source_ref` is the stamper's
+            #: own output key, so "absent" is the wrong test for it; the model's VALUE must
+            #: not be what the dispatcher grades.
+            stamped_ids = [p.get("source_ref") for p in out["embed_list"]["points"]]
+            assert stamped_ids == ["doc-a", "doc-b"], (
+                f"the model's `{key}` reached the batch — the identity comes from the "
+                f"TURN, so the two documents must stay apart; got {stamped_ids}")
+            verdict = out["connection_dispatch"]["nand"][0]
+            assert verdict["verdict"] == NLI_CONTRADICTION, (key, verdict)
+            assert verdict.get("provenance_downgraded") is True, (key, verdict)
+            assert list(out["embed_list"].get("supersede_pairs") or ()) == [], (
+                f"a model-emitted `{key}` decided a cross-document replacement — the write "
+                "#14924 forbids, through the guard that exists to refuse it; got "
+                f"{out['embed_list'].get('supersede_pairs')!r}")
+            assert list((out.get("payload") or {}).get("supersessions") or ()) == [], (
+                f"the CORRECTS record landed behind the refused NAND; got "
+                f"{(out.get('payload') or {}).get('supersessions')!r}")
+            #: AND THE CALLER-FACING RECEIPT MUST CARRY THE DOCUMENTED KEY. The rebuild in
+            #: `extract_session_v2` dropped `supersede_pairs`, so following the
+            #: `dispatch_connections` docstring raised KeyError — on the SUCCESS path too
+            #: (#16005 review).
+            assert out["connection_dispatch"]["supersede_pairs"] == [], (
+                "the rebuilt dispatch receipt lost a key its own docstring documents")
 
     def test_one_session_stamps_its_session_and_its_replacement_lands(
             self, monkeypatch) -> None:
@@ -1519,21 +1663,520 @@ class TestCaptureProvenanceThreading15892:
             "the downgraded pair must still reach the WRITE as a NAND, or the conflict is "
             "decided and then discarded")
 
+    def test_an_anchoring_warning_reaches_the_receipt(self, monkeypatch) -> None:
+        """⛔ THE SINK IS WIRED, not merely accepted.
+
+        The stamper's warnings are relayed into `connection_dispatch["warnings"]`, and
+        that dict is REBOUND in the dispatch arm — the same shape that silently discarded
+        an arming warning twice before (#15633). So the record is asserted on the RESULT,
+        through a real capture whose model emits a point no turn contains: in a
+        two-document batch that item cannot be anchored, and it must stay unstated rather
+        than be pinned to either document.
+        """
+        #: A QUOTE-LESS claim is legitimate on the shipped path
+        #: (`admission.verify_quote_in_source` keeps it as `missing_quote`), and in a
+        #: two-document batch it cannot be anchored — the case whose warning the receipt
+        #: must carry.
+        out, _ = self._capture(monkeypatch, document=True, extra_point={
+            "content": "A synthesised claim with no quote.", "pointKind": "statement",
+            "about_entities": ["the lease"]})
+        assert not out["errors"], out["errors"]
+
+        _stray = [p for p in out["embed_list"]["points"]
+                  if p.get("content") == "A synthesised claim with no quote."]
+        assert _stray and "source_ref" not in _stray[0], (
+            "an unanchorable item in a multi-source batch must stay unstated, not be "
+            f"pinned to one of the documents; got {_stray}")
+        warns = list((out.get("connection_dispatch") or {}).get("warnings") or ())
+        assert any("could not be anchored" in w for w in warns), (
+            "the anchoring decision never reached the receipt — the warnings sink is not "
+            f"wired; warnings were {warns}")
+
+    def test_an_ambiguous_quote_does_not_let_a_cross_document_replacement_land(self) -> None:
+        """⛔ THE WHOLE POINT OF THE AMBIGUITY ARM: the WRITE is refused, not just the stamp.
+
+        Two documents whose turns contain the SAME sentence make one item's quote match
+        BOTH sources, so the stamper leaves it unstated. That is only a fix if the
+        dispatch then refuses the replacement: an unstated side is ABSENCE, and reading
+        absence as sameness is the both-unstated arm of `_same_source`. Measured before the
+        `multi_source` arm existed: stamps `[None, None]`, verdict `supersedes`, one
+        `supersede_pairs` entry — the cross-document write the `#14924` ruling forbids,
+        landing through the guard that exists to refuse it.
+
+        The second half is the control that keeps the gate from over-blocking: a DEFAULT
+        capture (plain `{"role", "content"}` turns, one source) must still replace, or
+        every single-session update would turn into a fabricated conflict.
+        """
+        from tortoise import extractor_v2 as v2
+
+        def batch(quotes: list[str]) -> dict:
+            return {
+                "points": [{"content": f"claim {i}", "quote": q,
+                            "about_entities": ["the lease"]}
+                           for i, q in enumerate(quotes)],
+                "events": [], "entities": [{"name": "the lease", "kind": ""}],
+                "operators": [], "relations": [],
+            }
+
+        _same = "The lease is annual."
+        two_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _same, "doc_id": "docA"},
+            {"role": "user", "content": _same, "doc_id": "docB"},
+        ])
+        stamped = v2.stamp_batch_source_identity(
+            batch([_same, _same]), two_docs, session_id="S1")
+        assert [p.get("source_ref") for p in stamped["points"]] == [None, None], stamped
+
+        out = dispatch_connections(stamped, escalate=stub_label("replacement"))
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION, out["nand"][0]
+        assert out["nand"][0].get("provenance_downgraded") is True, out["nand"][0]
+        assert "NEITHER side states a source" in out["nand"][0]["evidence"], (
+            "the receipt must say the provenance is UNDETERMINED, not that the two sides "
+            f"are different sources; got {out['nand'][0]['evidence']}")
+        assert "DIFFERENT sources" not in out["nand"][0]["evidence"], (
+            "neither side states a source, so \"DIFFERENT sources\" is a fact this pair "
+            f"does not carry; got {out['nand'][0]['evidence']}")
+        assert out["supersede_pairs"] == [], (
+            "an ambiguous quote pinned nothing, and the pair was then read as ONE source, "
+            f"so a cross-document replacement landed; got {out['supersede_pairs']}")
+
+        # ── the control: ONE source still replaces (`session:<id>` on both sides).
+        one_doc = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease says 1000."},
+            {"role": "user", "content": "The lease now says 1200."},
+        ])
+        stamped_one = v2.stamp_batch_source_identity(
+            batch(["The lease says 1000.", "The lease now says 1200."]), one_doc,
+            session_id="S1")
+        assert [p.get("source_ref") for p in stamped_one["points"]] == [
+            "session:S1", "session:S1"], stamped_one
+        ok = dispatch_connections(stamped_one, escalate=stub_label("replacement"))
+        assert ok["nand"][0]["verdict"] == NLI_SUPERSEDE, ok["nand"][0]
+        assert len(ok["supersede_pairs"]) == 1, ok["supersede_pairs"]
+
+        # ── the SECOND control, and the one a blanket gate would break: a multi-source
+        # batch whose pair BOTH anchors to the SAME source must still replace. A future
+        # `if multi_source: return False` at the top of `_same_source` would pass every
+        # other arm here while killing every legitimate same-document update.
+        _docA_only = "The lease is annual."
+        docs = v2._edus_from_conversation([
+            {"role": "user", "content": _docA_only, "doc_id": "docA"},
+            {"role": "user", "content": "The deposit is two months.", "doc_id": "docB"},
+        ])
+        same_doc = v2.stamp_batch_source_identity(
+            batch([_docA_only, _docA_only]), docs, session_id="S1")
+        assert same_doc["_multi_source"] is True, same_doc
+        assert [p.get("source_ref") for p in same_doc["points"]] == ["docA", "docA"], same_doc
+        same = dispatch_connections(same_doc, escalate=stub_label("replacement"))
+        assert same["nand"][0]["verdict"] == NLI_SUPERSEDE, same["nand"][0]
+        assert len(same["supersede_pairs"]) == 1, same["supersede_pairs"]
+
+        # ── and the FACT READER must honoured all THREE provenance spellings: a
+        # hand-built (never-stamped) batch that states `doc_id` on one row and `source_id`
+        # on another is multi-source, so its two UNSTATED rows must not replace each
+        # other. Reading only `source_ref` here was the fail-open this rule closes, one
+        # key spelling away (#16005 review).
+        spelled = {
+            "points": [
+                {"content": "stated a", "doc_id": "docA", "about_entities": ["the lease"]},
+                {"content": "stated b", "source_id": "docB", "about_entities": ["the lease"]},
+                {"content": "unstated a", "quote": "irrelevant one",
+                 "about_entities": ["the lease"]},
+                {"content": "unstated b", "quote": "irrelevant two",
+                 "about_entities": ["the lease"]},
+            ],
+            "events": [], "entities": [{"name": "the lease", "kind": ""}],
+            "operators": [], "relations": [],
+        }
+        mixed = dispatch_connections(spelled, escalate=stub_label("replacement"))
+        #: ⛔ NAME THE PAIR THIS ARM PROTECTS. `supersede_pairs == []` is also true when no
+        #: candidate pair was formed at all, so a candidate builder that stopped producing
+        #: the unstated↔unstated pair would leave this arm green over an unexamined batch —
+        #: the vacuity class this PR exists to remove (#16005 review).
+        assert any("NEITHER side states a source" in (v.get("evidence") or "")
+                   for v in mixed["nand"]), (
+            f"no unstated pair reached the provenance gate: {mixed['nand']}")
+        #: ⛔ …AND THE ONE-SIDED RECEIPT IS PINNED TOO. The previous round's claim that
+        #: "the new assertion pins the wording, so neither claim can silently return" was
+        #: true for the both-unstated arm only: reverting the one-sided branch to the
+        #: generic "DIFFERENT sources" text left the suite green (#16005 review, round 3).
+        #: The `mixed` batch below is the construction that reaches it — one row states a
+        #: `doc_id`, its partner states nothing.
+        assert any("ONE side states no source" in (v.get("evidence") or "")
+                   for v in mixed["nand"]), (
+            f"the one-sided refusal receipt is not pinned by any arm: {mixed['nand']}")
+        assert not any("DIFFERENT sources" in (v.get("evidence") or "")
+                       for v in mixed["nand"] if "ONE side" in (v.get("evidence") or "")), (
+            "a one-sided pair was told it states a difference it does not carry")
+        assert mixed["supersede_pairs"] == [], (
+            "a batch that spells its two sources as `doc_id`/`source_id` was read as "
+            f"single-source, so its unstated pair replaced; got {mixed['supersede_pairs']}")
+
+        # ── ⛔ RE-STAMPING MUST NOT LAUNDER THE BATCH BACK TO SINGLE-SOURCE. Stamping
+        # this function's own output recomputed the source set from `edus` (empty on the
+        # second pass), inherited the session source onto the items that had deliberately
+        # been left UNSTATED, and handed the dispatcher two identical stamps — the
+        # cross-document replacement, through the fail-safe.
+        restamped = v2.stamp_batch_source_identity(
+            stamped, [], session_id="S1")
+        assert restamped["_multi_source"] is True, restamped.get("_multi_source")
+        assert [p.get("source_ref") for p in restamped["points"]] == [None, None], (
+            f"a re-stamp inherited a source onto unstated items; got {restamped['points']}")
+        again = dispatch_connections(restamped, escalate=stub_label("replacement"))
+        assert again["supersede_pairs"] == [], again["supersede_pairs"]
+
+        # ── and the FACT survives `merge_embed_lists` (ORed), so a merge-then-dispatch
+        # caller cannot lose it and silently reopen the hole.
+        assert v2.merge_embed_lists(stamped, {})["_multi_source"] is True
+        assert v2.merge_embed_lists({}, stamped)["_multi_source"] is True
+        assert v2.merge_embed_lists({"_multi_source": True},
+                                    {"_multi_source": False})["_multi_source"] is True
+
+        # ── ⛔ THE ANCHOR'S FOLDING IS THE RULE'S LOAD-BEARING HALF, and nothing pinned
+        #: it: the ambiguity rule only recognises "the same sentence in two documents"
+        #: because both sides are folded ONCE, so a one-line regression in
+        #: `_normalise_anchor_text` (`strip()` only) re-anchors the second document's quote
+        #: to the first and lets the cross-document replacement land. Measured on that
+        #: mutation: `stamps=['docA','docA']`, verdict `supersedes`, one `supersede_pairs`
+        #: entry — with the whole suite still green. So the case/whitespace difference is
+        #: asserted through the OUTCOME it protects, not as a unit test of the helper.
+        recased_docs = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docA"},
+            {"role": "user", "content": "the  lease is ANNUAL.", "doc_id": "docB"},
+        ])
+        recased_warnings: list[str] = []
+        recased = v2.stamp_batch_source_identity(
+            batch(["The lease is annual.", "The lease is annual."]), recased_docs,
+            session_id="S1", warnings=recased_warnings)
+        assert [p.get("source_ref") for p in recased["points"]] == [None, None], (
+            "a quote differing from two sources only by case/whitespace was pinned to the "
+            f"first match; got {recased['points']}")
+        assert any("appears in 2 sources" in w for w in recased_warnings), recased_warnings
+        assert dispatch_connections(
+            recased, escalate=stub_label("replacement"))["supersede_pairs"] == [], (
+            "a re-cased shared sentence stopped being ambiguous, so the cross-document "
+            "replacement landed")
+
+        # ── ⛔ AND THE `quote` ALONE MUST NOT DECIDE THE ANCHOR — it is a MODEL-emitted
+        #: field. Anchoring on it by itself let the model pick its item's source: measured,
+        #: two `doc_id`-labelled turns with an item whose CONTENT is document B's claim but
+        #: whose `quote` is document A's sentence stamped `doc-a` WITH NO WARNING, and the
+        #: cross-document replacement landed — the same fail-open as before the provenance
+        #: strip, with no unusual key involved (a misaligned model, not an attacker). The
+        #: content is now matched alongside the quote, and the union can only GROW the match
+        #: set, so a disagreement becomes AMBIGUOUS (unstated) rather than a different
+        #: source: the `#14924` fail-safe direction, and the residual `#16040` recorded.
+        _port = "The lease is governed by Portuguese law."
+        _spa = "The lease is governed by Spanish law."
+        misquote_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _port, "doc_id": "doc-a"},
+            {"role": "user", "content": _spa, "doc_id": "doc-b"},
+        ])
+
+        def _two_points(second_quote: str) -> dict:
+            return {"points": [{"content": _port, "quote": _port,
+                                "about_entities": ["the lease"]},
+                               {"content": _spa, "quote": second_quote,
+                                "about_entities": ["the lease"]}],
+                    "events": [], "entities": [{"name": "the lease", "kind": ""}],
+                    "operators": [], "relations": []}
+
+        #: The CONTROL — each item quotes its own document — must keep its two stamps, or
+        #: the fix would be "stop anchoring at all".
+        control = v2.stamp_batch_source_identity(
+            _two_points(_spa), misquote_docs, session_id="S1")
+        assert [p.get("source_ref") for p in control["points"]] == ["doc-a", "doc-b"], (
+            f"the honest control lost its anchors: {control['points']}")
+        #: The MIS-QUOTE: document B's claim carrying document A's sentence as its quote.
+        misquote_warnings: list[str] = []
+        misquoted = v2.stamp_batch_source_identity(
+            _two_points(_port), misquote_docs, session_id="S1",
+            warnings=misquote_warnings)
+        assert [p.get("source_ref") for p in misquoted["points"]] == ["doc-a", None], (
+            "a mis-quote pinned document B's claim to document A — the anchor read only "
+            f"the model's `quote`: {misquoted['points']}")
+        assert any("appears in 2 sources" in w for w in misquote_warnings), (
+            f"the ambiguity was not reported: {misquote_warnings}")
+        assert dispatch_connections(
+            misquoted, escalate=stub_label("replacement"))["supersede_pairs"] == [], (
+            "a mis-quoted pair still landed the cross-document replacement")
+
+        # ── ⛔ …BUT A SHARED PHRASE MUST NOT DISCARD A UNIQUE QUOTE. A blanket union threw
+        #: away a RESOLVABLE anchor whenever the item's content held a phrase another
+        #: document also contains — shared boilerplate, a quoted clause, standard terms,
+        #: i.e. ordinary material in the legal/policy corpora this engine targets. Measured
+        #: on two contracts sharing one clause: the doc-A point whose quote is doc-A's unique
+        #: clause went `['doc-a','doc-a'] → ['doc-a', None]`, and the dispatch then recorded
+        #: a NAND between two statements of the SAME document (#16005 review). The quote's
+        #: match set is kept when it is a SUBSET of the content's, so the narrower evidence
+        #: wins and the mis-quote case still becomes unstated.
+        _boiler = "The parties agree to the terms set out in Schedule 1."
+        boiler_docs = v2._edus_from_conversation([
+            {"role": "user", "content": _port + " " + _boiler, "doc_id": "doc-a"},
+            {"role": "user", "content": _spa + " " + _boiler, "doc_id": "doc-b"},
+        ])
+        subset = v2.stamp_batch_source_identity({
+            "points": [{"content": _boiler, "quote": _port,
+                        "about_entities": ["the lease"]}],
+            "events": [],
+        }, boiler_docs, session_id="S1")
+        assert subset["points"][0].get("source_ref") == "doc-a", (
+            "a unique quote was discarded because the content held a clause BOTH documents "
+            f"share, so a resolvable anchor became unstated: {subset['points']}")
+
+        # ── and the HINT must not tell the model what the gate refuses: the both-unstated
+        # sentence in a multi-source batch is not "treat them as one conversation".
+        hint = _provenance_line({"content": "a", "about_entities": ["the lease"]},
+                                {"content": "b", "about_entities": ["the lease"]},
+                                {"multi_source": True})
+        assert "one conversation" not in hint, hint
+        assert "more than one" in hint, hint
+        #: ⛔ AND THE HINT MUST NOT NAME THE RECORD LABEL. `contradiction` WRITES a NAND, so
+        #: telling the model the refusal is "recorded as a contradiction" invites a NAND
+        #: between two statements nobody asserted to be in conflict — the fabrication
+        #: direction, and it protects nothing (a `replacement` answer reaches the same
+        #: refusal). Which label the gate records is the gate's decision (#16005 review).
+        assert "recorded as a contradiction" not in hint, hint
+
+        # ── ⛔ THE HINT AND THE RECEIPT NAME THE SAME CASE. For ONE stated side the pair
+        # does not carry "different sources" — the other row carries nothing — so the
+        # hint must say what the receipt says. Measured before the fix: stamps
+        # `['docA', None]` were told "DIFFERENT authors/sources: never replacement" while
+        # the receipt said "ONE side states no source" (#16005 review).
+        one_sided = {"content": "a", "source_ref": "docA"}
+        unstated = {"content": "b"}
+        one_sided_hint = _provenance_line(one_sided, unstated, {"multi_source": True})
+        assert "no source" in one_sided_hint and "DIFFERENT" not in one_sided_hint, (
+            f"a one-sided pair was told it states a difference it does not carry: {one_sided_hint}")
+        #: ⛔ …AND IT KEEPS THE RULING'S BOUNDARY. `_CROSS_SOURCE_PROVENANCE` carries the
+        #: classification the `#14924` audit measured a model into violating, and an
+        #: "unattributed" side is exactly what a one-sided pair is — so the sentence that
+        #: names `neutral` for that class must survive the split, or the fix for the false
+        #: premise trades it for a fabricated NAND (`contradiction` writes one).
+        assert "`neutral`" in one_sided_hint, (
+            f"the one-sided hint dropped the ruling's class boundary: {one_sided_hint}")
+        #: …and the BOTH-stated control still gets the ruling's sentence verbatim, so the
+        #: fix cannot be "stop telling the model about provenance at all".
+        assert "DIFFERENT" in _provenance_line(
+            {"content": "a", "source_ref": "docA"},
+            {"content": "b", "source_ref": "docB"}, {}), "the cross-source arm lost its text"
+
+        # ── ⛔ A RECEIPT MUST NOT MISCALL THE DIFFERENCE THE SCOPE STATES. `same_author is
+        #: False` refuses before `_same_source` compares sources, so two rows sharing ONE
+        #: source reach the "both stated" branch — where claiming "DIFFERENT sources" is
+        #: false: the sources are equal and the AUTHOR differs (#16005 review).
+        from tortoise import connection_dispatch as cd
+        same_src_batch = {
+            "points": [
+                {"content": "the lease is annual", "source_ref": "capture",
+                 "about_entities": ["the lease"]},
+                {"content": "the lease is monthly", "source_ref": "capture",
+                 "about_entities": ["the lease"]},
+            ],
+            "events": [], "entities": [{"name": "the lease", "kind": ""}],
+            "operators": [], "relations": [], "_multi_source": False,
+        }
+        #: Build the scope through the module's OWN candidate builder, so this arm cannot
+        #: pass on a hand-written scope shape the consumer would never produce.
+        scopes = cd.nand_candidates(same_src_batch, same_src_batch["entities"],
+                                    constraints=None)
+        assert scopes, "the candidate builder produced no scope to grade"
+        for scope in scopes:
+            scope["same_author"] = False   # the difference the SCOPE states
+        verdicts, _stats = cd.triage_pairs(scopes, escalate=stub_label("replacement"),
+                                           multi_source=False)
+        rec = next(v for v in verdicts if isinstance(v, dict) and "verdict" in v)
+        assert rec["verdict"] == NLI_CONTRADICTION, rec
+        assert rec["evidence"].count("DIFFERENT sources") == 0, (
+            "both rows state the SAME source, so the receipt must name the AUTHOR "
+            f"difference and not a source difference; got {rec['evidence']}")
+
+        # ── ⛔ THE GATE AND THE HINT READ THE SAME THREE KEYS THE BATCH FACT DOES. A
+        #: direct `triage_pairs` caller (it is in `__all__`) whose rows spell the identity
+        #: `doc_id` / `source_id` used to grade SINGLE-source here while
+        #: `_names_more_than_one_source` read all three — so the one-sided pair was allowed
+        #: to replace and the hint told the model the sides were one conversation, the
+        #: `#14924` fail-open one spelling away from the fix made one function over
+        #: (#16005 review). Asserted on the WRITE through a real scope whose rows are
+        #: re-spelled, plus the two readings the gate is built from.
+        assert cd._same_source({"doc_id": "capture"}, {}, {"multi_source": False}) is False, (
+            "a `doc_id`-spelled one-sided pair was graded same-source")
+        assert cd._same_source({"source_id": "d"}, {"doc_id": "d"}, {}) is True, (
+            "two spellings of the SAME identity must grade same-source")
+        assert "no source" in cd._provenance_line({"doc_id": "d"}, {}, {}), (
+            "the hint read one key while the gate read three")
+        respelled = cd.nand_candidates(same_src_batch, same_src_batch["entities"],
+                                       constraints=None)
+        for scope in respelled:
+            rows = scope.get("assertions") or []
+            assert len(rows) >= 2, rows
+            for row in rows[1:]:
+                row.pop("source_ref", None)          # ONE side states nothing
+            rows[0]["doc_id"] = rows[0].pop("source_ref")
+        respelled_verdicts, _ = cd.triage_pairs(
+            respelled, escalate=stub_label("replacement"), multi_source=False)
+        assert respelled_verdicts[0]["verdict"] == NLI_CONTRADICTION, respelled_verdicts[0]
+        assert "ONE side states no source" in respelled_verdicts[0]["evidence"], (
+            f"the `doc_id` spelling slipped past the one-sided gate: "
+            f"{respelled_verdicts[0]['evidence']}")
+
+        # ── ⛔ …AND THE ONE-SHOT RULE HOLDS FOR `scopes` TOO, NOT JUST FOR THE BATCH.
+        #: `triage_pairs` derives the batch's `multi_source` fact by walking every scope
+        #: and THEN triages them, so a one-shot `scopes` was drained by the derivation and
+        #: the triage loop graded nothing: measured, one scope gave 1 verdict as a list and
+        #: 0 as a generator, with `pairs: 0` and no warning — this PR's own silent-loss
+        #: class, in a public function (`__all__`). ⛔ `multi_source` is DELIBERATELY left to
+        #: its DEFAULT here: passing it explicitly skips the derivation below, so the
+        #: generator is read by the triage loop alone and the arm would pass over the very
+        #: defect it exists for — measured: with `multi_source=False` the unfixed code
+        #: returns 1 verdict and the arm is green (vacuous); with the default it returns 0.
+        #: Asserted as BEHAVIOUR (same verdicts), not as an implementation detail.
+        from_list = cd.triage_pairs(list(scopes), escalate=stub_label("replacement"))
+        from_gen = cd.triage_pairs((s for s in scopes), escalate=stub_label("replacement"))
+        assert len(from_list[0]) > 0, from_list[0]
+        assert len(from_gen[0]) == len(from_list[0]), (
+            "a one-shot `scopes` was drained by the `multi_source` derivation, so the "
+            f"triage loop graded nothing: list={len(from_list[0])} "
+            f"generator={len(from_gen[0])} verdicts")
+        assert from_gen[1]["pairs"] == from_list[1]["pairs"], (
+            f"generator and list disagree on pairs: {from_gen[1]} vs {from_list[1]}")
+
+        # ── ⛔ …AND THE PER-SCOPE `assertions` ARE THE SAME LOSS ONE LEVEL DOWN. The same
+        #: derivation reads each scope's `assertions` before the triage loop reads them, so
+        #: a one-shot there was drained by the derivation: measured on three rows — 3 pairs
+        #: as a list, 0 as a generator, with `pairs_truncated: 0` and no warning. Asserted
+        #: on the `pairs` count the caller reads, since that is what a withheld verdict set
+        #: is reported through.
+        one_shot_scopes = [dict(s) for s in scopes]
+        for _scope in one_shot_scopes:
+            _scope["assertions"] = (_a for _a in _scope["assertions"])
+        drained_verdicts, drained_stats = cd.triage_pairs(
+            one_shot_scopes, escalate=stub_label("replacement"))
+        assert drained_stats["pairs"] > 0, (
+            "a one-shot `assertions` was drained by the `multi_source` derivation, so the "
+            f"triage loop graded nothing: {drained_stats}")
+        assert len(drained_verdicts) == len(from_list[0]), (
+            f"one-shot assertions changed the verdicts: {len(drained_verdicts)} vs "
+            f"{len(from_list[0])}")
+
+        # ── ⛔ A ONE-SHOT ITERABLE MUST NOT BUY A CLEAN RECEIPT OVER AN UNEXAMINED BATCH.
+        #: `dispatch_connections` walks `points`/`events` once per family and again for the
+        #: NAND stage, so a generator was exhausted by the first reader: the SAME rows gave
+        #: six NAND verdicts as a list and `nand: []` as a generator, with no warning
+        #: (#16005 review). Assert the WRITE the caller sees — the verdict set must not
+        #: depend on the container type.
+        gen_rows = [{"content": f"the lease is {v}", "quote": f"the lease is {v}",
+                     "about_entities": ["the lease"]}
+                    for v in ("annual", "monthly", "weekly")]
+        list_batch = {"points": list(gen_rows), "events": [],
+                      "entities": [{"name": "the lease", "kind": ""}],
+                      "operators": [], "relations": [], "_multi_source": False}
+        rows_gen = (row for row in gen_rows)
+        gen_batch = {**list_batch, "points": rows_gen}
+        from_list = dispatch_connections(list_batch, escalate=stub_label("contradiction"))
+        from_gen = dispatch_connections(gen_batch, escalate=stub_label("contradiction"))
+        assert len(from_list["nand"]) > 0, from_list["nand"]
+        assert len(from_gen["nand"]) == len(from_list["nand"]), (
+            "a one-shot `points` iterable was consumed by the first reader, so the NAND "
+            f"stage saw an empty batch: list={len(from_list['nand'])} "
+            f"generator={len(from_gen['nand'])} verdicts")
+        #: …and the caller's own mapping is the caller's: the batch is copied, not rewritten.
+        assert gen_batch["points"] is rows_gen, (
+            "dispatch_connections materialised INTO the caller's batch instead of a copy")
+
+        # ── ⛔ A ONE-SHOT `relations` WAS THE SAME LOSS ONE SECTION OVER. `_existing_edges`
+        #: reads it from BOTH dispatch arms (`_dispatch_part_of`, then `_dispatch_declared`),
+        #: and `emitted` is what stops an edge the narrative already stated being
+        #: re-proposed — so a generator left the SECOND arm reading an empty set. Measured
+        #: before the fix: same edge set gave `{('a','b','related')}` on the first read and
+        #: `set()` on the second. Asserted as the behaviour that matters (the edge set a
+        #: reader sees must not depend on the container), NOT as a key of the receipt: no
+        #: in-tree caller passes a one-shot here today, so there is no receipt difference to
+        #: pin — the guarantee is that there cannot become one.
+        rel_rows = [{"src": "Acme", "dst": "Beta", "predicate": "related"}]
+        rel_list = cd._existing_edges({"relations": list(rel_rows)})
+        rel_batch = cd._materialised_sections({"relations": (r for r in rel_rows)})
+        #: ONE assertion, read TWICE: the first read is the discriminator (before the fix the
+        #: one-shot was unmaterialised, so this returned `set()`), the second is the property
+        #: `emitted` actually relies on — the same set in BOTH dispatch arms. Two separate
+        #: statements of the same expression would be the redundant shape a review round
+        #: already flagged here (#16005 review).
+        _first = cd._existing_edges(rel_batch)
+        _second = cd._existing_edges(rel_batch)
+        assert _first == _second == rel_list and rel_list, (
+            "a one-shot `relations` was not materialised (or the edge set is not stable "
+            f"across reads, which `emitted` relies on): {_first} then {_second} vs {rel_list}")
+
+        # ── ⛔ AND MATERIALISING MUST NOT BREAK THE "NEVER RAISES" CONTRACT. The batch is
+        #: materialised BEFORE the first reader, and that call sat outside every `try`, so a
+        #: section whose ITERATION raised escaped a function whose own docstring promises
+        #: "Never raises: a dispatch failure must not lose a capture": measured, a `points`
+        #: generator that yielded once and then raised `RuntimeError` propagated to the
+        #: caller, and `points: 42` raised `TypeError` — where a dead driver used to degrade
+        #: to "no connection was proposed" with the capture intact. Asserted as the OUTCOME
+        #: the docstring promises (a receipt with a warning, no exception), for the two
+        #: shapes that reach it.
+        def _raising():
+            yield {"content": "the lease is annual", "about_entities": ["the lease"]}
+            raise RuntimeError("driver gone")
+
+        guarded_base = {"events": [], "entities": [{"name": "the lease", "kind": ""}],
+                        "operators": [], "relations": [], "_multi_source": False}
+        for label, section in (("a section whose iteration raises", _raising()),
+                               ("a malformed section", 42)):
+            out = dispatch_connections({**guarded_base, "points": section},
+                                       escalate=stub_label("contradiction"))
+            assert out["nand"] == [] and out["relations"] == [], (
+                f"{label} produced a receipt over a batch that could not be read: {out}")
+            assert any("could not be read" in w for w in out["warnings"]), (
+                f"{label} did not report itself in warnings: {out['warnings']}")
+
+        # ── ⛔ AND A GUARDED MATERIALISATION MUST NAME THE SECTION IT COULD NOT READ, and
+        #: return the shape the docstring documents: the three sections differ in what a
+        #: malformed capture looks like, so "the batch's sections could not be read" over
+        #: three of them is undiagnosable, and a caller following the `Returns:` block with
+        #: `out["supersede_pairs"]` would have raised on exactly the survivable-failure path
+        #: (#16005 review).
+        malformed = dispatch_connections({**list_batch, "points": 42},
+                                         escalate=stub_label("contradiction"))
+        assert any("'points'" in w for w in malformed["warnings"]), malformed["warnings"]
+        assert malformed["supersede_pairs"] == [], malformed
+
+        # ── ⛔ AND "ONE-SHOT" IS NOT THE SAME TEST AS "IS AN Iterator". An object whose
+        #: `__iter__` returns one already-started iterator has no `__next__`, so an
+        #: `isinstance(…, Iterator)` guard left it unmaterialised and produced the very
+        #: silent-empty receipt the fix exists to prevent: measured, the same rows gave 3
+        #: NAND verdicts as a list and 0 for this shape (#16005 review, second round).
+        class _OneShot:
+            def __init__(self, rows):
+                self._it = iter(rows)
+
+            def __iter__(self):
+                return self._it
+
+        one_shot_batch = {**list_batch, "points": _OneShot(gen_rows)}
+        from_one_shot = dispatch_connections(
+            one_shot_batch, escalate=stub_label("contradiction"))
+        assert len(from_one_shot["nand"]) == len(from_list["nand"]), (
+            "an `__iter__`-only one-shot was not materialised, so the later readers saw an "
+            f"empty batch: list={len(from_list['nand'])} "
+            f"one-shot={len(from_one_shot['nand'])} verdicts")
+
     def test_the_stamping_rules(self) -> None:
         """The helper's own contract, at the grain a caller can observe it.
 
         Every rule below is a decision that changes a WRITE, so they are asserted together
         on one batch rather than as a dozen micro-fixtures: precedence (what wins when a
         row states more than one thing), the session fallback (so a single-session capture
-        has a source at all), index-not-position lookup (`_edus_from_conversation` drops
-        empty turns while keeping their indices), the multi-source fail-safe (an
-        unanchorable item is left unstated rather than stamped with a guess) and
-        copy-on-write (the batch and its items are never mutated).
+        has a source at all), the verbatim-quote anchor and its AMBIGUOUS case, the
+        multi-source fail-safe (an unanchorable item is left unstated rather than stamped
+        with a guess), one-shot iterables, and copy-on-write (the batch and its items are
+        never mutated).
         """
         from tortoise import extractor_v2 as v2
 
         # ── `_edus_from_conversation`: a document turn carries its identity, a plain turn
-        # does not, and the plain turn's key set is unchanged (three keys, no `source_ref`).
+        # does not state one, and the identity is STRIPPED.
         edus = v2._edus_from_conversation([
             {"role": "user", "content": "first", "doc_id": "doc-1"},
             {"role": "user", "content": ""},                       # dropped, index kept
@@ -1543,7 +2186,9 @@ class TestCaptureProvenanceThreading15892:
         assert [e["index"] for e in edus] == [0, 2, 3], edus
         assert edus[0]["source_ref"] == "doc-1"
         assert edus[1]["source_ref"] == "doc-2", "the identity must be STRIPPED"
-        assert set(edus[2]) == {"index", "role", "text"}, edus[2]
+        assert v2._extract_source_identity(edus[2]) == "", (
+            "a turn that states no identity must not acquire one — the behaviour, not the "
+            f"key set; got {edus[2]}")
 
         # ── precedence: `doc_id` > `source_id` > `source_ref`, and an unstated spelling is
         # unstated (`None`, a bool and whitespace are not identities).
@@ -1569,9 +2214,11 @@ class TestCaptureProvenanceThreading15892:
         assert out["events"][0]["source_ref"] == "session.md", (
             "`events` must be stamped by the SAME rule as `points`")
 
-        # ── an explicit identity on the ITEM wins, and a turn's identity is found by
-        # `e["index"]` (the point quotes turn 2, which is `edus[1]` — a positional lookup
-        # would resolve it to turn 0's document, or to nothing at all).
+        # ── an explicit identity on the ITEM wins, and an item with NO stated identity is
+        # anchored by its own VERBATIM quote — `quote` is a substring of exactly one
+        # turn's text, and that turn's document is the answer. (The lookup is by CONTENT,
+        # never by `e["index"]`: the index-based `_edu_by_index` path this arm used to
+        # exercise is gone, so the comment must name the rule that is actually tested.)
         kept = {"points": [{"content": "second", "quote": "second", "source_ref": "explicit"}],
                 "events": []}
         assert v2.stamp_batch_source_identity(kept, edus)[
@@ -1579,7 +2226,7 @@ class TestCaptureProvenanceThreading15892:
         by_index = {"points": [{"content": "second", "quote": "second"}], "events": []}
         assert v2.stamp_batch_source_identity(
             by_index, edus)["points"][0]["source_ref"] == "doc-2", (
-            "the turn must be looked up by `e['index']`, not by list position")
+            "the item must anchor to the turn that CONTAINS its quote verbatim")
 
         # ── MULTI-SOURCE batch: a `[document, plain_turn]` mix names two sources, so an
         # item that anchors to no turn is left UNSTATED. Stamping either one would assert a
@@ -1654,6 +2301,38 @@ class TestCaptureProvenanceThreading15892:
             "advisory — a self-report decided its source, and the multi-source fail-safe "
             "stopped being one")
         assert warned, "the un-anchored multi-source item must be recorded, not silent"
+
+        # ── ⛔ A QUOTE THAT MATCHES TWO SOURCES IS AMBIGUOUS, NOT FIRST-MATCH. Two
+        # documents can contain the same sentence; pinning the second document's point to
+        # the FIRST match grades the pair same-as and lets a cross-document replacement
+        # land (measured: `['docA']` with no warning before this arm existed).
+        same_sentence = v2._edus_from_conversation([
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docA"},
+            {"role": "user", "content": "The lease is annual.", "doc_id": "docB"},
+        ])
+        ambiguous_warn: list[str] = []
+        #: ⛔ `content` is set to text that appears in NEITHER turn, on purpose: a short
+        #: content like `"a"` is a substring of both and would take the ambiguity from the
+        #: CONTENT rather than the quote, so the arm would pass without the quote rule it
+        #: names (#16005 review, measured: the identical `None` + warning appeared with
+        #: `"quote": "zzz no such sentence"`).
+        ambiguous = v2.stamp_batch_source_identity(
+            {"points": [{"content": "nothing from either turn",
+                         "quote": "The lease is annual.",
+                         "source_turn_id": 1}], "events": []},
+            same_sentence, session_id="sess", warnings=ambiguous_warn)
+        assert ambiguous["points"][0].get("source_ref") is None, (
+            "an ambiguous verbatim quote was pinned to one document — that asserts a "
+            f"sameness the transcript does not prove; got {ambiguous['points']}")
+        assert any("appears in 2 sources" in w for w in ambiguous_warn), ambiguous_warn
+
+        # ── ⛔ ONE-SHOT ITERABLES on `points`/`events` must not be consumed by the source
+        # walk: the batch would come back with NO points, silently.
+        gen_batch = v2.stamp_batch_source_identity(
+            {"points": (p for p in [{"content": "a", "quote": "a"}]), "events": []},
+            [], session_id="sess")
+        assert [p.get("source_ref") for p in gen_batch["points"]] == ["session:sess"], (
+            f"a generator batch came back empty; got {gen_batch['points']}")
         one_source = {"points": [{"content": "no quote", "source_turn_id": 0}],
                       "events": []}
         assert v2.stamp_batch_source_identity(

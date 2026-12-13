@@ -761,6 +761,66 @@ def _raw_token_seq(text: object) -> list[str]:
     return _tokenise(text)
 
 
+#: The batch sections :func:`dispatch_connections` reads. They are materialised ONCE, at
+#: the entry point — see :func:`_materialised_sections`. ⛔ `edus` is NOT here: this
+#: function never walks it, so materialising it would claim a read it does not do (the
+#: stamper owns that section, #15999). ⛔ `relations` IS here: :func:`_existing_edges`
+#: walks it from BOTH dispatch arms (`_dispatch_part_of` and `_dispatch_declared`), so a
+#: one-shot was drained by the first and the second saw nothing — measured, the same edge
+#: set gave `{('a','b','related')}` on the first read and `set()` on the second, and
+#: `emitted` is what stops an edge the narrative already stated being re-proposed.
+_BATCH_SECTIONS = ("points", "events", "relations")
+
+
+def _materialised_sections(embed_list: Mapping) -> Mapping:
+    """The batch with every one-shot section turned into a list, ONCE.
+
+    ⛔ A GENERATOR HANDED TO :func:`dispatch_connections` WAS CONSUMED BY THE FIRST READER
+    (#16005 review, measured). The four connection families and the NAND stage each walk
+    ``points``/``events`` through :func:`_batch_items` — and so does the batch's own
+    ``_multi_source`` derivation — so a one-shot iterable came back EMPTY for every reader
+    after the first: the same four rows that yielded six NAND verdicts as a list yielded
+    ``nand: []`` with NO warning as a generator. That is a clean-looking receipt over a
+    batch nobody examined — the silent-loss class `#15999` fixed for ``edus`` inside the
+    stamper, here at the dispatcher's own door.
+
+    The caller's mapping is never mutated: a shallow copy is made only when there is
+    something to materialise.
+
+    ⛔ "EVERY ONE-SHOT" MEANS EVERY SECTION IN :data:`_BATCH_SECTIONS`, and that tuple is
+    the claim: it lists the sections THIS function reads more than once (`points`,
+    `events`, and `relations` through :func:`_existing_edges`). A section read once needs
+    no entry, and listing one would claim a read that does not happen.
+
+    ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
+    round). An object whose ``__iter__`` returns one already-started iterator has no
+    ``__next__`` of its own, so an `isinstance(value, Iterator)` check left it unmaterialised
+    and the caller got the very receipt this function exists to prevent: measured, the same
+    three rows gave 3 NAND verdicts as a list, a generator and a ``map``, and **0** for a
+    ``__iter__``-only one-shot, with no warning. Skipping the containers whose iteration is
+    REPEATABLE (a ``Sequence``, a ``Mapping``, text) and materialising everything else covers
+    generators, ``map``/``filter`` and that custom shape in one rule — the same
+    unconditional ``list(...)`` the stamper in ``extractor_v2`` already applies to its own
+    sections.
+    """
+    copied: dict | None = None
+    for section in _BATCH_SECTIONS:
+        value = embed_list.get(section)
+        if isinstance(value, (Sequence, Mapping, str, bytes)) or value is None:
+            continue
+        if copied is None:
+            copied = dict(embed_list)
+        try:
+            copied[section] = list(value)
+        except Exception as exc:  # noqa: BLE001, RUF100 — re-raised with the section named
+            #: ⛔ THE SECTION NAME IS THE ONE THING A READER NEEDS (#16005 review). The
+            #: guard at the call site can only report "the batch's sections could not be
+            #: read" — which is indistinguishable between `points`, `events` and
+            #: `relations`, the three sections a malformed capture can differ in.
+            raise RuntimeError(f"section {section!r}: {type(exc).__name__}: {exc}") from exc
+    return embed_list if copied is None else copied
+
+
 def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
     """The batch's document items in ONE index space — points first, then events.
 
@@ -1912,6 +1972,14 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
     return rows
 
 
+#: The three keys an assertion may state its source with, in precedence order. ⛔ ONE
+#: spelling per module, ASSERTED equal to `extractor_v2._PROVENANCE_KEYS` in
+#: `tests/test_14198_hybrid_seam.py`: the strip that removes a model's keys and the reader
+#: that grades them must never grow apart — a fourth spelling read-but-not-stripped is the
+#: exact hole `#16005` closed (#16005 review).
+_PROVENANCE_KEYS = ("doc_id", "source_id", "source_ref")
+
+
 def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     """An assertion's source identity, or ``None`` when it states none (#15892).
 
@@ -1926,7 +1994,7 @@ def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     precedence order: the capture stamps a turn's identity onto every item it emits,
     and the reader that grades it must not prefer a different key than the writer did.
     """
-    for key in ("doc_id", "source_id", "source_ref"):
+    for key in _PROVENANCE_KEYS:
         value = item.get(key)
         if value is None or isinstance(value, bool):
             continue
@@ -2251,17 +2319,19 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE — and since `#15892` the batch carries the
-            # identity that PROVES it. `extractor_v2`'s `extract_session_v2` stamps every
-            # item through `stamp_batch_source_identity` (the turn or document the point
-            # resolved to, else `session:<id>` / `session.md` for a single-session
-            # capture) BEFORE this batch is handed over, so `_same_source` now grades real
-            # sides on the shipped path and Guard 5 can fire there. An earlier version of
-            # this comment said the OUTPUT_CONTRACT shape states no `doc_id` / `source_id`
-            # / `source_ref` — true of the batch as it was WRITTEN, and exactly the defect
-            # that left the production write path on the `#15808` measurement's unlabelled
-            # shape. The `source_ref: "session.md"` stamps on the WRITE payload entries are
-            # a SEPARATE, later and still-true mechanism (the Layer-1 document link); a
+            # ⛔ ONE CAPTURE IS ONE SOURCE **BY DEFAULT**, AND THE BATCH SAYS WHEN THAT IS
+            # NOT TRUE — `#15892`/`#16005`. `extractor_v2`'s `extract_session_v2` stamps
+            # every item through `stamp_batch_source_identity` (the turn or document the
+            # point resolved to, else `session:<id>` / `session.md` for a single-session
+            # capture) BEFORE this batch is handed over, and the batch carries
+            # `_multi_source` when a turn OR an item names a second source — so a default
+            # capture really is one source, while a batch that names two is not told it is
+            # one by this function. An earlier version of this comment said the
+            # OUTPUT_CONTRACT shape states no `doc_id` / `source_id` / `source_ref` — true
+            # of the batch as it was WRITTEN, and exactly the defect that left the
+            # production write path on the `#15808` measurement's unlabelled shape. The
+            # `source_ref: "session.md"` stamps on the WRITE payload entries are a
+            # SEPARATE, later and still-true mechanism (the Layer-1 document link); a
             # caller that reaches this function directly with an unlabelled batch still
             # takes the both-unstated arm, and `tests/test_14198_hybrid_seam.py` pins that
             # contract.
@@ -2273,6 +2343,12 @@ def nand_candidates(embed_list: Mapping,
             # still named rather than hidden: a caller that labels NONE of its items is
             # indistinguishable from a single capture and still replaces across documents.
             # The capture no longer is one (`#15892`); a hand-built batch can be.
+            # ⛔ `same_author: True` HERE MEANS "NOT ESTABLISHED AS DIFFERENT", not "the
+            # same author" (`#16005` review): neither this module nor the stamper measures
+            # authorship, and only `is False` is ever read (in `_same_source` and
+            # `_provenance_line`), so the default states the absence of a finding rather
+            # than a fact — a scope whose two sides came from two documents reaches this
+            # line too.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -2358,12 +2434,41 @@ def question_scope(embed_list: Mapping,
     return scopes
 
 
+def _names_more_than_one_source(rows: Iterable[object]) -> bool:
+    """Whether these rows state MORE THAN ONE distinct source identity.
+
+    ⛔ THE BATCH FACT ``_same_source``'s both-unstated arm needs (#16005 review). Absence
+    of an identity on one row means *unstated*; absence on BOTH rows does not mean *same
+    source* when the batch demonstrably carries two — it means neither side could be
+    anchored, which is exactly the case a replacement must not be permitted to decide
+    (``#14924``: two sources disagreeing is a conflict, never a replacement).
+
+    ⛔ READ THROUGH :func:`_clean_source_ref`, never ``row.get("source_ref")``: that helper
+    is the consumer's ONE reader over ``doc_id`` / ``source_id`` / ``source_ref``, and a
+    batch that spells its sources with ``doc_id`` was read as SINGLE-source by the narrow
+    form — the both-unstated pair was then allowed to replace, the fail-open this whole
+    rule exists to close, one key spelling away (#16005 review, measured).
+    """
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        src = _clean_source_ref(row)
+        if not src:
+            continue
+        seen.add(src)
+        if len(seen) > 1:
+            return True
+    return False
+
+
 def triage_pairs(
     scopes: Sequence[Mapping],
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     constraints: Sequence[Any] | None = None,
+    multi_source: bool | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -2396,12 +2501,44 @@ def triage_pairs(
        comes back as ``contradiction``, enforced here in code whatever the seam said
        (``provenance_downgraded`` on the verdict records it).
 
+    ``multi_source`` is the BATCH fact guard 5's unstated arm needs: when it is ``True``,
+    two sides that each state NO source are not read as one source — an unanchorable or
+    AMBIGUOUS item is unstated by construction (``extractor_v2.stamp_batch_source_identity``
+    refuses to guess), and letting that absence mean *sameness* is the hole this PR's own
+    review measured: the ambiguous pair stamped ``[None, None]`` and a cross-document
+    ``supersede_pairs`` entry still landed. ``None`` derives the fact from the scopes.
+
     Every verdict carries the **cosine baseline** measured on the same pair
     (``cosine``, ``baseline_would_flag`` at :data:`BASELINE_COSINE_TAU`) so the
     eval's ``T-nand`` tier compares the two mechanisms on identical inputs. The
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
+    #: ⛔ ONE MATERIALISATION, BEFORE THE FIRST READER (#16005 review, measured). The
+    #: ``multi_source`` derivation below walks EVERY scope and then the triage loop walks
+    #: them AGAIN, so a one-shot ``scopes`` was drained by the derivation and the loop
+    #: graded an empty sequence: measured, the same scope gave **1** verdict as a list and
+    #: **0** — with ``pairs: 0``, ``pairs_truncated: 0`` and NO warning, i.e. a clean
+    #: receipt over pairs nobody examined. That is this PR's own silent-loss class one
+    #: function away from where it was fixed, so it is fixed the same way
+    #: (:func:`_materialised_sections` does it for the batch's sections; this does it for
+    #: the scopes, and ``triage_pairs`` is in ``__all__``, so a caller can reach it).
+    if not isinstance(scopes, Sequence):
+        scopes = list(scopes)
+    #: ⛔ AND EACH SCOPE'S `assertions` (#16005 review, measured). The `multi_source`
+    #: derivation below reads every scope's assertions and the triage loop reads them
+    #: AGAIN, so a one-shot `assertions` was drained by the derivation and the loop graded
+    #: nothing: measured on three rows — 3 pairs as a list, 0 as a generator, with
+    #: `pairs_truncated: 0` and NO warning. Same silent-loss class as `scopes`, one level
+    #: down, in the same public function.
+    scopes = [
+        scope if isinstance(scope.get("assertions"), Sequence)
+        else {**scope, "assertions": list(scope.get("assertions") or ())}
+        for scope in scopes
+    ]
+    if multi_source is None:
+        multi_source = _names_more_than_one_source(
+            a for scope in scopes for a in (scope.get("assertions") or ()))
     stats: dict = {"pairs": 0, "identity": 0, "constraint": 0, "jev": 0,
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
@@ -2412,6 +2549,10 @@ def triage_pairs(
     # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
     # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
+        if multi_source:
+            #: One construction, on the scope, so BOTH readers (`_provenance_line`'s hint
+            #: and `_same_source`'s gate) see the same fact and cannot drift apart.
+            scope = {**scope, "multi_source": True}
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
         # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
@@ -2476,17 +2617,43 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     caller that labels NONE of its items is indistinguishable from a single capture and
     still replaces across documents — the capture no longer is one, a hand-built batch can
     be, and `tests/test_14198_hybrid_seam.py` pins that direct-caller contract.
+
+    ⛔ **THE ASSUMPTION IS NOT TAKEN WHEN THE BATCH CONTRADICTS IT** (``multi_source``,
+    #16005 review). A batch that states two or more sources is a MULTI-source batch even
+    when THIS pair's two sides state none — and a side is unstated for exactly two
+    reasons: its quote could not be anchored, or it was AMBIGUOUS (it matched more than
+    one source, so the stamper refused to pin it). Reading that absence as sameness let
+    the very cross-document replacement this guard exists to refuse land: measured on the
+    two-document batch whose turns share one sentence, the pair stamped `[None, None]` and
+    `supersede_pairs` still held one entry. So in a multi-source batch the both-unstated
+    arm returns ``False`` — the fail-safe direction, since a NAND for two same-source
+    statements over-records a conflict while a CORRECTS edge across two parties is a write
+    the ruling forbids outright.
+
+    ⛔ **WHAT THE REFUSAL IS RECORDED AS, AND WHY IT IS NOT ``held``.** Every refusal here
+    becomes a CONTRADICTION rather than an abstention — for a stated side against an
+    UNSTATED one, and for BOTH sides unstated in a batch that names more than one source.
+    A NAND records that the two statements cannot stand as an update of one another, while
+    ``held`` records NOTHING and additionally vetoes the extraction arm's own declared
+    NANDs on the pair — the silent-drop direction `#14910` measured. The receipt names
+    WHICH case it was, so "different sources" is never claimed for a pair that states none.
     """
     if scope.get("same_author") is False:
         return False
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
+    #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
+    #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
+    #: that spells its identities `doc_id` graded SINGLE-source here and its one-sided
+    #: pair was allowed to replace — `#14924`'s "missing attribution → conflict" failing
+    #: open, one spelling away from the fix made one function over.
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
     if src_a or src_b:
         # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
         # multi-document caller that labels SOME items would otherwise still cross
         # documents — the risky direction — so an unstated side now refuses the
         # replacement rather than assuming it.
         return bool(src_a and src_b and str(src_a) == str(src_b))
-    return True
+    return not scope.get("multi_source")
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
@@ -2684,6 +2851,20 @@ _CROSS_SOURCE_PROVENANCE = (
     "party's claim. Two IMPERSONAL standing records disagreeing on one factual slot is "
     "`contradiction`; a person's report, or a record set against an unattributed world "
     "fact, is `neutral`."
+)
+
+#: ⛔ ONE SIDE STATED, ONE SIDE NOT — a THIRD provenance fact, and it is not
+#: "different sources" (#16005 review, measured). The pair carries a source on one row and
+#: NOTHING on the other, so the honest statement is that sameness cannot be SHOWN — and the
+#: receipt already said exactly that (:func:`_triage_one`'s one-sided arm) while the hint the
+#: model reads said "DIFFERENT authors/sources: never replacement", which is a fact the row
+#: does not carry. The two arms are the same refusal, so the hint and the receipt must name
+#: the same case.
+_ONE_SIDED_PROVENANCE = (
+    "One side states no source, so sameness cannot be shown between them — a replacement "
+    "needs a standing source on BOTH sides, and an unstated side is not the same source. "
+    "Two IMPERSONAL standing records disagreeing on one factual slot is `contradiction`; "
+    "a person's report, or a record set against an unattributed statement, is `neutral`."
 )
 
 
@@ -2909,23 +3090,55 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     has no room to work it out, and it is ENFORCED in code below (:func:`_triage_one`'s
     Guard 5): a prompt is a hint, a hard invariant is a gate.
 
-    ⛔ The sentence is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`) so the
-    two cross-source arms cannot drift apart, and so its SCOPE is argued once, next to the
-    ruling's boundary — the defect this closes is an instruction that told the model to
-    write a conflict on the report class the ruling excludes (see the constant's docstring).
+    ⛔ Each cross-source shape is RETURNED FROM ONE CONSTANT (:data:`_CROSS_SOURCE_PROVENANCE`
+    for two STATED-and-different sides, :data:`_ONE_SIDED_PROVENANCE` when only one side
+    states a source) so the hint and the receipt cannot drift apart, and so each SCOPE is
+    argued once, next to the ruling's boundary — the defect this closes is an instruction that
+    told the model to write a conflict on the report class the ruling excludes (see the
+    constants' docstrings).
 
-    The three shapes are named apart because two of them are measurements and one is an
-    assumption (:func:`_same_source`'s both-unstated arm). A caller whose items carry no
-    source identity is not told "same source" — it is told that nothing distinguishes
-    the sides, which is what the code then relies on.
+    The FIVE sentences are named apart because four are measurements (SAME, two STATED and
+    different, ONE side stated, and NEITHER stated in a batch that names more than one —
+    the last being the batch fact :func:`_names_more_than_one_source` reads) and one is an
+    assumption (:func:`_same_source`'s both-unstated arm in a batch that names only ONE
+    source). A caller whose items carry no source identity is not told "same source" — it
+    is told that nothing distinguishes the sides, unless the batch itself names more than
+    one, in which case the unstated side is told that absence is not sameness.
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
-    src_a, src_b = a.get("source_ref"), b.get("source_ref")
-    if src_a and src_b and str(src_a) == str(src_b):
-        return "SAME standing source/conversation."
-    if src_a or src_b:
+    #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
+    #: and the gate cannot disagree about whether a side states a source (#16005 review).
+    src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
+    if src_a and src_b:
+        if str(src_a) == str(src_b):
+            return "SAME standing source/conversation."
         return _CROSS_SOURCE_PROVENANCE
+    if src_a or src_b:
+        # ⛔ ONE SIDE UNSTATED: the row does NOT carry "different sources", so telling the
+        # model it does would state a fact the pair does not have — the same defect the
+        # receipt was fixed for (`#16005` review, measured: stamps `['docA', None]` were
+        # told "DIFFERENT authors/sources" while the receipt said "ONE side states no
+        # source"). `_same_source` refuses here for the SAME reason: sameness cannot be
+        # shown, which is a different claim from difference.
+        return _ONE_SIDED_PROVENANCE
+    if scope.get("multi_source"):
+        # ⛔ NEITHER SIDE STATED A SOURCE IN A BATCH THAT NAMES MORE THAN ONE — which is
+        # what an AMBIGUOUS or unanchorable item looks like (`#16005` review). Telling the
+        # model "one conversation" here would state the opposite of what the code then
+        # enforces (:func:`_same_source` refuses the replacement), so the hint says what
+        # the gate does and the model is not invited into a replacement it cannot have.
+        #: ⛔ THE HINT NAMES THE FACT AND THE REFUSAL, AND IN THIS ARM IT DOES NOT NAME THE
+        #: LABEL THIS PAIR WILL BE RECORDED AS (#16005 review). `contradiction` is a
+        #: NAND-WRITING verdict (:data:`NAND_WRITING_VERDICTS`),
+        #: so naming it invites a model that would answer `neutral` into writing a NAND
+        #: between two statements nobody asserted to be in conflict — the fabrication
+        #: direction, and it adds no protection: an answer of `replacement` reaches the
+        #: same refusal. Which label the gate records is the gate's decision, not the
+        #: model's prompt.
+        return ("Neither side states a source, and this batch names more than one — an "
+                "unstated side is not the same source, so a replacement is not available "
+                "between them.")
     return ("No source identity distinguishes the two sides (treat them as one "
             "conversation; a replacement still needs an explicit update cue).")
 
@@ -3171,10 +3384,52 @@ def _triage_one(
             # another's claim, which is what a CORRECTS edge would assert.
             record["provenance_downgraded"] = True
             verdict = NLI_CONTRADICTION
-            evidence = (
-                f"triage answered {answer} at the {rung} rung, but the two sides are "
-                "DIFFERENT sources and different sources never replace each other — "
-                "recorded as a contradiction instead")
+            #: ⛔ THE RECEIPT READS THE SAME THREE KEYS THE GATE AND THE HINT DO
+            #: (:func:`_clean_source_ref`), or a `doc_id`-spelled pair is refused by the
+            #: gate and then described as "neither side states a source" when one side
+            #: plainly does (#16005 review, measured).
+            _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+            if not _a_src and not _b_src:
+                # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
+                # sides are unstated, so "different sources" is not known — and neither
+                # is "one side states no source" (there is no stated side at all). What
+                # supplied the refusal is the SCOPE: `same_author is False` states the
+                # difference there, otherwise the batch is multi-source. (#16005 review)
+                if scope.get("same_author") is False:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "are DIFFERENT authors/sources, so the replacement is refused — "
+                        "recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
+            elif not _a_src or not _b_src:
+                #: ONE side unstated: sameness cannot be SHOWN, which is not the same
+                #: claim as "different sources" (#16005 review).
+                evidence = (
+                    f"triage answered {answer} at the {rung} rung, but ONE side states "
+                    "no source, so sameness cannot be shown and the replacement is "
+                    "refused — recorded as a contradiction instead")
+            else:
+                #: BOTH sides stated and `_same_source` refused — but a stated EQUALITY
+                #: with `same_author is False` reaches here too (that arm refuses before
+                #: it compares sources), and calling those "DIFFERENT sources" would
+                #: misname the difference the scope actually states (#16005 review).
+                _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
+                if str(_a_src) == str(_b_src):
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two sides "
+                        "share a standing source and are DIFFERENT authors/sources, so "
+                        "the replacement is refused — recorded as a contradiction "
+                        "instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two "
+                        "sides are DIFFERENT sources and different sources never "
+                        "replace each other — recorded as a contradiction instead")
         record |= {"verdict": verdict, "label": verdict, "band": "choice",
                    "evidence": evidence}
         stats[rung if rung in ("jev", "escalated") else "jev"] += 1
@@ -3496,6 +3751,28 @@ def dispatch_connections(
         "store_parents_used": [],
         "store_partners_used": [],
     }
+    #: ⛔ BEFORE ANY READER, AND GUARDED LIKE EVERY OTHER READ HERE. A one-shot
+    #: `points`/`events`/`relations` is exhausted by whichever stage touches it first, so
+    #: the remaining stages see an EMPTY batch and the receipt reads clean over rows never
+    #: examined (`#16005` review, measured). `edus` is deliberately NOT in
+    #: :data:`_BATCH_SECTIONS` — this function never walks it (the stamper in
+    #: `extractor_v2` owns it, `#15999`), so naming it would claim a read that does not
+    #: happen.
+    #: ⛔ AND THE CALL IS GUARDED, NOT ONLY THE ITERATION (#16005 review, measured). It sat
+    #: outside every `try`, so a section whose iteration RAISED (a generator streaming from
+    #: a dead driver) propagated out of a function whose own docstring promises "Never
+    #: raises: a dispatch failure must not lose a capture" — the same shape `#14978` review
+    #: F5 fixed for the declared-relations loader. A malformed section (`points: 42`) raised
+    #: `TypeError` the same way.
+    try:
+        embed_list = _materialised_sections(embed_list)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warnings.append(
+            f"connection dispatch: the batch's sections could not be read "
+            f"({type(exc).__name__}: {exc}) — no connection was proposed for "
+            "this capture")
+        return {"relations": [], "operators": [], "decisions": [], "nand": [],
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -3504,7 +3781,7 @@ def dispatch_connections(
             "read, so no connection was proposed — a dispatch must not invent "
             "the vocabulary it is constrained by")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     try:
         entities = batch_entities(embed_list)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
@@ -3513,11 +3790,11 @@ def dispatch_connections(
             f"({type(exc).__name__}: {exc}) — no connection was proposed for "
             "this capture")
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     stats["entities"] = len(entities)
     if not entities:
         return {"relations": [], "operators": [], "decisions": [], "nand": [],
-                "stats": stats, "warnings": warnings}
+                "supersede_pairs": [], "stats": stats, "warnings": warnings}
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 
@@ -3599,7 +3876,17 @@ def dispatch_connections(
         scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
             scopes, decider=decider, escalate=bounded_escalate,
-            constraints=constraints)
+            constraints=constraints,
+            #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
+            #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
+            #: item is AMBIGUOUS, the turns still named several sources and no item carries
+            #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
+            #: not from `scopes`, because `nand_candidates` drops already-seen assertions
+            #: and could lose the second source (#16005 review).
+            multi_source=(bool(embed_list.get("_multi_source"))
+                          or _names_more_than_one_source(
+                              [*(embed_list.get("points") or ()),
+                               *(embed_list.get("events") or ())])))
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "

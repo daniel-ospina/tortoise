@@ -107,11 +107,12 @@ class TestTheEvalDrivesTheProductionPath:
         seen: list[dict] = []
         real = connection_dispatch.triage_pairs
 
-        def spy(scopes, *, decider=None, escalate=None, constraints=None):
-            seen.append({"scopes": scopes, "decider": decider,
-                         "escalate": escalate, "constraints": constraints})
-            return real(scopes, decider=decider, escalate=escalate,
-                        constraints=constraints)
+        #: ⛔ KEYWORDS ARE FORWARDED, not pinned: this spy asserts that the eval DECIDES
+        #: through the production function, and pinning the keyword set would red on a
+        #: legitimate new argument (`multi_source`, #16005) instead of on a bypass.
+        def spy(scopes, **kwargs):
+            seen.append({"scopes": scopes, **kwargs})
+            return real(scopes, **kwargs)
 
         monkeypatch.setattr(connection_dispatch, "triage_pairs", spy)
         report = run.evaluate("none")
