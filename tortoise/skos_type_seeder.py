@@ -99,6 +99,9 @@ _SHIPPED_PACK_NAMESPACES: frozenset[str] = frozenset({
     "venture",
 })
 
+# CORE_DOCUMENT_GENRES_SCHEME is deliberately omitted so top-level document
+# genres and pack documentKinds without overrides remain rootless (broader=[])
+# and never leak into core:Document entity-kind expansion / read_filter_kinds.
 _CORE_ENTITY_ROOT_BY_SCHEME: dict[str, str] = {
     CORE_OBJECT_TYPES_SCHEME: "core:Object",
     CORE_SUBJECT_TYPES_SCHEME: "core:Subject",
@@ -205,7 +208,7 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     # Preserved pack-declared subtypes in core:objectTypes
     "dev:doraMetric": (CORE_OBJECT_TYPES_SCHEME, "core:indicator"),
     "portfolio:allocationTarget": (CORE_OBJECT_TYPES_SCHEME, "core:target"),
-    "product-strategy:capability": (CORE_OBJECT_TYPES_SCHEME, "core:other"),
+    "product-strategy:capability": (CORE_OBJECT_TYPES_SCHEME, "core:other"),  # #15684 (packs/product-strategy/manifest.yaml:59) pins capability -> other
 }
 
 _SHIPPED_RELATED_LINKS: tuple[tuple[str, str, str], ...] = (
@@ -806,6 +809,9 @@ def _compile_legacy_pack(
                 parent_ref = (p_scheme, p_slug)
                 scheme_slug = p_scheme
             else:
+                # CORE_DOCUMENT_GENRES_SCHEME is deliberately absent from
+                # _CORE_ENTITY_ROOT_BY_SCHEME so un-parented pack documentKinds
+                # stay rootless (broader=[]) and never attach under core:Document.
                 root = _CORE_ENTITY_ROOT_BY_SCHEME.get(scheme_slug)
                 if root:
                     parent_ref = (scheme_slug, root)

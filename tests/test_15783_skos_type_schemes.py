@@ -170,7 +170,20 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
 
     # Ruling 7: documentGenres + core:spec (exact directional broader/narrower assertions)
     assert _cid(doc, "dev:runbook") in _broader_ids(cache, doc, "dev:deployRunbook")
+    assert _broader_ids(cache, doc, "dev:deployRunbook") == {_cid(doc, "dev:runbook")}
     assert _cid(doc, "dev:deployRunbook") in _narrower_ids(cache, doc, "dev:runbook")
+    for rootless_genre in (
+        "dev:runbook",
+        "marketing:contentCalendar",
+        "marketing:performanceReport",
+        "marketing:brandGuide",
+    ):
+        assert _broader_ids(cache, doc, rootless_genre) == set(), (
+            f"{rootless_genre} must remain rootless (broader=[])"
+        )
+    reg = PackRegistry(default_packs_dir())
+    reg.load_all()
+    assert reg.read_filter_kinds("Document") == ["Document", "core:Document"]
     assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:marketResearch")
     assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:competitiveAnalysis")
     assert _cid(doc, "core:brief") in _broader_ids(cache, doc, "marketing:contentBrief")
@@ -265,7 +278,7 @@ def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
                         "broader": ["feature"],
                         "related": ["product-strategy:customer"],
                         "exactMatch": ["pm:issue"],
-                        "behavior": {"valueFields": [{"name": "price", "type": "number"}]},
+                        "behavior": {"values": [{"key": "price", "type": "number"}]},
                     },
                 ]
             }
@@ -277,7 +290,7 @@ def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
     assert ("core:objectTypes", "custom:feature") in widget_spec.broader
     assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.related
     assert ("core:objectTypes", "pm:issue") in widget_spec.exact_match
-    assert widget_spec.behavior == {"valueFields": [{"name": "price", "type": "number"}]}
+    assert widget_spec.behavior == {"values": [{"key": "price", "type": "number"}]}
 
     # Multi-parent conflicting behavior raises BehaviorConflictError
     cache = ConceptCache()
@@ -1866,6 +1879,13 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         assert proj._resolve_live_kind_concept_id("assessment", table="point") == _cid(
             "core:pointTypes", "custom:assessment",
         )
+        # EntityKindSet matches live writers with fallback_to_other=False
+        assert proj._fold_entity_kind_set({
+            "type": "EntityKindSet",
+            "entityId": "obj_missing_1",
+            "entityLabel": "Object",
+            "objectKind": "unmapped_legacy_kind_xyz",
+        }) == 0
     finally:
         proj.close()
 
@@ -1909,6 +1929,19 @@ def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
         and "(id = %s OR node_key = %s OR url = %s)" in s.sql
         for s in src_eks
     )
+    import pytest as _pytest
+
+    with _pytest.raises(rp.RecordProjectionError):
+        rp.mutations_for(
+            {
+                "type": "EntityKindSet",
+                "entityId": "obj_stable_id_1",
+                "entityLabel": "Object",
+                "objectKind": "unmapped_legacy_kind_xyz",
+            },
+            org_id="o1",
+            graph_id="g1",
+        )
 
     # 3. _apply_one PointRevised directly resolves pointKind -> kindConceptId
     pts: dict[str, dict] = {}

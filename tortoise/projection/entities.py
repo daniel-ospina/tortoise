@@ -8966,6 +8966,7 @@ class _EntityHandlers:
         ):
             return 0
         table = entity_label.lower()
+        _active_cc = self._active_concept_cache()
         kcid = ev.get("kind_concept_id") or ev.get("kindConceptId")
         if not (isinstance(kcid, str) and kcid.strip()):
             raw_kind = (
@@ -8976,11 +8977,25 @@ class _EntityHandlers:
                 or ev.get("eventKind")
                 or ev.get("sourceKind")
             )
-            kcid = resolve_kind_concept_id(raw_kind, table=table) if isinstance(raw_kind, str) else None
+            kcid = (
+                resolve_kind_concept_id(
+                    raw_kind, table=table, concept_cache=_active_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_kind, str)
+                else None
+            )
         gcid = ev.get("genre_concept_id") or ev.get("genreConceptId")
         if entity_label == "Source" and not (isinstance(gcid, str) and gcid.strip()):
             raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
-            gcid = resolve_kind_concept_id(raw_genre, table="document") if isinstance(raw_genre, str) else None
+            gcid = (
+                resolve_kind_concept_id(
+                    raw_genre, table="document", concept_cache=_active_cc,
+                    fallback_to_other=False,
+                )
+                if isinstance(raw_genre, str)
+                else None
+            )
         if not kcid and not (entity_label == "Source" and gcid):
             return 0
         set_parts: list[str] = []

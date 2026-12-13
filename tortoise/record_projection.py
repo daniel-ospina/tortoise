@@ -7684,7 +7684,10 @@ def _skos_mutation_statements(
                 or record.get("sourceKind")
             )
             kcid = (
-                resolve_kind_concept_id(raw_kind, table=table, concept_cache=_reg_cc)
+                resolve_kind_concept_id(
+                    raw_kind, table=table, concept_cache=_reg_cc,
+                    fallback_to_other=False,
+                )
                 if isinstance(raw_kind, str)
                 else None
             )
@@ -7696,7 +7699,10 @@ def _skos_mutation_statements(
                 or record.get("document_kind")
             )
             gcid = (
-                resolve_kind_concept_id(raw_genre, table="document", concept_cache=_reg_cc)
+                resolve_kind_concept_id(
+                    raw_genre, table="document", concept_cache=_reg_cc,
+                    fallback_to_other=False,
+                )
                 if isinstance(raw_genre, str)
                 else None
             )
