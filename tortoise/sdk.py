@@ -2878,7 +2878,9 @@ def _blank_unextractable_marked_turns(
 
 
 def _capture_turn_window(
-    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP) -> list[dict]:
+    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP,
+    *, clip_content: bool = True,
+) -> list[dict]:
     """Clip each turn's content to the stored-window cap, MARKED (#1532 D1).
 
     Returns a NEW list; the windowed conversation feeds BOTH the turn-store
@@ -2887,17 +2889,19 @@ def _capture_turn_window(
     the store loop: None -> '', non-strings -> str() (isinstance-first,
     #721). The ROLE is coerced with ``_normalize_turn_role`` and capped the same
     way (#5445/#5775), so the scanned and the persisted role are the same bytes
-    and a non-string role cannot skip the bound. Idempotent when the caller
-    already truncated — and since #4897 a clip leaves a marker inside the cap,
-    so a re-applied window preserves the marker rather than letting it fall off
-    the end.
+    and a non-string role cannot skip the bound. When ``clip_content=False``
+    (document mode, #14936), content coercion and role coercion+capping still
+    run, while content clipping is skipped so `_split_document_pieces` sees the
+    full document. Idempotent when the caller already truncated — and since
+    #4897 a clip leaves a marker inside the cap, so a re-applied window
+    preserves the marker rather than letting it fall off the end.
     """
     out: list[dict] = []
     for turn in conversation:
         t = dict(turn)
         raw = t.get("content")
         content = raw if isinstance(raw, str) else ("" if raw is None else str(raw))
-        t["content"] = _clip_capture_turn_content(content, cap)
+        t["content"] = _clip_capture_turn_content(content, cap) if clip_content else content
         # ⛔ The ROLE is capped here too (#5445 review round 12). It is persisted as
         # text by the same frame AND scrubbed by ``_redact_turn_contents``, so a
         # client-controlled role was the one scan on this path the cap did not
@@ -3025,7 +3029,11 @@ def _redact_turn_contents(
     redaction-only over a conversation its caller windowed. The generic
     ``commit_session`` lane (``_commit_session_v1`` / ``_commit_session_v2``)
     deliberately does NOT window: no stored-turn window exists there and the
-    extractor renders each turn verbatim.
+    extractor renders each turn verbatim. Document-mode calls via
+    ``_extract_session_v2`` pass ``clip_content=False`` to
+    ``_capture_turn_window``: roles are still coerced and capped at
+    ``_CAPTURE_TURN_CAP`` (#5445/#5775), while the document text is left
+    unclipped for ``_split_document_pieces`` (#14936).
 
     ``cap`` bounds the text scanned per turn on the EXPLICIT-caller path (above).
     The session-``:Source``/extractor consumers pass none because they window
@@ -3046,6 +3054,22 @@ def _redact_turn_contents(
     persisted text uses; it is a CPU-cost and window-parity bound, not loop
     protection (in the hosted lane every capture-path caller is off the event
     loop, #4911 cycle 1).
+
+    ⛔ THAT PER-TURN BOUND DOES NOT HOLD ON THE DOCUMENT-MODE CARVE-OUT, AND
+    THE COST IT PRICES STILL DOES. ``_extract_session_v2`` passes
+    ``clip_content=False`` (#14936), so the document body is scanned here IN
+    FULL and the scan is linear in DOCUMENT size — the same measured ~3 s/MB,
+    with no ``_CAPTURE_TURN_CAP`` in front of it. That is a deliberate trade
+    and not an oversight: the owner's ruling on #14936 is "piece it, discard
+    nothing", the downstream bound is per PIECE
+    (``extract_session_v2``'s ``piece_chars``, floor 500, floored again at the
+    splitter), and clipping the body here would throw away document text before
+    the splitter ever saw it — a silent loss to buy CPU the ruling refuses to
+    buy. The bound this path therefore has is "one scan of the document the
+    caller handed in", which is honest for a direct caller and NOT a size bound:
+    a production caller that wires document mode should cap its own input
+    (recorded as the wiring step on #14936). Roles stay coerced+capped on this
+    path (#5445/#5775), so the untrusted-role scan is still bounded.
 
     ⛔ THE RETURNED TEXT MAY EXCEED THE CAP BY THE REDACTION MARKUP, on purpose
     (#4897). The window is applied to the PRE-redaction text, which is what the
@@ -23094,6 +23118,8 @@ class TortoiseSDK:
         *,
         force_reextract: bool = False,
         document_fingerprint: bool | None = None,
+        extract_mode: str = "session",
+        piece_chars: int = 6000,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -23140,6 +23166,14 @@ class TortoiseSDK:
         (``build_master_list(sdk)`` — the tenant-scoped SDK) so tenant pack kinds reach the
         prompts and write gates; None → the default master (self-host
         unchanged, byte-identical).
+
+        #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
+        straight through to ``extract_session_v2`` — ``"session"`` (the default)
+        is every existing caller's behaviour unchanged, ``"document"`` cuts a
+        prose document into length-bounded pieces, maps each piece directly (no
+        S1 narrative) and merges the pieces' lists. It is a keyword with a
+        default on purpose: this method has callers on both capture lanes, and a
+        mode is a caller's choice, never something inferred here.
         """
         # #1530: the inner gate checks exactly what the adapter consumes —
         # a routing-usable key (DEEPSEEK/OPENROUTER via resolve_extractor_provider)
@@ -23334,13 +23368,21 @@ class TortoiseSDK:
         # caller is bounded to the stored window the extractor and the turn
         # store share (#721 parity). The cap is decided here, on pre-redaction
         # text; ``_redact_turn_contents`` never clips.
-        conversation = _capture_turn_window(conversation)
+        #
+        # #14936: In document mode, `clip_content=False` keeps role coercion
+        # + capping (#5445/#5775) and content coercion active while leaving the
+        # document body unclipped so `_split_document_pieces` (`piece_chars`,
+        # default 6,000) receives documents >5,000 chars intact.
+        conversation = _capture_turn_window(
+            conversation, clip_content=(extract_mode != "document"))
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
         out = extract_session_v2(model, _redact_turn_contents(conversation)[0],
                                  sdk=self,
-                                 session_id=session_id, master=master)
+                                 session_id=session_id, master=master,
+                                 extract_mode=extract_mode,
+                                 piece_chars=piece_chars)
         payload = out.get("payload") or {}
         # P1 #1529 (D1/D4): consult out["errors"]/out["warnings"] — the
         # issue's "_extract_session_v2 discards out[errors]" checklist item.
