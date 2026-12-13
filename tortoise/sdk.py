@@ -50778,8 +50778,12 @@ class TortoiseSDK:
         # empty-graph branch: an ingested repository with zero claims IS prior
         # knowledge, and answering `no_prior_knowledge` beside 126 imported
         # issues is the positive-absence claim this fix removes.
-        repo_stats = (self._issue_insight_repo_issues(proj, repo)
-                      if repo else None)
+        # ⛔ Normalised ONCE, here: a blank-but-truthy `repo` (`"   "`) must not
+        # produce `repo_not_indexed` over a stage that never ran — that would be
+        # a fabricated zero, the exact polarity this fix removes (#16155 review).
+        repo_key = (repo or "").strip().rstrip("/") or None
+        repo_stats = (self._issue_insight_repo_issues(proj, repo_key)
+                      if repo_key else None)
         repo_prior = bool(repo_stats and repo_stats["prior_issues"])
 
         if total_points == 0 and not repo_prior:
@@ -50791,7 +50795,7 @@ class TortoiseSDK:
             # setup. The Object count is a complete `count()` (no limit), and
             # any fault PROPAGATES — no read here can turn a failure into an
             # absence claim.
-            object_rows = proj.g.query(
+            object_rows = proj._ro_query(
                 "MATCH (n:Object) RETURN count(n)").result_set
             total_objects = int(object_rows[0][0]) if object_rows else 0
             if total_objects == 0:
@@ -50819,28 +50823,27 @@ class TortoiseSDK:
                 dp["confidence_mean"] = round(h["ep"]["confidence_mean"], 3)
             data_points.append(dp)
 
-        if repo_stats is not None and repo_prior:
+        if repo_stats is not None and repo_prior and len(data_points) < limit:
             # Cap the repo-stage append so data_points never exceeds `limit`
             # (semantic hits are already truncated to `limit` above).
-            if len(data_points) < limit:
-                data_points.append({
-                    "kind": "repo",
-                    "content": (f"{repo_stats['repo']}: "
-                                f"{repo_stats['prior_issues']} prior issue(s) "
-                                "in the graph"),
-                })
+            data_points.append({
+                "kind": "repo",
+                "content": (f"{repo_stats['repo']}: "
+                            f"{repo_stats['prior_issues']} prior issue(s) "
+                            "in the graph"),
+            })
 
-        if repo and not repo_prior:
+        if repo_key and not repo_prior:
             return _with_truncation({
                 "has_prior": True,
                 "no_prior_knowledge": False,
                 "repo_not_indexed": True,
                 "data_points": data_points,
-                "insight": f"Graph is populated but '{repo}' has no indexed issues yet — "
+                "insight": f"Graph is populated but '{repo_key}' has no indexed issues yet — "
                             "run tortoise_manage_sources(action=\"enable\", "
                             "source=\"github_issues\") to index it. That call has "
                             "no per-repo scope: it indexes EVERY connected repo, "
-                            f"so '{repo}' is covered only if it is one of them.",
+                            f"so '{repo_key}' is covered only if it is one of them.",
                 "more_in_graph": None,
                 "repo_stats": None,
             })
@@ -50952,7 +50955,7 @@ class TortoiseSDK:
                                   "prefix": f"{key}#"}
         if not key:
             return {"repo": key, "prior_issues": 0, "open": 0}
-        rows = proj.g.query(
+        rows = proj._ro_query(
             "MATCH (o:Object) WHERE o.objectKind = $kind "
             "AND o.name STARTS WITH $prefix RETURN count(o)",
             params=params,
@@ -50960,19 +50963,25 @@ class TortoiseSDK:
         prior = int(rows[0][0]) if rows else 0
         if not prior:
             return {"repo": key, "prior_issues": 0, "open": 0}
-        from .commit_ops import OBJECT_TERMINAL_STATUSES
-        from .live import _terminal_excluded
         # `github_indexer` imports `tortoise.sdk` at module scope, so this import
-        # MUST stay function-local — at `sdk.py` module scope it is a cycle.
+        # MUST stay function-local: at `sdk.py` module scope it is a cycle.
         from .indexer.github_indexer import _STATUS_TO_STATE
         legacy_closed = sorted(
             word for word, state in _STATUS_TO_STATE.items() if state == "closed")
-        rows = proj.g.query(
+        rows = proj._ro_query(
             "MATCH (o:Object) WHERE o.objectKind = $kind "
             "AND o.name STARTS WITH $prefix AND "
-            + _terminal_excluded("o.status", OBJECT_TERMINAL_STATUSES,
+            + _terminal_excluded("o.status", _OBJECT_TERMINAL_STATUSES,
                                  include_outdated_flag=False)
-            + " AND (o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
+            # ⛔ The legacy WORD is a FALLBACK, never an override: it applies
+            # only where the row carries NO position, mirroring the indexer's
+            # own reader (`_object_state_to_issue_state`: "Answered from the
+            # POSITION where the row has one … and, where it has NONE,
+            # "closed" unless the word maps to open"). ANDed unconditionally it
+            # counted a REOPENED pre-S0 row — `status='completed'` left behind,
+            # position since folded to `active` — as closed (#16155 review C).
+            + " AND (o.pipelineSlot IS NOT NULL OR o.isClosed IS NOT NULL "
+            "OR o.status IS NULL OR NOT (o.status IN $legacy_closed)) "
             "RETURN count(o)",
             params={**params, "legacy_closed": legacy_closed},
         ).result_set

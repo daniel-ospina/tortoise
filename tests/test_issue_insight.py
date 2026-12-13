@@ -128,6 +128,16 @@ def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
     _seed_imported_issues(sdk, "owner/b", [
         _gh_issue(7, "unrelated payment retry backoff tuning", repo="owner/b"),
     ])
+    # Verify the preconditions this fixture is trusted for (#16155 review C): the
+    # close must have folded onto the POSITION axis (`open` would otherwise count
+    # it open) and the IMPL edge must exist (it is the source of
+    # `ep.evidence.total > 0`, which the #3277 ranking predicate keys on).
+    closed_row = sdk._get_proj().g.ro_query(
+        "MATCH (o:Object {id:'github-issue-owner/a-101'}) "
+        "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
+    assert closed_row[0] == "terminal" and bool(closed_row[1]) is True, (
+        f"the fixture must fold the closed issue onto the POSITION axis, got "
+        f"{closed_row!r}")
     # cross-session decision (the semantic "aha" — non-GitHub-covered space)
     decision = sdk._create_point(
         kind="decision",
@@ -158,6 +168,12 @@ def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
             "SET b.posterior_alpha = 3.0, b.posterior_beta = 1.0",
             params={"a": obs_101["id"], "b": decision["id"]},
         )
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (:Point)-[:IMPL]->(b:Point {id:$id}) RETURN count(*)",
+            params={"id": decision["id"]},
+        ).result_set[0][0] == 1, (
+            "the IMPL edge is the source of `ep.evidence.total > 0` (#3277); "
+            "the fixture must prove it landed")
 
 
 # ── E2E: issue-created → insight with ≥1 graph-derived data point ─────

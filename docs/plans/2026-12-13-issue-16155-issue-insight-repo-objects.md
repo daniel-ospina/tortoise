@@ -130,7 +130,8 @@ See the `<!-- research: v1 -->` comment on #16155. Decisions this supports:
    fixture's `IMPL` edge (`test_issue_insight.py:100-103`, `MATCH (a:Point), (b:Point) …` — an
    Object has no `:Point` label, so MATCHing it would silently skip the edge and the posterior SET)
    and both are among the 3 gate-passing candidates the `limit=5`/`limit=2` assertions depend on.
-   The fixture asserts `ep.evidence.total > 0` on the decision before it is trusted.
+   The fixture asserts the decision's incoming `IMPL` edge exists (the source of
+   `ep.evidence.total > 0`) before it is trusted.
 4. **Prove** — run the new E2E + the touched suites through `tools/test_lane.py` on this lane's
    private FalkorDB; mutation-prove the fail-closed arms: delete the object-count gate → the
    "wrong repo" test reddens; delete the empty-graph object count → the zero-Points E2E reddens;
@@ -164,8 +165,11 @@ mitigated at the next gate: the exact-head `code-review` re-examines the whole d
 (R1–R7) against the real diff, and PROVE's mutation runs are what prove each named check reddens.
 
 ### Review Scope Contract
+
 **Class:** `code`
+
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 **False absence persists or moves**: a repo WITH imported issues still answers
   `repo_not_indexed`/`no_prior_knowledge`, or the "enable every repo" advice still fires, or the
   machine-readable `has_prior` stays `False` on an arm that returns repo knowledge → caught by the
@@ -185,11 +189,11 @@ mitigated at the next gate: the exact-head `code-review` re-examines the whole d
 - R4b **Response-shape drift** (a new/changed response field, or `data_points` exceeding `limit` on a
   `repo=` read) → the E2E's **exact top-level key-set assertion** on the body, plus a
   `len(data_points) <= limit` assertion on a `repo=` read **whose semantic hits are fewer than
-  `limit`** — the only case where the repo row is appended at all (at
-  `tests/test_issue_insight.py:183`'s `repo="owner/a"` read the semantic hits already fill
-  `limit=2`, so the append arm never runs and that assertion cannot see it). The existing exact-dict
-  assertions (`tests/test_issue_insight.py:154`, `tests/test_hosted_api.py:6119-6121`) pin
-  `repo_stats` only, never the top-level body.
+  `limit`** — the case where the append CAN happen, plus the CAP test
+  (`test_the_repo_row_never_pushes_past_the_limit`): two gate-passing Points already fill `limit=2`,
+  so an uncapped append returns three rows and reddens. (The one-hit case does not bite — 1 < 2
+  always has room — and the existing exact-dict assertions pin `repo_stats` only, never the
+  top-level body.)
 - R5 **Truncation regression (#8447)**: a return path misses `_with_truncation` → caught by
   `tests/test_8447_issue_insight_truncation.py`.
 - R6 **Tenant isolation**: the new read escapes the org namespace → impossible by construction (same
@@ -198,9 +202,12 @@ mitigated at the next gate: the exact-head `code-review` re-examines the whole d
   position-less row with `status='completed'` counted open) → caught by step 1 importing one open +
   one closed issue through the real indexer (the close folds through the real projection, so
   `isClosed`/`pipelineSlot='terminal'` are the row's own values) and asserting `open == 1`; plus a
-  seeded position-less `status='completed'` `pm:issue` Object asserted not-open. The legacy arm
-  reads `_STATUS_TO_STATE` (`tortoise/indexer/github_indexer.py:294`) by a FUNCTION-LOCAL import,
-  never a re-spelling. Mutation evidence: step 4 deletes that arm → the legacy-row assertion reddens.
+  seeded position-less `status='completed'` `pm:issue` Object asserted not-open, AND a **reopened**
+  pre-S0 row asserted OPEN — the legacy word is a FALLBACK that applies only where the row carries
+  no position, mirroring the indexer's own reader (`_object_state_to_issue_state`), so a leftover
+  `status='completed'` cannot override a folded `active` position. The legacy arm reads
+  `_STATUS_TO_STATE` (`tortoise/indexer/github_indexer.py:294`) by a FUNCTION-LOCAL import, never a
+  re-spelling. Mutation evidence: step 4 deletes that arm → the legacy-row assertion reddens.
 **Threat classes:** (not adversarial)
 **Out of scope — must NOT be raised** (note, file, do not chase):
 - the default `tortoise_search` population being Point-only (the issue forbids changing it; #1843

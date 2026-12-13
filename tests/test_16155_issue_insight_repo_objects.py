@@ -130,7 +130,7 @@ class TestImportedIssuesAreRecognized:
     def test_zero_points_graph_state(self, imported):
         """The field-report state: 126 Objects, zero claims, nothing to find."""
         sdk = imported
-        assert sdk._get_proj().g.query(
+        assert sdk._get_proj().g.ro_query(
             "MATCH (n:Point) RETURN count(n)").result_set[0][0] == 0, (
             "precondition: the import must mint NO Point (#1844)")
 
@@ -157,8 +157,7 @@ class TestImportedIssuesAreRecognized:
         """The append arm: one semantic hit + the repo row at the shipped limit.
 
         `limit=2` is the shipped default; one gate-passing Point plus the repo row
-        fills it exactly, which is the ONLY shape where the cap can bite (a repo
-        read whose semantic hits already fill `limit` never appends the row).
+        fills it exactly.
         """
         sdk = imported
         sdk._create_point(
@@ -174,10 +173,33 @@ class TestImportedIssuesAreRecognized:
         assert result["insight"].startswith("at least 1") or \
             result["insight"].startswith("1 "), result["insight"]
 
+    def test_the_repo_row_never_pushes_past_the_limit(self, imported):
+        """The CAP itself: semantic hits already fill `limit`, so no repo row.
+
+        This is where the cap bites (the one-hit case above always has room), and
+        it is the assertion a cap deletion reddens: with the append uncapped,
+        three rows would come back at `limit=2`.
+        """
+        sdk = imported
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes are also fixed by the refresh patch")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                   repo="acme/widget")
+
+        assert len(result["data_points"]) == 2, result["data_points"]
+        assert all(dp["kind"] != "repo" for dp in result["data_points"]), (
+            "the repo row must not be appended over the limit")
+        assert result["repo_stats"]["prior_issues"] == 2
+
     def test_closed_issues_are_not_counted_open(self, imported):
         """A GitHub close folds onto the POSITION axis, not `github_state`."""
         sdk = imported
-        row = sdk._get_proj().g.query(
+        row = sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:'github-issue-acme/widget-2'}) "
             "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
         assert row[0] == "terminal", (
@@ -199,7 +221,7 @@ class TestImportedIssuesAreRecognized:
             "acme/legacy")
         obj["status"] = "completed"      # the pre-#11824-S0 shape
         proj.apply(obj)
-        assert proj.g.query(
+        assert proj.g.ro_query(
             "MATCH (o:Object {id:'github-issue-acme/legacy-7'}) "
             "RETURN o.pipelineSlot").result_set[0][0] is None, (
             "precondition: a legacy row carries NO position")
@@ -209,6 +231,35 @@ class TestImportedIssuesAreRecognized:
         assert result["repo_stats"] == {
             "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
             "a `status='completed'` row with no position is CLOSED")
+
+    def test_a_reopened_pre_s0_row_is_not_counted_closed(self, imported):
+        """The lifecycle WORD is a fallback, never an override of the position.
+
+        A pre-S0 row keeps `status='completed'` after a reopen folds the POSITION
+        axis (`active`/`isClosed=false`). The indexer's own reader answers from the
+        position where the row has one, so this read must too — otherwise a
+        reopened issue is reported closed for ever (#16155 review C).
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        issue = gh_issue(8, title="Reopened old issue", repo="acme/legacy")
+        obj = github_map.issue_to_object(issue, "acme/legacy")
+        obj["status"] = "completed"      # the pre-#11824-S0 shape
+        proj.apply(obj)
+        proj.apply(github_map.issue_to_event(issue, "acme/legacy",
+                                             previous_state="closed"))
+        position = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-8'}) "
+            "RETURN o.pipelineSlot, o.isClosed").result_set[0]
+        assert position[0] != "terminal" and bool(position[1]) is False, (
+            f"precondition: the reopen must fold a LIVE position, got {position!r}")
+
+        result = sdk._issue_insight(title="Reopened old issue", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 1}, (
+            "the position axis wins over the leftover legacy word")
 
 
 class TestScoping:
@@ -235,6 +286,16 @@ class TestScoping:
         assert result["no_prior_knowledge"] is True
         assert result["has_prior"] is False
         assert "no prior knowledge" in result["insight"]
+
+    def test_a_blank_repo_is_not_an_absence_claim(self, imported):
+        """A blank-but-truthy `repo` must not report a stage that never ran."""
+        result = imported._issue_insight(title="anything", repo="   ")
+
+        assert result["repo_stats"] is None
+        assert result["repo_not_indexed"] is False, (
+            "a blank repo runs no repo stage — reporting `repo_not_indexed` over "
+            "it is a fabricated zero")
+        assert "tortoise_manage_sources" not in result["insight"]
 
     def test_a_fault_in_the_repo_read_is_not_an_absence_claim(
             self, imported, monkeypatch):
