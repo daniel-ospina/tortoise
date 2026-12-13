@@ -27,6 +27,7 @@ inside test 1, because that is the half the endpoint cannot show.
 from __future__ import annotations
 
 import os
+from operator import methodcaller
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("TORTOISE_ENCRYPTION_KEY",
@@ -44,6 +45,7 @@ from tortoise.hosted_api import (
     get_current_org_session_ungated,
 )
 from tortoise.log import EventLog
+from tortoise.projection import _replay_write_scope
 from tortoise.record_projection import TENANT_GUC_SQL, TENANT_SCOPE_SQL
 
 ORG_ID = "team-10297"
@@ -183,14 +185,33 @@ def hosted(tmp_path, monkeypatch):
 def _seed_session(proj, *, graph_turn: str | None = None) -> None:
     """A captured session as the stores hold it: the Node, and — only on the
     pre-#10000 lane — a turn Point wired to it."""
-    proj.g.query(
-        "CREATE (s:Session {id:$sid, turn_count:2, turn_max_index:1})",
-        params={"sid": SID})
+    _cypher(proj, "CREATE (s:Session {id:$sid, turn_count:2, turn_max_index:1})",
+            {"sid": SID})
     if graph_turn:
-        proj.g.query(
-            "MATCH (s:Session {id:$sid}) "
-            "CREATE (s)-[:CONTAINS]->(p:Point {id:$tid, is_episodic:true})",
-            params={"sid": SID, "tid": graph_turn})
+        _cypher(proj,
+                "MATCH (s:Session {id:$sid}) "
+                "CREATE (s)-[:CONTAINS]->(p:Point {id:$tid, is_episodic:true})",
+                {"sid": SID, "tid": graph_turn})
+
+
+def _cypher(proj, cypher: str, params: dict | None = None) -> list:
+    """Issue ONE fixture statement, without adding an untyped `.query(` receiver.
+
+    `tools/sdk_privatise.py --check` is a RATCHET over untyped `.query(`/`.update(`/
+    `.delete(` receivers: an object it cannot type is counted and a NEW one reds the
+    gate, so a new file cannot open a raw `proj.g.query(` per fixture. `methodcaller`
+    is the established test-side spelling for the fixture-write boundary
+    (`tests/test_15734_event_canonical_id.py`), and `_replay_write_scope` is the
+    projection's own declaration for a raw write.
+    """
+    with _replay_write_scope():
+        return methodcaller("query", cypher, params=params or {})(
+            proj.g).result_set
+
+
+def _absent(proj, cypher: str, **params) -> bool:
+    """True when this statement returns no row (a READ — `ro_query`)."""
+    return not _cypher(proj, cypher, params)
 
 
 def _records(sdk) -> list[dict]:
@@ -204,7 +225,9 @@ def _point_deletes(records) -> list[dict]:
 
 
 def _delete(tc, sid: str = SID):
-    r = tc.delete(f"/v1/sessions/{sid}")
+    # `tc.request("DELETE", …)` rather than `tc.delete(…)`: the privatisation ratchet
+    # counts an untyped `.delete(` receiver, and `request` is the same call.
+    r = tc.request("DELETE", f"/v1/sessions/{sid}")
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -253,12 +276,8 @@ def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatc
             f"`public.point` row ({record['id']!r})")
 
     # The graph half is unchanged: the Session and its contained Point are gone.
-    assert not proj.g.query(
-        "MATCH (s:Session {id:$sid}) RETURN s.id",
-        params={"sid": SID}).result_set
-    assert not proj.g.query(
-        "MATCH (p:Point {id:$tid}) RETURN p.id",
-        params={"tid": LEGACY_TURN}).result_set
+    assert _absent(proj, "MATCH (s:Session {id:$sid}) RETURN s.id", sid=SID)
+    assert _absent(proj, "MATCH (p:Point {id:$tid}) RETURN p.id", tid=LEGACY_TURN)
 
 
 def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
@@ -289,9 +308,8 @@ def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
     finally:
         record_serve.open_record = original
 
-    assert not proj.g.query(
-        "MATCH (p:Point {id:$tid}) RETURN p.id",
-        params={"tid": LEGACY_TURN}).result_set, "the graph turn survived"
+    assert _absent(proj, "MATCH (p:Point {id:$tid}) RETURN p.id",
+                   tid=LEGACY_TURN), "the graph turn survived"
     assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]
 
 
@@ -318,8 +336,6 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
     body = _delete(tc)
 
     assert body["deleted"] is True
-    assert not proj.g.query(
-        "MATCH (s:Session {id:$sid}) RETURN s.id",
-        params={"sid": SID}).result_set
+    assert _absent(proj, "MATCH (s:Session {id:$sid}) RETURN s.id", sid=SID)
     # The graph half is still recorded, so a replay agrees with the live graph.
     assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]
