@@ -277,6 +277,70 @@ class TestImportedIssuesAreRecognized:
             "a position-less word outside the map is CLOSED to the producer, "
             f"so it must not be counted open: {result['repo_stats']!r}")
 
+    def test_a_stage_id_without_a_slot_does_not_skip_the_word(self, imported):
+        """An ORPHAN `pipelineStageId` is not a position: the word still decides.
+
+        The stage ID is resolvable to a slot only through the declaration, which a
+        Cypher conjunct does not join — and `live._terminal_excluded`'s position
+        arm cannot see `pipelineStageId` at all. So a presence test on the ID let a
+        `pipelineStageId='done'` row with no slot skip the word fallback and read
+        OPEN while the producer answers `closed` (its reader RESOLVES the id). The
+        shape is reachable through the props door:
+        `update_knowledge(id, pipelineStageId='done')` stores exactly this.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(13, title="Orphan stage id", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "completed"       # the legacy CLOSED word
+        obj["pipelineStageId"] = "done"     # resolves terminal, but no slot prop
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-13'}) "
+            "RETURN o.pipelineSlot, o.pipelineStageId").result_set[0]
+        assert row[0] is None and row[1] == "done", (
+            f"precondition: an orphan stage id, no slot, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "an orphan stage id is not a position, so the legacy CLOSED word still "
+            f"decides: {result['repo_stats']!r}")
+
+    def test_the_legacy_outdated_flag_is_not_counted_open(self, imported):
+        """`outdated=true` is a second, flag-based ended marker — not an open issue.
+
+        The DEFAULT family composes BOTH arms: the status WORD and the legacy
+        `outdated` FLAG. The word is pinned by
+        `test_a_word_the_ended_read_hides_is_not_counted_open`; the flag is a
+        different writer and a different conjunct, so it needs its own row
+        (#16155 review C, P3). `invalidate_point` sets the flag and leaves status
+        untouched, so a flag-only row is the shape it produces.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(14, title="Flag-ended issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["outdated"] = True            # the flag arm; `status` left absent
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-14'}) "
+            "RETURN o.status, o.outdated").result_set[0]
+        assert row[0] is None and bool(row[1]) is True, (
+            f"precondition: the FLAG is the only ended marker, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "an `outdated=true` row is ended to the ended read, so it cannot be "
+            f"OPEN here: {result['repo_stats']!r}")
+
     def test_a_position_less_open_word_is_still_counted_open(self, imported):
         """The allow-list must not turn a genuine legacy OPEN row into closed.
 
