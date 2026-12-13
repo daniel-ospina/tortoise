@@ -1081,13 +1081,22 @@ def test_authored_write_folds_onto_existing_point_via_stored_alias(sdk_factory):
         sdk.close()
 
 
-def test_env_flag_enables_rung0_document_fingerprint_when_arg_omitted(sdk_factory, monkeypatch):
-    """P2 regression (#15934 review): TORTOISE_DOCUMENT_FINGERPRINT=1 arms Rung 0 on
-    _extract_session_v2 when callers (like hosted_api) do not pass document_fingerprint."""
+@pytest.mark.parametrize("spelling", ["1", "on", "true", "yes"])
+def test_env_flag_enables_rung0_document_fingerprint_when_arg_omitted(
+        sdk_factory, monkeypatch, spelling):
+    """P2 regression (#15934 review): TORTOISE_DOCUMENT_FINGERPRINT arms Rung 0 on
+    _extract_session_v2 when callers (like hosted_api) do not pass document_fingerprint.
+
+    Parameterised over the DECLARED truthy vocabulary (#4097), not just `1`: the
+    read was an ad-hoc `in ("1", "true", "yes")` — a third vocabulary (V3: no `on`),
+    which reddened `tests/test_env_truthy.py` on main and made the
+    operator-documented `=on` silently inert on this one knob. It now goes through
+    `tortoise.env_truthy.is_truthy`, so every documented spelling must arm it.
+    """
     import tortoise.extractor_v2 as ev2
 
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
-    monkeypatch.setenv("TORTOISE_DOCUMENT_FINGERPRINT", "1")
+    monkeypatch.setenv("TORTOISE_DOCUMENT_FINGERPRINT", spelling)
     calls: list[int] = []
 
     def _counting_extract(*args, **kwargs):

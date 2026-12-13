@@ -5774,6 +5774,17 @@ def merge_embed_lists(s2: dict, s4: dict) -> dict:
     if held or "mention_held" in s2 or "mention_held" in s4:
         out["mention_held"] = [{"surface": k, "rule_id": v}
                                for k, v in held.items()]
+    # ── ⛔ THE PROVENANCE FACT SURVIVES THE UNION (#16005 review) ──
+    # `_multi_source` is the evidence that a stamped batch's unstated items mean
+    # "could not be anchored", never "same source", and `_same_source` refuses a
+    # replacement on it. It is not a section, so the loop above drops it: a
+    # merge-then-dispatch caller would silently reopen the hole with a marker of
+    # `None`. ORed, because either side naming two sources makes the merged batch
+    # multi-source. No in-tree path merges AFTER stamping today — this keeps a future
+    # one from losing the fact without a failing test.
+    if "_multi_source" in s2 or "_multi_source" in s4:
+        out["_multi_source"] = bool(s2.get("_multi_source")) or bool(
+            s4.get("_multi_source"))
     return out
 
 
@@ -15856,6 +15867,16 @@ def _extract_source_identity(row: Mapping[str, Any]) -> str:
     return ""
 
 
+def _normalise_anchor_text(value: object) -> str:
+    """Whitespace- and case-normalised text, the form the verbatim anchor compares in.
+
+    One definition for both sides of the comparison (a turn's ``text`` and an item's
+    ``quote``), so a quote cannot fail to match the turn it was copied from because one
+    side collapsed a newline and the other did not (#15892).
+    """
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
 def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
     """The conversation as EDU rows; a turn's source identity rides along (#15892).
 
@@ -15877,6 +15898,64 @@ def _edus_from_conversation(conversation: list[dict]) -> list[dict]:
     return edus
 
 
+def _without_model_provenance(embed_list: Mapping[str, Any]) -> dict[str, Any]:
+    """The batch with every model-emitted provenance key REMOVED.
+
+    ⛔ THE MODEL MAY NOT STATE A SOURCE **KEY** — the identity comes from the turn, and its
+    `quote` and `content` are what the model contributes — only the **quote** may pin, and
+    `content` may only ADD matches to a quote-derived set. `extract_session_v2` has
+    said so in a comment since `#15892`; the code did not enforce it, because
+    `complete_list`'s items are the extraction model's own JSON, an unknown key is VALID and
+    rides through, and :func:`stamp_batch_source_identity` keeps any identity an item
+    already states. So a model that emitted `doc_id` decided its item's source, and
+    the cross-document replacement `#14924` forbids landed through the guard that exists to
+    refuse it — measured, two documents: without the key `stamps=['doc-a','doc-b']`,
+    verdict `contradiction`, zero supersessions; with `"doc_id": "doc-a"` on each point the
+    model returned, both sides graded the SAME source and `supersede_pairs` held one entry
+    (#16005 review).
+
+    ⛔ ONLY THE CAPTURE PATH CALLS THIS. :func:`stamp_batch_source_identity`'s own callers
+    (the eval harness, the tests, a document ingest that really knows the document) state
+    an item identity deliberately, and there the key is the caller's, not the model's — so
+    the stamper keeps trusting it. Stripping here, rather than inside the stamper, is what
+    keeps "the caller may state it" and "the model may not" from collapsing into one rule.
+    """
+    out = dict(embed_list)
+    #: ⛔ THE TOP-LEVEL CHANNEL TOO (#16005 review, measured). `supersede_pairs` is read by
+    #: the WRITE leg (`_resolve_dispatch_supersessions` → `payload["supersessions"]`), it is
+    #: not in `_OUTPUT_SCHEMA`, and an unknown top-level key is VALID — so a model that
+    #: emitted one wrote CORRECTS records with its own `reason`, never touching the `#14924`
+    #: gate and leaving the dispatch receipt empty (measured on a default one-source capture:
+    #: `payload supersessions` held one pair, `receipt supersede_pairs: []`). The state-change
+    #: channel is the DISPATCH's verdict, never the model's assertion.
+    out.pop("supersede_pairs", None)
+    #: ⛔ AND THE BATCH'S OWN MULTI-SOURCE FACT (#16005 review, measured).
+    #: `stamp_batch_source_identity` reads `_known_multi = bool(embed_list.get("_multi_source"))`,
+    #: and `_multi_source` is a TOP-LEVEL key an unknown-key-tolerant model output can
+    #: carry — so a model could set the fact the guard depends on. Measured on a default
+    #: ONE-source capture whose JSON carried `"_multi_source": true`: both stamps went
+    #: `['session:s1','session:s1'] → [None,None]` and a fabricated NAND appeared between two
+    #: statements of the same conversation. The direction is fail-closed, but a model-supplied
+    #: field deciding a write is the shape this whole seam exists to remove, so it is popped
+    #: here and the stamper writes its own fact after this call.
+    out.pop("_multi_source", None)
+
+    for section in ("points", "events"):
+        items = embed_list.get(section)
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            continue
+        cleaned: list[Any] = []
+        for item in items:
+            if isinstance(item, Mapping) and any(
+                    key in item for key in _PROVENANCE_KEYS):
+                cleaned.append({k: v for k, v in item.items()
+                                if k not in _PROVENANCE_KEYS})
+            else:
+                cleaned.append(item)
+        out[section] = cleaned
+    return out
+
+
 def stamp_batch_source_identity(
         embed_list: Mapping[str, Any],
         edus: Sequence[Mapping[str, Any]] | None = None,
@@ -15896,35 +15975,61 @@ def stamp_batch_source_identity(
     came from, not asked of the model.
 
     **Precedence, in order:** an item that already states an identity keeps it;
-    otherwise the identity of the TURN the item resolves to
-    (:func:`_resolve_source_turn`, looked up by ``e["index"]`` — never by list
-    position, since ``_edus_from_conversation`` drops empty turns while preserving
-    their index); otherwise the batch's sole source, if it has exactly one; otherwise
-    nothing, and the item stays unstated.
+    otherwise the identity of the turn its own verbatim **quote** matches — with the item's
+    verbatim **content** allowed only to ADD matches to that quote-derived set (a quote that
+    is merely narrower than a shared phrase keeps its narrower answer; a disagreement takes
+    the union and becomes AMBIGUOUS) — when those matching turns name exactly ONE source;
+    otherwise the batch's sole source, if it has exactly one; otherwise nothing, and the
+    item stays unstated. ⛔ ``content`` can never anchor on its own: with NO quote there is
+    nothing to anchor on, which is the rule this seam implements.
 
-    ⛔ **THE ANCHOR IS TRANSCRIPT EVIDENCE ONLY — never the model's
-    ``source_turn_id``.** :func:`_resolve_source_turn`'s D4 step 3 will answer with the
-    MODEL's advisory index when the quote is empty and the index names a real turn, and
-    a quote-less claim is legitimate on the shipped path
-    (``admission.verify_quote_in_source`` keeps one as ``missing_quote`` rather than
-    demoting it). Taking that answer here would let a self-report decide a WRITE: a
-    doc-B point the model indexed as turn 0 would be stamped with doc-A, ``_same_source``
-    would grade the pair same-as, and a cross-document replacement would LAND — the exact
-    write ``#14924`` forbids, through the fail-safe this function exists to keep. So an
-    item with no quote is not resolved at all: it takes the sole-source fallback, or
-    stays unstated in a multi-source batch.
+    ⛔ **THE ANCHOR IS A UNIQUE VERBATIM MATCH — never the model's ``source_turn_id`` and
+    never a similarity band.** Three failure modes were measured and are refused here:
 
-    ``warnings``, when given, receives the anchoring decisions a reader would otherwise
-    have to re-derive (a model index that contradicts its own quote; a multi-source
-    item left unstated). A caller that passes nothing loses the record, never the rule.
+    * ``source_turn_id`` is ADVISORY. :func:`_resolve_source_turn`'s D4 step 3 answers
+      with it when the quote is empty, and a quote-less claim is legitimate on the
+      shipped path (``admission.verify_quote_in_source`` keeps one as ``missing_quote``).
+      A doc-B point the model indexed as turn 0 would be stamped doc-A, ``_same_source``
+      would grade the pair same-as, and a cross-document replacement would LAND.
+    * :func:`_resolve_source_turn`'s step 1 returns the **first** turn containing the
+      quote. Two documents can contain the same sentence, and the second document's
+      point then inherits the FIRST one's source — measured on a two-document batch
+      whose turns both read ``"The lease is annual."``: stamped ``docA``, pair graded
+      same-as, replacement landed.
+    * Its step 3 accepts a ≥0.6 token-overlap turn — which that function's own comment
+      says proves a turn is *about* the claim, never that the claim's words are in it.
+      A paraphrased doc-B quote resolved to doc-A that way.
+
+    So the stamper asks its own question: which sources' turns contain this quote
+    VERBATIM? One source ⇒ anchor to it. More than one ⇒ ambiguous, leave the item
+    unstated and say so in ``warnings`` rather than pin it to the first match. None ⇒
+    the sole-source fallback, or unstated in a multi-source batch. ``warnings``, when
+    given, receives every such decision a reader would otherwise have to re-derive; a
+    caller that passes nothing loses the record, never the rule.
+
+    ⛔ **THE CALLER'S CONTRACT: a MULTI-SOURCE capture exists only when a turn OR an item
+    states an identity.** The default turn is ``{"role", "content"}`` (the SDK's documented
+    conversation shape, and the only two keys the capture spool serialises), so a default
+    capture is ONE source — every item stamps ``session:<id>`` and a replacement within it is
+    correctly permitted. Stating ``doc_id`` / ``source_id`` / ``source_ref`` on a turn makes
+    two sources distinguishable, and so does stating one on a single ITEM (that item keeps
+    it, and the batch now names two — see :data:`_PROVENANCE_KEYS`); from there the
+    ``#14924`` ruling bites. Nothing in this function can invent that identity, and it must
+    not.
 
     ⛔ **A MULTI-SOURCE BATCH WITH AN UNANCHORABLE ITEM STAMPS NOTHING ON IT**
     (``fallback_source`` is ``""`` whenever the batch names more than one source).
     Stamping one of several sources on an item whose turn could not be resolved would
     be a GUESS, and the guess decides a write: it would assert sameness with a
     document the point may not have come from, letting a cross-source replacement
-    land. Left unstated, ``_same_source``'s one-sided arm refuses the replacement
-    instead — the fail-safe direction the ruling asks for.
+    land. Left unstated in a batch that NAMES more than one source, ``_same_source``
+    refuses the replacement instead — the one-sided arm when the other side states an
+    identity, and its ``multi_source`` arm when it does not. ⛔ That second arm is
+    load-bearing, because unstated is also what an AMBIGUOUS item looks like: without
+    it, a pair of such items read as one source and the cross-document replacement
+    still landed (measured before that arm existed: stamps ``[None, None]``, verdict
+    ``supersedes``, one ``supersede_pairs`` entry — the same write, through a different
+    stamp, as the ``['docA', 'docA']`` case this function exists to prevent).
 
     ⛔ **COPY-ON-WRITE.** Every item and the outer batch are shallow-copied, so
     ``result["s2_embed"]``, ``admission["admitted_*"]`` and every other alias of
@@ -15937,70 +16042,136 @@ def stamp_batch_source_identity(
     #: a source to be same-as rather than no source at all.
     _session_source = f"session:{_clean_sid}" if _clean_sid else "session.md"
     _warnings: list[str] = warnings if warnings is not None else []
-    #: MATERIALISED ONCE: `edus` is walked three times below (the index map, the source
-    #: set, then once per item), and a one-shot iterable would not raise — it would
-    #: silently invert the multi-source fail-safe into the guess it exists to prevent,
-    #: stamping every item with the session source (measured on a two-document batch:
-    #: the list form stamps `['doc-a', 'doc-b']`, the generator form `['session:S1'] * n`).
+    #: ⛔ MATERIALISED ONCE, ALL THREE. `edus`, `points` and `events` are each walked
+    #: more than once below, and a one-shot iterable does not raise — it silently changes
+    #: the answer. On `edus` it inverted the multi-source fail-safe into the guess it
+    #: exists to prevent (measured on a two-document batch: the list form stamps
+    #: `['doc-a','doc-b']`, the generator form `['session:S1'] * n`); on `points`/`events`
+    #: it consumed the generator in the source walk and returned a batch with NO points.
     _edu_list: list[Mapping[str, Any]] = [
         e for e in (edus or ()) if isinstance(e, Mapping)]
-
-    #: BY INDEX VALUE — `_edus_from_conversation` drops empty-content turns while
-    #: preserving their original index, so `edus[i]` is not turn `i`.
-    _edu_by_index: dict[int, Mapping[str, Any]] = {
-        e["index"]: e for e in _edu_list if type(e.get("index")) is int}
-    #: What `_resolve_source_turn` is handed: only rows with an INT index, because it
-    #: reads `e["index"]` directly on the turns it walks.
-    _edus_bound: list[Mapping[str, Any]] = list(_edu_by_index.values())
+    _points: list[Any] = list(embed_list.get("points") or ())
+    _events: list[Any] = list(embed_list.get("events") or ())
 
     _all_sources: set[str] = set()
     for _e in _edu_list:
         _all_sources.add(_extract_source_identity(_e) or _session_source)
     if not _all_sources:
         _all_sources.add(_session_source)
-    for _key in ("points", "events"):
-        for _item in (embed_list.get(_key) or ()):
-            if not isinstance(_item, Mapping):
-                continue
-            _src = _extract_source_identity(_item)
-            if _src:
-                _all_sources.add(_src)
+    for _item in (*_points, *_events):
+        if not isinstance(_item, Mapping):
+            continue
+        _src = _extract_source_identity(_item)
+        if _src:
+            _all_sources.add(_src)
     #: One source in the whole batch ⇒ an unanchorable item inherits it. Two or more ⇒
     #: no inheritance, because picking one would be the guess described above.
     _fallback_source = next(iter(_all_sources)) if len(_all_sources) == 1 else ""
+    #: ⛔ AN INPUT THAT ALREADY DECLARES MORE THAN ONE SOURCE IS NOT RE-READ AS ONE
+    #: (#16005 review, measured). Re-stamping this function's own output recomputed the
+    #: source set from `edus` alone — empty on a second pass — so the items deliberately
+    #: left UNSTATED inherited the session source, and the dispatcher then saw two
+    #: IDENTICAL stamps and let the cross-document replacement land: marker `True` →
+    #: marker `False`, stamps `[None, None]` → `['session:S1', 'session:S1']`, verdict
+    #: `supersedes`, one `supersede_pairs` entry. So the known fact suppresses the
+    #: sole-source inheritance and ORs into the marker: a batch cannot be laundered into
+    #: single-source by stamping it twice.
+    _known_multi = bool(embed_list.get("_multi_source"))
+    if _known_multi:
+        _fallback_source = ""
+
+    #: EVERY turn's text, normalised ONCE — the anchor compares a quote against it, and
+    #: re-normalising per item would be the same work for each of them.
+    _turn_texts: list[tuple[str, str]] = [
+        (_normalise_anchor_text(_e.get("text")),
+         _extract_source_identity(_e) or _session_source)
+        for _e in _edu_list]
 
     def _stamped(item: Any) -> Any:
         if not isinstance(item, Mapping):
             return item
         if _extract_source_identity(item):
             return dict(item)
+        _excerpt = str(item.get("content") or "")[:40]
         _resolved = ""
-        #: ⛔ TRANSCRIPT EVIDENCE ONLY — the quote gates the lookup, so `_resolve_source_turn`
-        #: can never answer with the model's advisory `source_turn_id` here (its D4 step 3).
-        #: A quote-less claim is legitimate (`verify_quote_in_source` → `missing_quote`), and
-        #: letting a model index decide its source would let a self-report decide a write:
-        #: a doc-B point indexed as turn 0 would grade same-as doc-A and a cross-document
-        #: replacement would land. With no quote the item takes the sole-source fallback, or
-        #: stays unstated in a multi-source batch — the fail-safe direction.
-        if _edus_bound and str(item.get("quote") or "").strip():
-            _turn_idx = _resolve_source_turn(
-                dict(item), _edus_bound, warnings=_warnings)
-            if _turn_idx is not None and _turn_idx in _edu_by_index:
-                _resolved = (_extract_source_identity(_edu_by_index[_turn_idx])
-                             or _session_source)
+        _quote = _normalise_anchor_text(item.get("quote"))
+        #: ⛔ THE CONTENT IS AN ANCHOR TOO, NOT ONLY THE QUOTE (#16005 review, measured).
+        #: `quote` is a field the MODEL emits, so anchoring on it alone lets the model
+        #: decide its item's source: measured, two `doc_id`-labelled turns and an item whose
+        #: CONTENT is document B's claim but whose `quote` is document A's sentence stamped
+        #: `doc-a` with no warning — the same fail-open as before the strip, with no unusual
+        #: key involved (a misaligned model, not an attacker).
+        _content = _normalise_anchor_text(item.get("content"))
+        #: ⛔ VERBATIM-AND-UNIQUE, ONCE BOTH SIDES ARE NORMALISED. "Verbatim" here means
+        #: the quote is a SUBSTRING of the turn's text after `_normalise_anchor_text`
+        #: (whitespace/casefold) on BOTH sides — not a word-boundary match, so a short
+        #: `quote` can match inside a longer word. That looseness is deliberately kept: it
+        #: can only WIDEN `_matched`, and a wider set moves the answer towards AMBIGUOUS
+        #: (left unstated, fail-safe), never towards pinning the wrong source.
+        #: `source_turn_id` is never consulted (advisory), and no similarity band is used:
+        #: both were measured to stamp a second document's point with the FIRST document's
+        #: source, which lets the cross-document replacement `#14924` forbids land.
+        _quoted: set[str] = set()
+        if _quote:
+            _quoted = {_src for _text, _src in _turn_texts if _quote in _text}
+        _asserted: set[str] = set()
+        if _content:
+            _asserted = {_src for _text, _src in _turn_texts if _content in _text}
+        #: ⛔ A QUOTE THAT IS NARROWER THAN THE CONTENT STILL WINS (#16005 review, measured).
+        #: A blind union threw away a RESOLVABLE anchor whenever an item's content held a
+        #: phrase another document also contains — shared boilerplate, a quoted clause, standard
+        #: terms, i.e. ordinary material in the legal/policy corpora this engine targets.
+        #: Measured on two contracts sharing one clause: the doc-A point whose quote is doc-A's
+        #: unique clause went `['doc-a','doc-a'] → ['doc-a', None]`, and the dispatch then
+        #: recorded a NAND between two statements of the SAME document. So the two sets are
+        #: not simply unioned:
+        #:   * quote matches something and is a SUBSET of the content's match → the quote is the
+        #:     more specific evidence, so it is kept;
+        #:   * otherwise (a genuine disagreement between two non-empty sets) → the union, which
+        #:     the arm below turns into AMBIGUOUS and the `multi_source` arm refuses;
+        #:   * NOTHING QUOTED → nothing to anchor on. The content is evidence for the turn a
+        #:     QUOTE matched, never an anchor of its own — the rule this seam implements is a
+        #:     UNIQUE VERBATIM QUOTE before a source is pinned. Measured before this gate, an
+        #:     item quoting no turn whose content was a substring of doc-A was stamped
+        #:     `doc-a` and a cross-document replacement landed with NO warning; unstated, the
+        #:     multi-source arm refuses it.
+        #: Both properties hold: a mis-quote still becomes unstated, and a shared phrase no
+        #: longer discards a unique anchor. Neither branch can pin a source the quote did not
+        #: already match on its own.
+        _matched = (_quoted if _quoted <= _asserted else _quoted | _asserted) \
+            if _quoted else set()
+
+        if len(_matched) == 1:
+            _resolved = next(iter(_matched))
+        elif len(_matched) > 1:
+            _warnings.append(
+                "provenance: '" + _excerpt + "' quotes or asserts a sentence that appears "
+                "in " + str(len(_matched)) + " sources — left without a source identity "
+                "rather than pinned to the first match, so a replacement against it is "
+                "refused")
         if not _resolved:
             _resolved = _fallback_source
-            if not _resolved:
+            if not _resolved and not _matched:
                 _warnings.append(
-                    "provenance: '" + str(item.get("content") or "")[:40]
+                    "provenance: '" + _excerpt
                     + "' could not be anchored to a turn of a multi-source batch — left "
                     "without a source identity, so a replacement against it is refused "
                     "rather than guessed")
         return {**item, "source_ref": _resolved} if _resolved else dict(item)
 
     return {**embed_list,
-            "points": [_stamped(_i) for _i in (embed_list.get("points") or ())],
-            "events": [_stamped(_i) for _i in (embed_list.get("events") or ())]}
+            #: ⛔ THE BATCH FACT THE DISPATCHER CANNOT DERIVE ON ITS OWN (#16005 review).
+            #: When EVERY item is ambiguous, no item states two sources either — so a
+            #: dispatcher reading the item rows alone sees an unlabelled batch and reads
+            #: two unstated sides as one source. This marker is the evidence: the batch
+            #: names more than one source — from a TURN's identity or an ITEM row's — so
+            #: absence on an item means "could not be anchored", never "same source".
+            #: `connection_dispatch.dispatch_connections` reads it into
+            #: `triage_pairs(multi_source=...)`, which is what makes `_same_source`
+            #: refuse the replacement.
+            "_multi_source": len(_all_sources) > 1 or _known_multi,
+            "points": [_stamped(_i) for _i in _points],
+            "events": [_stamped(_i) for _i in _events]}
 
 
 def _merge_verdict_keys(text: object) -> frozenset[str]:
@@ -18881,7 +19052,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # emitted: `connection_dispatch.admissible_predicates()` is the whole
     # universe the search may answer with.
     connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
-                                 "warnings": []}
+                                 "supersede_pairs": [], "warnings": []}
     #: `#15701`: the already-stored containers stage 3 may offer a new part as its
     #: parent, read ONCE here and reused by the write leg (`execute_embed`), so the
     #: candidate the dispatch chose and the endpoint the writer resolves are the same
@@ -18898,10 +19069,32 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # `complete_list` carries is the OUTPUT_CONTRACT shape, which states NONE of the
     # three, so every pair used to take `_same_source`'s both-unstated arm and Guard 5
     # could never fire on the shipped write path. The identity comes from the TURN each
-    # point resolved to (`edus`), determined at extraction time — never asked of the
-    # model, which would let a wrong self-report decide a write.
+    # point resolved to (`edus`), determined at extraction time. The model is never asked
+    # for a source KEY, because a wrong self-report would decide a write — and the one thing
+    # it does contribute is the `quote` (and its `content`), which is the item's EVIDENCE
+    # for that turn. ⚠️ ONE MIS-QUOTE VARIANT IS CLOSED, ONE IS NOT, and the difference is
+    # measurable (#16040 is still OPEN). CLOSED: the item VERBATIM-reproduces document B's
+    # claim as its `content` while quoting A — content and quote then disagree, the match set
+    # grows to BOTH sources, and the multi-source arm refuses. NOT CLOSED: B's claim is
+    # PARAPHRASED, so the content matches no turn at all (`_asserted` is empty), the quote's
+    # single match stands, and the item is pinned to A — the same cross-document CORRECTS
+    # write, which is exactly what #16040's grounding candidate is for. Do not read this strip
+    # as having closed the model channel: it closes the KEY channel, which needed no new
+    # measurement to be a write the model decided.
     _stamp_warnings: list[str] = []
     if complete_list:
+        #: ⛔ THE MODEL'S SELF-REPORT IS NOT ESTABLISHMENT — the sentence above says the
+        #: identity is "never asked of the model", and until this line existed the code did
+        #: not enforce it. `complete_list`'s items ARE the extraction model's JSON;
+        #: `_OUTPUT_SCHEMA` lets unknown keys ride through, and the stamper keeps any
+        #: identity an item already states. Measured on the shipped path (two documents,
+        #: escalate answering `replacement`): no key → `stamps=['doc-a','doc-b']`,
+        #: `contradiction`, zero supersessions; `"doc_id": "doc-a"` added to each point the
+        #: MODEL returned → both sides graded the SAME source and `supersede_pairs` held ONE
+        #: entry, the cross-document write `#14924` forbids, decided by a self-report
+        #: (#16005 review). Only the CAPTURE path strips it; the stamper's own callers keep
+        #: the item channel they legitimately use.
+        complete_list = _without_model_provenance(complete_list)
         complete_list = stamp_batch_source_identity(
             complete_list, edus, session_id=session_id, warnings=_stamp_warnings)
     if _stamp_warnings:
@@ -19015,6 +19208,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "stats": _cd.get("stats") or {},
                 "decisions": _cd.get("decisions") or [],
                 "nand": _cd.get("nand") or [],
+                #: ⛔ THE REBUILD MUST NOT LOSE A DOCUMENTED KEY (#16005 review). The
+                #: `dispatch_connections` docstring lists `supersede_pairs`, so a caller
+                #: following it indexed a key this rebuild dropped — and it raised
+                #: `KeyError` on the SUCCESS path, not only on a guarded failure. The
+                #: pairs themselves also ride into `complete_list` below for the write
+                #: leg; this is the receipt half, which is what a caller reads.
+                #: ⚠️ THIS RECEIPT IS A SUBSET, deliberately: `relations` and `operators`
+                #: are not repeated here because they ride `complete_list` into the write
+                #: leg, where the capture actually consumes them. `dispatch_connections`'
+                #: `Returns:` block documents the DISPATCH's dict; this is the capture's.
+                "supersede_pairs": _cd.get("supersede_pairs") or [],
                 "warnings": (list(connection_dispatch.get("warnings") or ())
                              + _arm_warnings + list(_cd.get("warnings") or ())),
             }

@@ -8,7 +8,9 @@ fatal 4xx, sticky forward-only per extraction, in-process cooldown flap guard.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import urllib.error
 
 import pytest
 import requests
@@ -1948,3 +1950,167 @@ def test_rotating_model_rotation_survives_an_alert_plane_failure(monkeypatch):
     assert out == "ok-b", (
         "a failing operator alert broke the rotation — the request's outcome "
         "must not depend on the alert plane (#3873)")
+
+
+# ── #16025: RoutingModel post-hoc billing-exhaustion parity ──────────────────
+#
+# The #3873 record was reachable ONLY from ``RotatingModel``, which needs >= 3
+# providers. Hosted production configures 2 keys and therefore runs
+# ``RoutingModel``, so the one deployment the record was written for filed ZERO
+# incidents on the cliff it was built to report. These pin the parity AND the
+# thing parity must not break: the #1987/#1509 bare-402 fatal/no-failover
+# decision, and the truthful ``has_alternative`` on every call site.
+#
+# Patched at ``operator_alert.alert_operator`` (the same seam the RotatingModel
+# tests above use) rather than ``model_adapters._alert_provider_billing_exhausted``:
+# two of the four call sites are worth pinning END TO END — the wrapper's own
+# classification and ``has_alternative`` decision are the subject.
+
+
+def _urllib_http_error(status: int, body: str):
+    """A ``urllib.error.HTTPError`` — the OTHER shape a lane can raise.
+
+    It matters here for one reason: it is file-like, so ``.read()`` DRAINS it.
+    Two predicates ask about the same exception on the same pass
+    (``is_billing_exhausted``, then ``is_key_limit_403``), and without the body
+    cache in ``_http_response_body`` the second question sees no body.
+    """
+    import io
+    import urllib.error
+
+    return urllib.error.HTTPError(
+        "https://api.deepseek.com/chat/completions", status, "err", {},
+        io.BytesIO(body.encode("utf-8")))
+
+
+def _capture_alerts(monkeypatch) -> list[tuple]:
+    import tortoise.operator_alert as oa
+
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        oa, "alert_operator",
+        lambda kind, org_id, detail=None: seen.append((kind, org_id, detail)))
+    return seen
+
+
+def test_routing_model_alerts_on_every_site_with_a_truthful_has_alternative(
+        monkeypatch):
+    """The four ``_call`` sites, one alert each, ``has_alternative`` correct.
+
+    Truth table (the ONLY thing ``has_alternative`` may mean):
+
+      * primary, bare 402, fallback configured → alert, ``False`` — the refusal
+        is raised: a 402 does NOT fail over (#1987/#1509), and the call did not
+        continue anywhere.
+      * primary, key-limit 403, fallback configured → alert, ``True`` — this one
+        DOES fail over, so the call continued on another lane.
+      * primary, key-limit 403, no fallback → alert, ``False`` — nothing to
+        continue to.
+      * the failover target itself refusing → alert, ``False`` — the end of the
+        line (there is no third lane).
+      * a cold/sticky route straight to the fallback that refuses → alert,
+        ``False``.
+    """
+    from tortoise.model_adapters import RoutingModel
+    from tortoise.operator_alert import PROVIDER_BILLING_EXHAUSTED_KIND
+
+    # 1. bare 402 with a fallback: alert, no failover, has_alternative False.
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(_http_err(402)),
+                         _StubAdapter("openrouter"), cooldown_s=0)
+    with pytest.raises(requests.HTTPError):
+        model.complete(system="s", user="u")
+    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "deepseek-direct", {
+        "provider": "deepseek-direct", "error_type": "HTTPError",
+        "status": 402, "has_alternative": False})]
+    assert model.failover_used is False, "a 402 must NOT fail over (#1987/#1509)"
+
+    # 2. key-limit 403 with a fallback: alert, failover happens, True.
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(
+        _StubAdapter("deepseek-direct").fail_with(
+            _urllib_http_error(403, OR_KEY_LIMIT_BODY)),
+        _StubAdapter("openrouter"), cooldown_s=0)
+    assert model.complete(system="s", user="u").startswith("openrouter:")
+    assert model.failover_used is True
+    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "deepseek-direct", {
+        "provider": "deepseek-direct", "error_type": "HTTPError",
+        "status": 403, "has_alternative": True})]
+
+    # 3. key-limit 403 with NO fallback: alert, False (the cliff).
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(
+        _urllib_http_error(403, OR_KEY_LIMIT_BODY)))
+    with pytest.raises(urllib.error.HTTPError):
+        model.complete(system="s", user="u")
+    assert [entry[2]["has_alternative"] for entry in seen] == [False]
+
+    # 4. the FAILOVER TARGET refuses: one alert (for the fallback lane only —
+    #    the primary succeeded the transient it failed over on), False.
+    seen = _capture_alerts(monkeypatch)
+    model = RoutingModel(
+        _StubAdapter("deepseek-direct").fail_with(requests.ConnectionError("down")),
+        _StubAdapter("openrouter").fail_with(_http_err(402)), cooldown_s=0)
+    with pytest.raises(requests.HTTPError):
+        model.complete(system="s", user="u")
+    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "openrouter", {
+        "provider": "openrouter", "error_type": "HTTPError",
+        "status": 402, "has_alternative": False})]
+
+    # 5. a route that goes STRAIGHT to the fallback (primary in cooldown) and is
+    #    refused there: alert, False.
+    _reset_failover_cooldown()
+    model = RoutingModel(
+        _StubAdapter("deepseek-direct").fail_with(requests.ConnectionError("down")),
+        _StubAdapter("openrouter").fail_with(_http_err(402)), cooldown_s=300)
+    with pytest.raises(requests.HTTPError):          # fails over, fallback 402s
+        model.complete(system="s", user="u")
+    seen = _capture_alerts(monkeypatch)
+    with pytest.raises(requests.HTTPError):          # this call starts cooled
+        model.complete(system="s", user="u")
+    assert seen == [(PROVIDER_BILLING_EXHAUSTED_KIND, "openrouter", {
+        "provider": "openrouter", "error_type": "HTTPError",
+        "status": 402, "has_alternative": False})]
+
+
+def test_routing_model_alert_ignores_non_billing_errors(monkeypatch):
+    """A credential 401 and a plain 429 are NOT the billing cliff.
+
+    401 means the bug is the same on every lane (rotation would mask it) and a
+    transient is not a spend event; firing the incident for either would page the
+    operator about the wrong thing and leave the REAL exhaustion unprefiled.
+    """
+    from tortoise.model_adapters import RoutingModel
+
+    for exc in (_http_err(401), _http_err(429), _http_err(500)):
+        seen = _capture_alerts(monkeypatch)
+        model = RoutingModel(_StubAdapter("deepseek-direct").fail_with(exc),
+                             _StubAdapter("openrouter"), cooldown_s=0)
+        # 401 is fatal (raised), 429/500 fail over — what matters is that NEITHER
+        # outcome files a billing incident.
+        with contextlib.suppress(Exception):
+            model.complete(system="s", user="u")
+        assert seen == [], f"non-billing error {exc} filed a billing incident"
+
+
+def test_http_response_body_is_idempotent_across_the_two_predicates():
+    """A drained ``urllib.error.HTTPError`` still answers both questions.
+
+    ``is_billing_exhausted`` asks for the 403 body, then ``is_key_limit_403``
+    asks for it again — and ``HTTPError.read()`` empties the stream. Before the
+    cache the second answer was ``False`` for a body the first had just read,
+    which is how a failover ended up reported as ``has_alternative=False``.
+    """
+    from tortoise.model_adapters import _http_response_body, is_billing_exhausted, is_key_limit_403
+
+    exc = _urllib_http_error(403, OR_KEY_LIMIT_BODY)
+    assert is_billing_exhausted(exc) is True
+    assert is_key_limit_403(exc) is True, (
+        "the second predicate read an already-drained HTTPError — the body cache "
+        "in _http_response_body is what keeps this True")
+    assert _http_response_body(exc).strip()
+
+    # A 402 needs no body at all; a signature-less 403 stays fatal.
+    assert is_billing_exhausted(_urllib_http_error(402, "")) is True
+    assert is_billing_exhausted(_urllib_http_error(403, '{"error":"forbidden"}')) \
+        is False

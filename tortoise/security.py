@@ -25,6 +25,7 @@ import ipaddress
 import os
 import re
 import socket
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -394,6 +395,91 @@ def redact_error(e: BaseException) -> str:
     internals.
     """
     return f"{e.__class__.__name__}: {_redact_message(e)[:200]}"
+
+
+# ── Literal-secret scrubbing (out-of-band operators, #16025) ───────────────
+#
+# A CREDENTIAL is one thing the anchored tables above can recognise by SHAPE.
+# A LITERAL SECRET is a value an operator's credential list happens to hold, and
+# the shapes above cannot see it: a Telegram bot token looks like
+# ``<digits>:<alnum-_>``, an R2 secret key looks like base64, and a
+# comma-joined ``BILLING_NOTIFY_TO`` is just addresses. So a public sink (a
+# GitHub Actions log — this repository is PUBLIC) needs the VALUES, named by
+# their env var, scrubbed literally. That is a different control from
+# ``redact_secrets`` and it is deliberately kept separate:
+#
+#   * ``redact_secrets`` is a RECEIPT-producing control for persisted content
+#     (counts recorded on the Session). Its table is anchored to vendor shapes
+#     and must stay that way, or it starts eating prose (#4911).
+#   * this is a last-line scrub over text about to leave the process, where the
+#     caller knows WHICH credentials are in play. No counts: it is not a record.
+
+#: Shortest value scrubbed literally. Below this a value is indistinguishable
+#: from prose — the tests (and the environment) of a scrubbed caller routinely
+#: hold 1-2 char values (``"t"``, ``"c"`` for a token/chat id), and replacing
+#: those would corrupt every sentence that happens to contain the letter.
+_MIN_SCRUB_LEN = 3
+
+#: The bot-token SEGMENT of a Telegram Bot API URL (``/bot<token>/sendMessage``).
+#: Bounded by two slashes so it can never eat the rest of a path, and it matches
+#: an already-emitted ``/bot[redacted]/`` marker, so the rule is idempotent.
+_TELEGRAM_BOT_PATH = re.compile(r"/bot[^/\s]+/")
+
+
+def redact_env_secrets(text: str, env_names: Iterable[str],
+                       env: Mapping[str, str] | None = None) -> str:
+    """Scrub the literal VALUES of the named env vars out of ``text``.
+
+    Longest-first replacement (``"ab"`` before ``"a"``) so a value that is a
+    prefix of another cannot leave a tail in cleartext, and values shorter than
+    :data:`_MIN_SCRUB_LEN` are ignored — a 1-2 char test value such as ``"t"``
+    would otherwise rewrite every occurrence of that letter.
+
+    ``env`` defaults to ``os.environ``; passing a mapping lets a caller scrub a
+    value that is DERIVED from an env var (``BILLING_NOTIFY_TO`` split into
+    individual addresses) under its own synthetic name, without mutating the
+    process environment.
+
+    Composed with the controls that already exist, in the order the module
+    documents: credential SHAPES first via ``_REDACT_CREDENTIAL_PATTERNS``, then
+    the anchored vendor table (``redact_secrets``). Both are idempotent, so
+    re-scrubbing a retried body cannot compound.
+    """
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    if not text:
+        return text
+    source: Mapping[str, str] = os.environ if env is None else env
+    literals: set[str] = set()
+    for name in env_names:
+        raw = source.get(name)
+        if not raw:
+            continue
+        for candidate in (raw, raw.strip()):
+            if len(candidate) >= _MIN_SCRUB_LEN:
+                literals.add(candidate)
+    out = text
+    for value in sorted(literals, key=len, reverse=True):
+        out = out.replace(value, "[redacted]")
+    out = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", out)
+    for pattern, repl in _REDACT_CREDENTIAL_PATTERNS:
+        out = pattern.sub(repl, out)
+    redacted, _counts = redact_secrets(out)
+    return redacted
+
+
+def redact_error_with_env(e: BaseException, env_names: Iterable[str],
+                          env: Mapping[str, str] | None = None) -> str:
+    """``class name: redacted message`` with the named env VALUES scrubbed too.
+
+    The full :func:`_redact_message` runs FIRST — before any truncation — so the
+    path/credential-shape rules still apply and a secret straddling the 200-char
+    cut cannot survive as a fragment (#3067); the literal-env and anchored
+    tables are applied to the whole message, and the cap is last.
+    """
+    msg = redact_env_secrets(_redact_message(e), env_names, env)
+    msg = _TELEGRAM_BOT_PATH.sub("/bot[redacted]/", msg)
+    return f"{e.__class__.__name__}: {msg[:200]}"
 
 
 # ── Credential redaction (capture write path, #4911) ───────────────────────

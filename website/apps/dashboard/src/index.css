@@ -827,8 +827,9 @@ html { scroll-padding-top: 24px; }
 .wizard-prompt-actions { display: flex; justify-content: center; }
 .decide-prompt-switcher { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 0.85rem; }
 /* #15970: Step 5 starter prompts (~4 short paragraphs) render directly after the
-   3-chip switcher — show the full prompt without artificial 240px clipping while
-   keeping Step 3's long (~1000-char) setup workflows scrollable inside their card. */
+   starter prompt switcher (4 chips since #16018). Show the full prompt without
+   artificial 240px clipping while keeping Step 3's long (~1000-char) setup
+   workflows scrollable inside their card. */
 .decide-prompt-switcher + .wizard-prompt-card .wizard-prompt-text {
   max-height: none;
 }
