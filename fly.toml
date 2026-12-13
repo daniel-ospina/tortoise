@@ -593,7 +593,8 @@ kill_timeout = 30
   # `rediss://` URI, which would wipe serve history on every deploy. Both the
   # append-only serve stream and its per-tenant `.rollup.json` checkpoints live
   # beside this path. `TORTOISE_USAGE_SIGNAL_MAX_BYTES` sizes the fleet-wide
-  # stream to 64 MiB (~450k–500k served rows on the 9.9 GB `/data` volume).
+  # stream to 64 MiB (≈365k–380k rows at the measured ~176–184 B/serve, on the
+  # 9.9 GB `/data` volume).
   #
   # Phase 2 arms `TORTOISE_PROJECTION_EVICTION_ARMED = "1"` and
   # `TORTOISE_RESIDENCY = "1"` together: when an org approaches its graph
@@ -622,11 +623,13 @@ kill_timeout = 30
   #
   # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS ON EVERY READ, because the off flag
   # is what buys it back: the read path reads the `:Meta` residency declaration
-  # once per armed read (`residency.read_declaration`, a keyed `MATCH` bounded at
-  # 500 ms) whenever the caller asked for read-status — and `_fault_in_seed`
-  # pays the same once per traversal seed. That is ONE extra graph statement,
-  # not the two an earlier revision of this comment estimated: the second trip
-  # belongs to the text leg, which is not armed here.
+  # once per armed read (`residency.read_declaration`: a keyed `MATCH`, 500 ms
+  # default bound — the search door passes its own vector-leg budget instead)
+  # whenever the caller asked for read-status, `_fault_in_seed` pays the same
+  # once per traversal seed, and a point-by-id miss pays it in
+  # `record_serve.point_residency`. That is ONE extra graph statement, not the
+  # two an earlier revision of this comment estimated: the second trip belongs
+  # to the text leg, which is not armed here.
   #
   # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
   # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
@@ -643,17 +646,21 @@ kill_timeout = 30
   # here: `record_lexical.set_read_route` is reached only under
   # `record_lexical.armed()` (`TORTOISE_RECORD_TEXT_LEG`, above). So on THIS
   # deployment a swept graph's zero-hit set-reads are MARKED `not-hot` rather
-  # than faulted in. Two doors fault in regardless of this declaration and are
-  # unaffected: the traversal seed (`_fault_in_seed`, which does read it) and the
-  # dense leg (`_fault_in_missing`, which does not — it keys on ids the graph
-  # could not describe).
+  # than faulted in. Two doors fault in regardless of the TEXT LEG and are
+  # unaffected by its absence: the traversal seed (`_fault_in_seed`, which does
+  # read this declaration) and the dense leg (`_fault_in_missing`, which does not
+  # — it keys on ids the graph could not describe).
   #
   # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
   # before arming, because it prices a sweep: `residency.clear_residency` is the
-  # only reset and has NO production caller (no CLI/MCP verb), while a full
-  # `rebuild_all` deliberately CARRIES the partial declaration (the
-  # config-preservation registry in `projection/__init__.py`, #7952/§17.2 —
-  # `tests/test_rebuild_config_preservation.py`:
+  # only reset reachable on a production graph, and it has NO production caller
+  # (no CLI/MCP verb). A record projection/restore DOES re-declare COMPLETE
+  # (`cache_projection.declaration_for`), but the bulk path that reaches it —
+  # `record-restore` / `rebuild_from_record` — is refused on a graph whose name
+  # is not `test_*` / `tortoise_test` (the L2 name guard in
+  # `projection/__init__.py`). A full `rebuild_all` is not a way back either: it
+  # deliberately CARRIES the partial declaration (the config-preservation
+  # registry, #7952/§17.2 — `tests/test_rebuild_config_preservation.py`:
   # `test_rebuild_all_preserves_residency_declaration`). Reversing the ARMED
   # FLAGS is a config revert; reversing the DECLARATION is not.
   #

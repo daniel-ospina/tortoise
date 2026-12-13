@@ -667,13 +667,18 @@ def _declare_partial_residency(graph: Any) -> None:
     survivors: the surviving set is a graph's whole resident population, and
     writing it into one `:Meta` property would cost more than the reads it saves.
 
-    ⛔ `residency.clear_residency` is the ONLY reset to COMPLETE coverage, and a
-    rebuild does NOT do it: `rebuild_all` deliberately CARRIES this declaration
-    (the config-preservation registry in `projection/__init__.py`, #7952/§17.2 —
-    `tests/test_rebuild_config_preservation.py::
-    test_rebuild_all_preserves_residency_declaration`). An earlier revision of
-    this docstring named the rebuild as a restore path, which would have sent an
-    operator to a repair that leaves the store PARTIAL.
+    ⛔ A REBUILD IS NOT THE WAY BACK. `rebuild_all` deliberately CARRIES this
+    declaration (the config-preservation registry in `projection/__init__.py`,
+    #7952/§17.2 — `tests/test_rebuild_config_preservation.py::
+    test_rebuild_all_preserves_residency_declaration`), and
+    `residency.clear_residency` — the reset that does work, on any graph — has NO
+    production caller. A record projection DOES re-declare COMPLETE
+    (`cache_projection.declaration_for`), but the bulk path to it
+    (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
+    `test_*`/`tortoise_test` (`record_restore`'s `_assert_test_graph`). So a
+    swept production graph stays PARTIAL. An earlier revision of this docstring
+    named the rebuild as a restore path, which is exactly the repair that leaves
+    the store PARTIAL.
     """
     try:
         from .residency import (
