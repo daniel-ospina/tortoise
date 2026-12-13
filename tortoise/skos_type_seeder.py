@@ -987,12 +987,9 @@ def seed_type_schemes_to_store(
             projection.apply(ev)
             applied += 1
     if record_conn is not None:
-        from tortoise.record_projection import mutations_for
+        from tortoise.record_projection import replay
 
-        with record_conn.cursor() as cur:
-            for ev in events:
-                for stmt in mutations_for(ev, org_id=org_id, graph_id=graph_id):
-                    cur.execute(stmt.sql, stmt.params)
+        replay(events, record_conn, org_id=org_id, graph_id=graph_id, position=False)
         if applied == 0:
             applied = len(events)
     if projection is None and record_conn is None and journal is None:
