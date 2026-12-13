@@ -1407,3 +1407,65 @@ def test_governed_proposal_alias_and_superseded_three_arm_replay_parity(tmp_path
         assert ConceptCache.load_from_graph(proj.g).get_concept("cpt_embed_cache_check") is not None
     finally:
         sdk.close()
+
+
+def test_mode_tag_all_records_per_label_ledger_and_usage(tmp_path, monkeypatch):
+    """Mixed-type mode='tag' / _query_points_by_tag records each entity under its real graph label."""
+    ledger_path = tmp_path / "read_ledger.jsonl"
+    monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger_path))
+
+    usage_calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        "tortoise.sdk._usage_record",
+        lambda label, rows, *, tenant_id=None: (
+            usage_calls.append((label, [r.get("id") for r in rows])) if rows else None
+        ),
+    )
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "g"), event_log_path=str(tmp_path / "events.jsonl"))
+    try:
+        pt = sdk._create_point("statement", "Claim row", tags=["cross-layer"])
+        obj = sdk.create_entity("object", "Obj row", objectKind="concept", tags=["cross-layer"])["node"]
+        subj = sdk.create_entity("subject", "Subj row", subjectKind="person", tags=["cross-layer"])["node"]
+        ev = sdk.create_entity("event", "Ev row", eventKind="note", tags=["cross-layer"], session_id="s-x")["node"]
+        src = sdk.register_source("https://example.org/x", sourceKind="web", tags=["cross-layer"])
+
+        # Both search_knowledge(mode="tag", entity_type="all") and _query_points_by_tag(entity_type="all")
+        # must bucket read_ledger and usage_signal under each row's real label.
+        res = sdk.search_knowledge(mode="tag", tag="cross-layer", entity_type="all")
+        assert len(res["results"]) == 5
+
+        by_lbl = {}
+        for lbl, ids in usage_calls:
+            by_lbl.setdefault(lbl, set()).update(ids)
+        assert pt["id"] in by_lbl.get("Point", set())
+        assert obj["id"] in by_lbl.get("Object", set())
+        assert subj["id"] in by_lbl.get("Subject", set())
+        assert ev["id"] in by_lbl.get("Event", set())
+        assert src["id"] in by_lbl.get("Source", set())
+        # Non-Point IDs must NOT collapse onto "Point".
+        assert obj["id"] not in by_lbl.get("Point", set())
+        assert src["id"] not in by_lbl.get("Point", set())
+
+        read_events = [
+            json.loads(line)
+            for line in ledger_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        reads = {(e["label"], e["key"]) for e in read_events if e.get("event") == "read"}
+        assert ("Point", pt["id"]) in reads
+        assert ("Object", obj["id"]) in reads
+        assert ("Subject", subj["id"]) in reads
+        assert ("Event", ev["id"]) in reads
+        assert ("Source", src["id"]) in reads
+        assert ("Point", obj["id"]) not in reads
+        assert ("Point", src["id"]) not in reads
+
+        # Verify direct _query_points_by_tag(..., entity_type="all", _record_reads=True) also buckets labels.
+        usage_calls.clear()
+        raw_rows = sdk._query_points_by_tag("cross-layer", entity_type="all")
+        assert len(raw_rows) == 5
+        assert {lbl for lbl, _ in usage_calls} == {"Point", "Object", "Subject", "Event", "Source"}
+    finally:
+        sdk.close()

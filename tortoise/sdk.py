@@ -15201,6 +15201,36 @@ def _ledger_label_for_type(node_type: str) -> str | None:
                                             node_type.capitalize()) or None
 
 
+def _record_tag_lookup_reads(
+    rows: list[dict],
+    etype: str,
+    *,
+    tenant_id: str | None,
+) -> None:
+    """Record tag-lookup served rows under each row's real entity label (#15782)."""
+    if etype in ("all", "any"):
+        grouped: dict[str, list[dict]] = {}
+        for row in rows:
+            lbl = row.get("_entity_label")
+            key = lbl.lower() if isinstance(lbl, str) and lbl else "point"
+            grouped.setdefault(key, []).append(row)
+        _ledger_record(
+            "Point",
+            [],
+            rows_by_type=grouped,
+            kind="lookup",
+            tenant_id=tenant_id,
+        )
+        return
+    _ledger_lbl = "Point" if etype in ("point", "operator") else etype.capitalize()
+    _ledger_record(
+        _ledger_lbl,
+        rows,
+        kind="lookup",
+        tenant_id=tenant_id,
+    )
+
+
 #: ``entity_type`` values that resolve to a ``:Point`` read — the only rows
 #: that can carry ``claimClass`` (#2351). ``operator`` is a Point by predicate
 #: and ``point`` is the ``:Point`` label itself (``graph_label`` in
@@ -34723,12 +34753,11 @@ class TortoiseSDK:
                     stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
             _etype_norm = (entity_type or "point").strip().lower()
-            _ledger_lbl = (
-                "Point" if _etype_norm in ("point", "operator", "all", "any")
-                else _etype_norm.capitalize()
+            _record_tag_lookup_reads(
+                page,
+                _etype_norm,
+                tenant_id=_sdk_read_tenant_id(self),  # #7983: the served page
             )
-            _ledger_record(_ledger_lbl, page, kind="lookup",
-                           tenant_id=_sdk_read_tenant_id(self))  # #7983: the served page
             return {"results": [_drop_vector_props(r) for r in page],
                     "total": len(rows),
                     "hasMore": offset + (limit or 100) < len(rows)}
@@ -35607,12 +35636,11 @@ class TortoiseSDK:
                     _append_row("Point", r[0])
 
         if _record_reads:
-            _ledger_lbl = (
-                "Point" if etype in ("point", "operator", "all", "any")
-                else etype.capitalize()
+            _record_tag_lookup_reads(
+                rows_out,
+                etype,
+                tenant_id=_sdk_read_tenant_id(self),  # #7983: a product read
             )
-            _ledger_record(_ledger_lbl, rows_out, kind="lookup",
-                           tenant_id=_sdk_read_tenant_id(self))  # #7983: a product read
         return rows_out
 
     def _list_namespaces(self) -> list[dict]:
