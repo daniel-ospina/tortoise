@@ -598,8 +598,12 @@ kill_timeout = 30
   #
   # Phase 2 arms `TORTOISE_PROJECTION_EVICTION_ARMED = "1"` and
   # `TORTOISE_RESIDENCY = "1"` together: when an org is at or over its
-  # graph-storage **HARD STOP** (`1.5 × cap` — `refuse_at`; the gate consults the
-  # hook only on `used >= refuse_at`, `allowance_gate.py:2713`), the write-path
+  # graph-storage **HARD STOP** (`refuse_at` — the DECLARED margin is `1.5 × cap`,
+  # which `_hard_stop` returns when the reading carries no dispersion pair; with
+  # one it returns `allowance + (used - low)` instead (`allowance_gate.py:2215`,
+  # `:2222-2225`), so `1.5 × cap` is the usual figure and not an identity. The
+  # gate consults the hook only on `used >= refuse_at`, `allowance_gate.py:2713`),
+  # the write-path
   # make-room hook ranks by the sanctioned usage signal
   # (`projection_eviction.rank_from_usage_signal`) and evicts cold
   # Postgres-backed nodes; the residency router faults an evicted node back in
