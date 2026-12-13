@@ -444,9 +444,17 @@ def test_routing_402_fails_over_to_openrouter_16050():
     signature-less 403 stay fatal with no failover
     (``test_fatal_credential_error_reraises_without_failover``), a 402 with NO
     fallback still raises (``test_failover_policy_pin``), and
-    ``is_fatal(402)`` / ``FATAL_STATUS_CODES`` are untouched — the M2/M3
-    retry-abort and preflight contracts still treat 402 as FATAL
-    (``test_billing_exhausted_402_unchanged``)."""
+    ``is_fatal(402)`` / ``FATAL_STATUS_CODES`` are untouched, so the M2/M3
+    retry-abort TAXONOMY still classifies 402 as FATAL.
+
+    ⛔ What that last clause does NOT buy, stated because the difference was
+    measured in review: a consumer that probes THROUGH a failover-capable
+    wrapper no longer OBSERVES the 402 — the wrapper serves it from the backup
+    first. `tools/longmem_eval/preflight.py` is such a consumer, so its
+    extractor probe now returns ok with `route` naming the serving lane rather
+    than aborting; pinned by
+    ``test_longmem_preflight.py::test_preflight_probe_through_the_router_absorbs_a_primary_402``.
+    Preserving the taxonomy does not preserve a wrapper-grained contract."""
     from tortoise.model_adapters import is_fatal
 
     _reset_failover_cooldown()
@@ -460,7 +468,7 @@ def test_routing_402_fails_over_to_openrouter_16050():
     assert fallback.calls == 1, "a 402 must fail over to the backup lane (#16050)"
     assert model.failover_used is True
     assert model.route == "openrouter"
-    # The taxonomy is NOT the routing gate: 402 is still FATAL to M2/M3.
+    # The taxonomy is NOT the routing gate: 402 still classifies FATAL for M2/M3.
     assert is_fatal(err) is True
 
 

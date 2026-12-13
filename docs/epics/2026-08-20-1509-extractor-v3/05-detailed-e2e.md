@@ -76,6 +76,16 @@
 - **And (failover variant):** with the primary provider dead and the fallback configured, extraction succeeds via the fallback route and `extraction_mode` records the route
 - **Owned negatives:** empty/blank conversation → never `ok=True` for nothing committed; fatal 4xx (401/402/403) → must NOT trigger failover (P2 guard); fallback flapping → no infinite provider flip-flop.
 
+> ⛔ **SUPERSEDED (402 leg only) — #16050.** The owned negative above reads "fatal 4xx
+> (401/402/403) → must NOT trigger failover". That holds for **401 and a signature-less
+> 403**, and for the config 4xx set — but NOT for 402: the owner ruling of 2026-12-12 made
+> OpenRouter the automatic backup when DeepSeek answers HTTP 402 (**OVERRIDES
+> #1987/#1509/#4960**, recorded on #16050, #4960 and #1987), so `RoutingModel` now fails over
+> on the FULL `is_billing_exhausted` class (bare 402 + key-limit 403). `FATAL_STATUS_CODES` /
+> `is_fatal(402)` are untouched — 402 is still FATAL to M2/M3 and the preflight probe. Live
+> pin: `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402 test
+> beside it.
+
 ## E2E-9: Point-in-time restore (V3 mechanism; window assertions V4-conditional)
 
 - **Layer:** integration (surface 13; E5 + E6-last) · **Setup:** V3 restore mechanism = walk the supersession/CORRECTS chain from the current value to the point whose validity interval covers the target date (no first-class windows needed); E6 window-based assertions marked V4-conditional on the follow-up run.

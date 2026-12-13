@@ -6,6 +6,17 @@ mid-run 402 is provably a BALANCE problem rather than a per-request cap),
 reader ping, judge ping. Any fatal-class result aborts the run with an
 aggregated, actionable message (E2E-2: a run cannot silently degrade).
 
+⛔ **A fatal result must ESCAPE the model to be seen here, and since #16050 a
+failover-capable wrapper does not let a billing refusal escape.** The probe
+call goes through `RoutingModel` on the production path, so a 402/403 on the
+primary is served by the configured backup and the probe reports `ok` with
+`route` naming the lane that actually answered (see `ping_model`). The gate
+therefore certifies "the extractor lane can complete a request" — which is
+true — rather than "the primary's balance is funded"; the operator learns
+about the empty primary from the `PROVIDER_BILLING_EXHAUSTED` alert the
+wrapper files, not from this gate. With NO backup configured the refusal still
+escapes and stays fatal, which is the shape the 402/403 abort below pins.
+
 Error-class taxonomy: CONSUMED from P2 (#1530) — ``tortoise/model_adapters.py``
 is the single source (the M2 plan's provisional-copy hedge is obsolete since
 P2 landed). Contract pinned here per the plan's Step 1:
@@ -44,7 +55,10 @@ from tortoise.model_adapters import (
 # The extractor ping IS the billing probe: one completion shaped like a real
 # S1 story-digest call (mirrors S1_TMPL's digest instruction at ~1/10 scale
 # — see tortoise/extractor_v2.py) through the extractor model's provider.
-# If the probe succeeds, a mid-run 402 is a BALANCE problem (fatal, abort);
+# If the probe succeeds, a mid-run 402 is a BALANCE problem — FATAL and
+# aborting when no backup lane is configured, and served by the configured
+# backup when one is (#16050, which also means the probe reports `ok` with
+# `route` naming the backup);
 # if the provider rejects S1-shaped requests (per-request cap, content
 # filter, wrong model id), the probe fails with a config error distinct from
 # 402 — the operator sees which before spending a run. Token budgets are
@@ -119,8 +133,9 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
 
     Dispatch (D2): reader/judge wrappers expose ``ping(probe)``; the
     extractor adapter's ``complete(system=, user=)`` IS the ping interface.
-    Returns ``{"what", "model_id", "provider", "key_env", "status",
-    "latency_ms", "detail"}`` with ``status`` in ok | fatal | transient.
+    Returns ``{"what", "model_id", "provider", "route", "key_env",
+    "status", "latency_ms", "detail"}`` with ``status`` in ok | fatal |
+    transient.
     Fatal-class results (401/402/403 + config-4xx, per the P2 taxonomy) are
     included in the gate's aggregate failure list; transient results are
     recorded but do NOT fail the gate (the run's per-question backoff
@@ -131,6 +146,18 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     ``ping_model(provider_adapter, what="capture-extraction")`` — a
     fatal-class result surfaces through P1's fail-closed contract, never
     retried as transient, never ignored.
+
+    ⛔ **#16050 — what a passing probe proves.** The call goes through whatever
+    wrapper it is handed, and the production path hands it the 2-provider
+    ``RoutingModel``. Since the billing failover widened, a primary HTTP 402 is
+    ABSORBED there: the probe returns ``ok`` and ``route`` names the lane that
+    served (``openrouter``), while ``provider`` stays the CONFIGURED primary.
+    That is the correct verdict (the lane works) and it must not be read as
+    "the primary's balance is funded" — the operator alert covers that. ``route``
+    is recorded on BOTH result shapes so the distinction is visible in the gate
+    output rather than inferred; with no backup configured the refusal escapes
+    and stays fatal. Pinned by
+    ``test_preflight_probe_through_the_router_absorbs_a_primary_402``.
     """
     t0 = time.monotonic()
     try:
@@ -147,6 +174,7 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
             "what": what,
             "model_id": _adapter_meta(model, "id"),
             "provider": _adapter_meta(model, "provider"),
+            "route": _adapter_meta(model, "route"),
             "key_env": _adapter_meta(model, "key_env"),
             "status": status,
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -156,6 +184,11 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
         "what": what,
         "model_id": _adapter_meta(model, "id"),
         "provider": _adapter_meta(model, "provider"),
+        # #16050: the lane that ACTUALLY answered. A routing wrapper's
+        # ``provider`` is the CONFIGURED primary, so without this a probe served
+        # by the backup would report the configured primary and look identical
+        # to a funded primary.
+        "route": _adapter_meta(model, "route"),
         "key_env": _adapter_meta(model, "key_env"),
         "status": "ok",
         "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),

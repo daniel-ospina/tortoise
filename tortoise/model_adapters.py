@@ -671,14 +671,11 @@ def is_key_limit_403(exc: BaseException) -> bool:
     what keeps the 403 leg of that class BODY-discriminated rather than
     status-blanket: the key-limit 403 carve-out is the #4960 fix.
 
-    ⛔ **OVERRIDES #1987/#1509/#4960** — ``RoutingModel`` NO LONGER consults
-    this predicate at its own gate. Per the owner ruling of 2026-12-12
-    (@daniel-ospina, #16050 — over OpenRouter acting as the automatic backup
-    on a DeepSeek HTTP 402), ``RoutingModel`` now gates on the FULL
-    ``is_billing_exhausted``, so a bare 402 fails over there too. That ruling
-    deliberately reverses the older #1987/#1509 reader-lane decision, whose
-    home is docs/plans/2026-08-29-1987-ask-reader.md and #1509's E2E-8; this
-    predicate is unchanged and still supplies the 403 half of the full class.
+    ⛔ **OVERRIDES #1987/#1509/#4960** — the retired part is the **402 leg only**;
+    #4960's key-limit-403 carve-out stands exactly as it was. ``RoutingModel``
+    NO LONGER consults the narrow predicate at its own gate — per the owner
+    ruling of 2026-12-12 (@daniel-ospina, #16050: OpenRouter is the automatic
+    backup on a DeepSeek HTTP 402) both wrappers gate on the FULL class.
 
     The BODY, not the status, is the discriminator (``_KEY_LIMIT_SIGNATURES``):
     OpenRouter reports an exhausted key budget as 403
@@ -715,7 +712,13 @@ def is_billing_exhausted(exc: BaseException) -> bool:
     FATAL with no failover — a wrong credential or a malformed request is the
     same bug on every leg, so failing over would only mask it.
     ``FATAL_STATUS_CODES``/``is_fatal`` are untouched, so the M2/M3 retry-abort
-    and preflight contracts are unchanged (a 402 is still FATAL to them).
+    taxonomy is unchanged (a 402 still classifies FATAL). ⛔ What that does NOT
+    buy: a consumer that probes THROUGH a failover-capable wrapper no longer
+    OBSERVES the 402, because the wrapper serves it from the backup lane before
+    it escapes. `tools/longmem_eval/preflight.py` is exactly such a consumer, so
+    its extractor probe reports `ok` with `route` naming the lane that served —
+    keeping `is_fatal` intact does not, by itself, keep a wrapper-grained
+    contract intact.
     The extractor's census classifier (``extractor_v2._classify_error``,
     #4959) consults the SAME seam to map a key-limit 403 to the census's
     billing class, so the extraction-killer gate fires on a key-limited
@@ -1200,13 +1203,15 @@ class RoutingModel:
     **Failover rule (one line): the FULL billing-exhaustion class fails over —
     a bare HTTP 402 and a 403 carrying the provider's key-limit body (#4860)
     alike — which is the same class ``RotatingModel`` rotates on.**
-    ⛔ **OVERRIDES #1987/#1509/#4960**: the 402 leg is the owner ruling of
+    ⛔ **OVERRIDES #1987/#1509/#4960** (402 leg only — #4960's key-limit 403
+    carve-out stands): the 402 leg is the owner ruling of
     2026-12-12 (@daniel-ospina, #16050) — OpenRouter is the automatic backup
     when DeepSeek's credits hit HTTP 402, because a dead primary that keeps
     being raised is an outage, not a policy. The reversal is DELIBERATE and
     must not be "restored" from the older reader-lane decision; that decision
-    lives in docs/plans/2026-08-29-1987-ask-reader.md and #1509's E2E-8, and
-    #16050 is where it was reopened and reversed in front of the owner.
+    lives in docs/plans/2026-08-29-1987-ask-reader.md and #1509's E2E-8 (both
+    carry a SUPERSEDED note), and #16050 is where it was reopened and reversed
+    in front of the owner.
     With no fallback configured it still raises (fail loud, mirrors the
     rotation pool's n==1 guard); TRANSIENT/UNKNOWN fails over to the fallback
     when configured. Stickiness (D5): once an in-complete call
@@ -1298,9 +1303,10 @@ class RoutingModel:
                 # primary that was ALSO refused (billing) or stalled before, so
                 # its failure must be CLASSIFIED here instead of escaping raw:
                 # a billing exhaustion re-cools the primary and falls through to
-                # Site 2 (the fallback, which IS cooling and therefore the
-                # healthy option in this branch), while a non-billing fatal
-                # (401, signature-less 403, config 4xx) re-raises untouched.
+                # Site 2, while a non-billing fatal (401, signature-less 403,
+                # config 4xx) re-raises untouched. The fallback is NOT "healthy"
+                # here — it is cooling from its own abort, which is why the
+                # probe was attempted — it is simply the ONLY lane left.
                 #
                 # `except Exception`, never `BaseException`: a
                 # KeyboardInterrupt/SystemExit/CancelledError must propagate, not

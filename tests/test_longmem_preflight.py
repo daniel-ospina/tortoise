@@ -169,6 +169,60 @@ def test_preflight_pings_each_model_once(monkeypatch):
     assert by_what["reader"]["model_id"] == "deepseek/deepseek-v4-flash"
 
 
+def test_preflight_probe_through_the_router_absorbs_a_primary_402(monkeypatch):
+    """#16050: the production probe goes through ``RoutingModel``, so a primary
+    HTTP 402 is SERVED BY THE BACKUP and the gate reports ``ok`` — with
+    ``route`` naming the lane that answered, not just the configured primary.
+
+    This is the behaviour the widened billing failover creates, and it is the
+    reason ``route`` is recorded on the probe result: ``provider`` is the
+    CONFIGURED primary (``deepseek-direct``) even when OpenRouter served, so a
+    pass with no ``route`` would be indistinguishable from a funded primary.
+
+    The gate's verdict is still correct — the extractor lane completes a
+    request — and the empty primary is reported by the
+    ``PROVIDER_BILLING_EXHAUSTED`` operator alert instead. With NO fallback the
+    refusal escapes and stays fatal, which
+    ``test_billing_probe_402_is_fatal`` pins on the bare-adapter shape.
+
+    REDs on the pre-#16050 tree: the primary's 402 was re-raised, so the gate
+    threw PreflightError instead of serving the probe from the backup.
+    """
+    from tortoise.model_adapters import RoutingModel, _reset_failover_cooldown
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    class _CappedPrimary(_RecordingExtractor):
+        def complete(self, **kw):
+            raise _http_err(402)
+
+    class _Backup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            # ``max_tokens`` is what the routing wrapper forwards; a stub that
+            # omits it raises TypeError, which the taxonomy reads as transient
+            # and the gate silently reports as a non-fatal blip.
+            self.calls.append((system, user))
+            return "probe digest ok (backup)"
+
+    _reset_failover_cooldown()
+    router = RoutingModel(_CappedPrimary(), _Backup(), cooldown_s=0)
+    result = run_preflight(reader=_RecordingReader(), judge=_RecordingJudge(),
+                           extractor_model=router)
+    assert result["status"] == "ok", result
+    probe = {c["what"]: c for c in result["checks"]}["extractor-billing-probe"]
+    assert probe["status"] == "ok"
+    assert probe["provider"] == "deepseek-direct", (
+        "provider stays the CONFIGURED primary (the D8 receipt contract)")
+    assert probe["route"] == "openrouter", (
+        "route must name the lane that actually served — without it a "
+        "backup-served probe looks identical to a funded primary")
+    assert router.failover_used is True
+
+
 def test_preflight_mock_mode_skips():
     """--mock → the gate is a no-op: skipped dict, zero transport calls."""
     result = run_preflight(reader=MockReader(), judge=MockJudge(), mock=True)
