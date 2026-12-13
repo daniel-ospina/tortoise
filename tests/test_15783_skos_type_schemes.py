@@ -275,7 +275,7 @@ def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
                         "slug": "custom:widget",
                         "prefLabel": "Widget",
                         "altLabels": ["gizmo"],
-                        "broader": ["feature"],
+                        "broader": ["feature", "customer", "agent-ops:rule"],
                         "related": ["product-strategy:customer"],
                         "exactMatch": ["pm:issue"],
                         "behavior": {"values": [{"key": "price", "type": "number"}]},
@@ -288,9 +288,36 @@ def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
     widget_spec = specs[("core:objectTypes", "custom:widget")]
     assert "gizmo" in widget_spec.alt_labels
     assert ("core:objectTypes", "custom:feature") in widget_spec.broader
+    assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.broader
+    assert ("core:objectTypes", "core:rule") in widget_spec.broader
     assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.related
     assert ("core:objectTypes", "pm:issue") in widget_spec.exact_match
     assert widget_spec.behavior == {"values": [{"key": "price", "type": "number"}]}
+
+    # A local parent shadows the global customer alias in either declaration order.
+    for kinds in (["vip", "customer"], ["customer", "vip"]):
+        local = compile_manifest_ontology({
+            "namespace": "acme",
+            "ontology": {"objectKinds": kinds, "subclassOf": {"vip": "customer"}},
+        })
+        assert local[("core:objectTypes", "acme:vip")].broader == [
+            ("core:objectTypes", "acme:customer"),
+        ]
+
+    for kinds in (["vip", "client"], ["client", "vip"]):
+        chain = compile_manifest_ontology({
+            "namespace": "acme",
+            "ontology": {
+                "objectKinds": kinds,
+                "subclassOf": {"vip": "client", "client": "customer"},
+                "concepts": {"objectTypes": [{"slug": "offer", "related": ["vip"]}]},
+            },
+        })
+        vip = ("core:subjectTypes", "acme:vip")
+        client = ("core:subjectTypes", "acme:client")
+        assert chain[("core:objectTypes", "acme:offer")].related == [vip]
+        assert chain[vip].broader == [client]
+        assert chain[client].broader == [("core:subjectTypes", "product-strategy:customer")]
 
     # Multi-parent conflicting behavior raises BehaviorConflictError
     cache = ConceptCache()
@@ -537,6 +564,9 @@ def test_value_fields_and_source_credibility_inherit_via_concept_cache() -> None
 
 def test_value_extractor_alt_labels_deprecated_filter_and_15715(tmp_path: Path) -> None:
     spec = compile_kind_index_spec()
+    assert "core:tag" not in spec
+    assert spec["core:plan"]["section"] == "objects"
+    assert spec["core:decision"]["section"] == "events"
     assert "core:budget" in spec
     assert "spending envelope" in spec["core:budget"]["text"].lower()
     assert "spending envelope" in spec["core:budget"]["synonyms"]

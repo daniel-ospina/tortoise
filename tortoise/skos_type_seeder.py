@@ -546,30 +546,39 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     return specs
 
 
-def _scheme_for_known_slug(
+@lru_cache(maxsize=1)
+def _canonical_type_refs() -> dict[str, tuple[str, str]]:
+    """Index canonical slugs by ID. An alias itself hashes to a different ID."""
+    from tortoise.skos_kind_resolver import TABLE_KIND_MAPS
+
+    return {
+        cid: (scheme, slug)
+        for mapping in TABLE_KIND_MAPS.values()
+        for slug, cid in mapping.items() if ":" in slug
+        for scheme in ALL_TYPE_SCHEME_SLUGS
+        if deterministic_concept_id(scheme, slug) == cid
+    }
+
+
+def _known_type_ref(
     slug: str,
     *,
     default_scheme: str,
     known_slugs_by_scheme: Mapping[str, set[str]],
-) -> str | None:
+) -> tuple[str, str] | None:
     if slug in known_slugs_by_scheme.get(default_scheme, ()):
-        return default_scheme
+        return default_scheme, slug
     for sch, slug_set in known_slugs_by_scheme.items():
         if slug in slug_set:
-            return sch
-    from tortoise.skos_kind_resolver import _TABLE_DEFAULT_SCHEME, TABLE_KIND_MAPS
+            return sch, slug
+    from tortoise.skos_kind_resolver import _TABLE_DEFAULT_SCHEME, resolve_kind_concept_id
 
-    lowered = slug.lower()
-    for tbl, mapping in TABLE_KIND_MAPS.items():
-        cid = mapping.get(slug) or next(
-            (v for k, v in mapping.items() if k.lower() == lowered), None,
-        )
-        if cid is not None:
-            for sch in ALL_TYPE_SCHEME_SLUGS:
-                if deterministic_concept_id(sch, slug) == cid:
-                    return sch
-            return _TABLE_DEFAULT_SCHEME.get(tbl, default_scheme)
-    return None
+    table = next((t for t, scheme in _TABLE_DEFAULT_SCHEME.items() if scheme == default_scheme), None)
+    cid = resolve_kind_concept_id(slug, table=table, fallback_to_other=False)
+    if cid is None and table is not None:
+        # An explicit cross-scheme link may target a different table.
+        cid = resolve_kind_concept_id(slug, fallback_to_other=False)
+    return _canonical_type_refs().get(cid) if cid else None
 
 
 def _resolve_parent_ref(
@@ -589,21 +598,21 @@ def _resolve_parent_ref(
         scheme = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
         if scheme:
             return scheme, cleaned
-        found_sch = _scheme_for_known_slug(
-            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
-        )
-        return (found_sch or default_scheme), cleaned
     if ":" in cleaned:
-        found_sch = _scheme_for_known_slug(
+        return _known_type_ref(
             cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
-        )
-        return (found_sch or default_scheme), cleaned
+        ) or (default_scheme, cleaned)
     prefixed = f"{ns}:{cleaned}"
     if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
         return default_scheme, prefixed
     for sch, slug_set in known_slugs_by_scheme.items():
         if prefixed in slug_set:
             return sch, prefixed
+    resolved = _known_type_ref(
+        cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+    )
+    if resolved:
+        return resolved
     root = _CORE_ENTITY_ROOT_BY_SCHEME.get(default_scheme)
     return default_scheme, (root if root else prefixed)
 
@@ -623,10 +632,9 @@ def _resolve_concept_link_target(
             core_sch = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
             if core_sch:
                 return core_sch, cleaned
-        found_sch = _scheme_for_known_slug(
+        return _known_type_ref(
             cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
-        )
-        return (found_sch or default_scheme), cleaned
+        ) or (default_scheme, cleaned)
     prefixed = f"{ns}:{cleaned}"
     if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
         return default_scheme, prefixed
@@ -635,17 +643,15 @@ def _resolve_concept_link_target(
             return sch, prefixed
     if cleaned in _SCHEME_FOR_CORE_PARENT_NAME:
         return _SCHEME_FOR_CORE_PARENT_NAME[cleaned], f"core:{cleaned}"
-    return default_scheme, prefixed
+    return _known_type_ref(
+        cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+    ) or (default_scheme, prefixed)
 
 
-def _compile_native_concepts(
-    ns: str,
-    raw_concepts: Any,
-    *,
-    specs: dict[tuple[str, str], ConceptSeedSpec],
-    extra_known_slugs: Mapping[str, set[str]] | None = None,
-) -> None:
-    """Compile native ``ontology.concepts:`` YAML declarations into *specs*."""
+def _native_entries(
+    ns: str, raw_concepts: Any,
+) -> list[tuple[str, str, Mapping[str, Any]]]:
+    """Parse declarations before resolving any references between the two formats."""
     entries: list[tuple[str | None, Mapping[str, Any]]] = []
     if isinstance(raw_concepts, list):
         for item in raw_concepts:
@@ -666,16 +672,6 @@ def _compile_native_concepts(
                             enriched["scheme"] = scheme_hint
                         entries.append((None, enriched))
 
-    # Pre-scan all declared native slugs into known_slugs_by_scheme so bare
-    # sibling references (e.g. `broader: [feature]`) resolve to `ns:feature`.
-    known_slugs_by_scheme: dict[str, set[str]] = {}
-    for sch, s in specs:
-        known_slugs_by_scheme.setdefault(sch, set()).add(s)
-    if extra_known_slugs:
-        for sch, slug_set in extra_known_slugs.items():
-            for slug_item in slug_set:
-                known_slugs_by_scheme.setdefault(sch, set()).add(slug_item)
-
     parsed_entries: list[tuple[str, str, Mapping[str, Any]]] = []
     for key_slug, item in entries:
         raw_slug = str(item.get("slug") or key_slug or "").strip()
@@ -690,8 +686,16 @@ def _compile_native_concepts(
         ).strip()
         if scheme_slug not in ALL_TYPE_SCHEME_SLUGS:
             scheme_slug = CORE_OBJECT_TYPES_SCHEME
-        known_slugs_by_scheme.setdefault(scheme_slug, set()).add(slug)
         parsed_entries.append((slug, scheme_slug, item))
+    return parsed_entries
+
+
+def _compile_native_concepts(
+    parsed_entries: list[tuple[str, str, Mapping[str, Any]]],
+    ns: str,
+    specs: dict[tuple[str, str], ConceptSeedSpec],
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> None:
 
     for slug, scheme_slug, item in parsed_entries:
         bare_tail = slug.split(":", 1)[-1]
@@ -756,18 +760,11 @@ def _compile_native_concepts(
         _add_or_merge_spec(specs, spec)
 
 
-def _compile_legacy_pack(
-    ns: str,
-    ont: Mapping[str, Any],
-    *,
-    specs: dict[tuple[str, str], ConceptSeedSpec],
-    apply_shipped_rulings: bool,
-) -> None:
-    """Compile legacy YAML keys into *specs* alongside Phase-3 rulings."""
-    raw_kind_defs = ont.get("kindDefs") or {}
+def _legacy_entries(
+    ns: str, ont: Mapping[str, Any], known: dict[str, set[str]], apply_shipped_rulings: bool,
+) -> list[tuple[str, str, str, tuple[str, str] | None]]:
+    """Resolve inherited schemes before binding either legacy or native links."""
     raw_subclasses = ont.get("subclassOf") or {}
-    raw_equiv = ont.get("equivalentTo") or {}
-
     category_schemes: tuple[tuple[str, str], ...] = (
         ("objectKinds", CORE_OBJECT_TYPES_SCHEME),
         ("subjectKinds", CORE_SUBJECT_TYPES_SCHEME),
@@ -777,71 +774,86 @@ def _compile_legacy_pack(
         ("documentKinds", CORE_DOCUMENT_GENRES_SCHEME),
     )
 
-    known_slugs_by_scheme: dict[str, set[str]] = {}
-    for _yaml_key, scheme_slug in category_schemes:
-        cur_set = known_slugs_by_scheme.get(scheme_slug, set())
-        cur_set = cur_set | {s for sch, s in specs if sch == scheme_slug}
-        known_slugs_by_scheme[scheme_slug] = cur_set
-
-    for yaml_key, default_scheme in category_schemes:
-        kinds = ont.get(yaml_key) or []
+    declared = []
+    for yaml_key, scheme in category_schemes:
+        kinds = ont.get(yaml_key)
         if not isinstance(kinds, list):
             continue
         for raw_kind in kinds:
             kind = str(raw_kind).strip()
-            if not kind:
-                continue
-            full_slug = f"{ns}:{kind}" if ":" not in kind else kind
-            scheme_slug = default_scheme
-            parent_ref: tuple[str, str] | None = None
+            if kind:
+                declared.append((kind, kind if ":" in kind else f"{ns}:{kind}", scheme))
 
-            if apply_shipped_rulings and full_slug in _SHIPPED_PARENT_OVERRIDES:
-                scheme_slug, parent_slug = _SHIPPED_PARENT_OVERRIDES[full_slug]
-                parent_ref = (scheme_slug, parent_slug)
+    # Each pass propagates the parent's scheme down one more level. Rebuild
+    # the index so that moving a parent never leaves its old address behind.
+    schemes = [scheme for _, _, scheme in declared]
+    for _ in range(len(declared) + 1):
+        index = {scheme: set(slugs) for scheme, slugs in known.items()}
+        for (_, slug, _default), scheme in zip(declared, schemes, strict=True):
+            index.setdefault(scheme, set()).add(slug)
+        entries = []
+        for kind, slug, default in declared:
+            parent = None
+            scheme = default
+            if apply_shipped_rulings and slug in _SHIPPED_PARENT_OVERRIDES:
+                parent = _SHIPPED_PARENT_OVERRIDES[slug]
+                scheme = parent[0]
             elif kind in raw_subclasses:
-                sub_target = str(raw_subclasses[kind]).strip()
-                p_scheme, p_slug = _resolve_parent_ref(
-                    sub_target,
-                    default_scheme=scheme_slug,
-                    ns=ns,
-                    known_slugs_by_scheme=known_slugs_by_scheme,
+                parent = _resolve_parent_ref(
+                    str(raw_subclasses[kind]).strip(), default_scheme=default,
+                    ns=ns, known_slugs_by_scheme=index,
                 )
-                parent_ref = (p_scheme, p_slug)
-                scheme_slug = p_scheme
-            else:
-                # CORE_DOCUMENT_GENRES_SCHEME is deliberately absent from
-                # _CORE_ENTITY_ROOT_BY_SCHEME so un-parented pack documentKinds
-                # stay rootless (broader=[]) and never attach under core:Document.
-                root = _CORE_ENTITY_ROOT_BY_SCHEME.get(scheme_slug)
-                if root:
-                    parent_ref = (scheme_slug, root)
+                scheme = parent[0]
+            elif root := _CORE_ENTITY_ROOT_BY_SCHEME.get(default):
+                parent = (default, root)
+            entries.append((kind, slug, scheme, parent))
+        resolved = [entry[2] for entry in entries]
+        if resolved == schemes:
+            for scheme, slugs in index.items():
+                known[scheme] = slugs
+            return entries
+        schemes = resolved
+    raise ValueError(f"Conflicting inherited type schemes in {ns}")
 
-            kd = raw_kind_defs.get(kind) if isinstance(raw_kind_defs, Mapping) else None
-            behavior: dict[str, Any] = {}
-            alts: list[str] = [kind]
-            defn: str | None = None
-            if isinstance(kd, Mapping):
-                behavior, kd_alts, defn = _kind_def_to_behavior_and_alts(kd)
-                alts.extend(kd_alts)
-            if full_slug == "product-strategy:component":
-                alts.extend(["component", "architecture"])
-            pref = _human_label(kind)
-            _add_or_merge_spec(
-                specs,
-                ConceptSeedSpec(
-                    scheme_slug=scheme_slug,
-                    slug=full_slug,
-                    pref_label=pref,
-                    alt_labels=_dedupe_str_list(alts, exclude=(full_slug, pref)),
-                    definition=defn,
-                    origin="pack",
-                    status="live",
-                    pack_id=ns,
-                    behavior=behavior,
-                    broader=[parent_ref] if parent_ref else [],
-                ),
-            )
-            known_slugs_by_scheme.setdefault(scheme_slug, set()).add(full_slug)
+
+def _compile_legacy_pack(
+    ns: str,
+    ont: Mapping[str, Any],
+    *,
+    specs: dict[tuple[str, str], ConceptSeedSpec],
+    entries: list[tuple[str, str, str, tuple[str, str] | None]],
+) -> None:
+    """Compile legacy YAML keys into *specs* alongside Phase-3 rulings."""
+    raw_kind_defs = ont.get("kindDefs") or {}
+    raw_equiv = ont.get("equivalentTo") or {}
+
+    for kind, full_slug, scheme_slug, parent_ref in entries:
+        kd = raw_kind_defs.get(kind) if isinstance(raw_kind_defs, Mapping) else None
+        behavior: dict[str, Any] = {}
+        alts: list[str] = [kind]
+        defn: str | None = None
+        if isinstance(kd, Mapping):
+            behavior, kd_alts, defn = _kind_def_to_behavior_and_alts(kd)
+            alts.extend(kd_alts)
+        if full_slug == "product-strategy:component":
+            alts.extend(["component", "architecture"])
+        pref = _human_label(kind)
+        _add_or_merge_spec(
+            specs,
+            ConceptSeedSpec(
+                scheme_slug=scheme_slug,
+                slug=full_slug,
+                pref_label=pref,
+                alt_labels=_dedupe_str_list(alts, exclude=(full_slug, pref)),
+                definition=defn,
+                origin="pack",
+                status="live",
+                pack_id=ns,
+                behavior=behavior,
+                broader=[parent_ref] if parent_ref else [],
+            ),
+        )
+
 
     # Core kinds customized in a pack's kindDefs (e.g. product-strategy workflow)
     if isinstance(raw_kind_defs, Mapping):
@@ -899,26 +911,15 @@ def compile_manifest_ontology(
     ont = manifest_data.get("ontology")
     if not ns or not isinstance(ont, Mapping):
         return specs
-    if "concepts" in ont and ont["concepts"] is not None:
-        legacy_known: dict[str, set[str]] = {}
-        for yk, sch in (
-            ("objectKinds", CORE_OBJECT_TYPES_SCHEME),
-            ("subjectKinds", CORE_SUBJECT_TYPES_SCHEME),
-            ("pointKinds", CORE_POINT_TYPES_SCHEME),
-            ("eventKinds", CORE_EVENT_TYPES_SCHEME),
-            ("sourceKinds", CORE_SOURCE_TYPES_SCHEME),
-            ("documentKinds", CORE_DOCUMENT_GENRES_SCHEME),
-        ):
-            for rk in ont.get(yk) or ():
-                if isinstance(rk, str) and rk.strip():
-                    s_val = rk.strip() if ":" in rk else f"{ns}:{rk.strip()}"
-                    legacy_known.setdefault(sch, set()).add(s_val)
-        _compile_native_concepts(
-            ns, ont["concepts"], specs=specs, extra_known_slugs=legacy_known,
-        )
-    _compile_legacy_pack(
-        ns, ont, specs=specs, apply_shipped_rulings=apply_shipped_rulings,
-    )
+    native = _native_entries(ns, ont.get("concepts"))
+    known: dict[str, set[str]] = {}
+    for scheme, slug in specs:
+        known.setdefault(scheme, set()).add(slug)
+    for slug, scheme, _item in native:
+        known.setdefault(scheme, set()).add(slug)
+    legacy = _legacy_entries(ns, ont, known, apply_shipped_rulings)
+    _compile_native_concepts(native, ns, specs, known)
+    _compile_legacy_pack(ns, ont, specs=specs, entries=legacy)
     return specs
 
 

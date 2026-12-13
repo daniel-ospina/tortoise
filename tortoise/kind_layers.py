@@ -164,19 +164,9 @@ NIL_KINDS = frozenset({"other", "core:other"})
 def core_sections() -> dict[str, str]:
     """``{core kind: section}`` — the CORE half of the classifier's partition.
 
-    Insertion order IS the kind-index spec's key order (objects → subjects →
-    points → events), because ``compile_kind_index_spec`` builds the spec from
-    this map in this order. That is a STABILITY convention (it keeps a
-    generated artifact's key order from churning), pinned by
-    ``tests/test_kind_layer_partition_9964.py`` — ⛔ it is NOT a cache-key
-    dependency: ``kind_index.cache_key_for`` serializes with
-    ``sort_keys=True`` and ``KindIndex.build`` sorts its kind names, so key
-    order cannot reach the digest or the candidate order (measured at the
-    #9964 review: ``cache_key_for(spec) == cache_key_for(reversed(spec))``).
-    An earlier draft of this docstring claimed a reorder would "rotate the
-    persisted index's cache key and silently re-embed the whole kind index"
-    (#2818); that mechanism is false and is corrected here rather than
-    repeated. The four source declarations are imported, never
+    The classifier retains declaration order for active kinds and skips
+    deprecated concepts. Cache identity is independent of insertion order.
+    The four source declarations are imported, never
     re-spelled — ONTOLOGY §5 is canonical and ``extractor_v2`` mirrors it.
     """
     from tortoise.extractor_v2 import CORE_OBJECT_KEYS, EVENTS, POINTS, SUBJECTS

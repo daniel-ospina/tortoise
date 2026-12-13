@@ -787,12 +787,7 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         "points": lambda k: str(POINTS[k]),
         "events": lambda k: str(EVENTS[k]),
     }
-    # `core_sections()`'s insertion order IS this spec's historic key order
-    # (objects → subjects → points → events) — a STABILITY convention pinned by
-    # `tests/test_kind_layer_partition_9964.py`, ⛔ not a cache-key dependency:
-    # `kind_index.cache_key_for` serializes with `sort_keys=True`, so key order
-    # cannot reach the digest (#9964 review — the old "#2818 hashes the spec
-    # JSON" rationale was measured false and is corrected, not repeated).
+    # Preserve declaration order among active kinds. Cache keys are sorted.
     from tortoise.pack_registry import PackRegistry
 
     reg = PackRegistry(packs_dir)
@@ -812,18 +807,28 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         ignore = {rec.slug.lower(), bare_kind.lower(), rec.pref_label.lower()}
         return [a for a in rec.alt_labels if ":" not in a and a.lower() not in ignore]
 
+    from tortoise.skos_kind_resolver import SCHEME_IDS
+
+    # A retired Point kind can share its slug with a live Object or Event.
+    core_schemes = {
+        "objects": "core:objectTypes", "subjects": "core:subjectTypes",
+        "points": "core:pointTypes", "events": "core:eventTypes",
+    }
     for k, section in core_sections().items():
         desc = _declared_desc[section](k)
-        c_rec = _concept_for_slug(k)
+        hits = cache.resolve_by_label(
+            k, scheme_id=SCHEME_IDS[core_schemes[section]], include_deprecated=True,
+        )
+        c_rec = next((hit for hit in hits if hit.slug == k), None)
+        if c_rec is not None and c_rec.status == "deprecated":
+            continue
         c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
         # #14936: a core kind's near-miss partners ride here — see
         # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
         spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
                    "description": desc, "synonyms": c_syns, "examples": [],
                    "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
-    # Phase 3 (#15783): core:budget carries altLabels in core:objectTypes and
-    # sits after the historic core_sections() prefix so key-order invariants stay
-    # exact while semantic retrieval resolves spending/cost budget phrases.
+    # core:budget adds spending and cost phrases beyond the declared core kinds.
     budget_rec = _concept_for_slug("core:budget")
     if budget_rec is not None and budget_rec.status != "deprecated" and "core:budget" not in spec:
         b_desc = budget_rec.definition or "Spending allocation or budget envelope"
