@@ -1008,5 +1008,25 @@ def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplic
             }
             assert arm_concepts == live_concepts, f"{arm_name} diverged on Concepts: {arm_concepts} vs {live_concepts}"
             assert arm_edges == live_edges, f"{arm_name} diverged on TAGGED edges: {arm_edges} vs {live_edges}"
+
+        # [P1] create_entity(..., tags=["alpha"]) resolves/journals ConceptCreated ONCE.
+        obj = sdk.create_entity("object", "Alpha Obj", objectKind="concept", tags=["alpha"])["node"]
+        after_events = list(read_for_replay(EventLog(str(events_path))))
+        alpha_created = [
+            ev for ev in after_events
+            if isinstance(ev, dict) and ev.get("type") == "ConceptCreated" and ev.get("slug") == "alpha"
+        ]
+        assert len(alpha_created) == 1
+        alpha_nodes = proj.g.ro_query("MATCH (c:Concept {slug:'alpha'}) RETURN c.id").result_set
+        assert len(alpha_nodes) == 1 and alpha_nodes[0][0] == alpha_created[0]["id"]
+        obj_reg_idx = next(
+            i for i, ev in enumerate(after_events)
+            if isinstance(ev, dict) and ev.get("type") == "ObjectRegistered" and ev.get("id") == obj["id"]
+        )
+        alpha_idx = next(
+            i for i, ev in enumerate(after_events)
+            if isinstance(ev, dict) and ev.get("type") == "ConceptCreated" and ev.get("slug") == "alpha"
+        )
+        assert alpha_idx < obj_reg_idx
     finally:
         sdk.close()

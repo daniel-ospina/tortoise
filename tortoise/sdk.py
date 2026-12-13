@@ -60097,10 +60097,6 @@ class TortoiseSDK:
                     # either — a stray `aliases: []` here would make the two
                     # stores disagree about the property's SHAPE.
                     event.pop("aliases", None)
-        _ce_concept_map: dict | None = None
-        if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
-            _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(proj, props["tags"])
-            self._commit_skos_tag_events(proj, _ce_skos_events)
         if label == "Event":
             # #2061: journal EventRecorded so SDK-created Events survive
             # rebuild_all (fold parity for Event-input operators).
