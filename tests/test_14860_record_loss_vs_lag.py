@@ -478,6 +478,12 @@ def test_health_seeds_the_new_keys_NULL_on_a_failed_snapshot(monkeypatch):
     assert block["counters_error"], block
     assert block["record_write_failures_durability"] is None, block[
         "record_write_failures_durability"]
+    # #12822 review: this arm — the one a REAL counter-read failure reaches — is
+    # where the missing-key class bites hardest, so both new keys are asserted
+    # here and not only on the seam-unimportable arm above.
+    assert block["record_write_failure_causes"] is None, block[
+        "record_write_failure_causes"]
+    assert block["degraded_cause"] is None, block["degraded_cause"]
     assert block["record_write_retries"] is None, block["record_write_retries"]
     assert block["record_write_failures"] is None
 
@@ -732,3 +738,58 @@ def test_a_PRE_12822_three_long_stamp_still_answers(monkeypatch):
     assert refusing["cause"] is None, (
         "a pre-#12822 stamp must answer 'the site named no cause', never raise: "
         f"{refusing}")
+
+
+def test_the_cause_map_SUMS_under_concurrent_writers(monkeypatch):
+    """The lock the cap test and the increment share, pinned DETERMINISTICALLY.
+
+    ``token not in RECORD_FAILURE_CAUSES`` + ``len(...) >= CAP`` is a
+    check-then-insert and ``RECORD_FAILURE_CAUSES[token] = ...get(token, 0) + 1``
+    is a read-modify-write — neither atomic — and the record's write path is
+    driven by a worker POOL (``hosted_api._CAPTURE_EXECUTOR``, up to 8 threads)
+    where refusals arrive in bursts (#11783: 182 in one window). Racing writers
+    then read the same previous count and an increment is LOST: measured on the
+    unlocked body, 8 401-92 321 of 100 000 — a map that under-reports MOST when
+    the write path is busiest, which is backwards for the channel that exists to
+    explain a burst.
+
+    ⛔ The window is too narrow to hit reliably on an idle box (a plain
+    many-thread loop stayed green under the lock's removal, which is exactly how
+    a concurrency leg becomes a leg that cannot fail). So the dict the module
+    counts into is swapped for one whose READ yields the GIL: it changes nothing
+    about what is stored, it only widens the gap the read-modify-write must hold
+    a lock across — deterministically red without the lock, green with it.
+    """
+    import threading
+    import time
+
+    class _YieldingDict(dict):
+        """Reads yield, so an UNLOCKED read-modify-write always interleaves."""
+
+        def get(self, key, default=None):
+            value = super().get(key, default)
+            time.sleep(0.0005)
+            return value
+
+    writers, per_writer = 6, 40
+    monkeypatch.setattr(monitoring, "RECORD_FAILURE_CAUSES", _YieldingDict())
+    try:
+        def _worker():
+            for _ in range(per_writer):
+                monitoring.record_record_write_failure(
+                    "write_failed", lost=True, cause="OperationalError/57P01")
+
+        threads = [threading.Thread(target=_worker) for _ in range(writers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        causes = monitoring.record_write_failure_cause_counts()
+        assert sum(causes.values()) == writers * per_writer, (
+            "a concurrent increment was LOST, so the map under-reports the "
+            f"refusals it exists to explain: {causes}")
+        assert causes.get("OperationalError/57P01") == writers * per_writer, causes
+    finally:
+        with monitoring._RECORD_FAILURE_CAUSE_LOCK:
+            monitoring.RECORD_FAILURE_CAUSES.clear()
