@@ -355,14 +355,15 @@ def sanitize_hosted_capture_warnings(
     #: surface none of the three levers is the tenant's to pull. They are preserved
     #: because a RECORDED RULING requires the receipt to state the session's state
     #: out loud: "#3892" — the keyless capture is stored and not extracted, and the
-    #: keys to configure are named so the state is actionable at all; the same
-    #: decision's refused-retry sibling (cited as #3892/#4007 in
-    #: `hosted_api._store_only_lane`) says it was NOT re-attempted and why; and
-    #: "#4258" says extraction was turned OFF by the team.
+    #: keys to configure are named so the state is actionable at all; its
+    #: refused-retry sibling (the replay-disclosure branch in
+    #: `hosted_api._capture_session_impl`, which cites `#3892 / #4007`) says it was
+    #: NOT re-attempted and why; and "#4258" says extraction was turned OFF by the
+    #: team.
     #: Two of them therefore name `TORTOISE_SESSION_EXTRACTOR=m2`, a deployment
-    #: switch — the module header records that as the one named departure, and a
-    #: hosted-specific remedy sentence for them is tracked separately (the wording
-    #: here is owner-decided and not this module's to rewrite).
+    #: switch — the module header records that as the one named departure. That the
+    #: sentence then tells a TENANT to unset it (a lever only the operator holds) is
+    #: #16114: the wording is owner-decided, so it is not this module's to rewrite.
     #:
     #: The `TORTOISE_*` SHAPE exists to catch an UNWORDED leak; these three are
     #: worded, and equality-matching them is what keeps a sentence that merely
