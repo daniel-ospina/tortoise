@@ -8587,8 +8587,8 @@ class _EntityHandlers:
             # D10 (§4.4/§9.5 Q3): `format` is a Source property now; a caller
             # supplying it must land on the node, overwriting an existing value
             # (parity with the old open-passthrough write it replaces).
-            "           s.kindConceptId = coalesce($kcid, s.kindConceptId), "
-            "           s.genreConceptId = coalesce($gcid, s.genreConceptId), "
+            "           s.kindConceptId = coalesce(s.kindConceptId, $kcid), "
+            "           s.genreConceptId = coalesce(s.genreConceptId, $gcid), "
             "           s.format = coalesce($fmt, s.format), "
             # ⛔ LAST, and it must stay last — see the ORDER note at the head of
             # this ON MATCH clause (#8870).
@@ -8599,7 +8599,9 @@ class _EntityHandlers:
             # own result. `null` (a create) is a REAL value here, not a
             # swallowed failure — the caller no longer has a pre-read that can
             # fail and be mistaken for "no node".
-            "RETURN _prev_props AS previousProps",
+            "RETURN _prev_props AS previousProps, "
+            "       s.kindConceptId AS kindConceptId, "
+            "       s.genreConceptId AS genreConceptId",
             params={
                 "url": key, "id": sid,
                 "cu": canonical,
@@ -8691,10 +8693,13 @@ class _EntityHandlers:
                 "key to _SOURCE_EXTRA_PROPS if it is genuine metadata.",
                 len(_denied), key, sorted(_denied),
             )
+        _src_rows = getattr(r, "result_set", None) or ()
+        _eff_kcid = _src_rows[0][1] if _src_rows and len(_src_rows[0]) > 1 else _src_kcid
+        _eff_gcid = _src_rows[0][2] if _src_rows and len(_src_rows[0]) > 2 else _src_gcid
         self._sync_entity_kind_concept_edges(
             "Source", "id", sid,
-            kind_concept_id=_src_kcid if isinstance(_src_kcid, str) and _src_kcid.strip() else None,
-            genre_concept_id=_src_gcid if isinstance(_src_gcid, str) and _src_gcid.strip() else None,
+            kind_concept_id=_eff_kcid if isinstance(_eff_kcid, str) and _eff_kcid.strip() else None,
+            genre_concept_id=_eff_gcid if isinstance(_eff_gcid, str) and _eff_gcid.strip() else None,
         )
         return r
 

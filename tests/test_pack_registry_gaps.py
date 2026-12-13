@@ -1873,14 +1873,36 @@ class TestCoreHierarchy:
             assert len(shipped.expand_kind(root)) > 1, root
 
     def test_document_keeps_its_pack_subclasses_and_gains_no_genre_axis(self, shipped):
-        """Phase 3 (#15783 Ruling 7): ``core:documentGenres`` is rooted at ``core:Document``."""
+        """§6: a document is a `:Source`, NOT an Object subclass — so no genre axis.
+
+        The failure this prevents: "completing" the table by treating the
+        `documentKind` genre vocabulary (`planDoc`, `research`, …) as Document
+        subclasses. Those are genres of a `:Source` (§5), not kinds of the
+        Document entity type, and widening Document to them would make
+        `search(kind='Document')` return every plan and transcript as a
+        document-kind match.
+
+        #15643 deleted the only PACK-declared Document subclass
+        (`product-strategy:architecture`) together with the kind, so the pack
+        half of this pin is now its ABSENCE — asserted only for the RETIRED kind.
+        A future pack that legitimately declares a Document subclass must not red
+        this pin: the capability is real and is pinned on the v3 format fixture
+        (`tests/test_pack_kinds.py::TestCoreEntityExpansionFix::
+        test_document_expands_architecture_subclass`), which declares one on
+        purpose.
+        """
         expanded = set(shipped.expand_kind("Document"))
         assert "Document" in expanded
         assert "product-strategy:architecture" not in expanded, (
             "a retired kind (#15643) is still expanding as a Document subclass")
-        assert "Object" not in expanded
-        assert {"research", "core:research", "brief", "core:brief", "spec", "core:spec",
-                "dev:runbook", "dev:deployRunbook"} <= expanded
+        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
+
+        genres = set(CANONICAL_DOCUMENT_KINDS) - {"Document"}
+        assert genres, "the document genre axis came back empty — pin is vacuous"
+        leaked = sorted(genres & expanded)
+        assert not leaked, (
+            "the Document expansion carries documentKind GENRES as if they were "
+            f"subclasses (§6: a document is a :Source): {leaked}")
 
     # ── the two spellings of one core kind ────────────────────────────
 

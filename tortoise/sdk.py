@@ -26577,15 +26577,6 @@ class TortoiseSDK:
         # separate declared gap #5046. Gated on the KEY, so this fires only
         # when the caller supplied none.
         _derived_embedding = False
-        if "pointKind" in props and "kindConceptId" not in props:
-            from .skos_kind_resolver import resolve_kind_concept_id as _resolve_up_pt_kcid
-            _up_pt_kcid = (
-                _resolve_up_pt_kcid(props["pointKind"], table="point")
-                if isinstance(props.get("pointKind"), str) and props["pointKind"].strip()
-                else None
-            )
-            if _up_pt_kcid:
-                props["kindConceptId"] = _up_pt_kcid
         _new_content = props.get("content")
         if ("content" in props and "embedding" not in props
                 and _new_content is not None):

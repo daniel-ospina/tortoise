@@ -104,7 +104,6 @@ _CORE_ENTITY_ROOT_BY_SCHEME: dict[str, str] = {
     CORE_POINT_TYPES_SCHEME: "core:Point",
     CORE_EVENT_TYPES_SCHEME: "core:Event",
     CORE_SOURCE_TYPES_SCHEME: "core:Source",
-    CORE_DOCUMENT_GENRES_SCHEME: "core:Document",
 }
 
 _SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
@@ -516,7 +515,9 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             ),
         )
 
-    # 7. core:documentGenres (Ruling 7: includes new core:spec)
+    # 7. core:documentGenres (Ruling 7: includes new core:spec; top-level genres stay
+    # rootless in SKOS rather than BROADER -> core:Document so Document entity expansion
+    # never absorbs documentKind genres)
     all_doc_genres = set(CANONICAL_DOCUMENT_KINDS) | {"spec", "research", "brief"}
     for kind in sorted(all_doc_genres):
         slug = f"core:{kind}"
@@ -535,7 +536,7 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
                 origin="core",
                 status="live",
                 pack_id="core",
-                broader=[(CORE_DOCUMENT_GENRES_SCHEME, "core:Document")],
+                broader=[],
             ),
         )
 
@@ -563,7 +564,8 @@ def _resolve_parent_ref(
     prefixed = f"{ns}:{cleaned}"
     if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
         return default_scheme, prefixed
-    return default_scheme, _CORE_ENTITY_ROOT_BY_SCHEME[default_scheme]
+    root = _CORE_ENTITY_ROOT_BY_SCHEME.get(default_scheme)
+    return default_scheme, (root if root else f"{ns}:{cleaned}")
 
 
 def _compile_native_concepts(
@@ -713,7 +715,9 @@ def _compile_legacy_pack(
                 parent_ref = (p_scheme, p_slug)
                 scheme_slug = p_scheme
             else:
-                parent_ref = (scheme_slug, _CORE_ENTITY_ROOT_BY_SCHEME[scheme_slug])
+                root = _CORE_ENTITY_ROOT_BY_SCHEME.get(scheme_slug)
+                if root:
+                    parent_ref = (scheme_slug, root)
 
             kd = raw_kind_defs.get(kind) if isinstance(raw_kind_defs, Mapping) else None
             behavior: dict[str, Any] = {}

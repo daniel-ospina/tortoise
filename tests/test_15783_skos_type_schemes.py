@@ -329,6 +329,19 @@ def test_pack_registry_uses_concept_cache_for_expansion_and_filters() -> None:
     filter_subj = set(reg.read_filter_kinds("Subject"))
     assert {"product-strategy:customer", "product-strategy:competitor"}.issubset(filter_subj)
 
+    # Ruling 7 + #15783: genres expand within core:documentGenres without leaking into Document
+    from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
+
+    doc_expanded = set(reg.expand_kind("Document"))
+    assert not ((set(CANONICAL_DOCUMENT_KINDS) - {"Document"}) & doc_expanded)
+    assert not ((set(CANONICAL_DOCUMENT_KINDS) - {"Document"}) & set(reg.read_filter_kinds("Document")))
+    assert {"research", "core:research", "product-strategy:marketResearch",
+            "product-strategy:competitiveAnalysis"} <= set(reg.expand_kind("research"))
+    assert {"spec", "core:spec", "product-strategy:productSpec", "product-strategy:featureSpec",
+            "dev:apiSpec", "dev:architectureDoc"} <= set(reg.expand_kind("spec"))
+    assert {"brief", "core:brief", "marketing:contentBrief"} <= set(reg.expand_kind("brief"))
+    assert {"dev:runbook", "dev:deployRunbook"} <= set(reg.expand_kind("dev:runbook"))
+
 
 def test_status_fold_concept_id_inheritance_and_no_bare_collision() -> None:
     cache = seed_concept_cache()
@@ -1122,5 +1135,23 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
         assert edge_rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
         # Journal stayed free of ConceptSchemeUpserted bloat
         assert sdk._type_schemes_seeded is True
+
+        # Re-ingesting an existing github_issue :Source with default sourceKind='document'
+        # preserves its stored kindConceptId and HAS_KIND edge (_upsert_source ON MATCH).
+        gh_url = "https://github.com/org/repo/issues/42"
+        sdk._create_source(gh_url, "github_issue", title="Issue 42")
+        sdk._get_proj()._upsert_source({
+            "url": gh_url,
+            "title": "Issue 42 updated",
+            "contentHash": "hash_v2",
+        })
+        gh_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: $url})-[:HAS_KIND]->(c:Concept) "
+            "RETURN s.sourceKind, s.kindConceptId, c.id",
+            params={"url": gh_url},
+        )(sdk._get_proj().g).result_set
+        expected_gh_cid = _cid("core:sourceTypes", "core:github_issue")
+        assert gh_rows == [["github_issue", expected_gh_cid, expected_gh_cid]]
     finally:
         sdk.close()
