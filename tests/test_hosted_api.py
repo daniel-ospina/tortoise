@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import logging
 import os
 import pathlib
@@ -15714,3 +15715,322 @@ def test_onboarding_registry_lane_classifies_control_plane_faults(monkeypatch):
     assert fault.status_code == 400, fault
     assert "err_" in str(fault.detail), fault.detail
     assert "cp-db" not in str(fault.detail), fault.detail
+
+
+
+# ── #16026 — the hosted multi-tenant error boundary (REST surfaces) ──────────
+#
+# A hosted response must not carry an upstream provider's or the server's own
+# failure text. One test per declared threat class on the REST side; the MCP
+# half lives in `tests/test_mcp_http.py`.
+
+
+class TestHostedErrorBoundary16026:
+    """Threat classes 1, 2, 6 and 7 on `POST /v1/sessions` and the job bodies."""
+
+    _UPSTREAM_ERROR = ("OpenRouter 402 Payment Required — Key limit exceeded at "
+                       "https://openrouter.ai/api/v1/chat/completions")
+    _LATE_WARNING = ("RuntimeError: upstream https://api.deepseek.com/v1 "
+                     "returned 402 Payment Required")
+
+    def test_receipt_and_subline_fail_closed_including_a_LATE_warning(
+            self, client, monkeypatch, caplog):
+        """The receipt, the per-harness sub-line and the log correlation at once.
+
+        The raw text is planted in BOTH the extractor's errors AND the warning
+        appended at the last possible moment before the receipt is built (the
+        connection nudge) — the shape a single early sanitization would miss.
+        """
+        import tortoise.extractor_v2 as ev2
+
+        def _v2_out(*a, **kw):
+            return {
+                "session_id": kw.get("session_id", "s"),
+                "story_arc": "", "embed_list": {},
+                "search": {"mode": "embedded", "degraded": True},
+                "payload": None,
+                "chain_notes": [], "link_before_create": [], "supersessions": [],
+                "warnings": [], "minted_kinds": [],
+                "errors": [self._UPSTREAM_ERROR],
+                "stats": {"llm": {"calls": 1}, "recovery": {}},
+                "error_census": {"upstream_payment_required": 1},
+            }
+
+        monkeypatch.setattr(ev2, "extract_session_v2", _v2_out)
+        # The LAST append before `resp` is built (see `_report_capture`).
+        monkeypatch.setattr(_ha_mod, "_capture_connection_warning",
+                            lambda *a, **k: self._LATE_WARNING)
+
+        r = client.post("/v1/sessions", json={
+            "harness": "claude", "session_id": "boundary-16026",
+            "conversation": [{"role": "user", "content": "Let's use PostgreSQL."}]})
+        assert r.status_code == 200, r.text
+        body = r.json()
+
+        # 1. The receipt carries NO provider text, anywhere. (`report_url` is the
+        # one `https://` the receipt is SUPPOSED to carry — it is our curated
+        # bug-report link, and the per-leak assertions below never match it.)
+        for leak in ("Payment Required", "Key limit exceeded", "openrouter.ai",
+                     "api.deepseek.com", "RuntimeError", "openrouter"):
+            assert leak not in r.text, (leak, r.text)
+        assert body["diagnostics"] == [], body["diagnostics"]
+        ref = body["error_ref"]
+        assert re.fullmatch(r"err_[0-9a-f]{12}", ref), body
+        # The unmapped extractor error has no curated headline → the generic
+        # sentence, carrying the ref.
+        assert any("Extraction could not be completed" in e
+                   for e in body["errors"]), body["errors"]
+        # The late warning became the post-step sentence, under the SAME ref.
+        assert any("A post-extraction step did not complete" in w
+                   for w in body["warnings"]), body["warnings"]
+
+        # 2. The dashboard sub-line is built from the SANITIZED errors.
+        state = _ha_mod._get_onboarding_state(TEST_ORG_ID)
+        last_error = state.get("session_capture_last_error_claude")
+        assert last_error and ref in last_error, (last_error, state)
+        for leak in ("Payment Required", "openrouter", "https://"):
+            assert leak not in last_error, (leak, last_error)
+
+        # 3. The operator's half: the raw text is in the server log beside the
+        #    SAME ref, so a support ticket quoting it reaches the failure.
+        logged = [rec.getMessage() for rec in caplog.records
+                  if ref in rec.getMessage()]
+        assert any("Payment Required" in m for m in logged), logged
+
+    def test_batch_status_and_cancel_never_publish_a_raw_item_reason(
+            self, client, monkeypatch):
+        """Threat class 6: BOTH batch doors sanitize; curated reasons survive."""
+        from tortoise import batch_ingest as bi
+
+        store = bi.InMemoryBatchStore()
+        monkeypatch.setattr(_ha_mod, "_batch_store_for", lambda org: store)
+        monkeypatch.setattr(_ha_mod._BATCH_WORKER, "submit",
+                            lambda fn, *a, **k: True)
+
+        r = client.post("/v1/batches", json={"items": [
+            {"ref": "/d/curated.md"}, {"ref": "/d/raw.md"}]})
+        assert r.status_code == 201, r.text
+        batch_id = r.json()["batch_id"]
+        items = store.items(TEST_ORG_ID, batch_id)
+        coord = bi.BatchCoordinator(store)
+        reasons = ["non-UTF-8 content (decode failure)",
+                   "RuntimeError: 402 Payment Required at "
+                   "https://api.deepseek.com"]
+        for item, reason in zip(items, reasons, strict=True):
+            coord.advance(TEST_ORG_ID, item, bi.BatchItemState.EXTRACTING,
+                          attempt=True)
+            coord.advance(TEST_ORG_ID, item, bi.BatchItemState.FAILED,
+                          reason=reason)
+
+        for door in ("get", "cancel"):
+            resp = (client.get(f"/v1/batches/{batch_id}") if door == "get"
+                    else client.post(f"/v1/batches/{batch_id}/cancel"))
+            assert resp.status_code == 200, (door, resp.text)
+            payload = json.dumps(resp.json())
+            for leak in ("Payment Required", "deepseek", "RuntimeError",
+                         "https://"):
+                assert leak not in payload, (door, leak, payload)
+            by_ref = {i["ref"]: i for i in resp.json()["items"]}
+            assert by_ref["/d/curated.md"]["reason"].startswith("non-UTF-8"), door
+            assert re.search(r"err_[0-9a-f]{12}", by_ref["/d/raw.md"]["reason"]), \
+                door
+
+    def test_github_index_job_separates_customer_fetch_errors_from_infra_faults(
+            self, monkeypatch):
+        """Threat classes 2 and 6 for the GitHub walk.
+
+        A per-item error from the indexer's own loop is sanitized (the raw one
+        replaced, a quota prompt kept), and an unexpected exception on the walk
+        fails closed. A `GitHubFetchError` about the CUSTOMER's own token is the
+        control: it stays readable, because four live lifecycle tests depend on
+        that sentence reaching the customer.
+        """
+        from tortoise.indexer.github_indexer import GitHubFetchError
+
+        # ── the control: a customer-actionable fetch error stays readable ────
+        job = self._run_index_job(
+            monkeypatch,
+            fetch_error=GitHubFetchError(
+                "GitHub API 401 Unauthorized for acme/api — re-connect GitHub"))
+        assert job["status"] == "failed", job
+        assert "401 Unauthorized" in job["error"], job
+        assert "re-connect GitHub" in job["error"], job
+
+        # ── per-item errors: raw text replaced, the quota prompt kept ────────
+        job = self._run_index_job(monkeypatch, extra_errors=[
+            "acme/api#7: RuntimeError: connect to "
+            "postgres://admin:hunter2@db.internal:5432 failed",
+            "Team points limit reached: upgrade your plan."])
+        assert job["status"] == "completed", job
+        joined = json.dumps(job["errors"])
+        assert "postgres://" not in joined and "hunter2" not in joined, joined
+        assert "db.internal" not in joined, joined
+        assert "Team points limit reached" in joined, joined
+        assert re.search(r"err_[0-9a-f]{12}", joined), joined
+
+        # ── the wrapped fault: the same class, carrying server-side text ─────
+        wrapped = self._run_index_job(
+            monkeypatch,
+            fetch_error=GitHubFetchError(
+                "docs staging failed for acme/api: TORTOISE_INGEST_BASE_DIR is "
+                "not set"))
+        assert wrapped["status"] == "failed", wrapped
+        for leak in ("docs staging failed", "TORTOISE_INGEST_BASE_DIR"):
+            assert leak not in wrapped["error"], (leak, wrapped)
+        assert re.search(r"err_[0-9a-f]{12}", wrapped["error"]), wrapped
+
+    def test_docs_index_job_fails_closed_on_a_wrapped_staging_fault(
+            self, monkeypatch):
+        """The docs walk's own wrapper — `GitHubFetchError("docs staging failed
+        for …")` — is the shape that carries a server-side fault (threat 2)."""
+        from tortoise.indexer.github_indexer import GitHubFetchError
+
+        job = self._run_docs_job(monkeypatch, walk_error=GitHubFetchError(
+            "docs staging failed for acme/api: TORTOISE_INGEST_BASE_DIR points "
+            "at /var/lib/tortoise/ingest which is not writable"))
+        assert job["status"] == "failed", job
+        blob = json.dumps(job)
+        for leak in ("TORTOISE_INGEST_BASE_DIR", "/var/lib", "staging failed"):
+            assert leak not in blob, (leak, job)
+        # Per-repo errors ride the same body — the walk's error was recorded
+        # there (the docs walk continues past a bad repo), so check both places.
+        assert re.search(r"err_[0-9a-f]{12}", blob), job
+
+    def test_a_fault_is_scrubbed_before_it_reaches_sentry(self, monkeypatch):
+        """Threat class 7: the report channel is a sink too.
+
+        `record_hosted_fault` reuses `security.redact_for_publication(…,
+        redact_paths=False)` — the ONE scrubber (#15352) — and does it BEFORE the
+        500-char truncation, so neither Sentry nor the log carries a credential.
+        """
+        from tortoise import sentry
+        from tortoise.hosted_errors import record_hosted_fault
+
+        captured: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            sentry, "capture_message",
+            lambda msg, level="warning", tags=None: captured.append((msg, tags)))
+
+        ref = record_hosted_fault(
+            surface="boundary_test",
+            raw=("db refused: postgres://admin:hunter2@db.internal:5432/x and "
+                 "https://s3/bucket?X-Amz-Signature=deadbeefcafe failed"),
+            org_id=TEST_ORG_ID)
+        assert captured, "the fault must reach the report channel"
+        msg, tags = captured[0]
+        assert ref in msg, (ref, msg)
+        assert tags["error_ref"] == ref and tags["surface"] == "boundary_test"
+        assert "hunter2" not in msg and "deadbeefcafe" not in msg, msg
+        assert "db.internal" in msg, "the host must survive for diagnosis"
+
+    # ── the job rigs: in-memory only (no DB, no network) ────────────────────
+    #
+    # The JOB BODY is the surface under test; the walk's inputs are stubbed
+    # because "does the walk fetch GitHub correctly" is what the lifecycle suite
+    # already proves. `_start_index_job` is the real single-flight mint, so the
+    # owner token `_job` checks is the production one.
+
+    @staticmethod
+    async def _offload_now(fn, *a, **k):
+        """`await _cp_offload(lambda, op=…)`, run inline."""
+        return fn()
+
+    @staticmethod
+    async def _off_loop_now(executor, fn, *a, **k):
+        """`await _run_off_loop(executor, fn, *args)`, run inline."""
+        return fn(*a)
+
+    def _common_job_patches(self, monkeypatch):
+        import tortoise.crypto as crypto
+        import tortoise.quota as quota
+
+        monkeypatch.setattr(_ha_mod, "_github_token_enc", lambda org_id: "enc")
+        monkeypatch.setattr(crypto, "decrypt_token", lambda enc: "tok")
+        monkeypatch.setattr(_ha_mod, "_cp_offload", self._offload_now)
+        monkeypatch.setattr(_ha_mod, "_run_off_loop", self._off_loop_now)
+        monkeypatch.setattr(_ha_mod, "_org_default_graph",
+                            lambda org_id: ("acme", None))
+        monkeypatch.setattr(_ha_mod, "_org_sdk_from_name",
+                            lambda org_id, name: object())
+        monkeypatch.setattr(_ha_mod, "_bind_default_graph_record_tenant",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(_ha_mod, "_update_onboarding_state",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(quota, "resolve_org_limits", lambda org_id: {})
+        monkeypatch.setattr(quota, "enforce_org_limit", lambda *a, **k: None)
+
+    def _run_index_job(self, monkeypatch, *, fetch_error=None,
+                       extra_errors=()):
+        def _indexer_cls(token):
+            class _Indexer:
+                def __init__(self):
+                    self.token = token
+
+                def backfill_legacy_closed(self, *_a, **_k):
+                    return 0
+
+                async def resolve_repos(self, org, allow_user_fallback=False):
+                    return ["acme/api"]
+
+                async def index_repo(self, sdk, repo, cursor=None,
+                                     on_progress=None):
+                    if fetch_error is not None:
+                        raise fetch_error
+                    return {"points_created": 0, "statements_superseded": 0,
+                            "events_minted": 0, "issues_beyond_window": 0,
+                            "errors": list(extra_errors), "cursor": None}
+
+            return _Indexer()
+
+        self._common_job_patches(monkeypatch)
+        monkeypatch.setattr(_ha_mod, "_get_onboarding_state",
+                            lambda org_id: {"github_legacy_backfill_done": True})
+        monkeypatch.setattr(_ha_mod, "_relink_sessions_after_index",
+                            lambda org_id: None)
+        import tortoise.indexer.github_indexer as gi
+        monkeypatch.setattr(gi, "GitHubIndexer", _indexer_cls)
+
+        job_id, _is_new = _ha_mod._start_index_job(
+            TEST_ORG_ID, kind="github")
+        try:
+            asyncio.run(_ha_mod._run_indexing(
+                job_id, TEST_ORG_ID, "acme", None))
+            return dict(_ha_mod._INDEX_JOBS.get(job_id) or {})
+        finally:
+            _ha_mod._INDEX_JOBS.pop(job_id, None)
+            _ha_mod._INDEX_JOB_OWNERS.pop(job_id, None)
+
+    def _run_docs_job(self, monkeypatch, *, walk_error):
+        def _docs_cls(token):
+            class _Docs:
+                def __init__(self):
+                    self.token = token
+
+                @staticmethod
+                def org_root(org_id):
+                    return f"/tmp/{org_id}"
+
+                async def resolve_repos(self, org, allow_user_fallback=False):
+                    return ["acme/api"]
+
+                async def walk_repo(self, org_id, repo, branch="main"):
+                    raise walk_error
+
+            return _Docs()
+
+        self._common_job_patches(monkeypatch)
+        monkeypatch.setattr(_ha_mod, "_cleanup_legacy_docs_corpus",
+                            lambda *a, **k: None)
+        monkeypatch.setenv("TORTOISE_INGEST_BASE_DIR", "/tmp/ingest-16026")
+        import tortoise.indexer.github_docs as gd
+        monkeypatch.setattr(gd, "GitHubDocsIndexer", _docs_cls)
+
+        job_id, _is_new = _ha_mod._start_index_job(
+            TEST_ORG_ID, kind="docs")
+        try:
+            asyncio.run(_ha_mod._run_docs_indexing(
+                job_id, TEST_ORG_ID, "acme", None))
+            return dict(_ha_mod._INDEX_JOBS.get(job_id) or {})
+        finally:
+            _ha_mod._INDEX_JOBS.pop(job_id, None)
+            _ha_mod._INDEX_JOB_OWNERS.pop(job_id, None)
