@@ -299,8 +299,6 @@ Review cycles are how quality gets produced.
 When encountering any bug, test failure, or unexpected behavior:
 
 1. **Stop.** Do not attempt to fix it. Do not run commands to "investigate." Invoke the `debug-workflow` skill first — this applies systematic root-cause methodology. Guessing at a fix without structured diagnosis is the #1 source of regressions.
-2. Present the diagnosed root cause and proposed fix for explicit approval **before writing any code.**
-3. Do not proceed to implementation until the user confirms the diagnosis and approach.
 
 This applies even for "obvious" fixes — the cost of a wrong diagnosis is higher than the cost of verification. Apparent symptoms routinely mislead; the skill enforces the methodology that finds what actually broke.
 
