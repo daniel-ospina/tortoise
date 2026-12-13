@@ -926,6 +926,7 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
                    uncarried: dict | None = None,
                    projection=None,
                    retracted: dict | None = None,
+                   derived_kcid_ids: set[str] | frozenset[str] | None = None,
                    ) -> tuple[list[dict], int, int, dict, dict]:
     """The field-aware verdict, the per-id/field diagnosis, and what was excluded.
 
@@ -991,7 +992,8 @@ def _compare_views(journal_by_id: dict, graph_by_id: dict,
         for k in sorted(set(jf) | set(gf)):
             in_journal, in_graph = k in jf, k in gf
             if in_journal != in_graph:
-                if k in ("kindConceptId", "genreConceptId") and in_journal and not in_graph:
+                if (k == "kindConceptId" and in_journal and not in_graph
+                        and derived_kcid_ids is not None and pid in derived_kcid_ids):
                     one_sided_seen.setdefault(
                         k,
                         "#15783 — derived deterministically from kind on journal fold "
@@ -1539,7 +1541,8 @@ class _RestampSignatureError(TypeError):
     """
 
 
-def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict:
+def _fold_journal(events: list[dict], retracted_out: dict | None = None,
+                  derived_kcid_ids: set[str] | None = None) -> dict:
     """The journal side of the comparison: the writer's own fold, PLUS the
     lifecycle arms `fold` does not have.
 
@@ -1955,7 +1958,7 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
     except Exception:
         _cc = None
 
-    for _entry in by_id.values():
+    for _pid, _entry in by_id.items():
         if not isinstance(_entry, dict) or "kindConceptId" in _entry:
             continue
         _pk = _entry.get("pointKind")
@@ -1965,6 +1968,8 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
             )
             if _kcid:
                 _entry["kindConceptId"] = _kcid
+                if derived_kcid_ids is not None:
+                    derived_kcid_ids.add(_pid)
     return by_id
 
 
@@ -3134,7 +3139,10 @@ def check_consistency(log_path: str, projection, *,
         # comparison then canonicalise them away — see
         # `strip_identifier_aliases(extra=…)`.
         retracted: dict[str, set[str]] = {}
-        journal_by_id = _fold_journal(events, retracted_out=retracted)
+        derived_kcid_ids: set[str] = set()
+        journal_by_id = _fold_journal(
+            events, retracted_out=retracted, derived_kcid_ids=derived_kcid_ids,
+        )
         # #3585 review: the ENTITY reference fold belongs inside the collector
         # too — a fold that cannot resolve an entity is the same class of event,
         # and outside the block its `record_non_folded` calls would be no-ops.
@@ -3220,7 +3228,8 @@ def check_consistency(log_path: str, projection, *,
     uncarried = _uncarried(journal_by_id)
     (mismatches, divergent_count, compared_embeddings, excluded_seen,
      one_sided_seen) = _compare_views(journal_by_id, graph_by_id, uncarried,
-                                      projection, retracted)
+                                      projection, retracted,
+                                      derived_kcid_ids=derived_kcid_ids)
     counts_ok = log_count == db_count
     hash_ok = not mismatches
     # #3585: the non-Point leg. `_fold_journal`/`_compare_views` above are
@@ -4324,7 +4333,10 @@ def recover_from_log(events_dir: str, projection) -> dict:
             )
             for _ev in events
         )
-        if _has_concept_events and callable(getattr(projection, "_fold_concept_linked", None)):
+        from tortoise.skos_type_seeder import journal_needs_shipped_type_schemes
+
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _has_concept_events and _needs_shipped and callable(getattr(projection, "_fold_concept_linked", None)):
             from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
             with _replay_write_scope():
@@ -4553,7 +4565,7 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # from a loud refusal to a SILENT skip on the DB-recovery path.
     assert_no_non_folded(_nf_entries, engine="recover_from_log")
     ok = applied > 0 and after is not None and after > 0
-    if ok:
+    if ok and _needs_shipped:
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
         with _replay_write_scope():

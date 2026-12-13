@@ -545,6 +545,7 @@ class RecordWrite:
     #: a caller that injected ``conn=`` owns that decision itself.
     written_bytes: int = 0
     written_rows: int = 0
+    seed_cache_key: str = field(default="", repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2296,6 +2297,7 @@ class RecordWriter:
                     _logger.debug(
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
+            seeded_cache_key = ""
             if conn is None and self.connect is None:
                 # ⛔ NON-FATAL, ON PURPOSE (#15783). Seeding the SKOS Type Scheme
                 # vocabulary is TENANT PROVISIONING, not this record: a seed that
@@ -2324,6 +2326,7 @@ class RecordWriter:
                         target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
                         defer_mark=defer_seed_mark,
                     )
+                    seeded_cache_key = dsn
                 except Exception as seed_exc:
                     # Provisioning is best-effort; the write below is what this call is FOR.
                     _logger.warning(
@@ -2438,6 +2441,7 @@ class RecordWriter:
             connection=opened,
             written_bytes=written.row_bytes if written is not None else 0,
             written_rows=written.rows if written is not None else 0,
+            seed_cache_key=seeded_cache_key,
         )
 
 
@@ -4861,11 +4865,12 @@ def write_live_record(record: Mapping[str, Any], *,
                 return _refused("write_failed", seq)
         if connection is not None:
             connection.commit()
-            from .skos_type_seeder import mark_record_type_schemes_seeded
+            if getattr(write, "seed_cache_key", ""):
+                from .skos_type_seeder import mark_record_type_schemes_seeded
 
-            mark_record_type_schemes_seeded(
-                org_id=org_id, graph_id=graph_id, cache_key=record_dsn() or "",
-            )
+                mark_record_type_schemes_seeded(
+                    org_id=org_id, graph_id=graph_id, cache_key=write.seed_cache_key,
+                )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
             # other record counter is a failure/decline channel, so without

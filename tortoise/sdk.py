@@ -17213,10 +17213,20 @@ class TortoiseSDK:
         from .skos_type_seeder import ensure_graph_type_schemes_seeded
 
         proj = self._get_proj()
-        if not getattr(proj, "_type_schemes_seeded", False):
+        if getattr(proj, "_type_schemes_seeded", False):
+            self._type_schemes_seeded = True
+            return
+        try:
             with _replay_write_scope():
                 ensure_graph_type_schemes_seeded(proj)
-        self._type_schemes_seeded = True
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            _logger.warning(
+                "SKOS Type Scheme graph seeding did not run (%s: %s) — "
+                "continuing write and retrying on next write",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
 
     def _get_event_log(self):
         """Lazy-init the EventLog for SDK event emission (#548).

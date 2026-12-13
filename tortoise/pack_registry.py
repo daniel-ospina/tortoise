@@ -4709,21 +4709,22 @@ class PackRegistry:
             parent_recs[0] if parent_recs else None,
         )
         if parent_rec is not None:
-            result: list[str] = []
+            core_subs: list[str] = []
+            pack_subs: list[str] = []
             seen: set[str] = set()
             for child_cid in cache._narrower.get(parent_rec.id, ()):
                 child_rec = cache.get_concept(child_cid)
                 if child_rec is None:
                     continue
-                slug = (
-                    child_rec.slug[5:]
-                    if child_rec.slug.startswith("core:")
-                    else child_rec.slug
-                )
+                is_core = child_rec.slug.startswith("core:")
+                slug = child_rec.slug[5:] if is_core else child_rec.slug
                 if slug not in seen:
                     seen.add(slug)
-                    result.append(slug)
-            return result
+                    if is_core:
+                        core_subs.append(slug)
+                    else:
+                        pack_subs.append(slug)
+            return sorted(core_subs) + sorted(pack_subs)
         result = list(CORE_SUBCLASSES.get(bare, ()))
         for p in self.packs.values():
             ns = p.namespace

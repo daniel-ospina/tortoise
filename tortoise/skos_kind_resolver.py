@@ -304,16 +304,6 @@ def resolve_kind_concept_id(
         return None
     lowered = cleaned.lower()
     tbl = table or (_LABEL_TO_TABLE.get(entity_label or "") if entity_label else None)
-    cache_hits: tuple[Any, ...] = ()
-    target_scheme_id: str | None = None
-    if concept_cache is not None:
-        target_scheme = _TABLE_DEFAULT_SCHEME.get(tbl) if tbl else None
-        target_scheme_id = SCHEME_IDS.get(target_scheme) if target_scheme else None
-        cache_hits = concept_cache.resolve_by_label(
-            cleaned, scheme_id=target_scheme_id, include_deprecated=True,
-        )
-        if cache_hits and str(getattr(cache_hits[0], "slug", "")).strip().lower() == lowered:
-            return cache_hits[0].id
     if tbl and tbl in TABLE_KIND_MAPS:
         hit = TABLE_KIND_MAPS[tbl].get(cleaned) or _LOWER_TABLE_KIND_MAPS[tbl].get(lowered)
         if hit is not None:
@@ -327,16 +317,31 @@ def resolve_kind_concept_id(
             if hit is not None:
                 return hit
     if concept_cache is not None:
-        if cache_hits:
-            return cache_hits[0].id
+        target_scheme = _TABLE_DEFAULT_SCHEME.get(tbl) if tbl else None
+        target_scheme_id = SCHEME_IDS.get(target_scheme) if target_scheme else None
+
+        def _exact_slug_or_pref(hits: tuple[Any, ...], candidate: str) -> str | None:
+            cand_lower = candidate.strip().lower()
+            for rec in hits:
+                if str(getattr(rec, "slug", "")).strip().lower() == cand_lower:
+                    return rec.id
+            for rec in hits:
+                if str(getattr(rec, "pref_label", "")).strip().lower() == cand_lower:
+                    return rec.id
+            return None
+
+        cache_hits = concept_cache.resolve_by_label(
+            cleaned, scheme_id=target_scheme_id, include_deprecated=True,
+        )
+        matched = _exact_slug_or_pref(cache_hits, cleaned)
+        if matched is not None:
+            return matched
         if ":" not in cleaned:
+            core_cand = f"core:{cleaned}"
             pref_hits = concept_cache.resolve_by_label(
-                f"core:{cleaned}", scheme_id=target_scheme_id, include_deprecated=True,
+                core_cand, scheme_id=target_scheme_id, include_deprecated=True,
             )
-            if pref_hits:
-                return pref_hits[0].id
-        elif target_scheme_id is not None:
-            any_hits = concept_cache.resolve_by_label(cleaned, include_deprecated=True)
-            if any_hits:
-                return any_hits[0].id
+            matched = _exact_slug_or_pref(pref_hits, core_cand)
+            if matched is not None:
+                return matched
     return CORE_OTHER_CONCEPT_ID if fallback_to_other else None

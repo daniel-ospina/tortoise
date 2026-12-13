@@ -1225,14 +1225,28 @@ def test_custom_pack_runtime_subkind_folds_and_pre_upgrade_consistency(
         )(sdk._get_proj().g).result_set
         assert rows == [["released", "venture:tranche", True]]
 
-        # Pre-upgrade :Point node lacking kindConceptId produces zero consistency divergence
-        pt = sdk.create_entity("point", "Pre-upgrade point parity", pointKind="statement")["node"]
-        pid = pt["id"]
-        methodcaller(
-            "query",
-            "MATCH (p:Point {id: $id}) REMOVE p.kindConceptId",
-            params={"id": pid},
-        )(sdk._get_proj().g)
+        # Pre-upgrade :Point (journal record also lacks kindConceptId) produces zero divergence
+        legacy_pid = "pt-legacy-pre15783"
+        sdk._get_event_log().append({
+            "type": "PointAdded",
+            "point": {
+                "id": legacy_pid,
+                "content": "Pre-upgrade point parity",
+                "pointKind": "statement",
+                "status": "live",
+                "is_operator": False,
+                "ep_alpha": 1.0,
+                "ep_beta": 1.0,
+            },
+        })
+        with _replay_write_scope():
+            methodcaller(
+                "query",
+                "CREATE (p:Point {id: $id, content: 'Pre-upgrade point parity', "
+                "pointKind: 'statement', status: 'live', is_operator: false, "
+                "ep_alpha: 1.0, ep_beta: 1.0})",
+                params={"id": legacy_pid},
+            )(sdk._get_proj().g)
         report = consistency.check_consistency(str(sdk._get_event_log().path), sdk._get_proj())
         assert report["divergent_point_count"] == 0, report
         assert "kindConceptId" in report["one_sided_fields"]
@@ -1622,3 +1636,74 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
         ).result_set == [["released", "venture:tranche", True]]
     finally:
         rebuilt_one.close()
+
+
+def test_p2_resolver_strict_scheme_pref_only_and_seeding_degradation(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """[P2] resolver never crosses schemes or matches altLabels; [P3] consistency catches
+    explicitly journaled kindConceptId loss & failed graph seeding degrades without aborting."""
+    import logging
+    from operator import methodcaller
+
+    from tortoise import consistency, skos_type_seeder
+    from tortoise.projection import _replay_write_scope
+    from tortoise.skos_kind_resolver import (
+        CORE_OTHER_CONCEPT_ID,
+        resolve_kind_concept_id,
+    )
+
+    cache = seed_concept_cache()
+    # "policy" is only an altLabel of core:rule, NOT a slug or prefLabel -> never maps to core:rule
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=False) is None
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=True) == CORE_OTHER_CONCEPT_ID
+    assert resolve_kind_concept_id("policy", table="object", concept_cache=cache, fallback_to_other=True) != _cid(
+        "core:objectTypes", "core:rule",
+    )
+    # Cross-scheme subject kind must NEVER resolve when table="object"
+    assert resolve_kind_concept_id("core:organization", table="object", concept_cache=cache, fallback_to_other=False) is None
+    assert resolve_kind_concept_id("core:organization", table="object", concept_cache=cache, fallback_to_other=True) == CORE_OTHER_CONCEPT_ID
+
+    # Explicitly journaled kindConceptId removed from graph node MUST still flag a divergence
+    log_path = str(tmp_path / "explicit_kcid.jsonl")
+    sdk = TortoiseSDK(str(tmp_path / "explicit_kcid.db"), event_log_path=log_path)
+    try:
+        pt = sdk.create_entity("point", "Explicit kcid check", pointKind="statement")["node"]
+        with _replay_write_scope():
+            methodcaller(
+                "query",
+                "MATCH (p:Point {id: $id}) REMOVE p.kindConceptId",
+                params={"id": pt["id"]},
+            )(sdk._get_proj().g)
+        rep = consistency.check_consistency(log_path, sdk._get_proj())
+        assert rep["ok"] is False, rep
+        assert rep["divergent_point_count"] == 1
+        assert "kindConceptId" in rep["divergent_points"][0]["fields"]
+    finally:
+        sdk.close()
+
+    # Best-effort graph seeding failure warns and retries instead of failing a valid write
+    seed_dir = tmp_path / "seed_fail_dir"
+    seed_dir.mkdir(parents=True)
+    sdk2 = TortoiseSDK(str(seed_dir / "seed_fail.db"), event_log_path=str(seed_dir / "seed_fail.jsonl"))
+    try:
+        attempts = {"n": 0}
+
+        def flaky_seed(proj, **kw):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("transient seed outage")
+            return 0
+
+        monkeypatch.setattr(skos_type_seeder, "ensure_graph_type_schemes_seeded", flaky_seed)
+        with caplog.at_level(logging.WARNING):
+            p1 = sdk2._create_point("statement", "Survives seed outage")
+        assert p1["id"]
+        assert not getattr(sdk2, "_type_schemes_seeded", False)
+        assert any("did not run" in rec.message for rec in caplog.records)
+        p2 = sdk2._create_point("statement", "Retries seed on next write")
+        assert p2["id"]
+        assert attempts["n"] >= 2
+        assert getattr(sdk2, "_type_schemes_seeded", False) is True
+    finally:
+        sdk2.close()

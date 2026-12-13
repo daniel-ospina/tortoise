@@ -11673,9 +11673,17 @@ class Projection(Protocol):
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
-        with _replay_write_scope():
-            ensure_graph_type_schemes_seeded(self)
-        self._type_schemes_seeded = True
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
 
     def apply(self, event: dict) -> None: ...
 
@@ -11706,9 +11714,17 @@ class InMemoryProjection:
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
-        with _replay_write_scope():
-            ensure_graph_type_schemes_seeded(self)
-        self._type_schemes_seeded = True
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
 
     def apply(self, event: dict) -> None:
         # #7936 BOUND: a one-record fold has no journal, so it cannot say which
@@ -13787,9 +13803,17 @@ class FalkorProjection(
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
-        with _replay_write_scope():
-            ensure_graph_type_schemes_seeded(self)
-        self._type_schemes_seeded = True
+        try:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+            self._type_schemes_seeded = True
+        except Exception as seed_exc:
+            logger.warning(
+                "SKOS Type Scheme graph seeding did not run in apply (%s: %s) "
+                "— continuing fold and retrying on next entity apply",
+                type(seed_exc).__name__,
+                seed_exc,
+            )
 
     @tolerates_altered_numbers
     def apply(self, event: dict, *, journal_object_surviving=None,
@@ -15067,9 +15091,13 @@ class FalkorProjection(
             )
             for _ev in events
         )
-        if _has_concept_events:
-            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+        from tortoise.skos_type_seeder import (
+            ensure_graph_type_schemes_seeded,
+            journal_needs_shipped_type_schemes,
+        )
 
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _has_concept_events and _needs_shipped:
             with _replay_write_scope():
                 ensure_graph_type_schemes_seeded(self)
                 for _cev in events:
@@ -15379,10 +15407,9 @@ class FalkorProjection(
                             "re-pin the pack set deliberately, or run "
                             "`rebuild_all(log_dir)` which carries the marker "
                             "durably (#9752)")
-        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
-
-        ensure_graph_type_schemes_seeded(self, only_if_entities=True)
-        self._materialize_rebuild_kind_concept_edges()
+        if _needs_shipped:
+            ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+            self._materialize_rebuild_kind_concept_edges()
 
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.
@@ -17331,9 +17358,13 @@ class FalkorProjection(
             )
             for _ev in events
         )
-        if _has_concept_events:
-            from ..skos_type_seeder import ensure_graph_type_schemes_seeded
+        from ..skos_type_seeder import (
+            ensure_graph_type_schemes_seeded,
+            journal_needs_shipped_type_schemes,
+        )
 
+        _needs_shipped = journal_needs_shipped_type_schemes(events)
+        if _has_concept_events and _needs_shipped:
             with _replay_write_scope():
                 ensure_graph_type_schemes_seeded(self)
                 for _cev in events:
@@ -19574,13 +19605,13 @@ class FalkorProjection(
         # `fold_deferred_entity_links`).
         self.fold_deferred_entity_links(
             entity_link_events, hard_delete_seqs)
-        from ..skos_type_seeder import ensure_graph_type_schemes_seeded
-
-        with _replay_write_scope():
-            ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        if _needs_shipped:
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self, only_if_entities=True)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
-        self._materialize_rebuild_kind_concept_edges()
+        if _needs_shipped:
+            self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator

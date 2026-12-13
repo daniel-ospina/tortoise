@@ -1095,6 +1095,59 @@ def get_default_concept_cache() -> ConceptCache:
     return seed_concept_cache()
 
 
+_SHIPPED_SCHEME_AND_CONCEPT_IDS: frozenset[str] | None = None
+_SHIPPED_ENTITY_EVENT_TYPES: frozenset[str] = frozenset({
+    "PointAdded",
+    "OperatorAdded",
+    "PointRevised",
+    "PointPromoted",
+    "OperatorPromoted",
+    "ObjectRegistered",
+    "SubjectAdded",
+    "EventRecorded",
+    "SourceCreated",
+    "DocumentCreated",
+    "EntityMutated",
+    "EntityKindSet",
+})
+
+
+def _shipped_vocabulary_ids() -> frozenset[str]:
+    global _SHIPPED_SCHEME_AND_CONCEPT_IDS
+    if _SHIPPED_SCHEME_AND_CONCEPT_IDS is None:
+        ids: set[str] = set(SCHEME_IDS.values())
+        for ev in build_type_scheme_seed_events():
+            ev_id = ev.get("id")
+            if isinstance(ev_id, str) and ev_id:
+                ids.add(ev_id)
+        _SHIPPED_SCHEME_AND_CONCEPT_IDS = frozenset(ids)
+    return _SHIPPED_SCHEME_AND_CONCEPT_IDS
+
+
+def journal_needs_shipped_type_schemes(events: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> bool:
+    """True when *events* writes entity/point rows or links against shipped SKOS IDs."""
+    shipped_ids = _shipped_vocabulary_ids()
+    for raw in events:
+        if not isinstance(raw, dict):
+            continue
+        ev = raw.get("point") if isinstance(raw.get("point"), dict) and "type" not in raw else raw
+        t = raw.get("type") or (ev.get("type") if isinstance(ev, dict) else None)
+        if t in _SHIPPED_ENTITY_EVENT_TYPES:
+            return True
+        if t in (
+            "ConceptSchemeUpserted",
+            "ConceptCreated",
+            "ConceptUpdated",
+            "ConceptSuperseded",
+            "ConceptLinked",
+        ):
+            for key in ("id", "scheme_id", "schemeId", "src_id", "srcId", "tgt_id", "tgtId"):
+                val = raw.get(key)
+                if isinstance(val, str) and val in shipped_ids:
+                    return True
+    return False
+
+
 _RECORD_SEED_LOCK = threading.Lock()
 _SEEDED_RECORD_TENANTS: set[tuple[str, str, str]] = set()
 
