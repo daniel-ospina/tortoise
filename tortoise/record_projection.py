@@ -8214,9 +8214,11 @@ def _narrative_statements(
     # `MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p` walk finds none and
     # the arm that owned these rows emitted nothing. The delete path now asks
     # `record_read.turn_keys_at_or_above` for the session's turn keys and journals
-    # `EntityMutated op=delete` for each — so the sentence above is true again,
-    # for the right reason. Nothing changes HERE: the narrative row's removal was
-    # never the broken half.
+    # `EntityMutated op=delete` for each record-held turn the graph walk did not
+    # ALREADY name (the dedup: on a mixed lane a pre-#10000 turn is both a graph
+    # node and a record row, and one removal gets one record) — so the sentence
+    # above is true again, for the right reason. Nothing changes HERE: the
+    # narrative row's removal was never the broken half.
     if record.get("type") == "SessionDeleted":
         return [Statement(
             f"DELETE FROM public.{NARRATIVE_TABLE} "
