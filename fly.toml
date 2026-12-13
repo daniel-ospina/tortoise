@@ -649,13 +649,17 @@ kill_timeout = 30
   #    sweep and eviction trust a name"). That blocker is OPEN as of this
   #    commit; it was recorded beside #15914 in #13989 comment `7638562439`
   #    and is listed here because this comment is what an operator reads.
-  #  * the fault-in has no consumer on the text/keyword search door unless
+  #  * the fault-in has no consumer on the KEYWORD LEG unless
   #    `TORTOISE_RECORD_TEXT_LEG` is armed (`record_lexical.ARMING_ENV`,
   #    `.env.example` DEFAULT OFF, and NOT set here). The traversal door and the
-  #    dense vector leg fault in without it; the text leg does not, so after a
-  #    successful sweep a keyword search misses an evicted node with no
-  #    `residency: faulted-in` marker (#15546 owns that root). Order that flag
-  #    with the resident-window arming.
+  #    dense vector leg fault in without it; the keyword leg cannot, so the
+  #    keyword arm of a query never returns an evicted node and emits no
+  #    `residency: faulted-in` marker for it (#15546 owns that root). ⚠️ Do NOT
+  #    read that as "a text search misses it": any non-blank query is FUSED
+  #    (`search_engine.classify_query` — `fts + vector + structural`), the
+  #    fault-in runs over the fused result set, so the dense leg still recovers
+  #    the node for a plain text search — subject to the lever named below.
+  #    Order that flag with the resident-window arming.
   #
   # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS, because the off flag is what buys
   # it back. It is NOT free on reads that ask for no read-status: the
