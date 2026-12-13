@@ -5819,7 +5819,9 @@ def _fold_piece_name(name: object) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
-def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]:
+def _merge_piece_entities(
+    rows: list[dict], *, fold_notes: list[str] | None = None,
+) -> tuple[list[dict], dict[str, str]]:
     """One entity per (folded NAME, KIND), carrying the RICHEST description.
 
     Pieces see the same durable object from different parts of a document, so
@@ -5830,11 +5832,25 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
 
     * `note` — the LONGEST non-empty one: the fullest statement of the rule is
       the one that must survive the fold;
-    * `lifecycle` — the first NON-`unchanged` value wins. `unchanged` / absent
-      asserts "nothing new", while `created`/`changed`/`superseded` is a fact
-      some piece observed; a duplicate must never downgrade that;
-    * `supersedes` / `kind` — the first non-empty value; piece order decides
-      only between equally-valid spellings.
+    * `lifecycle` — the STRONGEST observed value, not merely the first:
+      `unchanged` / absent asserts "nothing new", so any `created`/`changed`
+      beats it, and a piece-observed `superseded` beats BOTH regardless of
+      which piece came first (the last section of a document is the one that
+      reports a thing has since been replaced; taking `created` from section 1
+      would ship a superseded object as live). Piece order therefore cannot
+      downgrade a `superseded`, which is what the pre-#2164 first-wins rule
+      did;
+    * `kind` — the first non-empty value; piece order decides only between
+      equally-valid spellings.
+    * `supersedes` — the first non-empty value, **except** that a ref is
+      REFUSED when the fold observed a `superseded` lifecycle beside any other
+      lifecycle (`fold_notes` receives one line per refused ref). `execute_embed`
+      records the ref only from the NEW side of a replacement: a `superseded`
+      entity carrying one is the OLD side pointing at its successor, so
+      recording it would INVERT the pair and capture would fold the live
+      successor to superseded (#2164). Only one of the two can be written, and
+      the direction is not guessable — so the ref is dropped and SAID, never
+      silently.
 
     ⛔ **The identity is the write path's identity, which is `(name, kind)`**
     (`_merge_key` says the same for the S2 ∪ S4 union, and `execute_embed`
@@ -5916,7 +5932,15 @@ def _merge_piece_entities(rows: list[dict]) -> tuple[list[dict], dict[str, str]]
             and any(lc != "superseded" for lc in lifecycles)
         )
         if has_superseded_conflict:
-            kept.pop("supersedes", None)
+            refused_ref = str(kept.pop("supersedes", None) or "").strip()
+            if refused_ref and fold_notes is not None:
+                fold_notes.append(
+                    f"document fold: entity '{str(kept.get('name') or '')[:60]}' "
+                    "was observed as both 'superseded' and another lifecycle "
+                    f"across pieces, so its supersedes='{refused_ref[:60]}' ref "
+                    "was dropped (recording it would invert the pair, #2164) — "
+                    "emit the NEW entity with lifecycle='created' + "
+                    "supersedes='<old>' for the canonical shape")
         else:
             row_supersedes = str(row.get("supersedes") or "").strip()
             kept_lc_after = str(kept.get("lifecycle") or "").strip().casefold()
@@ -5978,25 +6002,36 @@ def _fold_piece_refs(merged: dict, aliases: dict[str, str]) -> None:
                 item[field] = _fold_name(value)
 
 
-def _merge_piece_embeds(piece_embeds: list[dict]) -> dict:
+def _merge_piece_embeds(
+    piece_embeds: list[dict], *, fold_notes: list[str] | None = None,
+) -> dict:
     """Union N pieces' S2 outputs into ONE embed list (document mode).
 
-    Zero discard, with exactly one deliberate fold: an entity emitted again in a
-    later piece under the same (name, kind) is the SAME durable object, so it
+    Zero discard of ITEMS, with one deliberate fold: an entity emitted again in
+    a later piece under the same (name, kind) is the SAME durable object, so it
     lands once (:func:`_merge_piece_entities` keeps the richest description, and
     every reference to another spelling of it is folded onto the kept one — see
     :func:`_fold_piece_refs`). Every other item of every piece rides through in
     piece order — points, events, relations, operators, chain_notes and
     link_before_create are all treated as evidence, and no stage downstream may
-    receive a shorter list than the pieces produced.
+    receive a shorter list than the pieces produced. The ONE field this merge can
+    REFUSE is a folded entity's `supersedes` ref whose direction the pieces
+    disagree about (#2164), and that refusal is not silent — it is one
+    `fold_notes` line each.
 
-    ``{}`` when NO piece produced a usable mapping. That is not a cosmetic
-    shape: `extract_session_v2`'s "nothing to embed" verdict is gated on a
-    falsy list, so a nine-key dict of empty lists would let a document capture
-    whose every piece FAILED publish no terminal verdict and under-count
+    ``{}`` when NO piece answered with anything (every piece `{}`, i.e. every
+    piece failed or had nothing to say). That is not a cosmetic shape:
+    `extract_session_v2`'s "nothing to embed" verdict is gated on a falsy list,
+    so a nine-key dict of empty lists would let a document capture whose every
+    piece FAILED publish no terminal verdict and under-count
     ``error_census["empty_embed_list"]`` — a partial run reading as a clean one.
-    A piece that ran and answered with empty arrays is a different fact, and
-    that one does return the dict.
+    A piece that ran and answered with present-but-empty arrays is a different
+    fact, and that one does return the dict.
+
+    ``fold_notes`` is an optional out-parameter: every fact the entity fold had
+    to REFUSE (today: a `supersedes` ref whose direction the pieces disagree
+    about, see :func:`_merge_piece_entities`) is appended here, so the caller
+    can publish it rather than let a loss ride silently.
     """
     pieces = [piece for piece in (piece_embeds or []) if isinstance(piece, dict)]
     if not pieces or not any(pieces):
@@ -6015,7 +6050,8 @@ def _merge_piece_embeds(piece_embeds: list[dict]) -> dict:
             merged[section].extend(
                 _piece_items(piece.get(section),
                              keep_oddities=(section == "relations")))
-    merged["entities"], aliases = _merge_piece_entities(merged["entities"])
+    merged["entities"], aliases = _merge_piece_entities(
+        merged["entities"], fold_notes=fold_notes)
     _fold_piece_refs(merged, aliases)
     return merged
 
@@ -22725,7 +22761,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     full_text = "\n".join(e["text"] for e in edus if e.get("text"))
     pieces = _split_document_pieces(full_text, max_chars=piece_chars)
     piece_embeds: list[dict] = []
-    s2_failed = False
+    pieces_raised = 0
     pieces_failed = 0
     for index, piece_text in enumerate(pieces, 1):
         stage_stats: dict = {}
@@ -22743,7 +22779,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 # `execute_embed` resolves the turn against the real `edus`.
                 stats=stage_stats, core_only=classify_later))
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
-            s2_failed = True
+            pieces_raised += 1
             pieces_failed += 1
             errors.append(
                 f"S2 piece {index}/{len(pieces)} failed: {type(e).__name__}: {e} "
@@ -22760,7 +22796,23 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
         _rollup_llm(llm_stats, stage_stats, "s2")
         _rollup_recovery(recovery_stats, stage_stats)
 
-    embed_list = _merge_piece_embeds(piece_embeds)
+    # `s2_failed` keeps the meaning it has on the session arm — **the arm's S2
+    # stage failed** — the one state where `_arm_metrics` answers
+    # `coverage_suspect: None`, because a raised call leaves a batch
+    # `check_batch` cannot tell from a genuinely empty one. A single piece
+    # raising is NOT that state: it is this front's `failed_chunk` — non-fatal,
+    # numbered on `pieces_failed`, censused, and named per piece in `errors` —
+    # and the pieces that DID answer still yield a real coverage verdict. The
+    # earlier `s2_failed=True` on ANY raise threw that measurement away and
+    # published the no-verdict shape for a run that had a verdict (review at
+    # `35da4c5b`, P3). Every piece raising IS the failed-stage state; an empty
+    # piece list is neither (nothing ran, so nothing failed).
+    s2_failed = bool(pieces) and pieces_raised == len(pieces)
+    # Facts the entity fold had to REFUSE (a `supersedes` ref whose direction the
+    # pieces disagree about — see `_merge_piece_entities`) are published as
+    # warnings here, never dropped silently.
+    fold_notes: list[str] = []
+    embed_list = _merge_piece_embeds(piece_embeds, fold_notes=fold_notes)
     (embed_list, mention_stats, warnings_out, vet_s2_stats, vet_s2_pool,
      applied_discards, batch) = _mentions_and_vet(
         embed_list, full_text, vet_enabled=vet_enabled, vet_arbiter=vet_arbiter)
@@ -22772,7 +22824,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
         "vet_stats": vet_s2_stats,
         "vet_pool": vet_s2_pool,
         "mention_stats": mention_stats,
-        "warnings": warnings_out,
+        "warnings": fold_notes + warnings_out,
         "metrics": _arm_metrics(full_text, batch, vet_s2_stats,
                                 applied_discards, s2_failed=s2_failed),
         # No chunk was cut and no S1 call was made — the counters describe the

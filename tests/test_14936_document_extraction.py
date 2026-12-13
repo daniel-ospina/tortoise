@@ -495,6 +495,79 @@ class TestDocumentMode:
         assert any("no embed list produced" in e for e in out["errors"]), out["errors"]
         assert out["error_census"].get("empty_embed_list") == 1
 
+    def test_a_partial_piece_failure_keeps_a_real_coverage_verdict(self):
+        """A per-piece failure is this front's ``failed_chunk``, NOT a failed S2
+        STAGE (#14936 review at ``35da4c5b``, P3).
+
+        The arm records ``coverage_suspect: None`` only when **S2 raised** — the
+        one state whose batch is indistinguishable from a genuinely empty one.
+        Setting that flag for a single failed piece threw away a real
+        measurement (9 of 10 pieces answered; the run still had a verdict) and
+        reported the no-verdict shape instead. Asserted at the ARM, because that
+        is where the value is decided; document mode never arms the re-narrate
+        retry, so nothing downstream re-reads it today.
+        """
+        def resp(system, user):
+            if "GRAPH MAPPER" not in system:
+                raise AssertionError(f"unexpected stage prompt: {system[:80]}")
+            if "PART-TWO" in user:
+                raise RuntimeError("injected piece failure")
+            for marker, body in (("PART-ONE", _PIECE_ONE),
+                                 ("PART-THREE", _PIECE_THREE)):
+                if marker in user:
+                    return json.dumps(body)
+            raise AssertionError(f"unmapped piece: {user[-200:]}")
+
+        arm = v2._document_arm(
+            MockModel(resp), [{"text": DOCUMENT, "turn": 0}],
+            master=None, session_date=None, piece_chars=500,
+            classify_later=False, vet_enabled=False, vet_arbiter=None,
+            llm_stats=v2._empty_llm_stats(), recovery_stats={}, errors=[],
+            error_census={})
+        assert (arm["pieces"], arm["pieces_failed"]) == (3, 1)
+        assert arm["s2_failed"] is False, (
+            "one failed piece is not a failed S2 stage — 2 of 3 pieces answered")
+        assert arm["metrics"]["s2_failed"] is False
+        assert arm["metrics"]["coverage_suspect"] is False, (
+            "the surviving pieces produced candidates, so the coverage verdict is "
+            "a real measurement — not `None` (the S2-raised shape)")
+
+    def test_a_refused_supersedes_ref_is_recorded_not_silently_dropped(self):
+        """The fold's one REFUSAL must reach the run's warnings.
+
+        #2164 forbids writing ``lifecycle='superseded'`` beside a ``supersedes``
+        ref (that is the OLD side pointing at its successor — recording it would
+        invert the pair), so the fold drops the ref. A rule that forbids writing
+        a fact is not allowed to lose it silently: the drop is named, with the
+        entity and the refused ref, on the run's own warnings channel.
+        """
+        def resp(system, user):
+            if "GRAPH MAPPER" not in system:
+                raise AssertionError(f"unexpected stage prompt: {system[:80]}")
+            if "PART-ONE" in user:
+                return json.dumps({"entities": [{
+                    "name": "Acme Corp", "kind": "core:organization",
+                    "lifecycle": "created",
+                    "supersedes": "the routing rule"}]})
+            if "PART-TWO" in user:
+                return json.dumps({"entities": [{
+                    "name": "Acme Corp", "kind": "core:organization",
+                    "lifecycle": "superseded"}]})
+            return json.dumps({})
+
+        out = v2.extract_session_v2(
+            MockModel(resp), [{"role": "user", "content": DOCUMENT}],
+            extract_mode="document", piece_chars=500, session_id="doc-fold-note")
+        entity = next(e for e in out["embed_list"]["entities"]
+                      if e["name"] == "Acme Corp")
+        assert entity["lifecycle"] == "superseded"
+        assert "supersedes" not in entity, (
+            "the ref must not survive beside `superseded` — that pair inverts #2164")
+        assert any("supersedes='the routing rule'" in w for w in out["warnings"]), (
+            "the fold dropped an observed supersession with no record; warnings "
+            f"were {out['warnings']}")
+        assert out["payload"]["supersessions"] == []
+
     def test_the_payload_is_valid_and_carries_the_merged_edges(self):
         _model, out = self._run()
         payload = out["payload"]

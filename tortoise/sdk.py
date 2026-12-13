@@ -3045,6 +3045,22 @@ def _redact_turn_contents(
     protection (in the hosted lane every capture-path caller is off the event
     loop, #4911 cycle 1).
 
+    ⛔ THAT PER-TURN BOUND DOES NOT HOLD ON THE DOCUMENT-MODE CARVE-OUT, AND
+    THE COST IT PRICES STILL DOES. ``_extract_session_v2`` passes
+    ``clip_content=False`` (#14936), so the document body is scanned here IN
+    FULL and the scan is linear in DOCUMENT size — the same measured ~3 s/MB,
+    with no ``_CAPTURE_TURN_CAP`` in front of it. That is a deliberate trade
+    and not an oversight: the owner's ruling on #14936 is "piece it, discard
+    nothing", the downstream bound is per PIECE
+    (``extract_session_v2``'s ``piece_chars``, floor 500, floored again at the
+    splitter), and clipping the body here would throw away document text before
+    the splitter ever saw it — a silent loss to buy CPU the ruling refuses to
+    buy. The bound this path therefore has is "one scan of the document the
+    caller handed in", which is honest for a direct caller and NOT a size bound:
+    a production caller that wires document mode should cap its own input
+    (recorded as the wiring step on #14936). Roles stay coerced+capped on this
+    path (#5445/#5775), so the untrusted-role scan is still bounded.
+
     ⛔ THE RETURNED TEXT MAY EXCEED THE CAP BY THE REDACTION MARKUP, on purpose
     (#4897). The window is applied to the PRE-redaction text, which is what the
     marker records; a #4911 replacement that is LONGER than the span it replaces
