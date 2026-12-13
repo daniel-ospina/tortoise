@@ -5336,6 +5336,7 @@ jobs:
           SCRATCH="${RUNNER_TEMP:-/tmp}/record-postgres"
           mkdir -p "$SCRATCH"
           timeout -s INT -k 10 5m stdbuf -oL python -m pytest \
+            tests/test_13989_live_eviction_wiring.py::test_four_active_graphs_drain_using_only_their_own_postgres_rows \
             tests/test_13337_cache_graph_declaration.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \

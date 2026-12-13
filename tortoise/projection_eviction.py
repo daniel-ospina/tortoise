@@ -1700,14 +1700,25 @@ def _run_production_pass(
     if org_target_mb < 0 or time.monotonic() >= deadline:
         return
 
+    bindings: dict[str, str] = {}
+
+    def validate_population(measured: Mapping[str, float]) -> bool:
+        # The sweep may degrade to a default-only list on a custom graph
+        # lookup failure. Cross-check every sample, including a peer shrink,
+        # before the meter publishes it or the gate is asked to read it.
+        nonlocal bindings
+        current = _record_graphs(sdk, org_id, graph_name, graph_id, measured, deadline)
+        if not current or (bindings and current != bindings):
+            return False
+        bindings = current
+        return True
+
     def measure_org() -> dict[str, float]:
         # A peer process may have evicted a sibling while this worker's TTL
         # was live. Refresh the entire population, including active names.
         combined, sizes = measure_org_live_storage(
-            org_id, sdk=sdk, force_refresh_graph=graph_name, ttl_seconds=0)
-        if (combined is None or not combined.ok or graph_name not in sizes
-                or any(not math.isfinite(v) or v < 0 for v in sizes.values())
-                or not math.isclose(sum(sizes.values()), combined.total_mb)):
+            org_id, sdk=sdk, validate_refresh=validate_population)
+        if combined is None or not combined.ok:
             raise ProjectionPolicyError("incomplete org storage reading")
         if combined.total_mb < stop_mb:
             request_refresh()
@@ -1716,7 +1727,6 @@ def _run_production_pass(
     sizes = measure_org()
     if sum(sizes.values()) <= org_target_mb:
         return
-    bindings = _record_graphs(sdk, org_id, graph_name, graph_id, sizes, deadline)
     names = sorted(name for name in bindings if sizes[name] > 0)
     if not names or time.monotonic() >= deadline:
         return
@@ -1764,8 +1774,6 @@ def _run_production_pass(
             excess = sum(sizes.values()) - org_target_mb
             if excess <= 0:
                 return
-            if _record_graphs(sdk, org_id, graph_name, graph_id, sizes, deadline) != bindings:
-                break
             if sizes[name] <= 0 or time.monotonic() >= deadline:
                 continue
             # One org budget. Distribute any leftover batches to earlier

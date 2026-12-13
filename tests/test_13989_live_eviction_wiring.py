@@ -49,7 +49,7 @@ from tortoise.allowance_gate import (
     make_live_graph_storage_meter,
     reset_signal_state_for_tests,
 )
-from tortoise.graph_storage import GraphStorageReading, combine_graph_storage_readings
+from tortoise.graph_storage import GraphStorageReading
 from tortoise.projection_eviction import (
     ALLOW_UNOBSERVED_ENV,
     EVICTION_ARMED_ENV,
@@ -274,6 +274,8 @@ def _clean_state():
 @pytest.fixture()
 def wiring(monkeypatch):
     """The whole production seam over fakes, returning the pieces a test asserts on."""
+    from tortoise import graph_storage
+
     graph = _FakeGraph({
         "Point": ["cold1", "cold2", "cold3", "cold4", "cold5",
                   "hot", "pinned", "missing"],
@@ -281,21 +283,27 @@ def wiring(monkeypatch):
     })
     other = _FakeGraph({"Point": ["sibling"]}, name="org_15822_other")
     db = _FakeDB({graph.name: graph, other.name: other})
-    sdk = _FakeSDK(_FakeProj(graph, db))
+    sdk = _FakeSDK(_FakeProj(graph, db), registry=object())
     state = {"invalidated": [], "measured": [], "snapshot": [],
              "signal_tenant": "<unread>"}
 
-    def _measure_org(org_id, *, sdk=None, active_graphs=None,
-                     force_refresh_graph=None, ttl_seconds=60.0):
-        readings = [g.reading() for g in db.graphs.values()]
-        per = {g.name: g.reading().total_mb for g in db.graphs.values()}
-        state["measured"].append(force_refresh_graph)
-        return combine_graph_storage_readings(readings, graph_name=ORG), per
+    # Use the real org meter and cache. Only the engine samples and the
+    # registry population are synthetic, independent of the record ID lookup.
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list",
+                        lambda *_: [{"graph_name": name} for name in db.graphs])
 
-    monkeypatch.setattr("tortoise.graph_storage.measure_org_live_storage", _measure_org)
-    monkeypatch.setattr(
-        "tortoise.graph_storage.invalidate_live_storage_cache",
-        lambda org, name=None: state["invalidated"].append((org, name)) or 1)
+    def sample(proj):
+        state["measured"].append(proj.graph_name)
+        return db.graphs[proj.graph_name].reading()
+
+    invalidate = graph_storage.invalidate_live_storage_cache
+
+    def invalidate_and_track(org, name=None):
+        state["invalidated"].append((org, name))
+        return invalidate(org, name)
+
+    monkeypatch.setattr(graph_storage, "measure_projection_storage", sample)
+    monkeypatch.setattr(graph_storage, "invalidate_live_storage_cache", invalidate_and_track)
     monkeypatch.setattr(
         "tortoise.graph_storage.measure_graph_storage",
         lambda _db, name, **_kw: db.graphs[name].reading())
@@ -1222,14 +1230,12 @@ def test_an_org_the_gate_SEES_over_stop_is_admitted_once_the_hook_re_measures(
     2. the org then really shrinks to 50 MB OUT-OF-BAND (a peer lane's pass, a
        deleted graph) and this process's cache is not told;
     3. a write arrives: the gate's own read serves the STALE 110 (over the stop,
-       so the hook IS consulted), and the hook force-refreshes the target graph,
+       so the hook IS consulted), and the hook refreshes both graphs,
        measures 50 against its 70 MB target, and answers `True`;
     4. the gate's re-read sees 50 and the write is SERVED — nothing deleted.
 
-    Mutants of THIS diff that redden it: dropping `meters=` or `make_room=` from
-    the door's `enforce_allowances(...)` call, dropping
-    `force_refresh_graph=graph_name` from the pass's own measure, and turning the
-    under-target `return True` into `False`.
+    This requires the live meter, a complete refresh and a request for the
+    gate to re-read even when the org is already under target.
     """
     from tortoise import quota
 
@@ -1706,18 +1712,84 @@ def _hosted_rows(monkeypatch, rows):
 
     class Control:
         truncated = False
+        custom_unavailable = False
+
+        def query(self, table, *, filters, **kwargs):
+            if table == "organizations":
+                return [{"id": rows[0]["org_id"], "graph_name": rows[0]["namespace"]}]
+            kind = next(value for key, _, value in filters if key == "kind")
+            if kind == "custom" and self.custom_unavailable:
+                raise RuntimeError("custom graphs unavailable")
+            return [{**row, "name": row["id"]} for row in rows if row["kind"] == kind]
 
         def query_with_total(self, table, **kwargs):
             return rows, len(rows) + int(self.truncated)
 
     monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(supabase_control, "get_control_plane", Control)
-    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list", lambda *_: [
-        {**row, "graph_name": row["namespace"],
-         "graph_id": "default" if row["kind"] == "default" else row["id"]}
-        for row in rows])
     monkeypatch.setenv("TORTOISE_EVICTION_COOLDOWN_S", "0")
     return Control
+
+
+@pytest.mark.parametrize("default_nodes", [4, 8])
+def test_incomplete_eviction_refresh_cannot_admit_a_write_or_poison_the_meter(
+        monkeypatch, default_nodes):
+    """A default-only answer would look either below target or just below stop."""
+    from tortoise.graph_storage import peek_org_live_storage
+    from tortoise.quota import QuotaExceededError
+
+    rows = [dict(org_id=ORG, id=gid, kind="custom" if i else "default",
+                 namespace=f"org_{ORG}_{gid}" if i else f"org_{ORG}", status="active")
+            for i, gid in enumerate(("g_0000000000000001", "g_0000000000000002"))]
+    control = _hosted_rows(monkeypatch, rows)
+    default, sibling = [
+        _FakeGraph({"Point": [str(k) for k in range(count)]}, name=row["namespace"])
+        for row, count in zip(rows, (default_nodes, 11 - default_nodes), strict=True)]
+    db = _FakeDB({default.name: default, sibling.name: sibling})
+    sdk = _FakeSDK(_FakeProj(default, db))
+    sdk._record_tenant = (ORG, rows[0]["id"])
+    monkeypatch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage())
+    monkeypatch.setattr("tortoise.graph_storage.measure_graph_storage",
+                        lambda _db, name, **kw: db.graphs[name].reading())
+    meter = make_live_graph_storage_meter(sdk)
+    hook = build_production_make_room(sdk, org_id=ORG)
+    assert meter(ORG).used == 110
+    control.custom_unavailable = True
+    with pytest.raises(QuotaExceededError) as refused:
+        enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                           meters={"graph_storage": meter}, make_room=hook)
+    assert (refused.value.used, refused.value.limit) == (110, 105)
+    assert not hook(None, ORG, 70, 105)
+    control.custom_unavailable = False
+    assert peek_org_live_storage(ORG)[0].total_mb == meter(ORG).used == 110
+
+    # A healthy initial sample cannot license a partial one under the lock.
+    def lose_custom_graphs(*_):
+        control.custom_unavailable = True
+        return _RecordProbe(lambda _: True, lambda: None), lambda: None
+
+    with monkeypatch.context() as patch:
+        patch.setattr("tortoise.usage_signal.refresh", lambda **kw: _usage(("Point", "hot")))
+        patch.setattr("tortoise.resident_pin.read", lambda *_: _Pins(set()))
+        patch.setattr("tortoise.projection_eviction._open_record_probe", lose_custom_graphs)
+        assert not hook(None, ORG, 70, 105)
+        assert control.custom_unavailable
+    control.custom_unavailable = False
+    assert peek_org_live_storage(ORG)[0].total_mb == meter(ORG).used == 110
+    assert not default.deleted and not sibling.deleted
+
+    # Even with all the names, a truncated identity query cannot publish a
+    # changed per-graph reading into the previous complete snapshot.
+    sibling.nodes.clear()
+    control.truncated = True
+    assert not hook(None, ORG, 70, 105)
+    assert peek_org_live_storage(ORG)[0].total_mb == 110
+
+    # A real shrink still reaches the gate once a complete refresh succeeds.
+    control.truncated = False
+    enforce_allowances(_limits(max_graph_storage_mb=70), resource="points",
+                       meters={"graph_storage": meter}, make_room=hook)
+    assert meter(ORG).used == default_nodes * MB_PER_NODE
 
 
 def test_invalid_identity_and_a_held_graph_do_not_license_other_deletes(wiring, monkeypatch):
