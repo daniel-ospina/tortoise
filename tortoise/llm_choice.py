@@ -755,6 +755,13 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
     escalate.confirm_write = (  # type: ignore[attr-defined]
         as_confirm(model=built, stats=stats) if confirm_on_write else None
     )
+    #: ``#15834`` — the SLOT advertises that it confirms every graph-mutating answer
+    #: ITSELF (Stage 2 runs inside :func:`ask`), so a reader can tell a confirmed slot
+    #: from a raw callable by a FACT rather than by inferring it from
+    #: ``.confirm_write`` being non-``None``. ``connection_dispatch._ask``'s docstring
+    #: names this marker as the owner of the ``escalate`` rung's confirm-on-write;
+    #: without it that sentence would be a claim with nothing behind it.
+    escalate.confirms_on_write = bool(confirm_on_write)  # type: ignore[attr-defined]
     return escalate
 
 

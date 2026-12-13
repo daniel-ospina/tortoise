@@ -1023,21 +1023,39 @@ def _ask(
        ``NONE`` to :data:`TRIAGE_LABELS`: it changes what every rung may answer
        to the question the 2-stage judge was validated on.
 
-       ⛔ **STAGE-2 CONFIRM-ON-WRITE HOLDS ON EVERY RUNG (`#14198` / `#15834`).**
-       When the question is the 4-way NLI triage and an unconfirmed ``decider``
-       (``not getattr(decider, "confirms_on_write", False)`` — including Jev's
-       :func:`~tortoise.s2_decision_seam.dispatch_decider` and
-       :func:`~tortoise.s2_decision_seam.classify_decider`) proposes a
-       graph-mutating label (``contradiction`` / ``replacement``), this rung
-       NEVER writes it unconfirmed:
+       ⛔ **STAGE-2 CONFIRM-ON-WRITE: WHICH RUNG THIS FUNCTION ENFORCES, AND WHO
+       OWNS THE OTHER (`#14198` / `#15834`).** The invariant holds on every rung in
+       production, but this function is the enforcement point for only ONE of them.
+       The scope is written down here so the next reader does not assume the other
+       (a claim wider than the mechanism is how a fail-open survives a review):
 
-       * if a Stage-2 confirm callable is wired (explicit ``confirm=`` or
-         ``escalate.confirm_write`` from :func:`llm_choice.as_escalate`), the
-         proposal routes through Stage-2 reasoned confirmation (including
-         ``#15835``'s ``NEWER:`` direction gate);
-       * if NO confirm callable is wired, or Stage 2 returns ``None`` / off-vocab
-         / raises / exhausts the capture ceiling, the decision FAILS CLOSED to
-         ``(None, "held", stats)`` without falling through to an unconfirmed write.
+       * **``decider`` — enforced HERE.** When the question is the 4-way NLI triage
+         and an unconfirmed ``decider`` (``not getattr(decider,
+         "confirms_on_write", False)`` — including Jev's
+         :func:`~tortoise.s2_decision_seam.dispatch_decider` and
+         :func:`~tortoise.s2_decision_seam.classify_decider`) proposes a
+         graph-mutating label (``contradiction`` / ``replacement``), this rung
+         NEVER writes it unconfirmed:
+
+         - if a Stage-2 confirm callable is wired (explicit ``confirm=`` or
+           ``escalate.confirm_write`` from :func:`llm_choice.as_escalate`), the
+           proposal routes through Stage-2 reasoned confirmation (including
+           ``#15835``'s ``NEWER:`` direction gate);
+         - if NO confirm callable is wired, or Stage 2 returns ``None`` / off-vocab
+           / raises / exhausts the capture ceiling, the decision FAILS CLOSED to
+           ``(None, "held", stats)`` without falling through to an unconfirmed write.
+
+       * **``escalate`` — enforced in the SLOT, deliberately not here.** The
+         caller's LLM rung runs Stage 1 AND Stage 2 inside :func:`llm_choice.ask`,
+         so the answer it returns is already confirmed;
+         :func:`llm_choice.as_escalate` — the only way production builds this slot
+         (``extractor_v2._arm_s3_decider``) — advertises that with
+         ``confirms_on_write=True``. Re-confirming it here would spend a second
+         model call re-deciding a decision the slot already took, and would break
+         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT: a
+         hand-rolled ``escalate`` callable that answers ``contradiction`` /
+         ``replacement`` without confirming has that answer written as-is. Build
+         the slot with ``as_escalate``.
 
        Non-mutating answers (``neutral`` / ``entailment``), self-confirming
        deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI

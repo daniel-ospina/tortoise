@@ -2425,6 +2425,12 @@ class TestDeciderRungStage2Confirm15834:
         esc_unconfirmed = llm_choice.as_escalate(model=esc_model,
                                                  confirm_on_write=False)
         assert getattr(esc_unconfirmed, "confirm_write", None) is None
+        # The SLOT advertises whether it confirms mutating answers itself, so
+        # `_ask`'s docstring naming `as_escalate` as the `escalate` rung's
+        # confirm-on-write owner is a FACT a reader can check, not prose.
+        assert esc_unconfirmed.confirms_on_write is False
+        assert llm_choice.as_escalate(
+            model=FakeModel([])).confirms_on_write is True
         out_unconf = dispatch_connections(pair, decider=decider,
                                           escalate=esc_unconfirmed)
         assert out_unconf["nand"][0]["verdict"] == "held", out_unconf["nand"][0]
