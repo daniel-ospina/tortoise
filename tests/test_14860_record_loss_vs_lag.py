@@ -651,7 +651,8 @@ def test_the_cause_map_is_BOUNDED_and_never_drops_a_refusal(armed):
     """The cap folds into ``other``; the counts still sum to the refusals
     that STATED a cause.
 
-    A cause set is open-ended (it is a driver's class names), so the map is
+    A cause set is open-ended (it is whatever the innermost CODED frame names —
+    a driver's class, the projector's, the allocator's), so the map is
     bounded — but a bounded map that DROPS the overflow would under-report the
     very thing it exists to expose, one bucket at a time.
     """
