@@ -30,8 +30,18 @@ form (78/79 index kinds). A namespaced kind resolves the LOCAL name against
 THE declaring pack (kindDefs / extraction.enforcement.kinds are keyed by
 bare local names) — exclusively, never the cross-pack max-severity scan
 (a stripped name would collide across namespaces: `issue`, `workflow`, …).
-Unknown/malformed namespaces (there is no `core` pack) degrade to warn —
-never raise. Bare kinds keep the cross-pack max-severity scan below.
+`core:<kind>` is the ONE exception: there is no `core` pack, so it folds to
+its bare name and joins the cross-pack scan — a pack may declare
+enforcement for a CORE kind under the bare spelling (`agent-ops` declares
+`rule: retry` for the now-core `rule`, #14936), and without the fold that
+declaration would be unreachable from the spelling the classifier emits.
+The fold cannot mis-attribute: a bare core name is owned by exactly one
+kind (#2786) — and the fold is GATED on that premise, not merely
+justified by it: a `core:`-prefixed local name that is not in
+`CORE_ALIASED_KINDS` (`core:incident`, `core:asset`) is NOT a core kind
+and hard-warns instead, so the bare scan can never resolve it against
+another pack's declaration for a same-named kind. Every OTHER
+unknown/malformed namespace degrades to warn — never raise. Bare kinds keep the cross-pack max-severity scan below.
 
 Dispatchers:
     warn  → structured warning + violations event (shape committed for the
@@ -79,16 +89,47 @@ def resolve_enforcement(
     # (namespace-scoped like KindIndex.near_misses but stricter — no
     # any-namespace fallback: a stripped name feeding the cross-pack scan
     # would mis-attribute on collided bare names). Unknown/malformed
-    # namespaces (e.g. `core:` — no core pack) degrade to warn, never raise.
+    # namespaces degrade to warn, never raise.
+    #
+    # ⛔ `core:` is the ONE exception, and it is not a namespace at all (there is no
+    # `core` pack): a pack MAY declare enforcement for a CORE kind under its BARE
+    # name — `agent-ops` declares `rule: retry` for the now-core `rule` (#14936,
+    # owner ruling 2026-12-12) — so the `core:` index form falls through to the
+    # bare cross-pack scan. Without it the declaration is unreachable from the
+    # spelling the classifier actually emits (`core:rule`), i.e. declared-but-inert
+    # enforcement. Every other unknown namespace keeps the #2030 hard-warn, because
+    # a stripped local there could mis-attribute on a collided bare name.
     if isinstance(kind, str) and ":" in kind:
         ns, _, local = kind.rpartition(":")
         if not local:
             return "warn"  # malformed: an empty local name never resolves
         pack = reg.get_pack(ns)
         if pack is None:
-            return "warn"
-        lv = pack.enforcement_for(local)
-        return lv if lv in VALID_LEVELS else "warn"
+            if ns != "core":
+                return "warn"
+            # ⛔ The "core" namespace must actually NAME a core kind. Membership is
+            # what makes the fold safe for a BARE-name cross-pack scan: the whole
+            # premise is "a bare core name is owned by exactly one kind" (#2786),
+            # and that premise says nothing about `core:incident` — `incident` is a
+            # `dev` kind, not a core one, so folding it would hand `dev`'s
+            # `incident: retry` to a name that is not core at all. Measured
+            # pre-gate: `core:incident`/`core:asset`/`core:useCase` all resolved
+            # `retry` off other packs' bare declarations while their bare names
+            # were deltas from CORE_KINDS, i.e. an unknown namespace silently
+            # attributing to a pack — the exact failure the `warn` default exists
+            # to prevent. `CORE_ALIASED_KINDS` is the constant that documents this
+            # equivalence (`core:` and bare spellings of one kind), so it is the
+            # membership test, not `CORE_KINDS`: the Subject kinds (`core:organization`,
+            # `core:team`, …) are legitimately spellable with the prefix and are only
+            # in the aliased set (#15707).
+            from tortoise.pack_registry import CORE_ALIASED_KINDS
+
+            if local not in CORE_ALIASED_KINDS:
+                return "warn"  # `core:`-prefixed, but not a core kind — hard-warn
+            kind = local  # core kind: fold to its bare name below
+        else:
+            lv = pack.enforcement_for(local)
+            return lv if lv in VALID_LEVELS else "warn"
     # Bare kind / relation / chain — the cross-pack max-severity scan.
     best = "warn"
     best_sev = 0

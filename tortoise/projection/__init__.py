@@ -19457,6 +19457,13 @@ class FalkorProjection(
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
         for _seq, _kind, _tev in sorted(concept_tag_timeline, key=lambda item: item[0]):
+            if _kind in ("tag", "untag"):
+                _elbl = _tev.get("entity_label") or _tev.get("entityLabel")
+                _eid = _tev.get("entity_id") or _tev.get("entityId") or _tev.get("id")
+                if isinstance(_elbl, str) and isinstance(_eid, str) and _hard_delete_suppresses(
+                    hard_delete_seqs, _eid, _elbl, _seq,
+                ):
+                    continue
             if _kind == "tag":
                 self._fold_entity_tagged(_tev)
             elif _kind == "untag":
