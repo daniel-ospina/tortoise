@@ -1391,6 +1391,77 @@ class TestGeo:
         assert notified == []
 
 
+class TestGeoLockDoesNotSpanTheStoreRoundTrip:
+    """#10720: ``_GEO_LOCK`` must NOT be held across the durable lookup.
+
+    The seen-countries lookup is a PostgREST round trip and the lock is
+    PROCESS-GLOBAL (``abuse._GEO_LOCK``), while BOTH per-request hooks ride the
+    SAME ``abuse`` offload pool (4 workers): REST through
+    ``hosted_api._telemetry_hook_off_loop`` and `/mcp` through
+    ``mcp_auth.OrgResolutionMiddleware.dispatch``. A lock spanning the network
+    call therefore lets ONE surface's cold tenant park every worker the OTHER
+    surface's hooks are queued on — the residual #10618 explicitly did not
+    cover.
+
+    The discriminator is a second org: a cold-cache lookup for ``other-org``
+    must complete WHILE ``slow-org`` is still inside its store call. On the
+    pre-#10720 shape that second lookup blocks on the process-global lock until
+    the first is released, so the bounded wait below expires.
+    """
+
+    def test_a_slow_cold_lookup_does_not_block_another_org(self, notified):
+        import threading
+
+        release = threading.Event()
+        entered = threading.Event()
+
+        class _SlowStore(MemoryAbuseStore):
+            released = False  # set by the slow branch; asserted in the body
+
+            def seen_countries(self, org_id: str) -> set[str]:
+                if org_id == "slow-org":
+                    entered.set()
+                    # ⛔ NOT an assert: ``_geo_seen_set`` wraps this call in
+                    # ``except Exception: return None`` (fail-open), so an
+                    # AssertionError raised HERE would be swallowed as a miss
+                    # and the test would then pass/fail for an unrelated
+                    # reason. Record the outcome; assert it in the test body.
+                    self.released = release.wait(30)
+                return super().seen_countries(org_id)
+
+        store = _SlowStore()
+        reset_geo_cache()
+        slow = threading.Thread(
+            target=check_new_country, args=("slow-org", "US", store),
+            daemon=True)
+        slow.start()
+        try:
+            assert entered.wait(10), "the slow cold lookup never started"
+            done = threading.Event()
+            answer: dict = {}
+
+            def _other() -> None:
+                answer["value"] = check_new_country("other-org", "DE", store)
+                done.set()
+
+            other = threading.Thread(target=_other, daemon=True)
+            other.start()
+            answered = done.wait(5.0)
+            assert answered, (
+                "a cold-cache geo lookup for a SECOND org did not complete "
+                "within 5 s while the first org was inside its store call — "
+                "_GEO_LOCK is held across the PostgREST round trip, so one "
+                "surface's cold tenant parks every worker the other "
+                "surface's per-request hooks ride (#10720)")
+            assert answer["value"] is True, answer
+        finally:
+            release.set()
+            slow.join(30)
+        assert store.released, (
+            "the slow lookup was never released within 30 s — harness defect, "
+            "so this run measured nothing")
+
+
 # ── Signal set (delta 14) ───────────────────────────────────────────────────
 
 class TestSignalSet:

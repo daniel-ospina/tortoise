@@ -4544,9 +4544,12 @@ _DREAM_QUEUE_TTL_S = 600
 # auth path (`first_api_call` and `_abuse_post_auth`, both awaited on every
 # authenticated request; they ride the bounded ``abuse`` lane now), which
 # shortens no fuse: the shared pool is still unbounded-wait and still
-# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side still
-# awaits `abuse.check_new_country` there (pre-existing, tracked as #10720) — so
-# read this as "one tenant moved", never "the hazard is gone". While `/health`
+# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side
+# awaited `abuse.check_new_country` there too until #10720 moved that hook onto
+# the bounded ``abuse`` lane; the shared-pool tenants left on this path are
+# fire-and-forget writes (`/v1/agent/signup/recover`'s
+# `record_recovery`/`check_new_country`) — so read this as "some tenants moved",
+# never "the hazard is gone". While `/health`
 # stays green by design (#2850), nothing would notice. That
 # is the #3060 starvation path relocated, not removed. Dream therefore gets its
 # OWN pool: it can only ever starve itself.
@@ -13282,113 +13285,52 @@ def _suspended_detail() -> dict:
 # rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
 # ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
 # refused submission is a notification lost for good), and ``check_new_country``
-# holds a PROCESS-GLOBAL lock across a PostgREST round trip, so a cold geo cache
-# — the first request after every restart — could have offered that stall the
-# capacity a billing notify needs. On their own pool the hooks can only ever
-# starve themselves.
+# does a PostgREST round trip on a cold geo cache (its lookup USED to span a
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# that round trip the capacity a billing notify needs. On their own pool the
+# hooks can only ever starve themselves.
 #
 # Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
 # the bound abandon only the AWAIT, so a submission still QUEUED when the bound
 # expires STILL RUNS, and the record lands later instead of vanishing. The only
 # real drop left is a genuinely REFUSED submission (the pool's backlog is
 # full), which is escalated to a rate-limited ERROR line
-# (``_log_abuse_offload_refused``) so a suppression is ATTRIBUTABLE — never
-# silent. That is deliberate: an attacker who can saturate the pool must not be
-# able to suppress their own velocity accounting INVISIBLY.
+# (``monitoring.log_abuse_hook_refused``) so a suppression is ATTRIBUTABLE —
+# never silent. That is deliberate: an attacker who can saturate the pool must
+# not be able to suppress their own velocity accounting INVISIBLY.
 #
 # The bound is short on purpose. These hooks are bookkeeping; a request must not
 # pay seconds for them, and because the bound is delivery-preserving a short one
 # costs LATENCY of the record, never the record itself.
-_ABUSE_OFFLOAD_TIMEOUT_S = 1.0
-
-#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor (#10618, the #4456
-#: shape). ONE saturation refuses a hook per request for EVERY tenant — the repo
-#: already ruled against per-drop alert amplification
-#: (``operator_alert._log_shed``), so the line is shed-logged: one per window is
-#: enough to see it.
-_ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
-#: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference point
-#: is undefined, so a fresh-boot clock would suppress every line).
-_LAST_ABUSE_REFUSED_LOG: float | None = None
-_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
-
-
-def _log_abuse_offload_refused(op: str) -> None:
-    """The rate-limited ERROR floor for a REFUSED hook (#10618).
-
-    Without it a refused submission is indistinguishable from routine
-    best-effort telemetry noise — a WARNING at most, and
-    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
-    outcome, neither of which says an abuse record was LOST for a request the
-    caller got a 200 for. Never raises (a reporting path must not become the
-    failure it reports).
-    """
-    global _LAST_ABUSE_REFUSED_LOG
-    with contextlib.suppress(Exception):
-        now = time.monotonic()
-        with _ABUSE_REFUSED_LOG_LOCK:
-            if (_LAST_ABUSE_REFUSED_LOG is not None
-                    and now - _LAST_ABUSE_REFUSED_LOG
-                    < _ABUSE_REFUSED_LOG_INTERVAL_S):
-                return
-            _LAST_ABUSE_REFUSED_LOG = now
-        _logger.error(
-            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
-            "offload seam — the abuse/activation record for this request was "
-            "DROPPED (the abuse pool's backlog is full), so velocity "
-            "accounting is missing a request it served. One line per %.0fs "
-            "window.",
-            op, _ABUSE_REFUSED_LOG_INTERVAL_S)
+#
+# ⛔ THE SEAM ITSELF IS NOT HERE ANY MORE (#10720): it moved to
+# ``monitoring.run_abuse_hook_off_loop`` because `/mcp` carries the SAME
+# per-request hook (``mcp_auth.OrgResolutionMiddleware.dispatch``'s R4 geo
+# check) and ``mcp_auth`` may not import this module — so a copy here would have
+# been two implementations of one contract, free to drift. The bound and the
+# refusal floor are read from ``monitoring`` directly; there is deliberately NO
+# ``_ABUSE_OFFLOAD_TIMEOUT_S`` / ``_log_abuse_offload_refused`` alias left here
+# — a value copy of the bound would be an inert knob (patching it no-ops) and a
+# function alias with no caller is dead surface a reader mistakes for the live
+# one.
 
 
 async def _telemetry_hook_off_loop(fn, *, op: str) -> None:
-    """Run ONE per-request telemetry hook on the BOUNDED ``abuse`` lane.
+    """Run ONE per-request abuse/activation hook on the BOUNDED ``abuse`` lane.
 
-    #10618: never the loop's shared default executor (``min(32, cpu+4)``,
-    unbounded wait — a stalled tenant there parks a request BEFORE its
-    handler). Three properties are deliberate:
+    #10618 built this seam for the REST hooks; #10720 gave it a second caller
+    (`/mcp`) and moved the implementation to ``monitoring`` so both surfaces
+    share ONE copy. See ``monitoring.run_abuse_hook_off_loop`` for the three
+    deliberate properties (``cancel_on_timeout=False`` delivery preservation, a
+    REPORTED refusal, and no per-call line for a bound miss) and for why the
+    callable is wrapped in ``monitoring.confine_context`` per submission.
 
-    * ``cancel_on_timeout=False`` (#4456) makes the short bound
-      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
-      still QUEUED when it expires STILL RUNS. A saturated pool delays the
-      record; it does not drop it.
-    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
-      and it is reported through ``_log_abuse_offload_refused`` (rate-limited)
-      instead of being swallowed.
-    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
-      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
-      authenticated request — under saturation that would be one WARNING per
-      request, exactly the per-drop amplification the refusal line sheds, and
-      it would bury the one line worth reading. ``run_control_plane_call``
-      still records the miss on the ``bound_miss_running`` outcome and
-      attributes the abandoned work's eventual result (#4456), so nothing is
-      invisible — it is simply metered instead of shouted.
-
-    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
-    under a FRESH COPY of the submitting context (``monitoring.confine_context``,
-    wrapped per submission because the wrapper binds the context it was created
-    with — #10612/#10642). That reproduces the ``asyncio.to_thread`` copy the
-    hooks relied on (a request's ContextVars are still visible inside the hook)
-    and guarantees a ContextVar set there cannot leak into the NEXT request the
-    worker serves — the same rule ``_graph_offload`` follows. None of today's
-    hook callables touches a ContextVar; this keeps that from becoming a silent
-    trap if one ever does.
-
-    A raise from the callable ITSELF still propagates to the caller's own guard
-    — same as the direct ``to_thread``/``await`` it replaces.
-    ``CancelledError`` is a ``BaseException`` and is untouched.
+    ⛔ Reached through the MODULE (``_monitoring.``), not a from-import binding:
+    a module-level name is captured at import, so a test that patches the seam
+    on ``monitoring`` would not reach this delegation and nothing could assert
+    it (``_monitoring`` is the #2924 call-time-read alias for the same reason).
     """
-    from tortoise.monitoring import ControlPlaneOffloadError
-    try:
-        await run_control_plane_call(
-            confine_context(fn), op=op, pool="abuse",
-            timeout=_ABUSE_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
-    except ControlPlaneOffloadError as exc:
-        if exc.refused:
-            _log_abuse_offload_refused(op)
-        # A bound miss is not a drop: the queued submission still runs and the
-        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
-        # callback). Deliberately no per-call line (#10618 review P2).
+    await _monitoring.run_abuse_hook_off_loop(fn, op=op)
 
 
 def _abuse_post_auth_sync(method: str, headers: dict, org: dict) -> None:
@@ -30866,6 +30808,64 @@ def _open_record():
     return open_record()
 
 
+def _record_session_turn_ids(session_id: str,
+                             tenant: tuple[str, str]) -> list[str] | None:
+    """EVERY turn id the RECORD holds for this session — the delete path's set.
+
+    #10297: `_delete_session_sync` derived its delete set from a GRAPH walk
+    (`MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p`), and since
+    #10000 a record-armed capture writes NO turn node at all (`sdk.py:4212`,
+    `if not _record_first:` — the graph batch is the arm where the graph is the
+    store). So on an armed deployment that walk returns an empty set, no
+    `EntityMutated op=delete` was emitted for a turn, and the turn rows in
+    `public.point` (`cache_tier='record_only'`, written by
+    `record_projection._turn_row_statements`) survived their session's delete —
+    with no FK to `public.session` to cascade them. `record_read.session_text`
+    then still served the transcript of a session the user deleted, because it
+    answers `None` only when BOTH halves are empty.
+
+    ⛔ IT ASKS THE STORE THAT HOLDS THE ROWS. The ids come from the record's own
+    reader (:func:`record_read.turn_keys_at_or_above`), never from a stored
+    count or an id-space `range()`: that reader exists precisely because a bound
+    derived from a stored integer is an allocation sized by a number nothing
+    validates (#10021 review P2, CWE-407/CWE-770). ``first_index=0`` is the
+    whole session — a turn index is ``[0-9]+``, so 0 IS the floor.
+
+    ``None`` — not ``[]`` — when the record cannot be asked, on the same
+    distinction every other record read in this module keeps: ``[]`` is the
+    clean answer "this session holds no turn row", ``None`` means the delete
+    could not look, and the residue is reported HERE (the one WARNING below) —
+    not by any caller, which treats ``None`` and ``[]`` alike. It never raises:
+    the graph destruction the caller has already performed is not reversible, so
+    a record outage must not turn a served delete into a 500.
+    """
+    if not session_id:
+        return None
+    conn = None
+    try:
+        # ⛔ THE UNPACK IS INSIDE THE GUARD: a tenant that is not a 2-sequence
+        # would raise `ValueError`/`TypeError` straight through the delete path
+        # otherwise, which is the 500-after-destruction this docstring forbids.
+        # "It never raises" now holds of the whole body, not of the part below
+        # (`hosted_api` step 3b already guards ITS call the same way).
+        org_id, graph_id = tenant
+        conn = _open_record()
+        return list(_record_read.turn_keys_at_or_above(
+            conn, org_id=org_id, graph_id=graph_id, session_id=session_id,
+            first_index=0))
+    except Exception:  # noqa: BLE001, RUF100
+        _logger.warning(
+            "could not read the record's turn rows for session %s — the delete "
+            "removed the session but its record turn rows may survive, and "
+            "the record is the system of record (#10297)",
+            session_id, exc_info=True)
+        return None
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
 @app.get("/v1/sessions/{session_id}")
 async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
@@ -32513,6 +32513,62 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         for _row in deleted_point_rows:
             if _row and _row[0]:
                 sdk._journal_entity_mutation("Point", _row[0], "delete")
+
+        # 3b) #10297: the turns the RECORD holds — the half the walk above can
+        #     no longer see. An armed capture writes no turn node (#10000), so
+        #     its transcript lives ONLY as `public.point` rows at
+        #     `cache_tier='record_only'`, and those rows have no FK to
+        #     `public.session` to cascade. Without a removal record they outlive
+        #     their session — and `record_read.session_text` / §9.4's
+        #     `source_narrative` keep answering with the raw turns of a session
+        #     the user deleted (the state `record_projection._narrative_statements`
+        #     says must not exist).
+        #
+        #     WHICH STORE, AND UNDER WHICH TENANT, IS NOT DECIDED HERE:
+        #     `_record_tenant_for_read` is the ONE declaration the capture writer
+        #     and the detail read already ask, and it answers `None` on a lane
+        #     whose turns are in the graph — where the statements above are
+        #     already the whole answer. Asking it inside this worker thread keeps
+        #     its reads off the event loop.
+        #
+        #     THE RECORD IS A HARD DELETE, NOT A DEMOTE (#10067): `cache_tier` is
+        #     deliberately not passed. `_journal_turn_removal` (the CAPTURE-side
+        #     surplus sweep) demotes, because there the graph copy is what goes
+        #     and the record keeps the row; here the session itself is gone, so
+        #     the row goes with it — the same `EntityMutated` op=delete the sweep
+        #     already emits for a record-held turn.
+        #
+        #     Deduped against the walk's own result: a PRE-#10000 session's turns
+        #     ARE graph nodes, so they were just journaled above, and a second
+        #     record for the same id would be a peer record for one removal.
+        #
+        #     THE DECLARATION IS INSIDE THE FAIL-SOFT ARM TOO. The tenant door
+        #     (`_record_tenant_for_read`) asks `record_holds_turns`, which
+        #     resolves the journal key and the tenant — a record-shaped read that
+        #     can raise — and it runs AFTER steps 2-3 have already destroyed and
+        #     journaled the Points. A raise there would 500 a delete whose graph
+        #     half is done (a retry completes, so this is not data loss, but it
+        #     is the same avoidable failure R2 forbids for the turn read).
+        #     `get_session_detail` can call the door unguarded because a failing
+        #     READ there has nothing irreversible behind it; this path does.
+        try:
+            _record_tenant = _record_tenant_for_read(org)
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "could not resolve which store holds session %s's turns — the "
+                "delete removed the session from the graph, but any turn rows "
+                "the record holds may survive (#10297)",
+                session_id, exc_info=True)
+            _record_tenant = None
+        if _record_tenant is not None:
+            _named = {r[0] for r in deleted_point_rows if r and r[0]}
+            _record_turn_ids = _record_session_turn_ids(session_id,
+                                                        _record_tenant)
+            for _tid in _record_turn_ids or ():
+                if _tid in _named:
+                    continue
+                _named.add(_tid)
+                sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
