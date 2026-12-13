@@ -410,6 +410,37 @@ def _mint_subject_stub(g, name: str) -> tuple[int, str] | None:
         return (rows[0][0], str(rows[0][1]) if rows[0][1] else name)
 
 
+def _resolve_source_kind_concept_id(g: Any, raw_kind: str | None) -> str | None:
+    """Resolve *raw_kind* against source kinds using registry/graph ConceptCache."""
+    if not isinstance(raw_kind, str) or not raw_kind.strip():
+        return None
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    reg_cc = None
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        reg = _get_registry()
+        if reg is not None:
+            reg_cc = reg.concept_cache
+    except Exception:
+        reg_cc = None
+    cid = resolve_kind_concept_id(
+        raw_kind, table="source", concept_cache=reg_cc, fallback_to_other=False,
+    )
+    if cid is not None or g is None:
+        return cid
+    try:
+        from tortoise.concept_cache import ConceptCache
+
+        graph_cc = ConceptCache.load_from_graph(g)
+    except Exception:
+        return None
+    return resolve_kind_concept_id(
+        raw_kind, table="source", concept_cache=graph_cc, fallback_to_other=False,
+    )
+
+
 def _mint_source_stub(
     g, url: str, source_kind: str | None = None, now: str | None = None,
 ) -> str | None:
@@ -467,9 +498,7 @@ def _mint_source_stub(
     # `raw_url` is the ALIAS to record: the caller's spelling, or the node's own
     # url when the caller named it by its identity (never the id — an identity
     # is not a spelling; see `source_identity.SourceKey.alias`).
-    from tortoise.skos_kind_resolver import resolve_kind_concept_id
-
-    _sk_cid = resolve_kind_concept_id(source_kind, table="source", fallback_to_other=False)
+    _sk_cid = _resolve_source_kind_concept_id(g, source_kind)
     params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
               "sk": source_kind, "kcid": _sk_cid, "now": now or _now_iso()}
     ep_clause = ""
@@ -3231,11 +3260,13 @@ class _EdgeHandlers:
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
             return
         canonical = normalize_source_url(key)
-        from tortoise.skos_kind_resolver import resolve_kind_concept_id
-
-        _sk_cid = resolve_kind_concept_id(
-            source_kind or "document", table="source", fallback_to_other=False,
-        )
+        _resolver = getattr(self, "_resolve_live_kind_concept_id", None)
+        if callable(_resolver):
+            _sk_cid = _resolver(
+                source_kind or "document", table="source", fallback_to_other=False,
+            )
+        else:
+            _sk_cid = _resolve_source_kind_concept_id(self.g, source_kind or "document")
         self.g.query(
             "MERGE (s:Source {id:$id}) "
             "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "

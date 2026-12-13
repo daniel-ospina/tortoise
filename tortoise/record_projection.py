@@ -6147,8 +6147,24 @@ def _op_dispatch_statements(
                 "graph's own fold does not read (#4769) and which would leave "
                 "the two stores disagreeing with no error at any layer. "
                 "Refusing here instead of emitting a 0-effect patch.")
-        return [_patch_statement(org_id, graph_id, node, key, col_values, tail,
-                                 match=match)]
+        predicate = " OR ".join(f"{c} = %s" for c in match)
+        if len(match) > 1:
+            predicate = f"({predicate})"
+        src_key_select = (
+            f"SELECT node_key FROM public.{node.table} "
+            f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
+        )
+        src_params: tuple[Any, ...] = (org_id, graph_id, *([key] * len(match)))
+        return [
+            _patch_statement(org_id, graph_id, node, key, col_values, tail, match=match),
+            *_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                kcid=col_values.get("kind_concept_id"),
+                gcid=col_values.get("genre_concept_id"),
+                src_key_select=src_key_select,
+                src_params=src_params,
+            ),
+        ]
     raise RecordProjectionError(
         f"EntityMutated op={op!r} is neither patched nor deleted nor declared "
         "refused — an undeclared op is the silent-skip defect"
@@ -7705,7 +7721,6 @@ def _skos_mutation_statements(
                 "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s) "
                 "ORDER BY (node_key = %s) DESC, node_key COLLATE \"C\" LIMIT 1"
             )
-            src_subquery = f"({src_key_select}) src"
             src_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id, entity_id)
         else:
             where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
@@ -7714,43 +7729,17 @@ def _skos_mutation_statements(
                 "SELECT node_key FROM public.node_identity "
                 "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s"
             )
-            src_subquery = f"({src_key_select}) src"
             src_params = (org_id, graph_id, entity_label, entity_id)
         stmts.append(Statement(
             f"UPDATE public.{table} SET {', '.join(set_clauses)} {where_sql}",
             (*update_params, *where_params),
         ))
-        for rel_type, cid_val in (
-            ("HAS_KIND", kcid),
-            ("HAS_GENRE", gcid if table == "source" else None),
-        ):
-            if not cid_val:
-                continue
-            stmts.append(Statement(
-                "DELETE FROM public.relation "
-                "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
-                "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
-                f"AND src_key IN ({src_key_select})",
-                (
-                    org_id, graph_id, rel_type, entity_label, cid_val,
-                    *src_params,
-                ),
-            ))
-            stmts.append(Statement(
-                "INSERT INTO public.relation "
-                "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
-                f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
-                f"FROM {src_subquery}, "
-                "(SELECT node_key FROM public.concept "
-                "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
-                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
-                "tgt_label, tgt_key, idx) DO NOTHING",
-                (
-                    org_id, graph_id, rel_type, entity_label,
-                    *src_params,
-                    org_id, graph_id, cid_val,
-                ),
-            ))
+        stmts.extend(_kind_concept_relation_statements(
+            org_id, graph_id, table, entity_label,
+            kcid=kcid, gcid=gcid,
+            src_key_select=src_key_select,
+            src_params=src_params,
+        ))
         return stmts
 
     raise RecordProjectionError(f"unknown SKOS mutation action {action!r}")
@@ -7763,6 +7752,56 @@ _LEGACY_KIND_COLUMN_BY_TABLE: dict[str, str] = {
     "event": "event_kind",
     "source": "source_kind",
 }
+
+
+def _kind_concept_relation_statements(
+    org_id: str,
+    graph_id: str,
+    table: str,
+    entity_label: str,
+    *,
+    kcid: Any,
+    gcid: Any,
+    src_key_select: str,
+    src_params: tuple[Any, ...],
+) -> list[Statement]:
+    """Emit idempotent ``HAS_KIND`` / ``HAS_GENRE`` ``public.relation`` statements."""
+    if table not in _LEGACY_KIND_COLUMN_BY_TABLE:
+        return []
+    stmts: list[Statement] = []
+    for rel_type, cid_val in (
+        ("HAS_KIND", kcid if isinstance(kcid, str) and kcid.strip() else None),
+        ("HAS_GENRE", gcid if table == "source" and isinstance(gcid, str) and gcid.strip() else None),
+    ):
+        if not cid_val:
+            continue
+        cid_clean = cid_val.strip()
+        stmts.append(Statement(
+            "DELETE FROM public.relation "
+            "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
+            "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
+            f"AND src_key IN ({src_key_select})",
+            (
+                org_id, graph_id, rel_type, entity_label, cid_clean,
+                *src_params,
+            ),
+        ))
+        stmts.append(Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
+            f"FROM ({src_key_select}) src, "
+            "(SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO NOTHING",
+            (
+                org_id, graph_id, rel_type, entity_label,
+                *src_params,
+                org_id, graph_id, cid_clean,
+            ),
+        ))
+    return stmts
 
 
 def _record_concept_cache() -> Any:
@@ -7785,10 +7824,11 @@ def _inject_kind_concept_columns(
 ) -> None:
     """Dual-write deterministic ``kind_concept_id`` / ``genre_concept_id`` (#15783).
 
-    Populates the FK/column from legacy ``*kind`` strings when the journal
-    payload does not already carry ``kindConceptId`` / ``genreConceptId``.
-    Consults loaded ``PackRegistry.concept_cache`` first for custom-pack kinds;
-    unrecognized non-empty legacy kind strings fall back to ``core:other``.
+    Populates the column from legacy ``*kind`` strings when the journal payload
+    does not already carry ``kindConceptId`` / ``genreConceptId``. Consults
+    loaded ``PackRegistry.concept_cache`` for custom-pack kinds; unrecognized
+    legacy strings resolve to ``None`` (``fallback_to_other=False``), matching
+    the live FalkorDB writers.
     """
     tbl_cols = columns.get(table, frozenset())
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
@@ -7801,6 +7841,7 @@ def _inject_kind_concept_columns(
             if isinstance(raw_kind, str) and raw_kind.strip():
                 resolved = resolve_kind_concept_id(
                     raw_kind, table=table, concept_cache=reg_cc,
+                    fallback_to_other=False,
                 )
                 if resolved is not None:
                     col_values["kind_concept_id"] = resolved
@@ -7814,6 +7855,7 @@ def _inject_kind_concept_columns(
             if isinstance(raw_genre, str) and raw_genre.strip():
                 resolved_genre = resolve_kind_concept_id(
                     raw_genre, table="document", concept_cache=reg_cc,
+                    fallback_to_other=False,
                 )
                 if resolved_genre is not None:
                     col_values["genre_concept_id"] = resolved_genre
@@ -8163,12 +8205,34 @@ def _declared_mutations(
             # refuses mid-transaction.
             if "id" in columns.get("source", frozenset()):
                 col_values["id"] = resolved_key
+        if isinstance(resolved_key, _SqlExpr):
+            _node_src_select = (
+                f"SELECT node_key FROM public.{node.table} "
+                "WHERE org_id = %s AND graph_id = %s "
+                f"AND node_key = {resolved_key.sql}"
+            )
+            _node_src_params: tuple[Any, ...] = (
+                org_id, graph_id, *resolved_key.params,
+            )
+        else:
+            _node_src_select = (
+                f"SELECT node_key FROM public.{node.table} "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+            )
+            _node_src_params = (org_id, graph_id, resolved_key)
         return [
             _identity_statement(org_id, graph_id, node, resolved_key),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
                               tail),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
+            *_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                kcid=col_values.get("kind_concept_id"),
+                gcid=col_values.get("genre_concept_id"),
+                src_key_select=_node_src_select,
+                src_params=_node_src_params,
+            ),
             *_envelope_relation_statements(
                 org_id, graph_id, record, record_type, key, columns, refused),
             # AND the edges this record's own PROPERTIES derive (R5 class 1).
@@ -8217,7 +8281,23 @@ def _declared_mutations(
                                             # property, so the column must
                                             # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
                                             patch=True)
-        return [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+        if record_type == "PointRevised":
+            _inject_kind_concept_columns(
+                node.table, col_values, columns, only_if_legacy_present=True,
+            )
+            stmts = [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
+            stmts.extend(_kind_concept_relation_statements(
+                org_id, graph_id, node.table, node.label,
+                kcid=col_values.get("kind_concept_id"),
+                gcid=None,
+                src_key_select=(
+                    f"SELECT node_key FROM public.{node.table} "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+                ),
+                src_params=(org_id, graph_id, key),
+            ))
+        return stmts
     if isinstance(effect, NodeDelete):
         node = effect.node
         key = _key_value(node, record, effect.key_from)

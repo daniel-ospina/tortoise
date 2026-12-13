@@ -728,18 +728,119 @@ def test_falkor_projection_dual_write_parity_and_record_projection() -> None:
             else {}
         )
 
-    # Unrecognized objectKind on ObjectRegistered gets core:other deterministic concept ID
+    # Unrecognized objectKind on ObjectRegistered omits kind_concept_id (fallback_to_other=False),
+    # matching the live FalkorDB writer (_resolve_live_kind_concept_id(..., fallback_to_other=False)).
     unknown_stmt = next(
         s for s in plan_stmts
         if "public.object" in s.sql and _col_map(s).get("id") == "obj_unknown"
     )
-    assert _col_map(unknown_stmt)["kind_concept_id"] == CORE_OTHER_CONCEPT_ID
-    # Customer Subject gets core:subjectTypes concept ID
+    assert _col_map(unknown_stmt).get("kind_concept_id") is None
+    assert not any(
+        "public.relation" in s.sql and "HAS_KIND" in s.params and "obj_unknown" in s.params
+        for s in rp.mutations_for(events[1], org_id="o1", graph_id="g1")
+    )
+    # Recognized objectKind on ObjectRegistered sets kind_concept_id AND emits HAS_KIND DELETE+INSERT.
+    bug_obj_stmts = rp.mutations_for(events[0], org_id="o1", graph_id="g1")
+    bug_stmt = next(s for s in bug_obj_stmts if "public.object" in s.sql)
+    assert _col_map(bug_stmt)["kind_concept_id"] == _cid("core:objectTypes", "dev:bug")
+    assert any(
+        "DELETE FROM public.relation" in s.sql and "HAS_KIND" in s.params
+        for s in bug_obj_stmts
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:objectTypes", "dev:bug") in s.params
+        for s in bug_obj_stmts
+    )
+    # Customer Subject gets core:subjectTypes concept ID + HAS_KIND relation
     cust_stmt = next(
         s for s in plan_stmts
         if "public.subject" in s.sql and _col_map(s).get("id") == "subj_1"
     )
     assert _col_map(cust_stmt)["kind_concept_id"] == _cid("core:subjectTypes", "product-strategy:customer")
+    # SourceCreated with recognized sourceKind + documentKind emits both HAS_KIND and HAS_GENRE
+    src_stmts = rp.mutations_for(events[5], org_id="o1", graph_id="g1")
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:sourceTypes", "core:document") in s.params
+        for s in src_stmts
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_GENRE" in s.params
+        and _cid("core:documentGenres", "dev:apiSpec") in s.params
+        for s in src_stmts
+    )
+    # EntityMutated with recognized vs unrecognized objectKind
+    em_recognized = rp.mutations_for(
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Object",
+            "id": "obj_1",
+            "state": {"objectKind": "budget"},
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.object" in s.sql and _cid("core:objectTypes", "core:budget") in s.params
+        for s in em_recognized
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:objectTypes", "core:budget") in s.params
+        for s in em_recognized
+    )
+    em_unrecognized = rp.mutations_for(
+        {
+            "type": "EntityMutated",
+            "op": "revise",
+            "label": "Object",
+            "id": "obj_1",
+            "state": {"objectKind": "mysteryUnmappedKind"},
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert not any("public.relation" in s.sql for s in em_unrecognized)
+    # DocumentCreated with recognized documentKind emits HAS_GENRE
+    doc_stmts = rp.mutations_for(
+        {
+            "type": "DocumentCreated",
+            "id": "https://example.com/brief.md",
+            "url": "https://example.com/brief.md",
+            "documentKind": "brief",
+            "title": "Q4 Brief",
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_GENRE" in s.params
+        and _cid("core:documentGenres", "core:brief") in s.params
+        for s in doc_stmts
+    )
+    # PointRevised emits HAS_KIND when pointKind/kindConceptId changes, and omits it for content-only edits
+    pr_kind = rp.mutations_for(
+        {"type": "PointRevised", "id": "pt_1", "pointKind": "observation"},
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.point" in s.sql and _cid("core:pointTypes", "core:observation") in s.params
+        for s in pr_kind
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql and "HAS_KIND" in s.params
+        and _cid("core:pointTypes", "core:observation") in s.params
+        for s in pr_kind
+    )
+    pr_content_only = rp.mutations_for(
+        {"type": "PointRevised", "id": "pt_1", "new_content": "Updated claim"},
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert not any("public.relation" in s.sql for s in pr_content_only)
     # EntityKindSet produces object kind_concept_id UPDATE + HAS_KIND public.relation upsert
     eks_stmts = rp.mutations_for(events[-1], org_id="o1", graph_id="g1")
     assert any(

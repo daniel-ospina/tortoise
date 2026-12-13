@@ -417,10 +417,6 @@ _STATED_OTHER_WRITERS = {
     "_sync_tags":
         "`TAGGED` edges + a `:Tag` MERGE, written from `create_point`'s own "
         "declared scope",
-    "_fold_concept_linked":
-        "SKOS Concept graph edge fold (`BROADER`/`RELATED`/`EXACT_MATCH` in "
-        "`projection/edges.py`, #15781); runs inside `_live_write_scope` / "
-        "`_replay_write_scope` in `projection/__init__.py`",
 }
 
 _WRITE_KEYWORDS = ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE ")

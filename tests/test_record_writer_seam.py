@@ -358,7 +358,7 @@ def test_the_derived_columns_are_the_plans_own_binding(
     object_upsert = next(
         (sql, params) for sql, params in conn.statements()
         if sql.startswith("INSERT INTO public.object"))
-    assert "object_kind, kind_concept_id, embedding, props" in object_upsert[0]
+    assert "object_kind, embedding, props" in object_upsert[0]
     assert object_upsert[1][-2] is not None
     # …and it is NOT merged into `props` (record_projection's "bound AFTER the
     # split" rule): the column carries it, the snapshot does not.

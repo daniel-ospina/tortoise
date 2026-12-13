@@ -26,7 +26,7 @@ BEGIN
         FROM pg_constraint
         WHERE conrelid = 'public.concept'::regclass
           AND contype = 'c'
-          AND pg_get_constraintdef(oid) LIKE '%status%'
+          AND conname = 'concept_status_check'
     LOOP
         EXECUTE format('ALTER TABLE public.concept DROP CONSTRAINT %I', _c.conname);
     END LOOP;

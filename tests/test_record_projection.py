@@ -749,8 +749,11 @@ def test_identity_row_precedes_its_node_row():
         org_id="o", graph_id="g",
     )
     kinds = ["identity" if "public.node_identity" in s.sql else
+             "relation" if "public.relation" in s.sql else
              "point" if "public.point" in s.sql else "journal" for s in plan]
-    assert kinds == ["identity", "point", "journal"]
+    assert kinds[:2] == ["identity", "point"]
+    assert kinds[-1] == "journal"
+    assert all(k == "relation" for k in kinds[2:-1])
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -777,7 +780,8 @@ _TURN_RECORD = {
 
 def _relation_statements(record: dict[str, Any]) -> list[rp.Statement]:
     return [s for s in rp.mutations_for(record, org_id="org-a", graph_id="g1")
-            if s.sql.startswith("INSERT INTO public.relation")]
+            if s.sql.startswith("INSERT INTO public.relation")
+            and not (len(s.params) > 2 and s.params[2] in ("HAS_KIND", "HAS_GENRE"))]
 
 
 def test_a_capture_turn_lands_its_CONTAINS_relation_after_the_point_identity():
@@ -1283,9 +1287,15 @@ def test_a_point_lands_its_extractedFrom_relation_after_the_point_identity():
         kinds.append("identity" if "public.node_identity" in sql else
                      "relation" if "public.relation" in sql else
                      "point" if "public.point" in sql else "journal")
-    assert kinds == ["identity", "point", "relation", "journal"], kinds
+    assert kinds[:2] == ["identity", "point"], kinds
+    assert kinds[-1] == "journal", kinds
+    assert "relation" in kinds[2:-1] and all(k == "relation" for k in kinds[2:-1]), kinds
 
-    relation = plan[2]
+    relation = next(
+        s for s in plan
+        if s.sql.startswith("INSERT INTO public.relation")
+        and len(s.params) > 2 and s.params[2] == "extractedFrom"
+    )
     assert relation.params[:6] == ("org-a", "g1", "extractedFrom", "Point",
                                    "Source", 0), relation.params
     # The TARGET resolves the way `_mint_source_stub` does, and NOT on the `id`
