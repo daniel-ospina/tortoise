@@ -421,8 +421,6 @@ _STATED_OTHER_WRITERS = {
         "from callers' declared `_live_write_scope` or replay",
     "_fold_concept_linked":
         "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
-    "_fold_entity_tagged":
-        "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
 }
 
 _WRITE_KEYWORDS = ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE ")

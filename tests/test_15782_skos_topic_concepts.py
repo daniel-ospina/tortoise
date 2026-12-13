@@ -495,12 +495,36 @@ def test_dream_consolidate_topics_merges_runtime_and_protects_governed_and_core(
             for p in gov_res["merge_proposals"]
         )
 
-        # Standard dream_all preserves DE2E-1/I1 return shape.
-        ep_res = sdk._get_dreamer().dream_all()
+        # Standard dream_all triggers consolidate_topics() while preserving DE2E-1/I1 return shape.
+        dreamer = sdk._get_dreamer()
+        ep_res = dreamer.dream_all()
         assert set(ep_res) == {
             "batches", "total_affected", "converged_all",
             "scanned_count", "budget_used", "truncated",
         }
+        assert dreamer._last_topic_consolidation is not None
+        assert dreamer._last_topic_consolidation["governance_mode"] == "governed"
+
+        # Switching back to open mode: dream_all() automatically consolidates duplicates in _concept_vectors.
+        with _replay_write_scope():
+            proj.apply({
+                "type": "ConceptSchemeUpserted",
+                "id": DEFAULT_TOPIC_SCHEME_ID,
+                "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "role": "topic",
+                "governance_mode": "open",
+                "title": "Topics",
+            })
+        sdk._concept_vectors = {c_dup_a: _unit_vec(5), c_dup_b: _unit_vec(5, mix=(6, 0.08))}
+        ep_res_open = dreamer.dream_all()
+        assert set(ep_res_open) == {
+            "batches", "total_affected", "converged_all",
+            "scanned_count", "budget_used", "truncated",
+        }
+        assert any(
+            {m["source_id"], m["target_id"]} == {c_dup_a, c_dup_b}
+            for m in (dreamer._last_topic_consolidation or {}).get("merged", [])
+        )
     finally:
         sdk.close()
 
@@ -877,5 +901,21 @@ def test_review_regressions_point_secondary_key_legacy_tag_gc_and_search(tmp_pat
         assert proj.g.ro_query("MATCH (t:Tag {name:'SharedLegacy'}) RETURN count(t)").result_set[0][0] == 1
         sdk._update_point(p2["id"], tags=[])
         assert proj.g.ro_query("MATCH (c:Concept {prefLabel:'TopicAlpha'}) RETURN count(c)").result_set[0][0] == 1
+
+        # [P3] merge_concept removes superseded source slug from _concepts_by_scheme_slug.
+        mc = ConceptCache()
+        s = mc.upsert_scheme(
+            scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+            slug=DEFAULT_TOPIC_SCHEME_SLUG,
+            role="topic",
+            governance_mode="open",
+            title="Topics",
+        )
+        c1 = mc.upsert_concept(scheme_id=s.id, slug="src-topic", pref_label="Src Topic", origin="runtime")
+        c2 = mc.upsert_concept(scheme_id=s.id, slug="tgt-topic", pref_label="Tgt Topic", origin="runtime")
+        assert (s.id, "src-topic") in mc._concepts_by_scheme_slug
+        mc.merge_concept(c1.id, c2.id)
+        assert (s.id, "src-topic") not in mc._concepts_by_scheme_slug
+        assert mc._concepts_by_scheme_slug.get((s.id, "tgt-topic")) == c2.id
     finally:
         sdk.close()

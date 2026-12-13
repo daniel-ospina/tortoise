@@ -17457,7 +17457,6 @@ class TortoiseSDK:
         entity_id: str,
         tags,
         *,
-        sweep_orphans: bool = False,
         emit: bool = False,
         allow_llm: bool = True,
     ) -> dict:
@@ -17480,7 +17479,7 @@ class TortoiseSDK:
             ).result_set
         if not (exists_rows and exists_rows[0] and int(exists_rows[0][0]) > 0):
             return proj._sync_entity_tags(
-                entity_label, entity_id, tags, sweep_orphans=sweep_orphans,
+                entity_label, entity_id, tags,
             )
 
         concept_map, skos_events = self._resolve_tags_for_sync(
@@ -17491,7 +17490,6 @@ class TortoiseSDK:
                 entity_label,
                 entity_id,
                 tags,
-                sweep_orphans=sweep_orphans,
                 concept_map=concept_map,
             )
         if emit:
@@ -17499,15 +17497,14 @@ class TortoiseSDK:
         return res
 
     def _sync_tags(self, proj: FalkorProjection, pid: str, tags,
-                   *, sweep_orphans: bool = False,
-                   concept_map: dict | None = None) -> dict:
+                   *, concept_map: dict | None = None) -> dict:
         """Reconcile TAGGED edges for a point against SKOS Topic Concepts (#485, #15782)."""
         if concept_map is not None:
             return proj._sync_tags(
-                pid, tags, sweep_orphans=sweep_orphans, concept_map=concept_map,
+                pid, tags, concept_map=concept_map,
             )
         return self._sync_entity_tags(
-            proj, "Point", pid, tags, sweep_orphans=sweep_orphans, emit=False,
+            proj, "Point", pid, tags, emit=False,
         )
 
     # ── Events: cursor-based poll (Task 5) ────────────────────────────
@@ -27386,7 +27383,6 @@ class TortoiseSDK:
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
         if "tags" in props:
-            _sync_attempts = 0
             _sync_raw_tags = props["tags"] or []
             _sync_state: dict = {
                 "concept_map": None,
@@ -27419,11 +27415,8 @@ class TortoiseSDK:
                 _sync_state["wanted_cids"] = None
 
             def _sync() -> None:
-                nonlocal _sync_attempts
-                _sync_attempts += 1
                 _sync_state["res"] = self._sync_tags(
                     proj, id, _sync_raw_tags,
-                    sweep_orphans=_sync_attempts > 1,
                     concept_map=_sync_state["concept_map"],
                 )
 

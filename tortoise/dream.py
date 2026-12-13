@@ -859,6 +859,7 @@ class Dreamer:
         if not anchors:
             self._last_belief_write_count = 0
             self._last_affected_claims = set()
+            self._run_topic_consolidation_safely()
             return {"batches": 0, "total_affected": 0, "converged_all": True,
                     "scanned_count": 0, "budget_used": 0,
                     "truncated": False}
@@ -961,6 +962,8 @@ class Dreamer:
                     set(getattr(self, "_last_affected_claims", set()) or set())
                     | _trivially_stamped
                 )
+        if converged_all and not truncated:
+            self._run_topic_consolidation_safely()
         return {
             "batches": batches,
             "total_affected": len(total_affected),
@@ -971,6 +974,17 @@ class Dreamer:
         }
 
     # ── Non-EP Topic Concept Consolidation (#15782) ────────────────
+
+    def _run_topic_consolidation_safely(self) -> dict | None:
+        """Best-effort topic consolidation run from ``dream_all`` without altering EP return shape."""
+        try:
+            res = self.consolidate_topics()
+        except Exception:
+            # Non-EP topic pass must never fail EP stabilization.
+            _log.debug("dream_all consolidate_topics failed; continuing", exc_info=True)
+            return None
+        self._last_topic_consolidation = res
+        return res
 
     def consolidate_topics(
         self,

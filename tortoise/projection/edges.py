@@ -1965,7 +1965,6 @@ class _EdgeHandlers:
         point_id: str,
         tags,
         *,
-        sweep_orphans: bool = False,
         concept_map: dict | None = None,
     ) -> dict:
         """Reconcile ``TAGGED`` edges for a Point against SKOS Topic ``:Concept``s (#485, #15782).
@@ -1984,7 +1983,6 @@ class _EdgeHandlers:
             "Point",
             point_id,
             tags,
-            sweep_orphans=sweep_orphans,
             concept_map=concept_map,
         )
 
@@ -1994,7 +1992,6 @@ class _EdgeHandlers:
         entity_id: str,
         tags,
         *,
-        sweep_orphans: bool = False,  # kept for caller signature compatibility; OD-4 never GCs Concepts
         concept_map: dict | None = None,
     ) -> dict:
         """Reconcile ``TAGGED`` edges for any of the 5 core entity layers (#15782)."""
@@ -2006,7 +2003,6 @@ class _EdgeHandlers:
         )
         from tortoise.ids import deterministic_concept_id, normalize_tag_name
 
-        _ = sweep_orphans
         if entity_label not in TOPIC_ENTITY_LABELS:
             raise ValueError(f"unsupported entity label for TAGGED: {entity_label!r}")
         if not isinstance(tags, (list, tuple)):
@@ -2042,7 +2038,6 @@ class _EdgeHandlers:
 
         wanted_cids: list[str] = []
         wanted_cid_set: set[str] = set()
-        wanted_raw_labels: set[Any] = set()
 
         for tag in tags:
             if not isinstance(tag, (str, int, float, bool)):
@@ -2056,7 +2051,6 @@ class _EdgeHandlers:
             norm_slug = normalize_tag_name(tag)
             if not pref_label or not norm_slug:
                 continue
-            wanted_raw_labels.add(pref_label)
 
             rec = None
             if concept_map is not None:
@@ -3615,7 +3609,7 @@ class _EdgeHandlers:
 
     def _fold_entity_tagged(self, ev: dict) -> tuple[int, str]:
         """Fold ``EntityTagged`` onto ``(Entity)-[:TAGGED]->(:Concept)`` (#15782)."""
-        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS, _ro_query
         from tortoise.projection import _writable_id
 
         if not isinstance(ev, dict):
@@ -3634,8 +3628,9 @@ class _EdgeHandlers:
         # Follow supersededBy chain (up to 10 hops) so late-arriving tags land on survivor.
         resolved_cid = concept_id
         seen = {resolved_cid}
+        _ro_q = _ro_query(self.g)
         for _ in range(10):
-            row = self.g.ro_query(
+            row = _ro_q(
                 "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
                 params={"cid": resolved_cid},
             ).result_set

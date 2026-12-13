@@ -429,6 +429,8 @@ class ConceptCache:
             superseded_by=target_id,
             scheme_slug=src.scheme_slug,
         )
+        if self._concepts_by_scheme_slug.get((src.scheme_id, src.slug)) == source_id:
+            self._concepts_by_scheme_slug.pop((src.scheme_id, src.slug), None)
         self.invalidate()
         return updated_tgt
 
