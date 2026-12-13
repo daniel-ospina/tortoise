@@ -4940,11 +4940,18 @@ def write_live_record(record: Mapping[str, Any], *,
             # over — a replay neither arms a cursor nor gets past #9318's
             # collision refusal. Named and counted the same way (one counter, the
             # closed `write_failed` token), but with the READING that applies.
-            # ⛔ AND THE DRIVER CLASS RIDES WITH IT (#12822): the allocator STATE
-            # above is derived from the SQLSTATE, so publishing the class beside
-            # the token is what lets an operator confirm that derivation instead
-            # of trusting it — the datum the counter could not previously be
-            # asked for.
+            # ⛔ AND THE DRIVER CLASS RIDES WITH IT (#12822): publishing the class
+            # beside the token is what lets an operator see WHICH of the two
+            # refusals this was without reading the log — the datum the counter
+            # could not previously be asked for. ⚠️ It is not a read-back of the
+            # state above: `_allocator_refusal_cause` classifies by TYPE, not by
+            # SQLSTATE, so the two do not always agree in shape. On
+            # `PositionCollision` the allocator raises named `from exc`, so the
+            # chain reaches the driver's own coded frame (`UniqueViolation/23505`);
+            # on `CursorNotActive` nothing in the chain carries a code at all, and
+            # the token is the bare class — which is what
+            # `tests/test_14860_record_loss_vs_lag.py`'s allocator leg asserts.
+            # Do not restore a wording that promises a `class/SQLSTATE` pair here.
             _count_write_failure("write_failed", lost=journal_skipped,
                                  cause=_failure_cause(exc))
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
