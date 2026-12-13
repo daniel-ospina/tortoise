@@ -89,11 +89,11 @@ def mechanism_rel_type(op_type: str) -> str:
 #: Only epistemic factor edges carry EP belief messages; SKOS taxonomy edges are
 #: unconditionally EP-inert (#15781).
 EP_TRAVERSAL_RELS: frozenset[str] = frozenset({"IMPL", "NAND"})
-SKOS_INERT_RELS: frozenset[str] = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
+SKOS_INERT_RELS: frozenset[str] = frozenset({"BROADER", "RELATED", "EXACT_MATCH", "TAGGED"})
 
 
 def _validate_ep_rel(rel_type: str) -> str:
-    """Refuse a SKOS taxonomy edge as an EP message slot (#15781).
+    """Refuse a SKOS taxonomy edge as an EP message slot (#15781, #15782).
 
     ⛔ This is NOT an allowlist over ``EP_TRAVERSAL_RELS``, and the difference is
     load-bearing: ``mechanism_rel_type`` deliberately KEEPS an unknown ``op_type``'s
@@ -112,7 +112,7 @@ def _validate_ep_rel(rel_type: str) -> str:
     if rel_type in SKOS_INERT_RELS:
         raise ValueError(
             f"EP refuses the SKOS-inert relation type {rel_type!r}: BROADER/RELATED/"
-            "EXACT_MATCH are taxonomy edges, never epistemic factors"
+            "EXACT_MATCH/TAGGED are taxonomy edges, never epistemic factors"
         )
     return rel_type
 

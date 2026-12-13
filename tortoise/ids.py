@@ -342,3 +342,16 @@ def concept_id_for_origin(origin: str, scheme_slug: str, slug: str) -> str:
     if origin == "runtime":
         return mint_concept_id()
     raise ValueError(f"unsupported Concept origin {origin!r}")
+
+
+def normalize_tag_name(raw: object) -> str:
+    """Normalize a raw tag/topic label to its canonical lowercase slug form (#15782)."""
+    return " ".join(str(raw).strip().lower().split())
+
+
+def deterministic_tag_id(raw: object) -> str:
+    """Return the deterministic ``core:topics`` Concept ID for *raw* (#15782)."""
+    norm = normalize_tag_name(raw)
+    if not norm:
+        raise ValueError("tag name must be non-empty")
+    return deterministic_concept_id("core:topics", norm)

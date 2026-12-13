@@ -866,12 +866,14 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "EntityBindingRefused",
     "IngestStarted",
     "CalibrationRecorded",
-    # SKOS taxonomy (#15781, #15705 Phase 1)
+    # SKOS taxonomy (#15781, #15705 Phase 1 & Phase 2)
     "ConceptSchemeUpserted",
     "ConceptCreated",
     "ConceptUpdated",
     "ConceptSuperseded",
     "ConceptLinked",
+    "EntityTagged",
+    "EntityUntagged",
 })
 
 
@@ -2095,6 +2097,14 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "ConceptLinked": Mutation(
         SkosMutation("link_concept", table="relation"),
         note="#15781 — SKOS BROADER/RELATED/EXACT_MATCH edge in public.relation",
+    ),
+    "EntityTagged": Mutation(
+        SkosMutation("tag_entity", table="relation"),
+        note="#15782 — cross-layer Entity -[:TAGGED]-> Concept edge in public.relation",
+    ),
+    "EntityUntagged": Mutation(
+        SkosMutation("untag_entity", table="relation"),
+        note="#15782 — delete Entity -[:TAGGED]-> Concept edge from public.relation",
     ),
 }
 
@@ -7407,9 +7417,10 @@ def _skos_mutation_statements(
     action: str,
     record: Mapping[str, Any],
 ) -> list[Statement]:
-    """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked event."""
+    """Emit SQL statements for a SKOS ConceptScheme / Concept / ConceptLinked / TAGGED event."""
     from tortoise.concept_cache import (
         SKOS_REL_TYPES,
+        TOPIC_ENTITY_LABELS,
         VALID_CONCEPT_ORIGINS,
         VALID_CONCEPT_STATUSES,
         VALID_GOVERNANCE_MODES,
@@ -7482,17 +7493,20 @@ def _skos_mutation_statements(
         beh = raw_beh if isinstance(raw_beh, Mapping) else {}
         emb = record.get("embedding")
         emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+        scope_note = record.get("scope_note", record.get("scopeNote"))
         sup_by = record.get("superseded_by") or record.get("supersededBy")
         sup_at = record.get("superseded_at") or record.get("supersededAt")
         known_keys = {
             "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
             "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
             "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
-            "alt_labels", "altLabels", "definition", "status", "origin",
-            "pack_id", "packId", "behavior", "embedding", "superseded_by",
-            "supersededBy", "superseded_at", "supersededAt",
+            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+            "status", "origin", "pack_id", "packId", "behavior", "embedding",
+            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
         }
         tail = {k: v for k, v in record.items() if k not in known_keys}
+        if isinstance(scope_note, str):
+            tail["scope_note"] = scope_note
         _coalesce_assigns = ", ".join(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
@@ -7561,11 +7575,26 @@ def _skos_mutation_statements(
                 alts = []
             alts_json = json.dumps(alts)
         definition = record.get("definition")
+        scope_note = record.get("scope_note", record.get("scopeNote"))
         status = record.get("status")
         if status is not None and status not in VALID_CONCEPT_STATUSES:
             raise RecordProjectionError(f"ConceptUpdated invalid status {status!r}")
         raw_beh = record.get("behavior")
         beh_json = json.dumps(dict(raw_beh)) if isinstance(raw_beh, Mapping) else None
+        if isinstance(scope_note, str):
+            return [Statement(
+                "UPDATE public.concept SET "
+                "pref_label = COALESCE(%s, pref_label), "
+                "alt_labels = COALESCE(%s, alt_labels), "
+                "definition = COALESCE(%s, definition), "
+                "status = COALESCE(%s, status), "
+                "behavior = COALESCE(%s, behavior), "
+                "props = public.concept.props || jsonb_build_object('scope_note', %s::text), "
+                "updated_at = now() "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (pref_label, alts_json, definition, status, beh_json, scope_note,
+                 org_id, graph_id, cid),
+            )]
         return [Statement(
             "UPDATE public.concept SET "
             "pref_label = COALESCE(%s, pref_label), "
@@ -7583,9 +7612,14 @@ def _skos_mutation_statements(
         cid = record.get("id")
         if not isinstance(cid, str) or not cid.strip():
             raise RecordProjectionError("ConceptSuperseded requires non-empty 'id'")
-        sup_by = record.get("superseded_by") or record.get("supersededBy")
+        merged_into = record.get("merged_into") or record.get("mergedInto")
+        sup_by = (
+            record.get("superseded_by")
+            or record.get("supersededBy")
+            or merged_into
+        )
         sup_at = record.get("superseded_at") or record.get("supersededAt") or record.get("ts")
-        return [Statement(
+        stmts = [Statement(
             "UPDATE public.concept SET "
             "status = 'superseded', "
             "superseded_by = COALESCE(%s, superseded_by), "
@@ -7594,6 +7628,147 @@ def _skos_mutation_statements(
             "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
             (sup_by, sup_at, org_id, graph_id, cid),
         )]
+        has_merge_fields = (
+            merged_into is not None
+            or "absorbed_alt_labels" in record
+            or "absorbedAltLabels" in record
+        )
+        if isinstance(sup_by, str) and sup_by.strip() and sup_by != cid and has_merge_fields:
+            raw_absorbed = record.get("absorbed_alt_labels", record.get("absorbedAltLabels", []))
+            if isinstance(raw_absorbed, str):
+                absorbed = [raw_absorbed.strip()] if raw_absorbed.strip() else []
+            elif isinstance(raw_absorbed, Sequence):
+                absorbed = [str(a).strip() for a in raw_absorbed if isinstance(a, str) and a.strip()]
+            else:
+                absorbed = []
+            if absorbed:
+                stmts.append(Statement(
+                    "UPDATE public.concept "
+                    "SET alt_labels = ("
+                    "SELECT COALESCE(jsonb_agg(elem ORDER BY first_ord), '[]'::jsonb) "
+                    "FROM ("
+                    "SELECT elem, min(ord) AS first_ord "
+                    "FROM jsonb_array_elements_text(public.concept.alt_labels || %s::jsonb) "
+                    "WITH ORDINALITY AS t(elem, ord) "
+                    "GROUP BY elem"
+                    ") dedup"
+                    "), updated_at = now() "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (json.dumps(absorbed), org_id, graph_id, sup_by),
+                ))
+            # Drop incoming TAGGED + SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge onto target.
+            stmts.append(Statement(
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND r.tgt_label = 'Concept' AND r.tgt_key = %s "
+                "AND ("
+                "(r.src_label = 'Concept' AND r.src_key = %s) "
+                "OR EXISTS ("
+                "SELECT 1 FROM public.relation dup "
+                "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
+                "AND dup.rel_type = r.rel_type "
+                "AND dup.src_label = r.src_label AND dup.src_key = r.src_key "
+                "AND dup.tgt_label = 'Concept' AND dup.tgt_key = %s "
+                "AND dup.idx = r.idx"
+                ")"
+                ")",
+                (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            # Drop incoming BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_anc(node_key, depth) AS ("
+                "SELECT r0.tgt_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.src_key = %s "
+                "UNION "
+                "SELECT r1.tgt_key, a.depth + 1 "
+                "FROM broader_anc a "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.src_key = a.node_key "
+                "WHERE a.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.tgt_key = %s "
+                "AND r.src_key IN (SELECT node_key FROM broader_anc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
+            ))
+            stmts.append(Statement(
+                "UPDATE public.relation SET tgt_key = %s "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND tgt_label = 'Concept' AND tgt_key = %s "
+                "AND EXISTS ("
+                "SELECT 1 FROM public.concept c "
+                "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"
+                ")",
+                (sup_by, org_id, graph_id, cid, org_id, graph_id, sup_by),
+            ))
+            # Drop outgoing SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge from target, then re-point remaining outgoing SKOS edges.
+            stmts.append(Statement(
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
+                "AND ("
+                "r.tgt_key = %s "
+                "OR EXISTS ("
+                "SELECT 1 FROM public.relation dup "
+                "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
+                "AND dup.rel_type = r.rel_type "
+                "AND dup.src_label = 'Concept' AND dup.src_key = %s "
+                "AND dup.tgt_label = r.tgt_label AND dup.tgt_key = r.tgt_key "
+                "AND dup.idx = r.idx"
+                ")"
+                ")",
+                (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            # Drop outgoing BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_desc(node_key, depth) AS ("
+                "SELECT r0.src_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.tgt_key = %s "
+                "UNION "
+                "SELECT r1.src_key, d.depth + 1 "
+                "FROM broader_desc d "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.tgt_key = d.node_key "
+                "WHERE d.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
+                "AND r.tgt_key IN (SELECT node_key FROM broader_desc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
+            ))
+            stmts.append(Statement(
+                "UPDATE public.relation SET src_key = %s "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND src_label = 'Concept' AND src_key = %s "
+                "AND tgt_label = 'Concept' "
+                "AND EXISTS ("
+                "SELECT 1 FROM public.concept c "
+                "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"
+                ")",
+                (sup_by, org_id, graph_id, cid, org_id, graph_id, sup_by),
+            ))
+        return stmts
 
     if action == "link_concept":
         src_id = record.get("src_id") or record.get("srcId") or record.get("src")
@@ -7625,6 +7800,55 @@ def _skos_mutation_statements(
                 org_id, graph_id, rel_type, json.dumps(tail),
                 org_id, graph_id, src_id,
                 org_id, graph_id, tgt_id,
+            ),
+        )]
+
+    if action in ("tag_entity", "untag_entity"):
+        entity_label = record.get("entity_label") or record.get("entityLabel")
+        entity_id = record.get("entity_id") or record.get("entityId")
+        concept_id = record.get("concept_id") or record.get("conceptId")
+        if not isinstance(entity_label, str) or entity_label not in TOPIC_ENTITY_LABELS:
+            raise RecordProjectionError(
+                f"{record.get('type') or action} invalid entity_label {entity_label!r}"
+            )
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise RecordProjectionError(
+                f"{record.get('type') or action} requires non-empty 'entity_id'"
+            )
+        if not isinstance(concept_id, str) or not concept_id.strip():
+            raise RecordProjectionError(
+                f"{record.get('type') or action} requires non-empty 'concept_id'"
+            )
+        if action == "untag_entity":
+            return [Statement(
+                "DELETE FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type = 'TAGGED' "
+                "AND src_label = %s AND src_key = %s "
+                "AND tgt_label = 'Concept' AND tgt_key = %s",
+                (org_id, graph_id, entity_label, entity_id, concept_id),
+            )]
+        known = {
+            "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
+            "entity_label", "entityLabel", "entity_id", "entityId",
+            "concept_id", "conceptId",
+            "tag_label", "tagLabel", "tag_labels", "tagLabels",
+        }
+        tail = {k: v for k, v in record.items() if k not in known}
+        return [Statement(
+            "INSERT INTO public.relation "
+            "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+            "SELECT %s, %s, 'TAGGED', %s, src.node_key, 'Concept', tgt.node_key, 0, %s "
+            "FROM (SELECT node_key FROM public.node_identity "
+            "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s) src, "
+            "(SELECT node_key FROM public.concept "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+            "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+            "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+            (
+                org_id, graph_id, entity_label, json.dumps(tail),
+                org_id, graph_id, entity_label, entity_id,
+                org_id, graph_id, concept_id,
             ),
         )]
 

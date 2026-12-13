@@ -18,6 +18,7 @@ import math
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any
+from uuid import uuid4
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
 # projection at module top, so the sdk-private `_content_hash` is NOT
@@ -8628,6 +8629,15 @@ class _EntityHandlers:
     def _exec_skos_cypher(graph: Any, cypher: str, params: dict[str, Any]) -> Any:
         return methodcaller("query", cypher, params=params)(graph)
 
+    def _write_taxonomy(self, graph: Any, cypher: str, params: dict[str, Any]) -> Any:
+        # A random revision also distinguishes two rebuilds with equal event counts.
+        return self._exec_skos_cypher(
+            graph,
+            "MERGE (rev:Meta {key:'skos_revision'}) SET rev.token=$revision WITH rev "
+            + cypher,
+            {**params, "revision": uuid4().hex},
+        )
+
     @staticmethod
     def _skos_alt_labels(raw: Any) -> list[str]:
         if raw is None:
@@ -8660,7 +8670,7 @@ class _EntityHandlers:
         gov = ev.get("governance_mode") or ev.get("governanceMode") or "open"
         title = ev.get("title") or slug
         desc = ev.get("description")
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MERGE (s:ConceptScheme {id:$id}) "
             "SET s.id=$id, s.slug=$slug, s.role=$role, "
@@ -8703,6 +8713,7 @@ class _EntityHandlers:
         status = ev.get("status") or "live"
         pack_id = ev.get("pack_id") or ev.get("packId")
         definition = ev.get("definition")
+        scope_note = ev.get("scope_note") or ev.get("scopeNote")
         behavior = ev.get("behavior")
         behavior_json = (
             json.dumps(behavior, sort_keys=True)
@@ -8710,13 +8721,14 @@ class _EntityHandlers:
             else None
         )
         # Note: deliberately NEVER set `embedding` on FalkorDB :Concept nodes (#15781).
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MERGE (c:Concept {id:$id}) "
             "ON CREATE SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
             "              c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
             "              c.status=$status, c.origin=$origin, c.packId=$pack_id, "
-            "              c.definition=$definition, c.behaviorJson=$behavior_json "
+            "              c.definition=$definition, c.scopeNote=$scope_note, "
+            "              c.behaviorJson=$behavior_json "
             "ON MATCH SET c.id=$id, c.schemeId=$scheme_id, "
             "             c.schemeRole=coalesce($scheme_role_stated, c.schemeRole), "
             "             c.slug=$slug, c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
@@ -8724,6 +8736,7 @@ class _EntityHandlers:
             "             c.origin=coalesce($origin, c.origin), "
             "             c.packId=coalesce($pack_id, c.packId), "
             "             c.definition=coalesce($definition, c.definition), "
+            "             c.scopeNote=coalesce($scope_note, c.scopeNote), "
             "             c.behaviorJson=coalesce($behavior_json, c.behaviorJson) "
             "RETURN c.id",
             {
@@ -8738,6 +8751,7 @@ class _EntityHandlers:
                 "origin": origin,
                 "pack_id": pack_id,
                 "definition": definition,
+                "scope_note": scope_note,
                 "behavior_json": behavior_json,
             },
         )
@@ -8758,19 +8772,21 @@ class _EntityHandlers:
         )
         status = ev.get("status")
         definition = ev.get("definition")
+        scope_note = ev.get("scope_note") or ev.get("scopeNote")
         behavior = ev.get("behavior")
         behavior_json = (
             json.dumps(behavior, sort_keys=True)
             if isinstance(behavior, dict)
             else None
         )
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$id}) "
             "SET c.prefLabel = CASE WHEN $pref_label IS NOT NULL THEN $pref_label ELSE c.prefLabel END, "
             "    c.altLabels = CASE WHEN $has_alts THEN $alt_labels ELSE c.altLabels END, "
             "    c.status = CASE WHEN $status IS NOT NULL THEN $status ELSE c.status END, "
             "    c.definition = CASE WHEN $definition IS NOT NULL THEN $definition ELSE c.definition END, "
+            "    c.scopeNote = CASE WHEN $scope_note IS NOT NULL THEN $scope_note ELSE c.scopeNote END, "
             "    c.behaviorJson = CASE WHEN $behavior_json IS NOT NULL THEN $behavior_json ELSE c.behaviorJson END "
             "RETURN c.id",
             {
@@ -8780,20 +8796,151 @@ class _EntityHandlers:
                 "alt_labels": alt_labels if alt_labels is not None else [],
                 "status": status,
                 "definition": definition,
+                "scope_note": scope_note,
                 "behavior_json": behavior_json,
             },
         )
         return 1 if r.result_set else 0
 
-    def _fold_concept_superseded(self, ev: dict) -> int:
+    def _repoint_superseded_concept_tags(
+        self,
+        source_id: str,
+        target_id: str,
+        *,
+        absorbed_alt_labels: Any = None,
+    ) -> None:
+        """Absorb aliases onto *target_id* and re-point ``TAGGED`` edges (#15782)."""
+        from tortoise.projection import _writable_id
+
+        if not _writable_id(source_id) or not _writable_id(target_id) or source_id == target_id:
+            return
+        extra_alts = self._skos_alt_labels(absorbed_alt_labels)
+        # Update target altLabels if explicit absorbed_alt_labels are provided.
+        if extra_alts:
+            cur_rows = self.g.ro_query(
+                "MATCH (t:Concept {id:$tid}) RETURN t.prefLabel, t.altLabels",
+                params={"tid": target_id},
+            ).result_set
+            if cur_rows:
+                t_pref = " ".join(str(cur_rows[0][0] or "").strip().lower().split())
+                existing_alts = self._skos_alt_labels(cur_rows[0][1])
+                merged: list[str] = []
+                seen: set[str] = set()
+                for lbl in (*existing_alts, *extra_alts):
+                    norm = " ".join(lbl.strip().lower().split())
+                    if norm and norm != t_pref and norm not in seen:
+                        seen.add(norm)
+                        merged.append(lbl)
+                self._write_taxonomy(
+                    self.g,
+                    "MATCH (t:Concept {id:$tid}) SET t.altLabels = $alts RETURN t.id",
+                    {"tid": target_id, "alts": merged},
+                )
+        # Re-point TAGGED edges from source_id -> target_id without duplicate edges.
+        self._write_taxonomy(
+            self.g,
+            "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}), (t:Concept {id:$tid}) "
+            "MERGE (e)-[:TAGGED]->(t) "
+            "DELETE r "
+            "RETURN count(e)",
+            {"cid": source_id, "tid": target_id},
+        )
+        # Re-point BROADER hierarchy edges with transitive [:BROADER*1..16] cycle prevention
+        # (matching _fold_concept_linked) before unconditionally deleting victim BROADER edges.
+        anc_rows = self._exec_skos_cypher(
+            self.g,
+            "MATCH (t:Concept {id:$tid})-[:BROADER*1..16]->(anc:Concept) "
+            "RETURN collect(DISTINCT anc.id)",
+            {"tid": target_id},
+        ).result_set
+        blocked_parents = {
+            x for x in (anc_rows[0][0] if anc_rows and anc_rows[0] else ())
+            if isinstance(x, str)
+        } | {target_id}
+        self._write_taxonomy(
+            self.g,
+            "MATCH (c2:Concept)-[r:BROADER]->(c:Concept {id:$cid}), (t:Concept {id:$tid}) "
+            "WHERE NOT c2.id IN $blocked "
+            "MERGE (c2)-[:BROADER]->(t) "
+            "RETURN count(c2)",
+            {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_parents)},
+        )
+        self._write_taxonomy(
+            self.g,
+            "MATCH (:Concept)-[r:BROADER]->(c:Concept {id:$cid}) "
+            "DELETE r RETURN count(r)",
+            {"cid": source_id},
+        )
+        desc_rows = self._exec_skos_cypher(
+            self.g,
+            "MATCH (desc:Concept)-[:BROADER*1..16]->(t:Concept {id:$tid}) "
+            "RETURN collect(DISTINCT desc.id)",
+            {"tid": target_id},
+        ).result_set
+        blocked_children = {
+            x for x in (desc_rows[0][0] if desc_rows and desc_rows[0] else ())
+            if isinstance(x, str)
+        } | {target_id}
+        self._write_taxonomy(
+            self.g,
+            "MATCH (c:Concept {id:$cid})-[r:BROADER]->(c2:Concept), (t:Concept {id:$tid}) "
+            "WHERE NOT c2.id IN $blocked "
+            "MERGE (t)-[:BROADER]->(c2) "
+            "RETURN count(c2)",
+            {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_children)},
+        )
+        self._write_taxonomy(
+            self.g,
+            "MATCH (c:Concept {id:$cid})-[r:BROADER]->(:Concept) "
+            "DELETE r RETURN count(r)",
+            {"cid": source_id},
+        )
+        # Re-point symmetric association edges (RELATED, EXACT_MATCH) avoiding self-loops.
+        for rel in ("RELATED", "EXACT_MATCH"):
+            self._write_taxonomy(
+                self.g,
+                f"MATCH (c2:Concept)-[r:{rel}]->(c:Concept {{id:$cid}}), (t:Concept {{id:$tid}}) "
+                "WHERE c2.id <> $tid "
+                f"MERGE (c2)-[:{rel}]->(t) "
+                "DELETE r "
+                "RETURN count(c2)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._write_taxonomy(
+                self.g,
+                f"MATCH (c2:Concept {{id:$tid}})-[r:{rel}]->(c:Concept {{id:$cid}}) "
+                "DELETE r RETURN count(r)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._write_taxonomy(
+                self.g,
+                f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept), (t:Concept {{id:$tid}}) "
+                "WHERE c2.id <> $tid "
+                f"MERGE (t)-[:{rel}]->(c2) "
+                "DELETE r "
+                "RETURN count(c2)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._write_taxonomy(
+                self.g,
+                f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept {{id:$tid}}) "
+                "DELETE r RETURN count(r)",
+                {"cid": source_id, "tid": target_id},
+            )
+
+    def _fold_concept_superseded(self, ev: dict, *, repoint_edges: bool = True) -> int:
         """Fold ``ConceptSuperseded`` onto an existing ``:Concept`` node."""
         from tortoise.projection import _writable_id
 
         cid = ev.get("id")
         if not _writable_id(cid):
             return 0
-        sup_by = ev.get("superseded_by", ev.get("supersededBy"))
-        r = self._exec_skos_cypher(
+        merged_into = ev.get("merged_into") or ev.get("mergedInto")
+        sup_by = (
+            ev.get("superseded_by", ev.get("supersededBy"))
+            or merged_into
+        )
+        r = self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$id}) "
             "SET c.status='superseded', "
@@ -8801,7 +8948,19 @@ class _EntityHandlers:
             "RETURN c.id",
             {"id": cid, "sup_by": sup_by},
         )
-        return 1 if r.result_set else 0
+        matched = 1 if r.result_set else 0
+        has_merge_fields = (
+            merged_into is not None
+            or "absorbed_alt_labels" in ev
+            or "absorbedAltLabels" in ev
+        )
+        if matched and repoint_edges and sup_by and has_merge_fields:
+            self._repoint_superseded_concept_tags(
+                cid,
+                str(sup_by),
+                absorbed_alt_labels=ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels")),
+            )
+        return matched
 
 
 #: #3998 (D30): the declared `:Source` node-property surface, exposed at module

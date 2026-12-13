@@ -16279,27 +16279,40 @@ async def list_points(
     if kind:
         conditions.append("n.pointKind = $kind")
         params["kind"] = kind
-    if tag:
-        # Query via TAGGED edges to :Tag nodes (#215)
-        tag_clause = "-[:TAGGED]->(t:Tag {name:$tag})"
-        params["tag"] = tag
-    else:
-        tag_clause = ""
-    query = (
-        f"MATCH (n:Point){tag_clause} WHERE "
-        + " AND ".join(conditions)
-        + " RETURN properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
-    )
+    def _fetch_rows() -> list:
+        proj = sdk._get_proj()
+        q_conditions = list(conditions)
+        q_params = dict(params)
+        if tag:
+            # Query via TAGGED edges to SKOS Topic :Concepts with downward
+            # BROADER* + EXACT_MATCH expansion (#15782), plus un-migrated legacy :Tag nodes.
+            _cids = sdk._resolve_filter_concept_ids(proj, tag)
+            _norm_tag = str(tag).strip().lower()
+            q_params["norm_tag"] = _norm_tag
+            if _cids:
+                tag_clause = "-[:TAGGED]->(tgt)"
+                q_conditions.append(
+                    "(('Concept' IN labels(tgt) AND tgt.id IN $cids) "
+                    "OR ('Tag' IN labels(tgt) AND toLower(toString(tgt.name)) = $norm_tag))"
+                )
+                q_params["cids"] = _cids
+            else:
+                tag_clause = "-[:TAGGED]->(t:Tag)"
+                q_conditions.append("toLower(toString(t.name)) = $norm_tag")
+        else:
+            tag_clause = ""
+        query = (
+            f"MATCH (n:Point){tag_clause} WHERE "
+            + " AND ".join(q_conditions)
+            + " RETURN DISTINCT properties(n) ORDER BY n.createdAt DESC LIMIT $limit"
+        )
+        return proj.g.query(query, params=q_params).result_set
+
     # #3718 residual 2: the projection is SYNCHRONOUS FalkorDB (a blocking
     # socket client) — `_get_proj()` opens/attaches it and `g.query` is the
-    # round trip — so BOTH ride one worker hand-off. Nothing between the two
-    # touches thread-unsafe state, and the query string/params were already
-    # built on the loop. #10602: on the dedicated, BOUNDED read lane rather
-    # than the shared default executor (the write handlers keep their own
-    # lanes; this one is the read path's).
-    rows = await _read_offload(
-        lambda: sdk._get_proj().g.query(query, params=params).result_set,
-        op="list_points")
+    # round trip — so BOTH ride one worker hand-off. #10602: on the dedicated,
+    # BOUNDED read lane rather than the shared default executor.
+    rows = await _read_offload(_fetch_rows, op="list_points")
     # The candidate set AS THE PROBE CAN SEE IT — capped at ``limit+1``, so the
     # population is BOUNDED, while the VERDICT (``candidates > returned``) is
     # decided rather than estimated: it is true iff the store held more rows
@@ -21395,13 +21408,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21520,13 +21529,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21539,13 +21544,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        for tag in tags:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tag": tag},
-            )
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact
@@ -39643,16 +39644,19 @@ _EXPORT_MAX_EVENTS = 5000  # event log is a rolling window (30d retention)
 # 'calibration_milestone'} is DATA (Gate B state, read by the SDK's
 # calibration-milestone marker accessor) and MUST survive backup/restore.
 _EXPORT_SKIP_LABELS = {"GraphEventMeta", "TeamMeta", "EpMeta"}  # label-wide
-# Every key here is a RUNTIME watermark re-derived on projection open, so it is
-# not content: counting it inflates a backup's `node_count`, and restoring it
-# plants a claim in the TARGET graph. `event_id_canonical_v1` (#15734) is the
-# sharp case — a restored graph carrying it reads as "the `:Event` identity heal
-# already ran", so the legacy `eventId`-only nodes the restore just brought in
-# would never be repaired. Imported from its one definition at module top.
+# Every key here is a RUNTIME watermark re-derived on projection open or cache
+# invalidation token, so it is not content: counting it inflates a backup's
+# `node_count`, and restoring it plants a claim in the TARGET graph.
+# `event_id_canonical_v1` (#15734) is the sharp case — a restored graph carrying
+# it reads as "the `:Event` identity heal already ran", so the legacy
+# `eventId`-only nodes the restore just brought in would never be repaired.
+# `skos_revision` (#15782) is a runtime SKOS ConceptCache invalidation token
+# rotated on Concept mutations, not user content.
 _EXPORT_SKIP_META_KEYS = frozenset({
     "point_fts_v2",
     "event_fts_v2",
     EVENT_ID_IDENTITY_HEAL_META_KEY,
+    "skos_revision",
 })
 
 
