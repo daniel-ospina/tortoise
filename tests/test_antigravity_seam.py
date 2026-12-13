@@ -1587,6 +1587,31 @@ def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path
     assert "GLOBAL config root" in p_install.stderr, p_install.stderr
     assert not (global_root / ".agents").exists()
 
+    # The SAME path with a `.agents` suffix: not a workspace either (the only
+    # `.agents` a client reads is a REPOSITORY's), so the reader maps it back to
+    # the global seam and the writer refuses it (#16098).
+    slash_agents = global_root / ".agents"
+    (global_root / "hooks" / "tortoise-session-end.sh").unlink()
+    p_slash = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(slash_agents)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_slash.returncode == 0, p_slash.stderr + p_slash.stdout
+    assert (global_root / "hooks" / "tortoise-session-end.sh").is_file(), (
+        "the reader did not repair the global seam: " + p_slash.stdout)
+    assert not slash_agents.exists(), (
+        "the reader invented a seam the client never reads: " + p_slash.stdout)
+    p_slash_write = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on", "--harness",
+         "antigravity", "--scope", "workspace", "--dir", str(slash_agents)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_slash_write.returncode == 1, (p_slash_write.stdout
+                                           + p_slash_write.stderr)
+    assert not slash_agents.exists(), (
+        "a workspace-scoped write accepted <global>/.agents")
+
 
 def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.
@@ -1672,7 +1697,7 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
     assert p_off.returncode == 0, p_off.stderr + p_off.stdout
     lines = [ln for ln in p_off.stdout.splitlines() if "no longer records" in ln]
     assert lines, p_off.stdout
-    assert "INSTEAD" not in lines[0], (
+    assert "instead" not in lines[0].lower(), (
         "`off` printed the `on` direction's advice: " + lines[0])
     assert "is separate" in lines[0], lines[0]
 

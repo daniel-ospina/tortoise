@@ -1117,7 +1117,7 @@ def antigravity_workspace_root(workspace: Path) -> Path:
 
 def _workspace_dir_refusal(harness: str, scope: str | None,
                            root: str | os.PathLike[str],
-                           home: Path) -> str | None:
+                           home: Path | None) -> str | None:
     """Refuse a ``--scope workspace`` whose ``--dir`` IS Antigravity's global root.
 
     ``--dir`` names a WORKSPACE; ``~/.gemini/config`` is the harness's own
@@ -1130,9 +1130,15 @@ def _workspace_dir_refusal(harness: str, scope: str | None,
     """
     if scope != "workspace" or harness != "antigravity":
         return None
+    # ⛔ `Path.home()` IS INSIDE THE GUARD. Evaluated at the call site it raised
+    # `RuntimeError: Could not determine home directory.` straight through
+    # `record on|off --scope workspace` (a literal/relative `$HOME`), i.e. a
+    # traceback where every sibling resolution reports an InstallResult — the
+    # raise-set `default_root` documents and this module's catch-all exists for.
     try:
         layout = hook_install.get_layout("antigravity")
-        global_root = hook_install.default_root(layout, home).resolve()
+        global_root = hook_install.default_root(
+            layout, Path(home) if home is not None else Path.home()).resolve()
     except Exception:
         return None
     given = Path(root).expanduser().resolve()
@@ -4261,9 +4267,7 @@ def install_capture(
     refusal = _scope_refusal(harness, scope)
     if refusal is not None:
         return InstallResult(harness, error=refusal)
-    refusal = _workspace_dir_refusal(
-        harness, scope, root,
-        Path(home) if home is not None else Path.home())
+    refusal = _workspace_dir_refusal(harness, scope, root, home)
     if refusal is not None:
         return InstallResult(harness, error=refusal)
     ag_target_root = (
@@ -5053,9 +5057,7 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
     if scope is not None:
         refusal = _scope_refusal(harness, scope)
         if refusal is None:
-            refusal = _workspace_dir_refusal(
-                harness, scope, root,
-                Path(home) if home is not None else Path.home())
+            refusal = _workspace_dir_refusal(harness, scope, root, home)
         if refusal is not None:
             return InstallResult(harness, error=refusal)
     try:
