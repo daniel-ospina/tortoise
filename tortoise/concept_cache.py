@@ -22,6 +22,7 @@ Key invariants enforced here:
 from __future__ import annotations
 
 import json
+import logging
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -34,12 +35,17 @@ from tortoise.ids import (
     mint_concept_id,
 )
 
+_logger = logging.getLogger(__name__)
+
 VALID_SCHEME_ROLES = frozenset({"kind", "topic"})
 VALID_GOVERNANCE_MODES = frozenset({"open", "governed", "locked"})
 VALID_CONCEPT_STATUSES = frozenset({"live", "draft", "superseded"})
 VALID_CONCEPT_ORIGINS = frozenset({"core", "pack", "runtime"})
 SKOS_REL_TYPES = frozenset({"BROADER", "RELATED", "EXACT_MATCH"})
 PACK_OR_ADMIN_ORIGINS = frozenset({"core", "pack"})
+DEFAULT_TOPIC_SCHEME_SLUG = "core:topics"
+DEFAULT_TOPIC_SCHEME_ID = deterministic_scheme_id(DEFAULT_TOPIC_SCHEME_SLUG)
+TOPIC_ENTITY_LABELS = frozenset({"Point", "Object", "Subject", "Event", "Source"})
 
 
 class SkosError(ValueError):
@@ -120,6 +126,7 @@ class ConceptRecord:
     pref_label: str
     alt_labels: tuple[str, ...] = ()
     definition: str | None = None
+    scope_note: str | None = None
     status: str = "live"
     origin: str = "runtime"
     pack_id: str | None = None
@@ -138,6 +145,12 @@ class ConceptRecord:
             raise SkosError(f"invalid Concept origin {self.origin!r}")
 
 
+def _ro_query(graph: Any):
+    """Return ``graph.ro_query`` if present, else fall back to ``graph.query``."""
+    ro = getattr(graph, "ro_query", None)
+    return ro if ro is not None else graph.query
+
+
 class ConceptCache:
     """In-memory SKOS ConceptScheme & Concept cache with DAG and governance checks."""
 
@@ -154,6 +167,48 @@ class ConceptCache:
         self._exact_match: dict[str, set[str]] = {}
         self._version: int = 0
         self._invalidation_hooks: list[Callable[[int], Any]] = []
+
+    @classmethod
+    def snapshot_for_projection(cls, projection: Any) -> ConceptCache:
+        """Read the projection's last committed taxonomy, including other writers' changes.
+
+        The token lives in the graph and changes in the same statement as the
+        taxonomy. A rebuild cannot accidentally reuse a previous generation.
+        Compare again after loading so a racing write never poisons the cache.
+        """
+        graph = projection.g
+
+        def revision():
+            rows = _ro_query(graph)(
+                "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
+            ).result_set
+            return rows[0][0] if rows else None
+
+        token = revision()
+        previous = getattr(projection, "_topic_snapshot", None)
+        if previous is not None and previous[0] is graph and previous[1] == token:
+            return previous[2]
+        for _ in range(3):
+            cache = cls.load_from_graph(graph)
+            after = revision()
+            if token == after:
+                projection._topic_snapshot = (graph, token, cache)
+                return cache
+            token = after
+        raise SkosError("taxonomy changed repeatedly during load; retry the operation")
+
+    def for_resolution(self) -> ConceptCache:
+        """Stage creations, aliases and links privately until the journal accepts them."""
+        staged = ConceptCache()
+        staged._schemes = self._schemes.copy()
+        staged._schemes_by_slug = self._schemes_by_slug.copy()
+        staged._concepts = self._concepts.copy()
+        staged._concepts_by_scheme_slug = self._concepts_by_scheme_slug.copy()
+        staged._broader = {k: v.copy() for k, v in self._broader.items()}
+        staged._narrower = {k: v.copy() for k, v in self._narrower.items()}
+        staged._exact_match = {k: v.copy() for k, v in self._exact_match.items()}
+        staged._related = {k: v.copy() for k, v in self._related.items()}
+        return staged
 
     @property
     def version(self) -> int:
@@ -200,6 +255,26 @@ class ConceptCache:
 
     # ── Mutations (cache state) ──────────────────────────────────────────────
 
+    def ensure_default_topic_scheme(
+        self,
+        *,
+        governance_mode: str = "open",
+    ) -> ConceptSchemeRecord:
+        """Ensure the default ``core:topics`` scheme exists in the cache."""
+        existing = self._schemes.get(DEFAULT_TOPIC_SCHEME_ID) or self.get_scheme_by_slug(
+            DEFAULT_TOPIC_SCHEME_SLUG
+        )
+        if existing is not None:
+            return existing
+        return self.upsert_scheme(
+            scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+            slug=DEFAULT_TOPIC_SCHEME_SLUG,
+            role="topic",
+            governance_mode=governance_mode,
+            title="Topics",
+            description="Default workspace topic taxonomy",
+        )
+
     def upsert_scheme(
         self,
         *,
@@ -235,6 +310,7 @@ class ConceptCache:
         scheme_slug: str | None = None,
         alt_labels: Iterable[str] = (),
         definition: str | None = None,
+        scope_note: str | None = None,
         status: str = "live",
         origin: str = "runtime",
         pack_id: str | None = None,
@@ -259,6 +335,7 @@ class ConceptCache:
             pref_label=pref_label,
             alt_labels=_normalize_alt_labels(alt_labels),
             definition=definition,
+            scope_note=scope_note,
             status=status,
             origin=origin,
             pack_id=pack_id,
@@ -278,6 +355,7 @@ class ConceptCache:
         pref_label: str | None = None,
         alt_labels: Iterable[str] | None = None,
         definition: str | None = None,
+        scope_note: str | None = None,
         status: str | None = None,
         behavior: Mapping[str, Any] | None = None,
     ) -> ConceptRecord:
@@ -292,6 +370,7 @@ class ConceptCache:
             pref_label=pref_label if pref_label is not None else cur.pref_label,
             alt_labels=_normalize_alt_labels(alt_labels) if alt_labels is not None else cur.alt_labels,
             definition=definition if definition is not None else cur.definition,
+            scope_note=scope_note if scope_note is not None else cur.scope_note,
             status=status if status is not None else cur.status,
             origin=cur.origin,
             pack_id=cur.pack_id,
@@ -302,6 +381,126 @@ class ConceptCache:
         self._concepts[concept_id] = updated
         self.invalidate()
         return updated
+
+    def preview_merge_alt_labels(
+        self,
+        source_id: str,
+        target_id: str,
+        *,
+        allow_core_pack: bool = False,
+        extra_alt_labels: Iterable[str] = (),
+        absorb_source_labels: bool = True,
+    ) -> tuple[str, ...]:
+        """Validate merge preconditions and return normalized merged ``alt_labels`` without mutating cache."""
+        if not source_id or not target_id or source_id == target_id:
+            raise SkosError(f"merge_concept requires two distinct concept ids, got {source_id!r}, {target_id!r}")
+        src = self._concepts.get(source_id)
+        tgt = self._concepts.get(target_id)
+        if src is None or tgt is None:
+            raise SkosError(f"merge_concept requires existing concepts ({source_id!r}, {target_id!r})")
+        if not allow_core_pack and src.origin in PACK_OR_ADMIN_ORIGINS:
+            raise GovernanceError(
+                f"core/pack Concept {source_id!r} cannot be auto-merged into {target_id!r}"
+            )
+
+        tgt_norm = _normalize_label(tgt.pref_label)
+        merged_alts: list[str] = []
+        seen_norms: set[str] = set()
+        source_labels = (src.pref_label, *src.alt_labels) if absorb_source_labels else ()
+        for candidate in (*tgt.alt_labels, *source_labels, *_normalize_alt_labels(extra_alt_labels)):
+            if not isinstance(candidate, str):
+                continue
+            s = candidate.strip()
+            norm = _normalize_label(s)
+            if not s or norm == tgt_norm or norm in seen_norms:
+                continue
+            seen_norms.add(norm)
+            merged_alts.append(s)
+        return tuple(merged_alts)
+
+    def merge_concept(
+        self,
+        source_id: str,
+        target_id: str,
+        *,
+        allow_core_pack: bool = False,
+        extra_alt_labels: Iterable[str] = (),
+        absorb_source_labels: bool = True,
+    ) -> ConceptRecord:
+        """Merge *source_id* into *target_id*, absorbing aliases & moving SKOS links."""
+        merged_alts = self.preview_merge_alt_labels(
+            source_id,
+            target_id,
+            allow_core_pack=allow_core_pack,
+            extra_alt_labels=extra_alt_labels,
+            absorb_source_labels=absorb_source_labels,
+        )
+        src = self._concepts[source_id]
+        tgt = self._concepts[target_id]
+
+        # Re-point SKOS edges without creating self-loops or BROADER cycles.
+        for parent in list(self._broader.get(source_id, ())):
+            self._broader.get(source_id, set()).discard(parent)
+            self._narrower.get(parent, set()).discard(source_id)
+            if parent != target_id and not self.would_create_broader_cycle(target_id, parent):
+                self._broader.setdefault(target_id, set()).add(parent)
+                self._narrower.setdefault(parent, set()).add(target_id)
+        for child in list(self._narrower.get(source_id, ())):
+            self._narrower.get(source_id, set()).discard(child)
+            self._broader.get(child, set()).discard(source_id)
+            if child != target_id and not self.would_create_broader_cycle(child, target_id):
+                self._broader.setdefault(child, set()).add(target_id)
+                self._narrower.setdefault(target_id, set()).add(child)
+        for peer in list(self._related.get(source_id, ())):
+            self._related.get(source_id, set()).discard(peer)
+            self._related.get(peer, set()).discard(source_id)
+            if peer != target_id:
+                self._related.setdefault(target_id, set()).add(peer)
+                self._related.setdefault(peer, set()).add(target_id)
+        for peer in list(self._exact_match.get(source_id, ())):
+            self._exact_match.get(source_id, set()).discard(peer)
+            self._exact_match.get(peer, set()).discard(source_id)
+            if peer != target_id:
+                self._exact_match.setdefault(target_id, set()).add(peer)
+                self._exact_match.setdefault(peer, set()).add(target_id)
+
+        updated_tgt = ConceptRecord(
+            id=tgt.id,
+            scheme_id=tgt.scheme_id,
+            scheme_role=tgt.scheme_role,
+            slug=tgt.slug,
+            pref_label=tgt.pref_label,
+            alt_labels=tuple(merged_alts),
+            definition=tgt.definition,
+            scope_note=tgt.scope_note,
+            status=tgt.status,
+            origin=tgt.origin,
+            pack_id=tgt.pack_id,
+            behavior=dict(tgt.behavior),
+            superseded_by=tgt.superseded_by,
+            scheme_slug=tgt.scheme_slug,
+        )
+        self._concepts[target_id] = updated_tgt
+        self._concepts[source_id] = ConceptRecord(
+            id=src.id,
+            scheme_id=src.scheme_id,
+            scheme_role=src.scheme_role,
+            slug=src.slug,
+            pref_label=src.pref_label,
+            alt_labels=src.alt_labels,
+            definition=src.definition,
+            scope_note=src.scope_note,
+            status="superseded",
+            origin=src.origin,
+            pack_id=src.pack_id,
+            behavior=dict(src.behavior),
+            superseded_by=target_id,
+            scheme_slug=src.scheme_slug,
+        )
+        if self._concepts_by_scheme_slug.get((src.scheme_id, src.slug)) == source_id:
+            self._concepts_by_scheme_slug.pop((src.scheme_id, src.slug), None)
+        self.invalidate()
+        return updated_tgt
 
     def supersede_concept(
         self,
@@ -320,6 +519,7 @@ class ConceptCache:
             pref_label=cur.pref_label,
             alt_labels=cur.alt_labels,
             definition=cur.definition,
+            scope_note=cur.scope_note,
             status="superseded",
             origin=cur.origin,
             pack_id=cur.pack_id,
@@ -394,6 +594,7 @@ class ConceptCache:
         pref_label: str,
         alt_labels: Iterable[str] = (),
         definition: str | None = None,
+        scope_note: str | None = None,
         origin: str = "runtime",
         pack_id: str | None = None,
         behavior: Mapping[str, Any] | None = None,
@@ -493,6 +694,7 @@ class ConceptCache:
             pref_label=pref_label,
             alt_labels=alt_labels,
             definition=definition,
+            scope_note=scope_note,
             status=resolved_status,
             origin=origin,
             pack_id=pack_id,
@@ -574,6 +776,41 @@ class ConceptCache:
                     visited.add(nxt)
                     queue.append(nxt)
         return frozenset(visited)
+
+    def follow_superseded(self, concept_id: str) -> ConceptRecord | None:
+        """Follow ``superseded_by`` links from *concept_id* to its live survivor."""
+        cur = self._concepts.get(concept_id)
+        seen: set[str] = {concept_id}
+        while cur is not None and cur.status == "superseded" and cur.superseded_by:
+            if cur.superseded_by in seen:
+                return None
+            seen.add(cur.superseded_by)
+            cur = self._concepts.get(cur.superseded_by)
+        if cur is None or cur.status != "live":
+            return None
+        return cur
+
+    def resolve_filter_concepts_for_label(self, tag: str) -> frozenset[str]:
+        """Resolve *tag* (ID or label) to downward ``BROADER*`` + ``EXACT_MATCH`` live Concept IDs."""
+        tag_str = str(tag).strip()
+        if not tag_str:
+            return frozenset()
+        roots: list[ConceptRecord] = []
+        if tag_str.startswith("cpt_"):
+            rec = self.get_concept(tag_str)
+            if rec is not None:
+                roots.append(rec)
+        if not roots:
+            roots = list(
+                self.resolve_by_label(tag_str, include_draft=False, include_superseded=True)
+            )
+        expanded: set[str] = set()
+        for root in roots:
+            cur = self.follow_superseded(root.id)
+            if cur is None:
+                continue
+            expanded |= set(self.read_filter_concepts(cur.id, include_superseded=False))
+        return frozenset(expanded)
 
     def expand_membership(
         self,
@@ -732,6 +969,7 @@ class ConceptCache:
                 pref_label=str(event.get("pref_label") or event.get("prefLabel") or slug),
                 alt_labels=event.get("alt_labels", event.get("altLabels", ())),
                 definition=event.get("definition"),
+                scope_note=event.get("scope_note", event.get("scopeNote")),
                 status=str(event.get("status") or "live"),
                 origin=origin,
                 pack_id=event.get("pack_id") or event.get("packId"),
@@ -744,15 +982,43 @@ class ConceptCache:
                 pref_label=event.get("pref_label", event.get("prefLabel")),
                 alt_labels=event.get("alt_labels", event.get("altLabels")),
                 definition=event.get("definition"),
+                scope_note=event.get("scope_note", event.get("scopeNote")),
                 status=event.get("status"),
                 behavior=event.get("behavior"),
             )
         elif t == "ConceptSuperseded":
             cid = str(event.get("id") or "")
-            self.supersede_concept(
-                cid,
-                superseded_by=event.get("superseded_by", event.get("supersededBy")),
+            sup_by = (
+                event.get("superseded_by", event.get("supersededBy"))
+                or event.get("merged_into", event.get("mergedInto"))
             )
+            absorbed = event.get("absorbed_alt_labels", event.get("absorbedAltLabels")) or ()
+            if (
+                sup_by
+                and cid in self._concepts
+                and sup_by in self._concepts
+                and cid != sup_by
+                and (
+                    "merged_into" in event
+                    or "mergedInto" in event
+                    or "absorbed_alt_labels" in event
+                    or "absorbedAltLabels" in event
+                )
+            ):
+                self.merge_concept(
+                    cid,
+                    str(sup_by),
+                    allow_core_pack=True,
+                    # The journal carries the accepted aliases. Like the graph and
+                    # record folds, never infer additional ones during replay.
+                    extra_alt_labels=absorbed,
+                    absorb_source_labels=False,
+                )
+            else:
+                self.supersede_concept(
+                    cid,
+                    superseded_by=sup_by,
+                )
         elif t == "ConceptLinked":
             src_id = str(event.get("src_id") or event.get("srcId") or event.get("src") or "")
             tgt_id = str(event.get("tgt_id") or event.get("tgtId") or event.get("tgt") or "")
@@ -773,11 +1039,16 @@ class ConceptCache:
     def load_from_graph(cls, graph: Any) -> ConceptCache:
         """Hydrate a :class:`ConceptCache` from FalkorDB ``:ConceptScheme`` and ``:Concept`` nodes."""
         cache = cls()
-        schemes = graph.ro_query(
+        ro_query = _ro_query(graph)
+        schemes = ro_query(
             "MATCH (s:ConceptScheme) "
             "RETURN s.id, s.slug, s.role, s.governanceMode, s.title, s.description"
         ).result_set
-        for sid, slug, role, gov, title, desc in schemes:
+        for row in schemes:
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed ConceptScheme row: %r", row)
+                continue
+            sid, slug, role, gov, title, desc = row[:6]
             cache.upsert_scheme(
                 scheme_id=sid,
                 slug=slug,
@@ -786,12 +1057,17 @@ class ConceptCache:
                 title=title or slug,
                 description=desc,
             )
-        concepts = graph.ro_query(
+        concepts = ro_query(
             "MATCH (c:Concept) "
             "RETURN c.id, c.schemeId, c.schemeRole, c.slug, c.prefLabel, "
-            "       c.altLabels, c.status, c.origin, c.packId, c.behaviorJson, c.supersededBy"
+            "       c.altLabels, c.status, c.origin, c.packId, c.behaviorJson, "
+            "       c.supersededBy, c.definition, c.scopeNote"
         ).result_set
-        for cid, sid, srole, slug, pref, alts, status, origin, pack_id, beh_json, sup_by in concepts:
+        for row in concepts:
+            if not isinstance(row, (list, tuple)) or len(row) < 13:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed Concept row: %r", row)
+                continue
+            cid, sid, srole, slug, pref, alts, status, origin, pack_id, beh_json, sup_by, defn, scope_note = row[:13]
             beh = json.loads(beh_json) if isinstance(beh_json, str) and beh_json else None
             cache.upsert_concept(
                 concept_id=cid,
@@ -800,17 +1076,23 @@ class ConceptCache:
                 slug=slug,
                 pref_label=pref,
                 alt_labels=alts or (),
+                definition=defn,
+                scope_note=scope_note,
                 status=status or "live",
                 origin=origin or "runtime",
                 pack_id=pack_id,
                 behavior=beh if isinstance(beh, Mapping) else None,
                 superseded_by=sup_by,
             )
-        edges = graph.ro_query(
+        edges = ro_query(
             "MATCH (a:Concept)-[r:BROADER|RELATED|EXACT_MATCH]->(b:Concept) "
             "RETURN a.id, type(r), b.id"
         ).result_set
-        for src_id, rel, tgt_id in edges:
+        for row in edges:
+            if not isinstance(row, (list, tuple)) or len(row) < 3:
+                _logger.warning("ConceptCache.load_from_graph skipping malformed Concept relation row: %r", row)
+                continue
+            src_id, rel, tgt_id = row[:3]
             cache.link_concepts(src_id, rel, tgt_id, strict_endpoints=False)
         return cache
 

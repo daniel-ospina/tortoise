@@ -239,6 +239,7 @@ class Dreamer:
         # set is stashed here for the caller's dirty-root sweep — without it
         # ``_dream_full`` swept an empty set and the backlog never cleared.
         self._last_affected_claims: set[str] = set()
+        self._last_topic_consolidation: dict = {}
 
     def _snapshot_ep_epoch(self) -> None:
         """Capture the graph's current EP epoch as this pass's world-view."""
@@ -859,6 +860,7 @@ class Dreamer:
         if not anchors:
             self._last_belief_write_count = 0
             self._last_affected_claims = set()
+            self._run_topic_consolidation_safely()
             return {"batches": 0, "total_affected": 0, "converged_all": True,
                     "scanned_count": 0, "budget_used": 0,
                     "truncated": False}
@@ -961,6 +963,8 @@ class Dreamer:
                     set(getattr(self, "_last_affected_claims", set()) or set())
                     | _trivially_stamped
                 )
+        if converged_all and not truncated:
+            self._run_topic_consolidation_safely()
         return {
             "batches": batches,
             "total_affected": len(total_affected),
@@ -968,4 +972,286 @@ class Dreamer:
             "scanned_count": scanned_count,
             "budget_used": total_operators,
             "truncated": truncated,
+        }
+
+    # ── Non-EP Topic Concept Consolidation (#15782) ────────────────
+
+    def _run_topic_consolidation_safely(self) -> dict | None:
+        """Best-effort topic consolidation run from ``dream_all`` without altering EP return shape."""
+        try:
+            res = self.consolidate_topics()
+        except Exception as exc:
+            # Non-EP topic pass must never fail EP stabilization.
+            _log.warning("dream_all consolidate_topics failed; continuing", exc_info=True)
+            self._last_topic_consolidation = {"error": str(exc), "candidates": 0, "merged": 0}
+            return None
+        self._last_topic_consolidation = res
+        return res
+
+    def consolidate_topics(
+        self,
+        *,
+        scheme_slug: str = "core:topics",
+        vectors: dict[str, list[float]] | None = None,
+        allow_llm: bool = False,
+        auto_merge_threshold: float = 0.94,
+        near_dup_threshold: float = 0.89,
+        broader_floor: float = 0.72,
+        overlap_threshold: float = 0.5,
+    ) -> dict:
+        """Non-EP background consolidation pass for runtime Topic Concepts (#15782).
+
+        - Strictly confidence-neutral (never touches EP confidences or messages).
+        - High-confidence runtime duplicate pairs (``sim >= 0.94``, or ``sim >= 0.89``
+          with tagged-entity overlap ``>= 0.5`` or fail-open LLM arbiter ``ALIAS``)
+          auto-merge in ``open`` mode via ``ConceptSuperseded(merged_into=...)``
+          and are emitted as proposals in ``governed`` mode.
+        - ``core`` / ``pack`` Concepts are never auto-merged or mutated.
+        - Suggests ``BROADER`` parents for unparented runtime Concepts in
+          ``0.72 <= sim < 0.89`` with DAG cycle checks.
+        """
+        from .concept_cache import (
+            DEFAULT_TOPIC_SCHEME_ID,
+            PACK_OR_ADMIN_ORIGINS,
+            ConceptCache,
+            _ro_query,
+        )
+        from .concept_resolver import ConceptResolver, _cosine_similarity
+        from .projection import _live_write_scope
+
+        proj = self._sdk._get_proj()
+        cache = ConceptCache.load_from_graph(proj.g)
+        scheme = cache.get_scheme_by_slug(scheme_slug) or cache.get_scheme(
+            DEFAULT_TOPIC_SCHEME_ID
+        )
+        if scheme is None:
+            return {
+                "scheme_id": None,
+                "governance_mode": None,
+                "scanned": 0,
+                "merged": [],
+                "merge_proposals": [],
+                "broader_suggestions": [],
+            }
+
+        live_concepts = [
+            rec for rec in cache._concepts.values()
+            if rec.scheme_id == scheme.id and rec.status == "live"
+        ]
+        if not live_concepts or scheme.governance_mode == "locked":
+            return {
+                "scheme_id": scheme.id,
+                "governance_mode": scheme.governance_mode,
+                "scanned": len(live_concepts),
+                "merged": [],
+                "merge_proposals": [],
+                "broader_suggestions": [],
+            }
+
+        # Read tagged entity usage counts and entity ID sets for overlap scoring.
+        rows = _ro_query(proj.g)(
+            "MATCH (c:Concept {schemeId:$sid}) "
+            "WHERE coalesce(c.status, 'live') = 'live' "
+            "OPTIONAL MATCH (e)-[:TAGGED]->(c) "
+            "RETURN c.id, count(e), collect(coalesce(e.id, e.eventId, e.url))",
+            params={"sid": scheme.id},
+        ).result_set
+        usage_count: dict[str, int] = {}
+        entity_sets: dict[str, set[str]] = {}
+        for cid, cnt, eids in rows:
+            usage_count[cid] = int(cnt or 0)
+            entity_sets[cid] = {str(x) for x in (eids or ()) if x}
+
+        sdk_vecs = getattr(self._sdk, "_concept_vectors", None)
+        if sdk_vecs is None and hasattr(self._sdk, "__dict__"):
+            sdk_vecs = {}
+            self._sdk._concept_vectors = sdk_vecs
+        vec_map: dict[str, list[float]] = dict(sdk_vecs or {})
+        if vectors:
+            for cid, vec in vectors.items():
+                if vec:
+                    vec_map[cid] = [float(x) for x in vec]
+
+        # Fill missing vectors fail-open via local embedder if available,
+        # persisting them on sdk._concept_vectors so subsequent writes reuse them.
+        resolver = ConceptResolver(cache, in_memory_vectors=vec_map)
+        for rec in live_concepts:
+            if rec.id not in vec_map:
+                vec = resolver._embed(rec.pref_label)
+                if vec is not None:
+                    vec_map[rec.id] = vec
+                    if isinstance(sdk_vecs, dict):
+                        sdk_vecs[rec.id] = vec
+
+        ordered = sorted(
+            live_concepts,
+            key=lambda r: (-usage_count.get(r.id, 0), r.id),
+        )
+        superseded_in_pass: set[str] = set()
+        merged: list[dict] = []
+        merge_proposals: list[dict] = []
+        broader_suggestions: list[dict] = []
+
+        emit = getattr(self._sdk, "_emit_event", None)
+
+        with self._lock:
+            for i, c_a in enumerate(ordered):
+                if c_a.id in superseded_in_pass:
+                    continue
+                vec_a = vec_map.get(c_a.id)
+                if vec_a is None:
+                    continue
+                for c_b in ordered[i + 1:]:
+                    if c_a.id in superseded_in_pass or c_b.id in superseded_in_pass:
+                        continue
+                    vec_b = vec_map.get(c_b.id)
+                    if vec_b is None:
+                        continue
+                    sim = _cosine_similarity(vec_a, vec_b)
+                    if sim < near_dup_threshold:
+                        continue
+
+                    set_a = entity_sets.get(c_a.id, set())
+                    set_b = entity_sets.get(c_b.id, set())
+                    union = set_a | set_b
+                    overlap = (len(set_a & set_b) / len(union)) if union else 0.0
+
+                    is_dup = sim >= auto_merge_threshold
+                    if not is_dup and sim >= near_dup_threshold:
+                        if overlap >= overlap_threshold:
+                            is_dup = True
+                        elif allow_llm:
+                            verdict, target_id = resolver._arbiter_decide(
+                                proposed_label=c_b.pref_label,
+                                context=None,
+                                candidates=[(c_a.id, sim)],
+                            )
+                            is_dup = verdict == "ALIAS" and target_id == c_a.id
+                    if not is_dup:
+                        continue
+
+                    # Never auto-merge or mutate core/pack Concepts.
+                    if (
+                        c_a.origin in PACK_OR_ADMIN_ORIGINS
+                        or c_b.origin in PACK_OR_ADMIN_ORIGINS
+                    ):
+                        if c_a.origin in PACK_OR_ADMIN_ORIGINS and c_b.origin in PACK_OR_ADMIN_ORIGINS:
+                            continue
+                        survivor, victim = (
+                            (c_a, c_b)
+                            if c_a.origin in PACK_OR_ADMIN_ORIGINS
+                            else (c_b, c_a)
+                        )
+                        merge_proposals.append({
+                            "source_id": victim.id,
+                            "target_id": survivor.id,
+                            "similarity": sim,
+                            "overlap": overlap,
+                            "reason": "core_or_pack_immutable",
+                        })
+                        continue
+
+                    # Both runtime: higher-usage Concept survives (tie-break by order/id).
+                    if usage_count.get(c_b.id, 0) > usage_count.get(c_a.id, 0):
+                        survivor, victim = c_b, c_a
+                    else:
+                        survivor, victim = c_a, c_b
+
+                    if scheme.governance_mode == "governed":
+                        merge_proposals.append({
+                            "source_id": victim.id,
+                            "target_id": survivor.id,
+                            "similarity": sim,
+                            "overlap": overlap,
+                            "reason": "governed_mode",
+                        })
+                        continue
+
+                    absorbed_alts = list(
+                        cache.preview_merge_alt_labels(victim.id, survivor.id)
+                    )
+                    if emit is not None:
+                        emitted = emit(
+                            "ConceptSuperseded",
+                            id=victim.id,
+                            superseded_by=survivor.id,
+                            merged_into=survivor.id,
+                            absorbed_alt_labels=absorbed_alts,
+                        )
+                        if emitted is False:
+                            _log.warning(
+                                "consolidate_topics: ConceptSuperseded append failed for %s -> %s; "
+                                "skipping cache merge and graph fold",
+                                victim.id,
+                                survivor.id,
+                            )
+                            continue
+
+                    cache.merge_concept(victim.id, survivor.id)
+                    superseded_in_pass.add(victim.id)
+                    if isinstance(sdk_vecs, dict):
+                        sdk_vecs.pop(victim.id, None)
+                    entity_sets[survivor.id] = (
+                        entity_sets.get(survivor.id, set()) | entity_sets.get(victim.id, set())
+                    )
+                    usage_count[survivor.id] = len(entity_sets[survivor.id])
+
+                    ev = {
+                        "type": "ConceptSuperseded",
+                        "id": victim.id,
+                        "superseded_by": survivor.id,
+                        "merged_into": survivor.id,
+                        "absorbed_alt_labels": absorbed_alts,
+                    }
+                    with _live_write_scope("dream_consolidate_topics"):
+                        proj._fold_concept_superseded(ev, repoint_edges=True)
+                    merged.append({
+                        "source_id": victim.id,
+                        "target_id": survivor.id,
+                        "similarity": sim,
+                        "overlap": overlap,
+                    })
+
+            # Suggest BROADER parents for unparented runtime Concepts in 0.72..0.89.
+            surviving = [r for r in ordered if r.id not in superseded_in_pass]
+            for child in surviving:
+                if child.origin != "runtime" or cache.broader_parents(child.id):
+                    continue
+                vec_c = vec_map.get(child.id)
+                if vec_c is None:
+                    continue
+                best_parent = None
+                best_sim = -1.0
+                for cand in surviving:
+                    if cand.id == child.id:
+                        continue
+                    vec_p = vec_map.get(cand.id)
+                    if vec_p is None:
+                        continue
+                    sim = _cosine_similarity(vec_c, vec_p)
+                    if not (broader_floor <= sim < near_dup_threshold):
+                        continue
+                    # Prefer higher-usage or core/pack parents; enforce DAG acyclicity.
+                    cand_is_anchor = cand.origin in PACK_OR_ADMIN_ORIGINS
+                    if not cand_is_anchor and usage_count.get(cand.id, 0) < usage_count.get(child.id, 0):
+                        continue
+                    if cache.would_create_broader_cycle(child.id, cand.id):
+                        continue
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_parent = cand
+                if best_parent is not None:
+                    broader_suggestions.append({
+                        "child_id": child.id,
+                        "parent_id": best_parent.id,
+                        "similarity": best_sim,
+                    })
+
+        return {
+            "scheme_id": scheme.id,
+            "governance_mode": scheme.governance_mode,
+            "scanned": len(live_concepts),
+            "merged": merged,
+            "merge_proposals": merge_proposals,
+            "broader_suggestions": broader_suggestions,
         }

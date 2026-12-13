@@ -1029,16 +1029,6 @@ _ALLOWED_OPERATOR = {
     'tortoise/sdk.py': {
         # D: SEARCH surface — the FTS/query clause. A name is the query.
         'clauses.append("(toLower(e.name) CONTAINS $q OR any(kw IN e.keywords WHERE toLower(kw) CONTAINS $q))")': 1,
-        # C: `update_point`'s TAGGED landing witness (#7405), the existence
-        # probe for the EDGE half of a write. `:Tag` identity IS its name —
-        # the reconciler MERGEs `(t:Tag {name:$tag})` in the same routine
-        # (`projection/edges.py::_sync_tags`), so a name here cannot name two
-        # carriers the way an Object/Subject name can, and there is no other
-        # coordinate to key on. It returns an aggregate COUNT, never a row, so
-        # it can never select one identity; the caller compares the count to
-        # the requested set and raises on a short landing. Name-keying is
-        # deliberate and narrow: `Tag` is a value node, not an identity family.
-        'rows = proj.g.query( "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) " "WHERE t.name IN $names RETURN count(DISTINCT t.name)", params={"pid": id, "names": _sync_wanted}, ).result_set': 1,
         # #12120 review round 3: the capture twin of the narrowing below — see
         # the near_dup_merge/hosted_api entries. Exactness only; the lookup beside
         # it is the writer's folded union.

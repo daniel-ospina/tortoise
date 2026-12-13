@@ -5,6 +5,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from tortoise.entity_identity import display_holder_ids, record_non_folded
 from tortoise.live import epistemic_disjunction
@@ -1978,136 +1979,285 @@ class _EdgeHandlers:
                     params={"oid": p["id"], "sid": src, "idx": idx},
                 )
 
-    def _sync_tags(self, point_id: str, tags, *, sweep_orphans: bool = False) -> None:
-        """Reconcile `TAGGED` edges for a point against a tags value (#485).
+    def _sync_tags(
+        self,
+        point_id: str,
+        tags,
+        *,
+        concept_map: dict | None = None,
+    ) -> dict:
+        """Reconcile ``TAGGED`` edges for a Point against SKOS Topic ``:Concept``s (#485, #15782).
 
-        ONE routine for BOTH writers (#2897): the SDK live path
-        (`create_point` / `update_point`) delegates here, and the replay fold
-        (`_upsert_point_edges` pass 2, and `_revise_point` for a tag EDIT)
-        calls it too — so live and replay can never drift into the raw-list
-        half-restore the old replay refused. The `:Tag`/`TAGGED` half is
-        SNAPSHOT-DERIVABLE from the Point's own `tags` property, exactly like
-        `extractedFrom` → `_link_source` (#2489); it is never journaled
-        separately.
-
-        Idempotent: MERGE creates any missing :Tag nodes + TAGGED edges, and
-        edges to tags no longer in the list are deleted.
-
-        The normalisation is TOTAL for the shapes the signature allows — a
-        `list`, or a `tuple` (the engine stores both as an array, cf.
-        `_is_persistable_prop_value`) — and a FALSY value, which both callers
-        normalise to `[]` with the same `or []` expression (`props["tags"] or
-        []` live, `ev["tags"] or []` in `_revise_point`), so `None`/`""` CLEAR
-        the edges. The live create/update gates accept a tuple as well as a
-        list (#8317 review R2), so a tuple round-tripping through the journal
-        as a list does not make the replay invent edges live never wrote.
-
-        ⚠️ BOUND, stated rather than implied — a TRUTHY NON-ARRAY (`tags` set to
-        a number, a string, a dict). The PROPERTY halves AGREE (`_stated_tags`
-        writes a persistable scalar verbatim; `_revise_point` clears a value the
-        store cannot hold, which is what `#7369`'s null-degradation leaves the
-        live write too), but the EDGE halves DIFFER, in this direction:
-
-          * LIVE KEEPS the node's EXISTING edges — this guard returns early.
-            That is deliberate and PINNED:
-            `tests/test_sdk.py::test_update_non_list_tags_no_crash` ("Non-list
-            tag values match create_point: property set, no edge sync") asserts
-            the old edge is still there.
-          * A `rebuild_all` REMOVES them: the graph is wiped, and the DEFERRED
-            derived pass (`_upsert_point_edges`) reads only the node's FINAL
-            value, so it mints none and a membership the live graph still
-            answers for is gone.
-          * `rebuild(EventLog)` KEEPS them: it wipes too, but it replays
-            record-by-record through `apply`, so the creation's list-sync runs
-            BEFORE the edit turns the property into a non-array and no later
-            sweep revisits it.
-
-        So on this input the two replay arms disagree with each other AND with
-        live; #8333 owns both halves. The three-arm test in
-        `test_3817_tags_rebuild_durability.py` covers the tag-LIST shape only.
-
-        Which half is right is not in doubt. The `tags` PROPERTY is the SOURCE
-        of this derived half (that is what "snapshot-derivable" means, #2489's
-        shape), so a non-array derives NO edges and the rebuilt graph is the
-        self-consistent one — LIVE is the half carrying a stale derived
-        artifact. That is the same stale-edge class #485 fixed for a list
-        ("update_point previously set the property but left edges stale, so
-        query_points_by_tag missed updated points"), left in place for the
-        non-list case.
-
-        The tightest fix is HERE and is one line — normalise a non-array to `[]`
-        instead of returning early, making the edge half a pure function of the
-        NORMALISED property value on every path (live create, live update,
-        replay revise, the derived pass) — so `create_point` is unaffected (a
-        fresh point has no edges to clear). It is deliberately NOT taken here:
-        it alters a LIVE write for an input the public signature excludes
-        (`tags: list[str] | None`) and reverses a pinned test, which is not a
-        change to bundle into a durability fix. Filed with the measurement as
-        **#8333**, which owns it and the pin.
-
-        The drop is REPORTED, not silent: for a value the store cannot hold,
-        `check_consistency` names `tags` in `uncarried_journal_fields` (see
-        `consistency._uncarried`), so the check stays green on a byte-faithful
-        replay without hiding that the property half was not carried.
-
-        ``sweep_orphans`` (#8854 review P3) forces the orphan-`:Tag` GC below to
-        run even when THIS invocation deleted no edge. It exists because this
-        routine is now retried as a whole (#7405): a first attempt can land the
-        `DELETE r` and then be ABORTED on the GC statement, and the retry's
-        re-read of `stale` then finds nothing left to delete — so a
-        per-invocation `removed` counter would skip the sweep and leave an
-        orphan `:Tag` that `list_tags` reports as a `count: 0` entry while a
-        rebuilt graph, which replays this routine from a clean state, has none
-        (live != replay). A caller that can DELETE edges on a RETRIED path —
-        `update_point`'s tag sync — passes ``True`` FROM THE SECOND ATTEMPT ON
-        (``sweep_orphans=(_sync_attempts > 1)`` in `sdk.py`), so a first attempt
-        that drops NO edge pays no graph-wide `:Tag` scan. `sweep_orphans`
-        FORCES the sweep; it does not gate it — the GC still runs whenever this
-        call ``removed`` an edge, so `update_point(pid, tags=[])` on a point
-        that held a tag DOES scan on its first attempt (its own `DELETE r`
-        already left the orphan this call must clear).
-        ``create_point`` keeps the default: a fresh point has no stale edges, so
-        the scan stays off its hot path.
-
-        ⛔ The limit of that saving, stated so nobody rediscovers it: an orphan
-        ``:Tag`` left by an EARLIER interrupted call is collected only by a
-        later call that removes an edge or retries — a plain tagged update on a
-        point that already held the tag does not scan. `list_tags` can therefore
-        show a ``count: 0`` entry that a rebuilt graph (which replays from a
-        clean state) does not have, until such a call happens. Pinned both ways
-        by ``test_the_orphan_sweep_is_a_retry_only_cost``.
+        Upgraded from flat ``:Tag`` nodes to ``:Concept`` nodes in ``cs_core:topics``:
+        - Live writes supply resolved ``ConceptRecord`` entries in *concept_map*
+          (from :class:`tortoise.concept_resolver.ConceptResolver`).
+        - Replay of legacy ``Point.tags`` journals (``concept_map=None``) reuses
+          any matching live ``:Concept`` in ``cs_core:topics`` or mints a
+          deterministic ID via ``deterministic_concept_id("core:topics", norm)``
+          (#3590 D9).
+        - Replay of #15782 journals consults ``_replay_tag_concept_hints`` when
+          *concept_map* is omitted so alias/proposal tags reuse the journaled Concept.
+        - Zero orphan garbage collection (``#3856 OD-4``): untagged ``:Concept``
+          nodes survive with their hierarchy, definitions, and ``altLabels`` intact.
         """
+        if concept_map is None:
+            hints_map = getattr(self, "_replay_tag_concept_hints", None)
+            if isinstance(hints_map, dict) and isinstance(tags, (list, tuple)):
+                pt_hints = hints_map.get(point_id)
+                if pt_hints:
+                    cur_seq = getattr(self, "_replay_seq", -1)
+                    derived: dict = {}
+                    for tag in tags:
+                        if not isinstance(tag, (str, int, float, bool)):
+                            continue
+                        lbl = str(tag).strip()
+                        if not lbl:
+                            continue
+                        lbl_l = lbl.lower()
+                        matches = [
+                            (et_seq, rec)
+                            for et_seq, r_lbl, rec in pt_hints
+                            if r_lbl == lbl or r_lbl.lower() == lbl_l
+                        ]
+                        if not matches:
+                            continue
+                        chosen = None
+                        if isinstance(cur_seq, int) and cur_seq >= 0:
+                            after = [m for m in matches if m[0] >= cur_seq]
+                            chosen = after[0][1] if after else matches[-1][1]
+                        else:
+                            chosen = matches[0][1]
+                        derived[tag] = chosen
+                        derived[lbl] = chosen
+                    if derived:
+                        concept_map = derived
+        return self._sync_entity_tags(
+            "Point",
+            point_id,
+            tags,
+            concept_map=concept_map,
+        )
+
+    def _sync_entity_tags(
+        self,
+        entity_label: str,
+        entity_id: str,
+        tags,
+        *,
+        concept_map: dict | None = None,
+    ) -> dict:
+        """Reconcile ``TAGGED`` edges for any of the 5 core entity layers (#15782)."""
+        from tortoise.concept_cache import (
+            DEFAULT_TOPIC_SCHEME_ID,
+            DEFAULT_TOPIC_SCHEME_SLUG,
+            TOPIC_ENTITY_LABELS,
+            _ro_query,
+        )
+        from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+        if entity_label not in TOPIC_ENTITY_LABELS:
+            raise ValueError(f"unsupported entity label for TAGGED: {entity_label!r}")
         if not isinstance(tags, (list, tuple)):
-            return
-        for tag in tags:
-            self.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {name:$tag}) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": point_id, "tag": tag},
-            )
-        # Delete edges to tags no longer in the list (diff via graph read to
-        # avoid list-parameter IN-clause portability concerns on FalkorDB).
-        stale = self.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
-            params={"pid": point_id},
+            return {"matched": False, "wanted_cids": [], "added_cids": [], "removed_cids": []}
+
+        if entity_label == "Event":
+            entity_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            entity_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+
+        # Read pre-existing TAGGED Concept IDs once so we can compute exact added/removed diffs
+        # and detect whether the target entity exists at all.
+        _ro_q = _ro_query(self.g)
+        existing_rows = _ro_q(
+            entity_match + "OPTIONAL MATCH (e)-[:TAGGED]->(c:Concept) RETURN count(e), collect(c.id)",
+            params={"eid": entity_id},
         ).result_set
-        removed = 0
-        for row in stale:
-            if row[0] not in tags:
+        entity_hits = int(existing_rows[0][0]) if existing_rows and existing_rows[0] else 0
+        existing_cids = {
+            cid for cid in (existing_rows[0][1] if existing_rows and len(existing_rows[0]) > 1 else ())
+            if isinstance(cid, str) and cid
+        }
+        if entity_hits == 0:
+            # Target absent (e.g. non-existent id or vanished during rebuild):
+            # still validate non-primitive tags if any, else return without minting Concepts.
+            for tag in tags:
+                if not isinstance(tag, (str, int, float, bool)):
+                    self.g.query(
+                        entity_match + "RETURN $bad",
+                        params={"eid": entity_id, "bad": tag},
+                    )
+            return {"matched": False, "wanted_cids": [], "added_cids": [], "removed_cids": []}
+
+        wanted_cids: list[str] = []
+        wanted_cid_set: set[str] = set()
+        tag_labels_by_cid: dict[str, list[str]] = {}
+        alias_mapped_cids: list[str] = []
+        alias_mapped_set: set[str] = set()
+
+        for tag in tags:
+            if not isinstance(tag, (str, int, float, bool)):
+                # Preserve FalkorDB's own ResponseError for non-primitive values (e.g. dicts).
                 self.g.query(
-                    "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag {name:$tag}) "
-                    "DELETE r",
-                    params={"pid": point_id, "tag": row[0]},
+                    entity_match + "MERGE (c:Concept {id:$tag}) MERGE (e)-[:TAGGED]->(c)",
+                    params={"eid": entity_id, "tag": tag},
                 )
-                removed += 1
-        # GC orphaned :Tag nodes when the sync actually removed edges — tag
-        # removal can leave a Tag with no TAGGED referrers (#485). Skipped on
-        # create_point (no stale edges there), so new-point creation never pays
-        # the scan. `sweep_orphans` forces it on a RETRIED reconciler whose
-        # earlier attempt already landed the DELETEs (see the docstring).
-        if removed or sweep_orphans:
-            self.g.query("MATCH (t:Tag) WHERE NOT (t)<-[:TAGGED]-() DELETE t")
+                continue
+            pref_label = str(tag).strip()
+            norm_slug = normalize_tag_name(tag)
+            if not pref_label or not norm_slug:
+                continue
+            raw_lower = pref_label.lower()
+
+            rec = None
+            if concept_map is not None:
+                rec = concept_map.get(tag)
+                if rec is None:
+                    rec = concept_map.get(pref_label)
+
+            if rec is not None:
+                cid = rec.id
+                scheme_id = rec.scheme_id
+                scheme_slug = rec.scheme_slug or DEFAULT_TOPIC_SCHEME_SLUG
+                slug = rec.slug
+                c_pref = rec.pref_label
+                alt_labels = list(rec.alt_labels)
+                status = rec.status
+                origin = rec.origin
+                known_lbls = {
+                    str(c_pref or "").strip().lower(),
+                    *(str(a or "").strip().lower() for a in alt_labels if isinstance(a, str)),
+                }
+                if raw_lower not in known_lbls and norm_slug != slug and cid not in alias_mapped_set:
+                    alias_mapped_set.add(cid)
+                    alias_mapped_cids.append(cid)
+            else:
+                # Replay / legacy fallback: reuse existing live/draft/superseded Concept in
+                # core:topics by slug/prefLabel/altLabel, or mint deterministic ID (#3590 D9).
+                found = _ro_q(
+                    "MATCH (c:Concept {schemeId:$scheme_id}) "
+                    "WHERE coalesce(c.status, 'live') IN ['live', 'draft', 'superseded'] "
+                    "AND (c.slug = $norm OR toLower(c.prefLabel) = $norm "
+                    "OR toLower(c.prefLabel) = $raw_lower "
+                    "OR $norm IN [a IN coalesce(c.altLabels, []) | toLower(a)] "
+                    "OR $raw_lower IN [a IN coalesce(c.altLabels, []) | toLower(a)]) "
+                    "RETURN c.id, c.slug, c.prefLabel, c.altLabels, c.status, c.origin "
+                    "ORDER BY CASE coalesce(c.status, 'live') "
+                    "  WHEN 'live' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, "
+                    "  CASE WHEN c.slug = $norm THEN 0 ELSE 1 END, "
+                    "  c.id "
+                    "LIMIT 1",
+                    params={
+                        "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                        "norm": norm_slug,
+                        "raw_lower": raw_lower,
+                    },
+                ).result_set
+                if found:
+                    cid, slug, c_pref, alts_raw, status, origin = found[0]
+                    if status == "superseded":
+                        seen_sup = {cid}
+                        cur_cid = cid
+                        for _ in range(10):
+                            srow = _ro_q(
+                                "MATCH (c:Concept {id:$cid}) "
+                                "RETURN c.id, c.slug, c.prefLabel, c.altLabels, "
+                                "c.status, c.origin, c.supersededBy",
+                                params={"cid": cur_cid},
+                            ).result_set
+                            if not srow:
+                                break
+                            s_cid, s_slug, s_pref, s_alts, s_st, s_orig, s_by = srow[0]
+                            cid, slug, c_pref, alts_raw, status, origin = (
+                                s_cid, s_slug, s_pref, s_alts, s_st, s_orig
+                            )
+                            if (
+                                s_st == "superseded"
+                                and isinstance(s_by, str)
+                                and s_by
+                                and s_by not in seen_sup
+                            ):
+                                seen_sup.add(s_by)
+                                cur_cid = s_by
+                            else:
+                                break
+                    alt_labels = list(alts_raw) if isinstance(alts_raw, (list, tuple)) else []
+                    scheme_id = DEFAULT_TOPIC_SCHEME_ID
+                    scheme_slug = DEFAULT_TOPIC_SCHEME_SLUG
+                else:
+                    cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_slug)
+                    scheme_id = DEFAULT_TOPIC_SCHEME_ID
+                    scheme_slug = DEFAULT_TOPIC_SCHEME_SLUG
+                    slug = norm_slug
+                    c_pref = pref_label
+                    alt_labels = []
+                    status = "live"
+                    origin = "runtime"
+
+            lbls_for_cid = tag_labels_by_cid.setdefault(cid, [])
+            if pref_label not in lbls_for_cid:
+                lbls_for_cid.append(pref_label)
+
+            self.g.query(
+                entity_match
+                + "MERGE (rev:Meta {key:'skos_revision'}) "
+                + "MERGE (s:ConceptScheme {id:$scheme_id}) "
+                + "ON CREATE SET s.slug=$scheme_slug, s.role='topic', "
+                + "              s.governanceMode='open', s.title='Topics', rev.token=$revision "
+                + "MERGE (c:Concept {id:$cid}) "
+                + "ON CREATE SET c.schemeId=$scheme_id, c.schemeRole='topic', c.slug=$slug, "
+                + "              c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
+                + "              c.status=$status, c.origin=$origin, rev.token=$revision "
+                + "MERGE (e)-[:TAGGED]->(c)",
+                params={
+                    "eid": entity_id,
+                    "revision": uuid4().hex,
+                    "scheme_id": scheme_id,
+                    "scheme_slug": scheme_slug,
+                    "cid": cid,
+                    "slug": slug,
+                    "pref_label": c_pref,
+                    "alt_labels": alt_labels,
+                    "status": status,
+                    "origin": origin,
+                },
+            )
+            if cid not in wanted_cid_set:
+                wanted_cid_set.add(cid)
+                wanted_cids.append(cid)
+
+        # Delete stale TAGGED edges to Concepts no longer in wanted_cid_set (NO Concept GC: OD-4).
+        removed_cids: list[str] = []
+        for old_cid in sorted(existing_cids - wanted_cid_set):
+            self.g.query(
+                entity_match
+                + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) DELETE r",
+                params={"eid": entity_id, "cid": old_cid},
+            )
+            removed_cids.append(old_cid)
+
+        # Clean up any legacy (:Tag) TAGGED edges on this entity when tags are re-synced,
+        # and garbage-collect orphaned (:Tag) nodes without touching :Concept nodes (OD-4).
+        stale_legacy = _ro_q(
+            entity_match + "MATCH (e)-[:TAGGED]->(t:Tag) RETURN t.name",
+            params={"eid": entity_id},
+        ).result_set
+        for row in stale_legacy:
+            self.g.query(
+                entity_match
+                + "MATCH (e)-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r "
+                + "WITH t WHERE NOT (t)<-[:TAGGED]-() DELETE t",
+                params={"eid": entity_id, "tag": row[0]},
+            )
+
+        added_cids = [cid for cid in wanted_cids if cid not in existing_cids]
+        return {
+            "matched": True,
+            "wanted_cids": wanted_cids,
+            "added_cids": added_cids,
+            "removed_cids": removed_cids,
+            "tag_labels_by_cid": tag_labels_by_cid,
+            "alias_mapped_cids": alias_mapped_cids,
+        }
 
     #: The cascading name path's label/rel order — Subject → Object → Event →
     #: Source → Point, then a Subject stub. Declared ONCE so the resolver, the
@@ -3561,6 +3711,122 @@ class _EdgeHandlers:
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
                 "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
             )
-        r = self._exec_skos_cypher(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+        r = self._write_taxonomy(self.g, cypher, {"sid": src_id, "tid": tgt_id})
         matched = int(r.result_set[0][0]) if r.result_set else 0
         return (1, "ok") if matched > 0 else (0, "absent")
+
+    def _fold_entity_tagged(self, ev: dict) -> tuple[int, str]:
+        """Fold ``EntityTagged`` onto ``(Entity)-[:TAGGED]->(:Concept)`` (#15782)."""
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS, _ro_query
+        from tortoise.projection import _writable_id
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        entity_label = ev.get("entity_label") or ev.get("entityLabel")
+        entity_id = ev.get("entity_id") or ev.get("entityId")
+        concept_id = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(entity_label, str)
+            or entity_label not in TOPIC_ENTITY_LABELS
+            or not _writable_id(entity_id)
+            or not _writable_id(concept_id)
+        ):
+            return 0, "malformed"
+
+        # Follow supersededBy chain (up to 10 hops) so late-arriving tags land on survivor.
+        resolved_cid = concept_id
+        seen = {resolved_cid}
+        _ro_q = _ro_query(self.g)
+        for _ in range(10):
+            row = _ro_q(
+                "MATCH (c:Concept {id:$cid}) RETURN c.status, c.supersededBy",
+                params={"cid": resolved_cid},
+            ).result_set
+            if not row:
+                break
+            c_status, sup_by = row[0]
+            if c_status == "superseded" and isinstance(sup_by, str) and sup_by and sup_by not in seen:
+                seen.add(sup_by)
+                resolved_cid = sup_by
+            else:
+                break
+
+        if entity_label == "Event":
+            src_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            src_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+        r = self._exec_skos_cypher(
+            self.g,
+            src_match + "MATCH (c:Concept {id:$cid}) MERGE (e)-[:TAGGED]->(c) RETURN count(e)",
+            {"eid": entity_id, "cid": resolved_cid},
+        )
+        matched = int(r.result_set[0][0]) if r.result_set else 0
+        # Reconcile speculative deterministic placeholder Concept minted when apply()
+        # processed PointAdded/PointRevised before this EntityTagged arrived (#15782).
+        raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+        labels_list: list[str] = []
+        if isinstance(raw_labels, str) and raw_labels.strip():
+            labels_list = [raw_labels.strip()]
+        elif isinstance(raw_labels, (list, tuple)):
+            labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+        if labels_list and matched > 0:
+            from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_SLUG
+            from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+            for lbl in labels_list:
+                norm_lbl = normalize_tag_name(lbl)
+                if not norm_lbl:
+                    continue
+                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+                if not det_cid or det_cid == resolved_cid:
+                    continue
+                self._exec_skos_cypher(
+                    self.g,
+                    src_match
+                    + "MATCH (e)-[r:TAGGED]->(det:Concept {id:$det_cid}) "
+                    + "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                    + "AND coalesce(det.definition, '') = '' "
+                    + "AND coalesce(det.scopeNote, '') = '' "
+                    + "AND size(coalesce(det.altLabels, [])) = 0 "
+                    + "AND NOT (det)-[:BROADER]-() "
+                    + "AND NOT (det)-[:RELATED]-() "
+                    + "AND NOT (det)-[:EXACT_MATCH]-() "
+                    + "DELETE r "
+                    + "WITH det "
+                    + "WHERE NOT (det)<-[:TAGGED]-() "
+                    + "DELETE det",
+                    {"eid": entity_id, "det_cid": det_cid},
+                )
+        return (1, "ok") if matched > 0 else (0, "absent")
+
+    def _fold_entity_untagged(self, ev: dict) -> tuple[int, str]:
+        """Fold ``EntityUntagged`` removing ``(Entity)-[:TAGGED]->(:Concept)`` (#15782)."""
+        from tortoise.concept_cache import TOPIC_ENTITY_LABELS
+        from tortoise.projection import _writable_id
+
+        if not isinstance(ev, dict):
+            return 0, "malformed"
+        entity_label = ev.get("entity_label") or ev.get("entityLabel")
+        entity_id = ev.get("entity_id") or ev.get("entityId")
+        concept_id = ev.get("concept_id") or ev.get("conceptId")
+        if (
+            not isinstance(entity_label, str)
+            or entity_label not in TOPIC_ENTITY_LABELS
+            or not _writable_id(entity_id)
+            or not _writable_id(concept_id)
+        ):
+            return 0, "malformed"
+
+        if entity_label == "Event":
+            src_match = "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+        else:
+            src_match = f"MATCH (e:{entity_label} {{id:$eid}}) "
+        r = self._exec_skos_cypher(
+            self.g,
+            src_match
+            + "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) "
+            + "WITH e, r DELETE r RETURN count(*)",
+            {"eid": entity_id, "cid": concept_id},
+        )
+        deleted = int(r.result_set[0][0]) if r.result_set else 0
+        return (deleted, "ok") if deleted > 0 else (0, "absent")
