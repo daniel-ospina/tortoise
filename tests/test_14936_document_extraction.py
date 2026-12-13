@@ -372,19 +372,32 @@ class TestDocumentMode:
         ]
 
     def test_a_garbage_relation_reaches_the_stage_that_COUNTS_it(self):
-        """A non-dict relation is dropped AND CENSUSED by S5; filtering it in the
-        merge would leave the published counter reading a clean zero."""
+        """A non-dict relation item OR present-but-mistyped scalar section value
+        (e.g. ``""``, ``0``) is dropped AND CENSUSED by S5; filtering either in
+        the merge would leave the published counter reading a clean zero."""
         merged = v2._merge_piece_embeds([
             {"relations": ["not a relation", {"src": "a", "dst": "b",
                                              "predicate": "owns"}]},
             {"relations": {"src": "c", "predicate": "serves", "dst": "d"}},
+            {"relations": ""},
+            {"relations": 0},
+            {"relations": None},
             # a non-dict in another section is NOT carried (the merge would
             # 422 the session downstream); relations is the documented exception
             {"points": ["garbage", {"content": "a real claim"}]},
         ])
         assert merged["relations"][0] == "not a relation"
-        assert len(merged["relations"]) == 3
+        assert "" in merged["relations"]
+        assert 0 in merged["relations"]
+        assert None not in merged["relations"]
+        assert len(merged["relations"]) == 5
         assert [p["content"] for p in merged["points"]] == ["a real claim"]
+
+        # Verify S5 (`_assemble_relations`) actually censuses every oddity.
+        warnings: list[str] = []
+        _kept, dropped = v2._assemble_relations(merged, [], warnings)
+        assert dropped >= 3
+        assert warnings
 
     def test_a_failed_piece_is_recorded_and_the_rest_is_still_mapped(self):
         """A per-piece S2 failure is non-fatal, numbered, and censused — the

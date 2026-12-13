@@ -12,33 +12,23 @@ no S4"* and deleting `run_s4`, or reaching for `TORTOISE_S4_DELTA=0` to turn S4 
 and silently shipping the legacy contract to production instead. They are pinned
 against the SHIPPED CODE, not against the passage that says them.
 
-WHAT THIS PINS (`#14924`)
--------------------------
-The shipped-code facts, resolved with `ast` so whitespace reformatting cannot red
-them:
+WHAT THIS PINS (`#14924`, updated `#14936`)
+-------------------------------------------
+The surviving behavioural and contract claims resolved cleanly against the tree
+(AST shape pins that enforced pre-document-mode S4 call topology were retired
+under the #14948 / AGENTS.md coarse-grain test rule):
 
-  * `run_s4` is called under `if story:` and under NO OTHER guard at all — an
-    ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag spellings (a
-    nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real off switch while a
-    spelling check reports clean);
   * `_s4_delta_enabled()` defaults True, and its value is threaded as the call's
     `delta` OUTPUT-contract kwarg — not used as a call gate;
   * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when it
     reaches `result["embed_list"]` — no bare rebinding of the merge target, and no
     clearing of the S4 result, in between (assignment to a name with a matching
     spelling alone left a replace-not-merge green; #8601 review);
-  * the three side-effect bypass paths exist ON THE ROUTE THAT REACHES
-    `extract_session_v2` (the `sdk.py` v1/`summary=` dispatch — pinned as a ROUTING
-    to the S4-less path, not merely as a predicate — and the empty-conversation
-    early return before S1);
-  * and the NEGATIVE half: a SOURCE-ORDER scan of `extract_session_v2` — no early
-    `return`/`raise` appears before the S4 call site other than the enumerated
-    empty-conversation one, so a fourth exit on the entry-to-call path reds the
-    guard instead of landing invisibly (the #8601 review proved a new early return
-    left the positive checks above green). This is a source-order scan, NOT a
-    reachability analysis: an exit on the `not story` side of the call's own
-    `if story:` guard is deliberately outside it, because S4 is already gated off
-    on that path.
+  * the surviving empty-conversation early return (`not edus`) runs before S4
+    and reports `degraded: True` (`v1`/`summary=` dispatch paths were deleted with
+    `commit_session` in #4282);
+  * mutation self-checks verify the union-consumption, rebinding, degraded-value,
+    and synthetic `_s4_call_gate_violations` detectors still catch regressions.
 
 Three tests are BEHAVIOURAL: they import the shipped modules in-process
 (`tortoise.vet_gate`, `tortoise.extractor_v2`) and CALL them, because the claims are
@@ -401,10 +391,8 @@ def test_the_e4_union_is_consumed_not_discarded():
 
 
 def test_the_three_side_effect_bypass_paths_exist():
-    """The record states these are the ONLY skips ON THE ROUTE THAT REACHES
-    `extract_session_v2`, and that none is an S4 switch. If one disappears the
-    record's enumeration is wrong; the NEGATIVE half — a fourth, undocumented
-    bypass — is pinned by `test_no_undocumented_early_exit_skips_s4`.
+    """The surviving path (iii) (empty-conversation early return before S4) is
+    verified here alongside its `degraded: True` return payload.
 
     The `sdk.py` arm USED to be pinned as a ROUTING, not merely as a predicate:
     the #8601 review swapped the two callees and every test stayed green while

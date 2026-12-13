@@ -48,24 +48,27 @@ a stage under the S4 slot number, and the two must not be read as one stage:
 
 Measured at HEAD (symbols are authoritative, line numbers a convenience — this
 module's numbering moves): ``tests/test_extractor_v4_s4_stage_claims.py``
-resolves the call-site, flag and consumption claims below against the tree, so a
-change that falsifies one of them reds a test instead of being discovered; the
+pins the surviving S4/VET/classify invariants (flag contract, E4 union
+consumption, empty-conversation degraded return, synthetic S4-gate check, and
+the three behavioural VET/classify properties), while the
 ``merge_embed_lists`` collision semantics are pinned by the E4 tests in
 ``tests/test_extractor_v2.py``:
 
-  * S4 runs whenever a story exists — the ``run_s4`` call sits under
-    ``if story:`` with NO flag gate.
+  * In session mode (``extract_mode == "session"``), S4 runs whenever a story
+    exists — the ``run_s4`` call sits under ``if story and extract_mode ==
+    "session":``. Document mode (``extract_mode == "document"``, #14936) maps
+    pieces directly via S2 with no S1 narrative story, so S4 has nothing to
+    audit and is skipped by mode design (recorded on
+    ``stats["renarrate"] = {"fired": False, "skipped_reason": "document_mode"}``).
   * ``TORTOISE_S4_DELTA`` (``_s4_delta_enabled``) selects the delta vs
     complete-list contract of S4's OUTPUT, NOT whether S4 runs. ``=0`` does not
     disable S4. There is no S4-specific off switch.
-  * On the route that reaches ``extract_session_v2``, S4 is skipped only as a
-    SIDE EFFECT of three other paths, none of them an "S4 switch": (i)
-    ``TORTOISE_EXTRACTOR=v1``; (ii) passing ``summary=`` — both take the v1
-    dispatch (``sdk.py``); (iii) an empty conversation, which returns before S1.
-    Other ``capture_session`` lanes never enter this extractor at all — the
-    keyless/no-provider branch, the already-captured replay branch, and the
-    ``TORTOISE_SESSION_EXTRACTOR=m2`` branch (``_extract_session_llm``) — so
-    they are not S4 skips of this route.
+  * Outside document mode and entry validation (``ValueError`` on invalid
+    ``extract_mode`` / ``piece_chars`` before S1), ``extract_session_v2`` skips
+    S4 only via the empty-conversation early return before S1. On the caller
+    side, other lanes bypass this module altogether — the keyless/no-provider
+    branch, the already-captured replay branch, and the
+    ``TORTOISE_SESSION_EXTRACTOR=m2`` branch (``_extract_session_llm``).
   * ``merge_embed_lists``'s union IS consumed: S2 items S4 omitted are
     preserved, and S4 wins on identity-key collision. Dropping it without a
     successor loses the E4 property, not merely a function.
@@ -2365,7 +2368,8 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
      qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
      the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
-     exact verbatim `content` strings for `src`/`dst`).
+     exact verbatim `content` strings for `src`/`dst`; for `MITIGATES`, also provide
+     `target_edge` and `strength` per the OUTPUT CONTRACT below).
 
 MASTER LIST
 {master_list}
@@ -5789,15 +5793,18 @@ def _piece_items(value: object, *, keep_oddities: bool = False) -> list:
     single relation — the shape `tools/operating_model_probe.py` accepts with
     `mapping_ok=True`).
 
-    A non-dict LIST item is normally dropped, because the merge cannot carry it
-    and every stage downstream would have to guard it per item. ``relations`` is
-    the ONE exception (``keep_oddities=True``): its S5 consumer drops and
-    **COUNTS** every mistype (`_assemble_relations` → `relations_dropped`, plus a
-    per-item warning), and that census is the only record that such an item was
-    ever emitted. Filtering it here would make a garbage edge vanish one stage
-    earlier and leave the published counter reading a clean ``0`` — the false
-    PASS shape #1789/#10999 exist to prevent. This mirrors `merge_embed_lists`,
-    which passes relation oddities through for the same reason.
+    A non-dict LIST item or present-but-mistyped scalar section value is normally
+    dropped, because the merge cannot carry it and every stage downstream would
+    have to guard it per item. ``relations`` is the ONE exception
+    (``keep_oddities=True``): its S5 consumer drops and **COUNTS** every mistype
+    (`_assemble_relations` → `relations_dropped`, plus a per-item warning), and
+    that census is the only record that such an item was ever emitted. Forwarding
+    non-list scalars too (when `value is not None`, matching `_assemble_relations`'s
+    #11333 `is None` boundary so `"relations": ""` / `0` are censused while
+    `"relations": None` stays empty) prevents garbage edges from vanishing one
+    stage earlier and leaving the published counter reading a clean ``0``. This
+    mirrors `merge_embed_lists`, which passes relation oddities through for the
+    same reason.
     """
     if isinstance(value, Mapping):
         return [dict(value)]
@@ -5805,6 +5812,8 @@ def _piece_items(value: object, *, keep_oddities: bool = False) -> list:
         if keep_oddities:
             return list(value)
         return [item for item in value if isinstance(item, dict)]
+    if keep_oddities and value is not None:
+        return [value]
     return []
 
 
