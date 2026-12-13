@@ -2908,10 +2908,12 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     class existed only in the WARNING line, so the only way to read it was the
     platform's log — which is the datum six turns of #12822 were blocked on.
 
-    Cause tokens are the innermost frame's class plus its SQLSTATE
-    (``AdminShutdown/57P01``, ``QueryCanceled/57014``) where that frame carries
-    one, or just the class where none does. On ``plan_refused`` it is the
-    projector's (that arm holds no connection); on ``write_failed`` it is
+    Cause tokens follow :func:`tortoise.record_writer._failure_cause` exactly:
+    the innermost frame CARRYING a code (which may be an OUTER wrap), named
+    class + SQLSTATE (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or —
+    when NO frame in the chain carries one — the innermost frame's own class. On
+    ``plan_refused`` it is the projector's (that arm holds no connection); on
+    ``write_failed`` it is
     USUALLY the driver's, but not always — a refusal raised AFTER the plan was
     built (the tenant-GUC read-back raises a bare ``RecordProjectionError``, no
     ``from``) lands on this same token with a PROJECTOR class, so a bare bucket

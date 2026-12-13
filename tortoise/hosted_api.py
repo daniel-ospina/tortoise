@@ -9179,8 +9179,13 @@ def _record_health() -> dict:
         # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
         # absent key reads as "nothing was lost".
         "record_write_failures_durability": None,
-        # #12822: WHY the refused writes failed — the failing driver class plus its
-        # SQLSTATE (`AdminShutdown/57P01`, `QueryCanceled/57014`), keyed over
+        # #12822: WHY the refused writes failed — the innermost frame carrying a
+        # code, named class + SQLSTATE (`AdminShutdown/57P01`, `QueryCanceled/57014`),
+        # or the innermost frame's own class when NONE in the chain carries one
+        # (⚠️ which layer that names is not part of the contract: the driver's on a
+        # store fault, the allocator's `CursorNotActive` on a mis-armed counter, the
+        # projector's on a post-plan refusal — read the token, do not assume a
+        # source), keyed over
         # the life of the process. Seeded ``None`` for the #9548 missing-key class
         # above: an absent key reads as "no class of failure has happened", which
         # is the one reading a failed snapshot must never make.
