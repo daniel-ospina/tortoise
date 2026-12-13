@@ -1173,11 +1173,19 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
     if len(body) > body_limit:
         # ⛔ SPLIT THE RAW TEXT ON A LINE-ANCHORED DELIMITER. `body.find(" B: ")`
         # matched a prose "B: " INSIDE Statement A ("Option B: the old vendor …",
-        # "Plan B: …") and re-labelled A's remainder as B — the text both the
-        # relation judge and Stage-2 confirm read. The formatter separates the two
-        # statements with a NEWLINE, so the last line-start ``\nB: `` before the
-        # provenance tail is the real delimiter; a non-anchored " B: " is prose.
-        nl = body_raw.rfind("\nB: ")
+        # "Plan B: …") and re-labelled A's remainder as B. The formatter separates
+        # the two statements with a NEWLINE, so the FIRST line-start ``\nB: `` is
+        # the real delimiter; a non-anchored " B: " is prose.
+        # ⛔ FIRST, NOT LAST. Taking the LAST occurrence mis-splits the mirror case,
+        # where B's OWN text carries a line starting "B: " — A's slice then absorbs
+        # B's opening and B becomes a mid-text fragment. Line anchoring is what
+        # defeats the prose case; `rfind` adds nothing to that and loses B here.
+        #
+        # SCOPE: what this returns reaches the Stage-1 ``state`` item ONLY. Stage 2
+        # (`_ask` -> `llm_choice.confirm`) is handed the RAW pair text, which is
+        # neither normalised nor budgeted at :data:`NLI_ITEM_MAX` — do not read this
+        # budget as covering the confirm leg.
+        nl = body_raw.find("\nB: ")
         part_a = part_b = ""
         if nl > 0 and body_limit >= 12:
             part_a = " ".join(body_raw[:nl].split())
