@@ -417,8 +417,10 @@ MAX_STORE_PARENTS = 12
 #: "escalate calls". Reporting the two separately is tracked as `#16103`.
 #: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
 #: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
-#: armed pays one call per ambiguous pair with no ceiling from this constant — the
-#: measured ``jev`` rows in ``evals/claim-relations`` spend ~80 calls in one capture.
+#: armed pays one call per ambiguous NLI pair with no ceiling from this constant. The
+#: order of magnitude: ``evals/claim-relations`` asks 78 pairs over its 83 cases, i.e.
+#: ~80 calls for a capture-sized population (each eval case is its own one-pair
+#: dispatch, so the figure is a population total, NOT one capture's spend).
 #: Do not read this constant as the bound on a capture's paid calls.
 MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
