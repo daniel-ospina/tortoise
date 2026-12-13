@@ -1316,12 +1316,11 @@ class RoutingModel:
                 # its failure must be CLASSIFIED here instead of escaping raw:
                 # a billing exhaustion re-cools the primary and falls through to
                 # Site 2, while a non-billing fatal (401, signature-less 403,
-                # config 4xx) re-raises untouched. So does every NON-fatal error
-                # (TRANSIENT/UNKNOWN): the gate is `is_fatal(...) and not
-                # is_billing_exhausted(...)`, exactly as at Site 3 — do NOT
-                # narrow it to billing-only, which would strand the session on a
-                # refused primary over a transient blip
-                # (`test_half_open_probe_transient_also_falls_through`). The
+                # config 4xx) re-raises untouched. Do NOT narrow this gate to
+                # billing-only: every NON-fatal error (TRANSIENT/UNKNOWN) also
+                # FALLS THROUGH to Site 2, exactly as at Site 3 — suppressing it
+                # would strand the session on a refused primary over a transient
+                # blip (`test_half_open_probe_transient_also_falls_through`). The
                 # fallback is NOT "healthy"
                 # here — it is cooling from its own abort, which is why the
                 # probe was attempted — it is simply the ONLY lane left.
@@ -1375,6 +1374,11 @@ class RoutingModel:
             # ok + the serving `route`). And a 401, a 403 with
             # no key-limit body, and the config 4xx set still re-raise with no
             # failover — the bug there is the same on every leg.
+            #
+            # `except Exception`, never `BaseException` (same reason as Site 1):
+            # a KeyboardInterrupt/SystemExit/CancelledError must PROPAGATE rather
+            # than be classified as a provider fault and turned into a backup
+            # call.
             if (is_fatal(e) and not is_billing_exhausted(e)) or self.fallback is None:
                 # auth (401, signature-less 403) + config 4xx — never fail over;
                 # the no-fallback case raises regardless, so a billing refusal

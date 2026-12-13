@@ -141,9 +141,10 @@ def _serving_route(model: Any) -> str | None:
       never the lane that raised; for the failing lane itself, read the
       exception, not this field.
     * ``route`` — the wrapper's ACTIVE route. A routing wrapper flips it forward
-      on failover and restores it only on the next successful primary call, so
-      alone it goes stale for exactly the half-open-probe case this field
-      exists to make visible. It is consulted because ``RotatingModel`` has one
+      on failover and NEVER restores it on this instance (``_call`` assigns it
+      only in its ``if failover:`` arm), so alone it goes stale for every later
+      primary-served call — the half-open probe is just the case this field is
+      most often asked about. It is consulted because ``RotatingModel`` has one
       and no ``last_route``.
     * ``provider`` — the configured primary (or a bare adapter's own provider),
       which IS the lane such an object calls.
