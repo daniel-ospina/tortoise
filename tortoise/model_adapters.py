@@ -659,7 +659,12 @@ def is_transient(exc: BaseException) -> bool:
 
 
 def is_fatal(exc: BaseException) -> bool:
-    """True → M3 aborts immediately, P2 never fails over (FATAL + FATAL_CONFIG)."""
+    """True → M3 aborts immediately. A failover wrapper re-raises this class
+    UNLESS :func:`is_billing_exhausted` also holds (HTTP 402, or a 403 whose
+    body carries the provider's key-limit signature) — that class fails over
+    when a fallback is configured (#16050, ⛔ OVERRIDES the 402 leg of
+    #1987/#1509/#4960), so read the two predicates together before assuming a
+    FATAL status cannot fail over."""
     return classify_llm_error(exc) in (LlmErrorClass.FATAL, LlmErrorClass.FATAL_CONFIG)
 
 

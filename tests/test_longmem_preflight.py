@@ -30,6 +30,7 @@ from tools.longmem_eval.preflight import (  # noqa: E402, RUF100
     FatalProviderError,
     PreflightError,
     check_judge_key,
+    ping_model,
     run_preflight,
 )
 from tools.longmem_eval.reader import MockReader  # noqa: E402, RUF100
@@ -221,6 +222,82 @@ def test_preflight_probe_through_the_router_absorbs_a_primary_402(monkeypatch):
         "route must name the lane that actually served — without it a "
         "backup-served probe looks identical to a funded primary")
     assert router.failover_used is True
+
+
+def test_preflight_probe_names_the_primary_again_after_a_failover(monkeypatch):
+    """#16050: ``route`` follows the lane that ANSWERED, not the wrapper's
+    sticky ACTIVE route.
+
+    ``RoutingModel.route`` flips forward on failover and is never restored —
+    the restore lives only in ``_call``'s ``if failover:`` arm, so the sticky
+    value survives a half-open probe that the PRIMARY serves. A probe reading
+    ``route`` straight off the wrapper would therefore claim the backup served a
+    call the primary answered: the exact inverse of the mis-report ``route``
+    exists to prevent. ``last_route`` is the wrapper's own "route of the most
+    recent call", so ``ping_model`` resolves that first.
+
+    Sequence: primary 402 → sticky failover (route="openrouter") → the fallback
+    cools from its own abort while the primary's cooldown lapses → Site 1's
+    half-open probe is served by the primary. REDs if ``ping_model`` reads the
+    active ``route`` again.
+    """
+    from tortoise.model_adapters import (
+        RoutingModel,
+        _note_failure,
+        _reset_failover_cooldown,
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    class _FlakyPrimary(_RecordingExtractor):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            self.n += 1
+            if self.n == 1:
+                raise _http_err(402)
+            self.calls.append((system, user))
+            return "probe digest ok (primary)"
+
+    class _Backup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            # The routing wrapper forwards `max_tokens`; a stub that omits it
+            # raises TypeError, which the taxonomy reads as TRANSIENT.
+            self.calls.append((system, user))
+            return "probe digest ok (backup)"
+
+    _reset_failover_cooldown()
+    primary, backup = _FlakyPrimary(), _Backup()
+    router = RoutingModel(primary, backup, cooldown_s=300)
+
+    first = ping_model(router, what="extractor-billing-probe")
+    assert first["status"] == "ok"
+    assert first["route"] == "openrouter", first
+    assert router.route == "openrouter"
+
+    # Site 1's state (#2384 option A): sticky failover stays set, the primary's
+    # cooldown has lapsed, and the FALLBACK is cooling from its own abort — so
+    # exactly one probe goes back to the primary.
+    _reset_failover_cooldown()
+    router._failed_over = True
+    _note_failure(backup.provider, 300)
+
+    second = ping_model(router, what="extractor-billing-probe")
+    assert second["status"] == "ok"
+    assert router.last_route == "deepseek-direct"
+    assert router.route == "openrouter", (
+        "the sticky active route is NOT restored by the probe — that is the bug "
+        "this assertion exists to expose")
+    assert second["route"] == "deepseek-direct", (
+        "the primary served this probe, so `route` must name it, not the "
+        f"wrapper's sticky active route: {second}")
 
 
 def test_preflight_mock_mode_skips():

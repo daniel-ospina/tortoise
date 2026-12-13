@@ -130,6 +130,25 @@ def _adapter_meta(model: Any, attr: str) -> Any:
     return v
 
 
+def _serving_route(model: Any) -> str | None:
+    """The lane that answered the most recent call (#16050).
+
+    ``last_route`` is the wrapper's own "route of the most recent call" and is
+    therefore correct in every case; ``route`` is the ACTIVE route, which a
+    routing wrapper flips forward on failover and restores only on the next
+    successful primary call — so after a half-open probe succeeds on the
+    primary, ``route`` still names the old backup. ``provider`` is the last
+    resort and is truthful for a bare adapter, whose provider IS the lane it
+    calls. ``None`` only when the object exposes none of the three (a reader
+    wrapper, or the config-only check shapes).
+    """
+    for attr in ("last_route", "route", "provider"):
+        v = _adapter_meta(model, attr)
+        if v:
+            return str(v)
+    return None
+
+
 def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     """One realistic completion via the model's public interface.
 
@@ -160,6 +179,12 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     output rather than inferred; with no backup configured the refusal escapes
     and stays fatal. Pinned by
     ``test_preflight_probe_through_the_router_absorbs_a_primary_402``.
+
+    ``route`` is resolved by :func:`_serving_route`, which reads the lane that
+    answered the MOST RECENT call (`last_route`) before the wrapper's active
+    `route` — the wrapper flips `route` forward on failover and only restores it
+    on the next successful primary call, so `route` alone is stale for exactly
+    the half-open-probe case this field exists to make visible.
     """
     t0 = time.monotonic()
     try:
@@ -176,7 +201,7 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
             "what": what,
             "model_id": _adapter_meta(model, "id"),
             "provider": _adapter_meta(model, "provider"),
-            "route": _adapter_meta(model, "route"),
+            "route": _serving_route(model),
             "key_env": _adapter_meta(model, "key_env"),
             "status": status,
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -189,8 +214,10 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
         # #16050: the lane that ACTUALLY answered. A routing wrapper's
         # ``provider`` is the CONFIGURED primary, so without this a probe served
         # by the backup would report the configured primary and look identical
-        # to a funded primary.
-        "route": _adapter_meta(model, "route"),
+        # to a funded primary. Resolved through `last_route` (see
+        # `_serving_route`) so a probe that returns to the primary after a
+        # failover does not keep naming the backup.
+        "route": _serving_route(model),
         "key_env": _adapter_meta(model, "key_env"),
         "status": "ok",
         "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -206,6 +233,10 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
     ``deepseek:deepseek-v4-flash`` → ``DEEPSEEK_API_KEY``) and verifies the env
     var is set. The detail message names the expected key env var verbatim
     (E2E-2's "judge key absent → pre-flight aborts with a clear message").
+
+    ``route`` is ``None`` on every shape here: this check makes NO call, so
+    there is no serving lane to name. The key is present for a uniform schema
+    across ``run_preflight``'s ``checks`` (a caller may read it on any row).
     """
     # #2976: a transport-free judge (the deterministic variant-aware
     # containment instrument) has no provider and no key to verify — demanding
@@ -215,6 +246,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
             "what": "judge-key",
             "model_id": getattr(judge, "model_id", "deterministic"),
             "provider": None,
+            "route": None,
             "key_env": None,
             "status": "ok",
             "latency_ms": 0.0,
@@ -230,6 +262,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
             "what": "judge-key",
             "model_id": model_id,
             "provider": provider,
+            "route": None,
             "key_env": key_env,
             "status": "fatal",
             "latency_ms": 0.0,
@@ -239,6 +272,7 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
         "what": "judge-key",
         "model_id": model_id,
         "provider": provider,
+        "route": None,
         "key_env": key_env,
         "status": "ok",
         "latency_ms": 0.0,
@@ -301,7 +335,8 @@ def run_preflight(*, reader: Any, judge: Any, extractor_model: Any = None,
     if extractor_model is None:
         checks.append({
             "what": "extractor-billing-probe", "model_id": None,
-            "provider": None, "key_env": None, "status": "skipped",
+            "provider": None, "route": None, "key_env": None,
+            "status": "skipped",
             "latency_ms": 0.0,
             "detail": "no extractor model (deterministic ingest)",
         })
