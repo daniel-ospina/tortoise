@@ -50,6 +50,10 @@ _PRE_FIX_SOURCE_KEYS = {
     # `_mint_source_stub` it calls stamps the deterministic derivation, so the
     # live node and a replay of the same journal land the same value).
     "id",
+    # #15783 — `kindConceptId` joins the shape: every `:Source` now carries its
+    # deterministic SKOS Type Concept ID (`core:sourceTypes`), including stubs
+    # minted by `_mint_source_stub` and completed by `_materialize_session_source`.
+    "kindConceptId",
     "_searchText", "canonicalUrl", "capturedAt", "contentHash", "eventId",
     "ingestedAt", "is_episodic", "sessionId", "sourceKind", "summary", "title",
     "topics", "updatedAt", "url", "urlAliases",

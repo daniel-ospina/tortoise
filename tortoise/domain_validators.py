@@ -282,11 +282,14 @@ def validate_chain_integrity(graph) -> list[dict]:
                    "fix the requirement's enabled_workflow property",
         })
 
-    # 5. orphaned_draft — drafts with zero edges (#131). Verbatim legacy query.
+    # 5. orphaned_draft — drafts with zero domain edges (#131).
     for row in graph.g.query(
         "MATCH (n:Point {status:'draft'}) "
         "WHERE n.is_operator = false "
-        "AND NOT (n)--() "
+        "OPTIONAL MATCH (n)-[r]-() "
+        "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
+        "WITH n, count(r) AS deg "
+        "WHERE deg = 0 "
         "RETURN n.id, n.content, n.pointKind, n.createdAt "
         "ORDER BY n.createdAt"
     ).result_set:

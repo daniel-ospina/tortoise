@@ -60,6 +60,7 @@ from tests.test_record_writer_seam import (
     FakeConnection,
     FakeCursor,
 )
+from tortoise import postgres_bytes as _pb
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 
@@ -619,7 +620,17 @@ def test_the_second_write_on_a_reused_handle_is_the_same_plan(monkeypatch):
     # changes the connection, never the write.
     assert [sql for sql, _params in second_run] == [
         rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL, rp.CURSOR_PRESENCE_SQL,
-        *[s.sql for s in expected]
+        *[s.sql for s in expected],
+        # …then the POST-WRITE byte meter (#12781): it measures what the plan
+        # wrote and is the same on a reused handle as on a fresh one, which is
+        # this pin's claim. It ran on neither before `FakeCursor` honoured the
+        # context-manager protocol — the double's `TypeError` was swallowed as a
+        # meter failure, so the block was invisible rather than absent. Named by
+        # identity from the meter module's own constants.
+        f"SAVEPOINT {_pb._METER_SAVEPOINT}",
+        f"SELECT public.{_pb.ROWS_RPC}(%s, %s, %s)",
+        f"ROLLBACK TO SAVEPOINT {_pb._METER_SAVEPOINT}",
+        f"RELEASE SAVEPOINT {_pb._METER_SAVEPOINT}",
     ], (
         "the reused handle did not execute the same prologue + plan as a fresh "
         f"one — the write order changed (#9558, surface S2): {second_run}")

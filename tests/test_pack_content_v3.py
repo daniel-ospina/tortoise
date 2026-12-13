@@ -142,10 +142,16 @@ class TestArchitectureExpansion:
         assert "product-strategy:architecture" not in expanded
 
     def test_workitem_expansion_includes_ps_kinds(self, registry):
-        """Issue target: expand_kind('WorkItem') includes ps:feature/requirement."""
-        expanded = registry.expand_kind("WorkItem")
-        assert "product-strategy:feature" in expanded
-        assert "product-strategy:requirement" in expanded
+        """Owner Ruling #2 (#15783): ps:feature/requirement sit directly under core:Object; WorkItem holds issues/cards/tasks."""
+        expanded_workitem = registry.expand_kind("WorkItem")
+        assert "dev:issue" in expanded_workitem
+        assert "pm:card" in expanded_workitem
+        assert "product-strategy:feature" not in expanded_workitem
+        assert "product-strategy:requirement" not in expanded_workitem
+        expanded_object = registry.expand_kind("Object")
+        assert "product-strategy:feature" in expanded_object
+        assert "product-strategy:requirement" in expanded_object
+        assert "venture:condition" in registry.expand_kind("product-strategy:requirement")
 
 
 class TestRequirementSingleDeclaration:
@@ -386,9 +392,14 @@ class TestDevManifest:
             "canonical-collision guard refuses, which isolates `dev` and takes "
             "`product-strategy`'s `depends_on: dev` with it")
         assert "dev:doraMetric" in registry.expand_kind("indicator")
-        # consumer-facing contract: the Problem root expands to the family
-        for kind in ("dev:bug", "dev:incident", "product-strategy:customerProblem"):
+        # consumer-facing contract (#15783 Owner Ruling #1):
+        # Problem expands to dev:bug, dev:technicalDebt, product-strategy:customerProblem;
+        # dev:incident and dev:risk are detached directly to core:Object.
+        for kind in ("dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"):
             assert kind in registry.expand_kind("Problem"), kind
+        for detached in ("dev:incident", "dev:risk"):
+            assert detached not in registry.expand_kind("Problem"), detached
+            assert detached in registry.expand_kind("Object"), detached
         assert "theme" in dev.object_kinds
         assert "pullRequest" in dev.object_kinds
         assert "bug" in dev.object_kinds

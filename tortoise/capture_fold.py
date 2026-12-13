@@ -312,8 +312,13 @@ _SINGLE_SLOTS = (
 #: report existed the receipt said "no per-occurrence evidence of its own to
 #: carry" over a duplicate whose `author`/`source` prop was about to be
 #: destroyed (measured), which is the same silence this module exists to close.
-_REPORTED_FIELDS = ("confidence", "pointKind", "eventId", "status",
-                    "is_operator")
+_REPORTED_FIELDS = ("confidence", "pointKind", "kindConceptId", "eventId",
+                    "status", "is_operator")
+
+#: Derived SKOS taxonomy edges mirroring ``kindConceptId`` / ``genreConceptId``
+#: (#15783). Verified as scalar mirrors targeting ``:Concept``, not uncarried
+#: domain attachments.
+_TAXONOMY_RELS = ("HAS_KIND", "HAS_GENRE")
 
 #: The props the fold neither carries nor reports because they are the ROW's
 #: identity or the projection's own bookkeeping rather than the occurrence's
@@ -700,7 +705,7 @@ def read_fold_evidence(proj: Any, dup_id: str) -> FoldEvidence | None:
     try:
         rows = proj.g.query(
             _EVIDENCE_SELECT.format(alias="d")
-            + ", d.confidence, d.pointKind, properties(d), labels(d)",
+            + ", d.confidence, d.pointKind, d.kindConceptId, properties(d), labels(d)",
             params={"id": dup_id}).result_set
     except Exception:
         return None
@@ -712,7 +717,8 @@ def read_fold_evidence(proj: Any, dup_id: str) -> FoldEvidence | None:
         return FoldEvidence(ambiguous=True)
     (scalar_ref, all_refs, quote, span_start, span_end, source_turn_id,
      search_keys, when, validfrom, _event_id, _status, _is_operator,
-     prov_source, _confidence, _point_kind, _props, _labels) = rows[0]
+     prov_source, _confidence, _point_kind, _kind_concept_id,
+     _props, _labels) = rows[0]
     blank_refs: list[str] = []
     refs = _refs_from(scalar_ref, all_refs, prov_source, blank_refs)
     if refs is None:
@@ -807,6 +813,8 @@ def read_fold_evidence(proj: Any, dup_id: str) -> FoldEvidence | None:
             # the field's presence does not imply the canonical's edge exists.
             provenance_targets.append(target_id.strip())
             continue
+        if rel in _TAXONOMY_RELS and label == "Concept":
+            continue
         if rel not in _FOLD_ATTACHMENT_RELS:
             unexpected.append((rel, "out"))
             continue
@@ -855,6 +863,7 @@ def read_fold_evidence(proj: Any, dup_id: str) -> FoldEvidence | None:
             unexpected.append((rel, "in"))
 
     _observed = {"confidence": _confidence, "pointKind": _point_kind,
+                 "kindConceptId": _kind_concept_id,
                  "eventId": _event_id, "status": _status,
                  "is_operator": _is_operator}
     # ⚠️ `is_operator` False is the DEFAULT, not evidence of its own: reporting
@@ -901,7 +910,8 @@ def _canonical_view(proj: Any, canonical_id: str) -> dict | None:
     """
     try:
         rows = proj.g.query(
-            _EVIDENCE_SELECT.format(alias="c") + ", c.confidence, c.pointKind",
+            _EVIDENCE_SELECT.format(alias="c")
+            + ", c.confidence, c.pointKind, c.kindConceptId",
             params={"id": canonical_id}).result_set
     except Exception:
         return None
@@ -909,7 +919,7 @@ def _canonical_view(proj: Any, canonical_id: str) -> dict | None:
         return None
     (scalar_ref, all_refs, quote, span_start, span_end, source_turn_id,
      search_keys, when, validfrom, _event_id, _status, _is_operator,
-     _prov_source, _confidence, _point_kind) = rows[0]
+     _prov_source, _confidence, _point_kind, _kind_concept_id) = rows[0]
     refs = _refs_from(scalar_ref, all_refs, _prov_source)
     if refs is None:
         return None
@@ -930,6 +940,7 @@ def _canonical_view(proj: Any, canonical_id: str) -> dict | None:
         "source_turn_id": source_turn_id, "search_keys": search_keys,
         "when": when, "validFrom": validfrom,
         "confidence": _confidence, "pointKind": _point_kind,
+        "kindConceptId": _kind_concept_id,
         "eventId": _event_id,
         "status": _status, "is_operator": _is_operator,
         "prov_targets": prov_targets,

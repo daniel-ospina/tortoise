@@ -156,6 +156,8 @@ ALLOWED_SOURCE_NODE_PROPS = frozenset({
     "sessionId", "capturedAt", "summary", "topics", "eventId",
     # the reliability cache (sdk.get_source_reliability) — an in-tree producer
     "reliability", "reliabilityComponents", "reliability_derived_at",
+    # SKOS Type Scheme foreign keys (#15783)
+    "kindConceptId", "genreConceptId",
 })
 
 

@@ -1268,6 +1268,14 @@ def _journal_emit(journal_path: str, dsn: str, org_id: str, graph_id: str):
             before_commit=lambda connection: stamped_rows.append(
                 _stamp_record_only_tier(connection, org_id, graph_id,
                                         _turn_keys(events), session_id)))
+        # _commit_or_refuse returns only after this batch has committed.
+        # A failed stamp or commit must leave the next session free to retry.
+        if getattr(write, "seed_cache_key", ""):
+            from tortoise.skos_type_seeder import mark_record_type_schemes_seeded
+
+            mark_record_type_schemes_seeded(
+                org_id=org_id, graph_id=graph_id, cache_key=write.seed_cache_key,
+            )
         emit.record_only_turns += stamped_rows[0] if stamped_rows else 0
         return first
 
