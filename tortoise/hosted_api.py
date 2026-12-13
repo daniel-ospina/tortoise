@@ -32599,7 +32599,25 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #     Deduped against the walk's own result: a PRE-#10000 session's turns
         #     ARE graph nodes, so they were just journaled above, and a second
         #     record for the same id would be a peer record for one removal.
-        _record_tenant = _record_tenant_for_read(org)
+        #
+        #     THE DECLARATION IS INSIDE THE FAIL-SOFT ARM TOO. The tenant door
+        #     (`_record_tenant_for_read`) asks `record_holds_turns`, which
+        #     resolves the journal key and the tenant — a record-shaped read that
+        #     can raise — and it runs AFTER steps 2-3 have already destroyed and
+        #     journaled the Points. A raise there would 500 a delete whose graph
+        #     half is done (a retry completes, so this is not data loss, but it
+        #     is the same avoidable failure R2 forbids for the turn read).
+        #     `get_session_detail` can call the door unguarded because a failing
+        #     READ there has nothing irreversible behind it; this path does.
+        try:
+            _record_tenant = _record_tenant_for_read(org)
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "could not resolve which store holds session %s's turns — the "
+                "delete removed the session from the graph, but any turn rows "
+                "the record holds may survive (#10297)",
+                session_id, exc_info=True)
+            _record_tenant = None
         if _record_tenant is not None:
             _named = {r[0] for r in deleted_point_rows if r and r[0]}
             _record_turn_ids = _record_session_turn_ids(session_id,

@@ -42,6 +42,7 @@ the `tests/test_9078_record_written_by_production_path.py` helpers.
 from __future__ import annotations
 
 import os
+import re
 from operator import methodcaller
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -125,7 +126,22 @@ class _Cursor:
             return None
         if ("SELECT node_key FROM public.point" in flat
                 and "is_episodic IS TRUE" in flat):
-            self._rows = [(key,) for key in self._conn.turn_keys]
+            # ⛔ THE QUERY'S OWN BINDS, NOT "anything that looks like this
+            # select". Answering the whole configured key list regardless of
+            # `org_id` / `graph_id` / the `node_key >= .. < ..` range / the
+            # session regex made "asked for THIS session" indistinguishable
+            # from "asked for anything": a mutant that handed
+            # `turn_keys_at_or_above` the wrong `session_id` or `graph_id`
+            # stayed green (#10297 review P3, measured). The predicates below
+            # are the ones `record_read._session_turn_rows` sends, so the fake
+            # store now filters exactly where the real one does.
+            org_id, graph_id, low, high, pattern = params
+            if org_id != self._conn.org_id or graph_id != self._conn.graph_id:
+                self._rows = []
+                return None
+            self._rows = [
+                (key,) for key in self._conn.turn_keys
+                if low <= key < high and re.search(pattern, key)]
             return None
         self._rows = []
         return None
@@ -143,8 +159,9 @@ class _Cursor:
 class _RecordConn:
     """A record connection that answers what a test configures, and remembers."""
 
-    def __init__(self, org_id: str, turn_keys):
+    def __init__(self, org_id: str, turn_keys, graph_id: str = GRAPH_ID):
         self.org_id = org_id
+        self.graph_id = graph_id
         self.turn_keys = tuple(turn_keys)
         self.tenant = None
         self.statements: list[str] = []
@@ -284,12 +301,19 @@ def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatc
     records = _records(sdk)
     deleted = _point_deletes(records)
     ids = sorted(r["id"] for r in deleted)
+    # ⛔ DEDUP FIRST. With the dedup dropped the multiset is `[t0, t1, t9, t9]`,
+    # so the equality assertion below ALSO reds — with "a record-held turn got
+    # no hard-delete record", which is the wrong diagnosis for a duplicate. The
+    # dedup-specific message is only reachable if it is checked first (#10297
+    # review P3: the assertion was fine, its ATTRIBUTION was thinner than the
+    # docstring claimed).
+    assert len(ids) == len(set(ids)), (
+        "a turn was journaled TWICE — the legacy graph node the walk already "
+        "named must not be re-emitted by the record enumeration "
+        f"(journaled deletes: {ids!r})")
     assert ids == sorted((*ARMED_TURNS, LEGACY_TURN)), (
         "a record-held turn got no hard-delete record, so its `public.point` "
         f"row outlives the delete (journaled deletes: {ids!r})")
-    assert len(ids) == len(set(ids)), (
-        "a turn was journaled TWICE — the legacy graph node the walk already "
-        "named must not be re-emitted by the record enumeration")
 
     # The read half the endpoint cannot show: the record's OWN fold of these
     # records is a HARD delete (identity parent first, then the row), i.e. the
@@ -355,8 +379,9 @@ def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
     assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]
 
 
+@pytest.mark.parametrize("failure", ["tenant", "open_record"])
 def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
-        hosted, monkeypatch, caplog):
+        hosted, monkeypatch, caplog, failure):
     """A record that cannot be read WARNS; it never 500s a received delete.
 
     The graph destruction is irreversible and happens first, so turning a record
@@ -368,16 +393,29 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
     future edit that drops it (or downgrades it, or returns `[]` where `None`
     belongs) must red this suite rather than leave it green over a user's
     transcript still sitting in the system of record (#10297 review P2).
+
+    ⛔ TWO ARMS: step 3b makes TWO record calls, and only the second one used to
+    be reached here. `open_record` is the connect door; `_record_tenant_for_read`
+    is the capability/tenant declaration (`record_holds_turns`), and a raise
+    from it used to 500 a delete whose Points were already destroyed. It now
+    sits inside the same fail-soft arm as the read, and the `tenant` arm reds if
+    that guard is removed (#10297 review P3).
     """
     tc, sdk = hosted
     proj = sdk._get_proj()
     _seed_session(proj, graph_turn=LEGACY_TURN)
 
-    def _unreachable():
-        raise RuntimeError("record connect timed out")
-
     _arm_record(monkeypatch, None)
-    monkeypatch.setattr("tortoise.record_serve.open_record", _unreachable)
+    if failure == "tenant":
+        def _unreadable(org):
+            raise RuntimeError("the record declaration could not be read")
+
+        monkeypatch.setattr(_ha, "_record_tenant_for_read", _unreadable)
+    else:
+        def _unreachable():
+            raise RuntimeError("record connect timed out")
+
+        monkeypatch.setattr("tortoise.record_serve.open_record", _unreachable)
 
     with caplog.at_level("WARNING", logger="tortoise.hosted_api"):
         body = _delete(tc)

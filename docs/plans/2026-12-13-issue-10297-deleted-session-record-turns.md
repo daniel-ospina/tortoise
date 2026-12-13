@@ -85,6 +85,9 @@ here: the graph walk's empty set (`hosted_api.py:32507`, `sdk.py:4212`), the nar
    worker thread, so the resolution's reads stay off the loop); when it answers a tenant, enumerate
    the record's turn ids and journal `EntityMutated op=delete` for each id the graph walk did not
    already name (dedup on the walk's own result — no duplicate records for a legacy turn node).
+   The declaration call is itself inside the fail-soft arm, for the same reason as the read: it
+   consults `record_holds_turns` (journal key + tenant) and runs after the graph half is already
+   destroyed, so a raise from it must warn and continue rather than 500 the delete.
    Failure posture: warn + continue (the graph destruction has already happened; a record outage
    must not 500 the user's delete) — same posture as `_reconcile_capture_receipts` in the same lane.
 3. **`tortoise/record_projection.py`** — correct the `SessionDeleted` comment so it describes the
@@ -137,6 +140,16 @@ quoted at write time so the harness reviewer can re-open them.
 - **legacy orphan turn rows already in the record from deletes that happened before this lands:**
   a re-delete short-circuits at the graph existence check (`found: False`), so nothing sweeps them.
   That repair is the record-side half of #10000's purge step, which the issue says follows this one.
+- **the record's turn ids are READ after the graph `DETACH DELETE`, not off the DELETE's own
+  result** — the shape #7951's P2-c note insists on for graph Points, and it cannot be used here:
+  the rows this fixes exist only in the record, so the graph statement cannot name them. The
+  exposure is narrow and declared rather than closed: under READ COMMITTED (Postgres' default) a
+  capture that COMMITS a turn row between this read and the fold leaves a row that outlives its
+  session ("two successive SELECT commands can see different data … if other transactions commit
+  changes after the first SELECT starts", PostgreSQL 18 docs §13.2.1). Journal order then treats
+  that later capture as a new incarnation, which is the documented `_narrative_statements`
+  semantics for a re-created session. A record-side `DELETE … RETURNING` would close it; it is not
+  reachable from this diff's surface and belongs with the armed composition leg (#16144).
 - style/prose preference with no behaviour change; incidental test/fixture shape
 
 **Acceptance:** every `R<n>` has its named evidence, and no open item remains on the declared
