@@ -79,8 +79,22 @@ landed after those runs, so the `held: 0` cell is unmeasured for that class — 
 the block, which says which cells are and are not measured. The deterministic
 measurement that DOES discriminate needs no chat-model credential at all and is quoted where
 it belongs below: `author: different` cases reaching Guard 5's precondition went `0/25` →
-`25/25`, and `author: same` graded *SAME standing source/conversation.* `58/58` — in BOTH
-shapes.
+`25/25`, and `author: same` graded *SAME standing source/conversation.* `57/57` — in BOTH
+shapes (`nothing-001` is the 58th `author: same` case and is NOT counted: the generators form
+no pair for it, so the eval grades nothing there — see the `nothing-001` note below).
+
+⛔ **AND THE PRECONDITION THAT MAKES THOSE NUMBERS A CONDITIONAL, NOT A GUARANTEE: the
+multi-source arm needs a caller that LABELS TURNS.** A capture is a conversation, and the
+default conversation contract is `{"role", "content"}` (what the capture spool writes —
+`capture_spool._serialise_turn`), so a DEFAULT capture is ONE source —
+`session:<id>` — and Guard 5 correctly cannot fire on it: there is no second source to
+disagree. `--shape production` models the caller that states a turn's identity (`doc_id` >
+`source_id` > `source_ref`), because that is the only shape on which the cross-source
+question is decidable at all. Measured with plain turns instead (`/tmp` probe over all 83
+cases): the same 25 `author: different` cases reach Guard 5's precondition **`0/25`** and are
+told *SAME standing source/conversation.* — which is CORRECT for a single-source capture, and
+is why the eval's one-author cases are it. Wiring turn identity through the capture spool and
+the document ingest is follow-up work, not something this file assumes.
 
 ⛔ **A case the generators form NO pair for asserts nothing, and the run reports that
 as *no verdict* — neither `held` nor `neutral`.** `nothing-001` is that case on this
@@ -121,9 +135,15 @@ a proposed `contradiction`/`replacement` then pays ONE MORE call, the reasoned c
 ~124 before the cross-source provenance fix; quote the row, not this sentence).
 
 ⛔ **WHICH ROW TO QUOTE, because the two flags give two profiles.**
-`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row. **Both**
-flags → the `jev+llm` row, and Jev answers every pair, so the escalation rung is never
-consulted: what runs is Jev, i.e. the `jev` row. ⚠️ Before `#15646` those two
+`TORTOISE_S3_DISPATCH_ESCALATE=1` alone → the `llm-escalate` row (the shipped default).
+**Both** flags (`TORTOISE_S3_DISPATCH_JEV=1` + `TORTOISE_S3_DISPATCH_ESCALATE=1`) → the
+`jev+llm` row: since `#15834`, Jev (`dispatch_decider` → `nli_choose`, 1-shot with NLI
+relation criteria) runs Stage 1 and resolves non-mutating pairs (`neutral` / `entailment`)
+directly, while every mutating proposal (`contradiction` / `replacement`) routes through
+the escalate model's Stage-2 reasoned confirm-on-write (`#14198` + `#15835` `NEWER:` gate).
+`TORTOISE_S3_DISPATCH_JEV=1` ALONE (`--mechanism jev`, with `TORTOISE_S3_DISPATCH_ESCALATE=0`)
+now fails CLOSED on proposed writes: non-mutating pairs resolve on Jev, and every mutating
+proposal is held rather than written unconfirmed (`#15834`). ⚠️ Before `#15646` those two
 profiles had DIFFERENT false alarms (`report-001` only on the decider rung), which is
 why the report half of the guard was once attributed to Jev rather than to the escalate
 rung. ⚠️ That distinction is MOOT for the corpus `#15646` measured — every armed row
@@ -238,6 +258,46 @@ production   before #15835 (PRE-#15892)    11-12/17     11/11     6/55         s
                                                                                report-015
 ```
 
+### Jev Stage-1 + Stage-2 Confirmation Matrix (`#15834`, `--shape production`, 83 cases)
+
+Measured live on this box (`jev-latest` → `jev-1.14.0`; apples-to-apples Stage-2 confirm arms
+on `gemini-3.1-flash-lite` with `0` transport errors):
+
+```text
+configuration                                     score       caught   replaced  false alarm  held  jev calls  llm calls   wall
+PRE-FIX jev (classify_decider 2-of-3, unconf.)     40/83 48%   17/17     0/11      32/55 58%     0       234          0    57.2 s
+post-fix --mechanism jev alone (fail-closed)      59/83 71%   4/17      0/11      0/55 0%       48        78          0    18.9 s
+jev NLI-prompted 2-of-3 (unconfirmed ablation)    59/83 71%   17/17    11/11      24/55 44%     0       234          0    54.3 s
+jev NLI-prompted 1-shot (unconfirmed ablation)    60/83 72%   17/17    11/11      23/55 42%     0        78          0    19.4 s
+jev NLI-prompted batched (bs=5..40, unconf.)      67-72/83    16-17/17 11/11      11-16/55      0      2-16          0   0.8-3.8 s
+Arm 1: PRE-FIX jev 2-of-3 + Stage-2 (ablation)    67/83 81%   17/17    11/11      16/55 29%     1       234         54   197.4 s
+Arm 2: jev NLI 1-shot + Stage-2 confirm (#15834)  68/83 82%   17/17    11/11      15/55 27%     0        78         47   130.7 s
+Arm 3: pure llm-escalate (same confirm model)     68/83 82%   16/17    11/11      14/55 25%     0         0        119   404.4 s
+```
+
+⛔ **`PRE-FIX` and `ablation` rows are NOT reproducible from this tree.** `--mechanism jev` now
+runs `s2_decision_seam.dispatch_decider` (1-shot NLI relation prompt), so the `classify_decider`
+2-of-3 rows record what the flag did BEFORE this change, and the ablation rows were produced by
+editing the wiring mid-investigation. The `post-fix` row IS the `--mechanism jev` wiring at this
+head, measured with `TORTOISE_S3_DISPATCH_JEV=1` and **no** Stage-2 confirm model wired
+(`TORTOISE_S3_DISPATCH_ESCALATE=0`): every proposed `contradiction`/`replacement` is HELD rather
+than written unconfirmed, which is why `replaced` is `0/11` and `held` is `48` (`jev-1.14.0`,
+this PR's verification run). ⛔ This is NOT the shipped default — `TORTOISE_S3_DISPATCH_ESCALATE=1`
+alone (the `llm-escalate` row) is, and it CONFIRMS every mutating write rather than holding it.
+
+⛔ **What this matrix settles (`#15834`):**
+
+1. **2-of-3 self-consistency on Jev is NOT a substitute for Stage-2 confirmation** — shipped
+   `jev` scored `40/83` (`0/11` replaced, `32/55` false alarms), worse than `--mechanism none`
+   (`59/83`); even with proper NLI criteria, 2-of-3 (`24/55` FA, `234` calls) was strictly worse
+   than 1-shot (`23/55` FA, `78` calls) at `3×` the spend and latency.
+2. **Shipped `classify_decider` asked the wrong question** (`_CLASSIFY_QUESTION` with bare
+   `{k: k}` criteria), causing `0/11` replacements and forcing `25` Stage-2 overrides in Arm 1.
+   Switching the dispatch decider to `s2_decision_seam.dispatch_decider` (`nli_choose`, 1-shot)
+   matches pure `llm-escalate` on the same confirm model (`68/83` vs `68/83`, `28/28` vs `27/28`
+   recall) while cutting chat-model calls by `60 %` (`47` vs `119`) and enforcing `#14198` +
+   `#15835` on every mutating write (and failing closed to `held` when no confirm model is wired).
+
 ⛔ **`report-021` is absent from all post-`#15835` runs (0/6 on the pre-`#15892` pair and 0/6
 on the combined post-`#15892`+`#15835` head) and was present in five of six baseline runs**
 (2/3 `labelled`, 3/3 `production`). `replaced` held `11/11` and `held` `0` in every run of
@@ -271,8 +331,8 @@ them as one conversation; …)"* — a sentence this eval's labelled shape never
    capture path it was a PROMPT sentence, not a code gate. `extract_session_v2` now stamps the
    identity before the batch reaches the dispatch, so the gate is reachable there: measured
    deterministically (no model, all 83 cases) `0/25` → `25/25` on the `author: different`
-   cases, `58/58` *SAME standing source/conversation.* on the `author: same` ones, in BOTH
-   shapes.
+   cases, `57/57` *SAME standing source/conversation.* on the PAIR-FORMING `author: same`
+   ones (`nothing-001` forms no pair), in BOTH shapes.
 
 **`report-005` therefore also reappeared on the pre-`#15892` production shape**, which is why
 the paragraph below was corrected: its absence was measured under the labelled sentence. On the
@@ -327,8 +387,9 @@ the model states the RIGHT direction is still prompt credit, and THAT is what th
 measures (absent 12/12 across both post-`#15835` measurement rounds). A lane that reads "closed
 by a CODE gate" as "the class cannot recur" would retire the measurement and lose the early
 warning. `#15834` (the jev rung's missing
-Stage-2 confirm) is untouched here
-and none of these alarms comes from that rung.
+Stage-2 confirm) is now closed by routing mutating Jev proposals through Stage-2 confirm
+(or holding them fail-closed when no confirm model is wired); none of the `llm-escalate`
+alarms above comes from that rung.
 
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
 "report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between

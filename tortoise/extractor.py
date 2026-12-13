@@ -456,6 +456,10 @@ _OBJECT_KIND_VOCAB = frozenset({
     # states — the gap this frozen literal documents is the FOUR commitment-state
     # kinds, so a newly-declared core kind that is left out silently widens it.
     "outcome",
+    # #14936 (owner ruling 2026-12-12): `rule` is a core Object kind and part of
+    # this narrower subset, on the same rule — the documented gap stays exactly
+    # the four commitment-state kinds.
+    "rule",
 })
 
 

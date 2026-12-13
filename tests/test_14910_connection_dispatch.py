@@ -685,7 +685,11 @@ class TestNand:
         decider = StubDecider({("nli:points:0-points:1", "any"):
                                ["contradiction"]})
         scopes = question_scope(batch, [])
-        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        # `#15834`: an unconfirmed decider's mutating proposal needs Stage-2
+        # confirmation before writing (without one it fails closed to `held`).
+        verdicts, _stats = triage_pairs(
+            scopes, decider=decider,
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION
         assert verdicts[0]["rung"] == "jev"
         offered = decider.calls[0][0][2]

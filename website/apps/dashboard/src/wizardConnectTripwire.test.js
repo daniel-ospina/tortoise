@@ -139,8 +139,51 @@ test('#2710/#2912: the no-key state renders the mint CTA as the KEY block’s no
     'the CTA mints through wizardMintDurableKey (silent, never-expiring)',
   )
   assert.match(affordance, /'Create an API key'/, 'the CTA is labelled for the dead-end user')
-  assert.match(affordance, /I already have a key — paste it instead/,
+  assert.match(affordance, /Paste a saved key/,
     'owner/admin can paste a key they already hold')
+})
+
+// #16038 review (cycle 6): the rewritten "already has an API key" paragraph is
+// live prose that the rendered-copy census cannot see (`p.dim.small` is not a
+// `wizard-caption`/`wizard-note` family), so a revert to the old em-dash copy
+// would have shipped green. Pinned inside the declaration it belongs to.
+test('#16016: the existing-key paragraph tells the user how to reuse their saved key', () => {
+  const affordance = slice('const wizardExistingKeyAffordance = (',
+                           'const wizardLoadingKeyAffordance = (',
+                           'wizardExistingKeyAffordance')
+  assert.match(affordance, /Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys\./,
+    'the paragraph names BOTH recovery routes: paste the saved key, or manage it in API Keys')
+  assert.doesNotMatch(affordance, /[\u2013\u2014]/,
+    'the paragraph is humanized copy: no em or en dash')
+})
+
+// #16038 review: the two key-mode pills are a LIVE surface (they render on every
+// SELF-INSTALL connect step once a key is in hand, under `keyModeToggleable &&
+// harnessKey`; the Codex Desktop arm renders the key but no pills, so "every
+// connect step" was wrong). They carry the whole argument for the safer mode, and
+// nothing else
+// pinned their subtitles — a future edit would ship with no diff and no failing
+// test, which is the #4885 class this PR fixed for the Antigravity prompt.
+test('#16016: the key-mode pills state the trade-off in plain words', () => {
+  // #16038 review (cycles 8, 9, 10): assert the COPY, not the markup; assert on
+  // the QUOTE-AWARE stripped source (the local stripper leaves inline `//`, so a
+  // deleted string hiding in a trailing comment satisfied the pin); and BIND each
+  // sentence to ITS pill — a whole-file `includes` proof passes when the two
+  // subtitles are SWAPPED, which ships copy that steers the user to the wrong
+  // mode (measured: swap kept 1251/1251 green).
+  const pills = stripComments(
+    slice('<div className="key-pills">', '{keyDisplayRow}', 'key mode pills'))
+  const rows = [...pills.matchAll(/<strong>(Key [^<]+)<\/strong>\s*<span>([^<]+)<\/span>/g)]
+  assert.equal(rows.length, 2, 'exactly two key-mode pills, each with a subtitle')
+  assert.deepEqual(
+    rows.map(([, label, hint]) => [label, hint]),
+    [
+      ['Key included in prompt', 'Fastest, puts the key in the prompt'],
+      ['Key separate from prompt', 'More secure, store in your password manager'],
+    ],
+    'each pill carries ITS OWN trade-off: the included pill says the key goes in the prompt, ' +
+    'the separate pill names the password manager it is for',
+  )
 })
 
 test('#2710: wizardMintDurableKey mints with NO expiry (Never-only embed contract, #2426)', () => {
@@ -324,7 +367,8 @@ test('#2710/#2912: the no-key affordance is the KEY block branch — never a pla
   assert.match(owner, /<WizardBlock step=\{nextBlockStep\(\)\} title=\{procedureTitle\}>\s*\{procedure\}/,
     'the procedure body renders unconditionally inside its block')
   assert.match(owner, /const promptKeyMode = harnessKey \? wizardKeyMode : 'separate'/,
-    'with no key the prompt uses the existing KEYLESS variant ("I\'ll give you the API key when you need it")')
+    'with no key the prompt uses the existing KEYLESS variant (SEPARATE_KEY_GUIDANCE, ' +
+    '#16016: keep the key out of chat and store it in a password manager)')
   // ⛔ #14918 review cycle 6: pinning the DECLARATION alone let a revert at the
   // two CALL SITES survive. Measured: restoring `wizardKeyMode` at both
   // `wizardPromptText(…)` calls keeps every relevant test green, and
@@ -1238,8 +1282,9 @@ test('#14907 w3: the done screen is a SUCCESS SCREEN — it reports no connectio
   const done = src.slice(i, end)
   assert.match(done, /\{isBuildFork \? \(/,
     'the done step still branches on the fork — the BUILD arm keeps its report (it has no harness step)')
-  // The SELF arm (#15763 amending #14907 wave 3): the 3-chip starter prompt
-  // switcher, the active prompt block, and the 1-line payoff note (no state reports).
+  // The SELF arm (#15763 amending #14907 wave 3): the starter prompt
+  // switcher (4 chips since #16018), the active prompt block, and the 1-line
+  // payoff note (no state reports).
   assert.match(done, /DECIDE_PROMPT_OPTIONS/,
     'the self fork renders the starter decision prompt switcher')
   assert.match(done, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,
@@ -1914,7 +1959,7 @@ test('#3218: every multi-part connect procedure renders a numbered step 3', () =
 // visibility window AND the recovery path are now stated on their own line.
 test('#3218: the key surfaces state the visibility window + the recovery path, never "shown once"', () => {
   const connect = connectStep()
-  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup\. Need another\? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one\.`/,
+  assert.match(mainJsx, /const KEY_VISIBILITY_NOTE = `Visible only while you're on this step\. Save it in your password manager \(like 1Password\) now, because we can't show it again after you leave setup\. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one\.`/,
     'ONE shared note so the three key surfaces cannot drift')
   assert.doesNotMatch(connect, /shown once/,
     'the connect step must not claim the plaintext is unrecoverable-after-one-paint')

@@ -749,14 +749,16 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # #15763 (amending #14907 DECISION 12): 3 starter prompt chips + 1 Copy button
+    # #15763 (amending #14907 DECISION 12): 4 starter prompt chips since #16018
+    # (Product / Engineering / Founder / Seed) + 1 Copy button
     # plus the 1-line persistent-memory payoff note (no em dashes).
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
     expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
     expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 4, \
-        "#15763: the last page carries the 3 starter-prompt chips + 1 copy control"
+    expect(done.get_by_role("button", name="Seed: Import repo docs and decisions")).to_be_visible(timeout=5_000)
+    assert done.get_by_role("button").count() == 5, \
+        "#16018: the last page carries the 4 starter-prompt chips + 1 copy control"
     done.get_by_role("button", name="Engineering: Build vs. buy").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
@@ -1405,8 +1407,8 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
     assert "active" in (separate_pill.get_attribute("class") or ""), \
         "the 'separate' pill must become the selected mode (pure toggle, no modal)"
     assert "active" not in (included_pill.get_attribute("class") or "")
-    # back to the default mode so the prompt embeds the key (the documented
-    # "easiest" path); both pill states are pure toggles.
+    # back to the default mode so the prompt embeds the key (the mode labelled
+    # "Fastest, puts the key in the prompt"); both pill states are pure toggles.
     included_pill.click()
     assert "active" in (included_pill.get_attribute("class") or "")
     # The wizard mint is Never-only: no expires_in on the wire.
@@ -1504,7 +1506,7 @@ def test_owner_connect_step_paste_toggle_reaches_prompt_card(page: Page) -> None
     expect(page.get_by_role("button", name="Use an existing key")).to_be_visible()
     assert "already has an API key" in page.locator("body").inner_text(), \
         "#3783: the step must name the key that already exists"
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     expect(page.locator("#wizard-paste-row")).to_be_visible(timeout=5_000)
     page.get_by_label("Paste an API key").fill(PASTED_KEY)
     page.get_by_role("button", name="Use this key").click()
@@ -1530,7 +1532,7 @@ def test_owner_connect_paste_refusals_never_advance(page: Page, refusal, row, al
     _seed_cookie(page, f"u-refuse-{refusal}")
     cap = _wire(page, role="owner", key_rows=[row] if row else [])
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     page.get_by_label("Paste an API key").fill(PASTED_KEY_2)
     page.get_by_role("button", name="Use this key").click()
     # ⛔ #14918 review cycle 8: the wizard's block 4 renders its OWN alert when the
@@ -1556,7 +1558,7 @@ def test_owner_connect_paste_rejects_malformed_input(page: Page) -> None:
     _seed_cookie(page, "u-malformed")
     _wire(page, role="owner")
     _walk_to_connect(page)
-    page.get_by_role("button", name="I already have a key — paste it instead").click()
+    page.get_by_role("button", name="Paste a saved key").click()
     use = page.get_by_role("button", name="Use this key")
     assert use.is_disabled(), "an empty paste box must not be submittable"
     page.get_by_label("Paste an API key").fill("not-a-tortoise-key")
@@ -1722,7 +1724,7 @@ def test_owner_connect_mint_failure_is_visible(page: Page) -> None:
     assert page.locator("#wizard-paste-row").count() == 0
     # … so the alert must be visible OUTSIDE it, and the user can retry or paste.
     expect(page.get_by_role("button", name="Create an API key")).to_be_enabled()
-    expect(page.get_by_role("button", name="I already have a key — paste it instead")).to_be_visible()
+    expect(page.get_by_role("button", name="Paste a saved key")).to_be_visible()
     # #14907 un-gated the instructions; the failed mint must not leave a key in one.
     assert "tt_" not in " ".join(
         page.locator(".wizard-prompt-card").all_inner_texts())
@@ -2056,7 +2058,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     # DEFAULT mode: no separate key row, but the note must still be on screen.
     assert page.locator(".key-row").count() == 0, \
         "the default 'included' mode hides the separate key row"
-    note = page.locator(".wizard-note", has_text="Visible while you're on this step")
+    note = page.locator(".wizard-note", has_text="Visible only while you're on this step")
     expect(note).to_be_visible(timeout=5_000)
     note_text = note.inner_text()
     assert "API Keys page" in note_text, note_text
@@ -2067,7 +2069,7 @@ def test_3218_key_row_states_the_visibility_window(page: Page) -> None:
     expect(row).to_contain_text("Your API key:", timeout=5_000)
     assert "shown once" not in row.inner_text(), \
         "the row must not claim 'shown once'"
-    assert page.locator(".wizard-note", has_text="Visible while you're on this step").count() == 1, \
+    assert page.locator(".wizard-note", has_text="Visible only while you're on this step").count() == 1, \
         "exactly ONE visibility note may render (not one per key surface)"
 
 

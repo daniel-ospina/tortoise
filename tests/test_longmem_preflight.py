@@ -30,6 +30,7 @@ from tools.longmem_eval.preflight import (  # noqa: E402, RUF100
     FatalProviderError,
     PreflightError,
     check_judge_key,
+    ping_model,
     run_preflight,
 )
 from tools.longmem_eval.reader import MockReader  # noqa: E402, RUF100
@@ -167,6 +168,170 @@ def test_preflight_pings_each_model_once(monkeypatch):
     assert by_what["extractor-billing-probe"]["model_id"] == "deepseek/deepseek-v4-flash"
     assert by_what["extractor-billing-probe"]["latency_ms"] >= 0
     assert by_what["reader"]["model_id"] == "deepseek/deepseek-v4-flash"
+
+
+def test_preflight_probe_through_the_router_absorbs_a_primary_402(monkeypatch):
+    """#16050: the production probe goes through ``RoutingModel``, so a primary
+    HTTP 402 is SERVED BY THE BACKUP and the gate reports ``ok`` — with
+    ``route`` naming the lane that answered, not just the configured primary.
+
+    This is the behaviour the widened billing failover creates, and it is the
+    reason ``route`` is recorded on the probe result: ``provider`` is the
+    CONFIGURED primary (``deepseek-direct``) even when OpenRouter served, so a
+    pass with no ``route`` would be indistinguishable from a funded primary.
+
+    The gate's verdict is still correct — the extractor lane completes a
+    request — and the empty primary is reported by the
+    ``PROVIDER_BILLING_EXHAUSTED`` operator alert instead. With NO fallback the
+    refusal escapes and stays fatal, which
+    ``test_billing_probe_402_is_fatal`` pins on the bare-adapter shape.
+
+    REDs on the pre-#16050 tree: the primary's 402 was re-raised, so the gate
+    threw PreflightError instead of serving the probe from the backup.
+    """
+    from tortoise.model_adapters import RoutingModel, _reset_failover_cooldown
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    class _CappedPrimary(_RecordingExtractor):
+        def complete(self, **kw):
+            raise _http_err(402)
+
+    class _Backup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            # ``max_tokens`` is what the routing wrapper forwards; a stub that
+            # omits it raises TypeError, which the taxonomy reads as transient
+            # and the gate silently reports as a non-fatal blip.
+            self.calls.append((system, user))
+            return "probe digest ok (backup)"
+
+    _reset_failover_cooldown()
+    router = RoutingModel(_CappedPrimary(), _Backup(), cooldown_s=0)
+    result = run_preflight(reader=_RecordingReader(), judge=_RecordingJudge(),
+                           extractor_model=router)
+    assert result["status"] == "ok", result
+    probe = {c["what"]: c for c in result["checks"]}["extractor-billing-probe"]
+    assert probe["status"] == "ok"
+    assert probe["provider"] == "deepseek-direct", (
+        "provider stays the CONFIGURED primary (the D8 receipt contract)")
+    assert probe["route"] == "openrouter", (
+        "route must name the lane that actually served — without it a "
+        "backup-served probe looks identical to a funded primary")
+    assert router.failover_used is True
+
+    # The FATAL shape names the leg that RAISED, not the configured primary: a
+    # transient on the primary fails over, the BACKUP then refuses with a 401,
+    # and the operator must be pointed at `openrouter` to re-key it.
+    class _DeadPrimary(_RecordingExtractor):
+        def complete(self, **kw):
+            raise requests.ConnectionError("reset")
+
+    class _BadKeyBackup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            raise _http_err(401)
+
+    _reset_failover_cooldown()
+    router2 = RoutingModel(_DeadPrimary(), _BadKeyBackup(), cooldown_s=0)
+    with pytest.raises(PreflightError) as ei:
+        run_preflight(reader=_RecordingReader(), judge=_RecordingJudge(),
+                      extractor_model=router2)
+    fatal_probe = ei.value.failures[0]
+    assert fatal_probe["status"] == "fatal"
+    assert fatal_probe["route"] == "openrouter", (
+        "a refusal must be attributed to the lane that raised it — the "
+        "wrapper's `route` still reads the configured primary here")
+
+
+def test_preflight_probe_names_the_primary_again_after_a_failover(monkeypatch):
+    """#16050: ``route`` follows the lane that ANSWERED, not the wrapper's
+    sticky ACTIVE route.
+
+    ``RoutingModel.route`` flips forward on failover and is never restored —
+    the restore lives only in ``_call``'s ``if failover:`` arm, so the sticky
+    value survives a half-open probe that the PRIMARY serves. A probe reading
+    ``route`` straight off the wrapper would therefore claim the backup served a
+    call the primary answered: the exact inverse of the mis-report ``route``
+    exists to prevent. ``last_route`` is the wrapper's own "route of the most
+    recent call", so ``ping_model`` resolves that first.
+
+    Sequence: primary 402 → sticky failover (route="openrouter") → the fallback
+    cools from its own abort while the primary's cooldown lapses → Site 1's
+    half-open probe is served by the primary. REDs if ``ping_model`` reads the
+    active ``route`` again.
+    """
+    from tortoise.model_adapters import (
+        RoutingModel,
+        _note_failure,
+        _reset_failover_cooldown,
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    class _FlakyPrimary(_RecordingExtractor):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            self.n += 1
+            if self.n == 1:
+                raise _http_err(402)
+            self.calls.append((system, user))
+            return "probe digest ok (primary)"
+
+    class _Backup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            # The routing wrapper forwards `max_tokens`; a stub that omits it
+            # raises TypeError, which the taxonomy reads as TRANSIENT.
+            self.calls.append((system, user))
+            return "probe digest ok (backup)"
+
+    _reset_failover_cooldown()
+    primary, backup = _FlakyPrimary(), _Backup()
+    router = RoutingModel(primary, backup, cooldown_s=300)
+
+    first = ping_model(router, what="extractor-billing-probe")
+    assert first["status"] == "ok"
+    assert first["route"] == "openrouter", first
+    assert router.route == "openrouter"
+
+    # Site 1's state (#2384 option A): sticky failover stays set, the primary's
+    # cooldown has lapsed, and the FALLBACK is cooling from its own abort — so
+    # exactly one probe goes back to the primary.
+    _reset_failover_cooldown()
+    router._failed_over = True
+    _note_failure(backup.provider, 300)
+
+    second = ping_model(router, what="extractor-billing-probe")
+    try:
+        assert second["status"] == "ok"
+        assert router.last_route == "deepseek-direct"
+        assert router.route == "openrouter", (
+            "the sticky active route is NOT restored by the probe — that is the "
+            "bug this assertion exists to expose")
+        assert second["route"] == "deepseek-direct", (
+            "the primary served this probe, so `route` must name it, not the "
+            f"wrapper's sticky active route: {second}")
+    finally:
+        # The 300 s cooldown seeded above is PROCESS-GLOBAL (`_FAILOVER_COOLDOWN`),
+        # the same hazard `test_4860_capture_key_limit_failover.py` fixes on the
+        # way in AND out — clear it here or a later test that expects an
+        # `openrouter`-named primary to be TRIED is silently routed to its
+        # fallback for the rest of the run.
+        _reset_failover_cooldown()
 
 
 def test_preflight_mock_mode_skips():

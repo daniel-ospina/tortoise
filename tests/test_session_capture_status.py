@@ -251,7 +251,14 @@ def test_status_and_last_error_agree(status_client, monkeypatch):
     assert status == "stored-extraction-failed" and last_error, (
         f"status={status!r} must AGREE with last_error={last_error!r} — a "
         "non-processed session may not clear its own failure")
-    assert "provider returned 500" in last_error, last_error
+    # #16026: this string is rendered on the dashboard, so it is a public
+    # surface — the provider's own words ("RuntimeError: provider returned
+    # 500") are replaced by a curated sentence plus a quotable ref, and the raw
+    # text reaches the server log beside that same ref.
+    assert "provider returned 500" not in last_error, last_error
+    assert "RuntimeError" not in last_error, last_error
+    ref = re.search(r"err_[0-9a-zA-Z]+", last_error)
+    assert ref, f"the sub-line must carry a quotable ref: {last_error!r}"
 
     # ── the SUCCESS half: 2xx, processed status, and a CLEARED error ─────────
     restore()  # back to the healthy mock lane (NOT monkeypatch.undo())

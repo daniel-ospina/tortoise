@@ -667,6 +667,13 @@ class HarnessLayout:
     #: the write to its own hook and flipping this flag, not by the reader
     #: guessing.
     writes_hook_run: bool = False
+    #: The subdirectory a WORKSPACE-scoped install lives under, when the harness
+    #: has one. Antigravity reads project hooks from
+    #: ``<workspace>/.agents/hooks.json`` (docs ``antigravity.google/docs/hooks``),
+    #: so an explicit ``--dir`` naming the workspace must resolve to
+    #: ``<workspace>/.agents`` — see :func:`workspace_scope_root`. ``None`` (every
+    #: other layout) means ``--dir`` IS the root.
+    workspace_subdir: str | None = None
 
     def hooks_root(self, root: Path) -> Path:
         return root / self.hooks_dir
@@ -892,9 +899,13 @@ def _antigravity_layout() -> HarnessLayout:
     Antigravity reads lifecycle hooks from ``hooks.json`` — GLOBAL
     ``~/.gemini/config/hooks.json`` or WORKSPACE ``<root>/.agents/hooks.json``
     (docs ``antigravity.google/docs/hooks``, read 2026-12-08). The GLOBAL file
-    is the one this layout describes: ``root_home_default`` is
-    ``.gemini/config``, and there is NO config-dir env var (the docs name none,
-    unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``.
+    is the one this layout describes as its DEFAULT root: ``root_home_default``
+    is ``.gemini/config``, and there is NO config-dir env var (the docs name
+    none, unlike Codex's ``$CODEX_HOME``), so ``root_env`` stays ``None``. The
+    WORKSPACE form is declared as ``workspace_subdir=".agents"`` so an explicit
+    ``--dir`` naming a workspace resolves to ``<workspace>/.agents``
+    (:func:`workspace_scope_root`) rather than to the workspace itself — which
+    would write a ``hooks.json`` the client never reads (#16017).
 
     ⛔ THE DOCUMENT IS KEYED BY HOOK NAME, NOT BY EVENT — the one shape fact
     that differs from every sibling seam. ``{"tortoise": {"Stop": [handler]}}``
@@ -946,6 +957,7 @@ def _antigravity_layout() -> HarnessLayout:
         root_home_default=".gemini/config",
         flat_entry=True,
         hook_container="tortoise",
+        workspace_subdir=".agents",
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "Stop", None,
@@ -1402,6 +1414,82 @@ ARTIFACT_CONTRACTS: dict[str, ArtifactContract] = {
     # is the module Hermes loads.
     "hermes": _hermes_artifact_contract(),
 }
+
+
+def workspace_scope_root(layout: HarnessLayout,
+                         directory: str | os.PathLike[str]) -> Path:
+    """The install root an explicit WORKSPACE path denotes for ``layout``.
+
+    A layout that declares ``workspace_subdir`` (Antigravity: ``.agents``)
+    reads its project-scoped document from ``<workspace>/<subdir>/hooks.json``,
+    so a directory naming the WORKSPACE resolves to ``<workspace>/.agents``.
+    Resolving it to ``<workspace>`` itself is not a cosmetic difference: on
+    Antigravity it made ``hooks upgrade --dir <repo>`` write ``<repo>/hooks.json``
+    plus a ``<repo>/hooks/`` script pair the client never reads, print
+    ``✅ … upgraded.``, and leave the real ``.agents`` seam stale — the
+    installed-but-reported-present class this module exists to remove (#16054
+    review, P1).
+
+    A path that ALREADY ends in the subdirectory is accepted as-is, so pasting
+    the resolved root from an install message back into ``--dir`` is not
+    double-nested. A layout with no workspace form returns ``directory``
+    unchanged. The result is ``~``-expanded and ABSOLUTE, like
+    :func:`default_root` — the registered hook command is an absolute path (the
+    handler runs from the agent's cwd), so a relative root would register a
+    relative command that never resolves.
+
+    ⛔ This is the WORKSPACE resolution and nothing else: it is what the
+    `scope="workspace"` WRITERS use, so it must turn ``--dir`` into a workspace
+    unconditionally. Round-tripping the layout's own ``$HOME`` root belongs in
+    :func:`explicit_dir_root`, which only the READERS call — kept here, it made
+    `record on --scope workspace --dir ~/.gemini/config` install the GLOBAL,
+    machine-wide recorder for a user who asked for a repo-only one (#16054
+    review round 6, P1).
+    """
+    path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
+    if subdir is None:
+        return path
+    if path.name == subdir:
+        return path
+    return path / subdir
+
+
+def explicit_dir_root(layout: HarnessLayout,
+                     directory: str | os.PathLike[str]) -> Path:
+    """The seam root a READER's explicit ``--dir`` denotes for ``layout``.
+
+    Two round trips, both measured as live defects on this seam:
+
+    * ``<workspace>/.agents`` is the seam itself, not a workspace one level up;
+    * the layout's OWN ``$HOME``-scoped root (``~/.gemini/config``) stays itself
+      — appending ``.agents`` made `hooks upgrade --harness antigravity --dir
+      ~/.gemini/config` write ``~/.gemini/config/.agents/…`` it had invented,
+      print the success line, and leave the real global seam stale (#16054
+      review round 5, P2).
+
+    Only readers use this. A ``scope="workspace"`` WRITER must never silently
+    answer the global root — it refuses ``--dir`` equal to it instead
+    (``capture_install``'s scope refusal), so "I asked for repo-only" cannot
+    become a machine-wide install (#16054 review round 6, P1).
+    """
+    path = Path(directory).expanduser().resolve()
+    subdir = layout.workspace_subdir
+    try:
+        global_root = default_root(layout, Path.home()).resolve()
+    except Exception:
+        # `default_root` raises on an unresolvable $HOME (a literal `~`, a
+        # relative one); that cannot be the row this guard is about, and a
+        # failed comparison must not fail the resolution.
+        return workspace_scope_root(layout, path)
+    # `<global root>/.agents` is NOT a workspace: the only workspace the client
+    # reads a `.agents` from is a REPOSITORY's. Treated as a seam it made
+    # `hooks upgrade --dir ~/.gemini/config/.agents` "upgrade" a path no client
+    # reads while the real global seam stayed stale (#16054 review round 8).
+    seam = path.parent if subdir is not None and path.name == subdir else path
+    if seam == global_root:
+        return global_root
+    return workspace_scope_root(layout, path)
 
 
 def default_root(layout: HarnessLayout, home: Path) -> Path:

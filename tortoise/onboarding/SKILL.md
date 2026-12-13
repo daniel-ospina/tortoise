@@ -152,9 +152,16 @@ mode → teach-human fallback).
 > required, and enabled plugins can add their own `mcp_config.json`). The
 > optional local capture seam is a hook pair in
 > `hooks.json`: `Stop` files the session, `SessionStart` fires the install
-> probe. `tortoise install antigravity` writes both halves;
-> `tortoise install antigravity --uninstall` removes both, and
-> `tortoise record off --harness antigravity` stops only the recorder. Two
+> probe. Hook scope depends on where `hooks.json` lives: `~/.gemini/config/hooks.json`
+> applies to all workspaces for your current OS user only (never system-wide or
+> other/admin users), while `<project>/.agents/hooks.json` scopes hooks to that
+> single repository only. `tortoise install antigravity` (or
+> `tortoise record on --harness antigravity`) supports `--scope workspace --dir <repo>`
+> for repo-only hooks — which writes that pair INSTEAD of the global one, so
+> remove an already-installed global pair first (`tortoise record off --harness
+> antigravity`) if hooks must stop firing in every workspace;
+> `tortoise install antigravity --uninstall` removes both
+> halves, and `tortoise record off --harness antigravity` stops only the recorder. Two
 > client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
 > by **hook name**, so ours is a hook named `tortoise` (not an event at the top
 > level), and MCP tools are **lazy-loaded** by default — reach them through
@@ -1117,6 +1124,15 @@ them, so the parity test asserts the re-enable write lands.
 **Self-hosted, this path works too (#8686)** — the re-enable write lands on the
 same owned node, so the tool, the dashboard toggle and a "yes" to this ask all
 reach the one state path.
+
+### Future-only session capture and Day-1 seeding (#16018)
+
+Session-capture hooks record **future sessions only**; they do not bulk-import
+past chat logs. When a user asks how to populate Tortoise on Day 1, recommend
+seeding from the repository's distilled durable artifacts (recorded decisions /
+ADRs, roadmap, architecture docs, product specs, and recent handoffs) rather
+than importing raw historical transcripts, and ingest each one with
+`tortoise_ingest_knowledge(text=..., title=...)`.
 
 ### The off-switch is ONE shared fact, never re-typed
 
