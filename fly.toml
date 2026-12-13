@@ -616,8 +616,26 @@ kill_timeout = 30
   #    `.env.example` DEFAULT OFF, and NOT set here). The traversal door and the
   #    dense vector leg fault in without it; the text leg does not, so after a
   #    successful sweep a keyword search misses an evicted node with no
-  #    `residency: faulted-in` marker. Order that flag with the resident-window
-  #    arming (#16053 review).
+  #    `residency: faulted-in` marker (#15546 owns that root). Order that flag
+  #    with the resident-window arming.
+  #
+  # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS ON EVERY READ, because the off flag
+  # is what buys it back: the read path reads the `:Meta` residency declaration
+  # once per armed read (`residency.read_declaration`, a keyed `MATCH` bounded at
+  # 500 ms) whenever the caller asked for read-status — and `_fault_in_seed`
+  # pays the same once per traversal seed. That is ONE extra graph statement,
+  # not the two an earlier revision of this comment estimated: the second trip
+  # belongs to the text leg, which is not armed here.
+  #
+  # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
+  # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
+  # from that write on every set-read routes to the record instead of the cache,
+  # and only `clear_residency` / `rebuild_all` — a full projection rebuild —
+  # restores COMPLETE coverage. On a partial graph an honestly-empty read is
+  # reported `status: degraded` (`residency.apply_residency`), not `empty`, and
+  # every armed search response carries an additive `read_status["residency"]`.
+  # Reversal of the arming itself is a config revert; reversal of the
+  # declaration is the rebuild.
   #
   # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
