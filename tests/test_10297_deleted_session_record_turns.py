@@ -131,14 +131,17 @@ class _Cursor:
             # `org_id` / `graph_id` / the `node_key >= .. < ..` range / the
             # session regex made "asked for THIS session" indistinguishable
             # from "asked for anything": a mutant that handed
-            # `turn_keys_at_or_above` the wrong `graph_id` (or `org_id`) stayed
-            # green here (#10297 review P3, measured — the pre-fix fixture read
-            # 3 passed under it). ⛔ The `session_id` axis is NOT this fixture's
-            # blindspot: a wrong id reds even the pre-fix fixture, because
-            # `record_read._turn_index` refuses a key that does not start with
-            # `session_id + "_t"` — the reader itself is the check there, and
-            # saying otherwise would send the next lane to re-derive a
-            # blindspot that does not exist.
+            # `turn_keys_at_or_above` the wrong `graph_id` stayed green here
+            # (#10297 review P3, measured — the pre-fix fixture read 3 passed
+            # under it). ⛔ The `org_id` and `session_id` axes are NOT this
+            # fixture's blindspots, and naming them as such would be false:
+            # `org_id` is the same variable `_session_turn_rows` scopes the
+            # connection with (`record_read.py`, `scope_connection`) and
+            # `_turn_index` refuses a key that does not start with
+            # `session_id + "_t"`, so a wrong value on EITHER reds even the
+            # pre-fix fixture — the reader is the check there (measured:
+            # `org_id`/`session_id` wrong at kwarg level -> 1 failed, 2 passed
+            # pre-fix; only `graph_id` reads 3 passed).
             # The predicates below are the ones
             # `record_read._session_turn_rows` sends, so the fake store now
             # filters exactly where the real one does.
