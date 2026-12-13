@@ -2603,8 +2603,20 @@ _STALL_ESTABLISHED_S = 30.0
 
 
 def _default_executor_width() -> int:
-    """The width the loop actually builds for ``run_in_executor(None, ...)``."""
-    return min(32, (os.cpu_count() or 1) + 4)
+    """The width the loop actually builds for ``run_in_executor(None, ...)``.
+
+    ⛔ MIRROR ASYNCIO, DO NOT ESTIMATE FROM ``os.cpu_count()``. 3.13+ derives
+    its default from ``os.process_cpu_count()``, which is CPUSET-AWARE, while
+    3.12 uses ``os.cpu_count()``. On a cpuset-restricted 3.13 host the real pool
+    is SMALLER than a ``cpu_count()`` estimate, so the ``occupied`` barrier
+    would never trip and the test would RED — after ``_STALL_ESTABLISHED_S`` —
+    on a CORRECT implementation. (``pyproject`` allows >=3.12, so both arms
+    matter; CI pins 3.12, which is why this was latent rather than live.)
+    ``getattr`` defaults to ``None`` so the ``or`` yields the FUNCTION and the
+    call is unconditional.
+    """
+    return min(32, ((getattr(os, "process_cpu_count", None)
+                     or os.cpu_count)() or 1) + 4)
 
 
 def _stall_the_default_executor(loop, width: int):
@@ -2697,7 +2709,7 @@ class TestPerRequestHooksLeaveTheSharedPool:
 
     def test_the_hook_seam_is_bounded_delivery_preserving_and_contextconfined(
             self, monkeypatch):
-        """#10618: the SHAPE of the hand-off, pinned.
+        """#10618/#10720: the SHAPE of the hand-off, pinned.
 
         ``cancel_on_timeout=False`` is what makes the short bound
         DELIVERY-preserving (the bound abandons the AWAIT; a queued submission
@@ -2706,8 +2718,12 @@ class TestPerRequestHooksLeaveTheSharedPool:
         needs), and every invocation is wrapped in ``monitoring.confine_context``
         so a pool thread's process-lifetime context cannot leak into the next
         request's hook.
+
+        #10720: the seam itself lives in ``monitoring`` (``mcp_auth`` may not
+        import ``hosted_api``, and ``/mcp`` carries the SAME per-request hook),
+        so BOTH surfaces are pinned here rather than one copy each.
         """
-        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
 
         calls: list[dict] = []
 
@@ -2715,10 +2731,11 @@ class TestPerRequestHooksLeaveTheSharedPool:
             calls.append({"fn": fn, **kwargs})
             return None
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _record)
-        monkeypatch.setattr(ha, "confine_context",
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+        monkeypatch.setattr(mon, "confine_context",
                             lambda fn: ("CONFINED", fn))
-        asyncio.run(ha._telemetry_hook_off_loop(lambda: None, op="abuse.post_auth"))
+        asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
+                                                op="abuse.post_auth"))
         assert len(calls) == 1, calls
         kwargs = calls[0]
         assert kwargs["op"] == "abuse.post_auth"
@@ -2730,12 +2747,60 @@ class TestPerRequestHooksLeaveTheSharedPool:
             "without cancel_on_timeout=False the bound DROPS a queued "
             "submission instead of abandoning only the await — the abuse "
             "record would vanish rather than land late (#10618)")
-        assert kwargs["timeout"] == ha._ABUSE_OFFLOAD_TIMEOUT_S
+        assert kwargs["timeout"] == mon.ABUSE_HOOK_OFFLOAD_TIMEOUT_S
         assert calls[0]["fn"][0] == "CONFINED", (
             "the callable must be wrapped in confine_context PER SUBMISSION — "
             "a pool thread is process-lifetime, so an unwrapped callable runs "
             "under the worker's own ambient context and a ContextVar set there "
             "would leak into the NEXT request (#10618 review P2)")
+
+    def test_the_rest_wrapper_delegates_through_the_monitoring_module(
+            self, monkeypatch):
+        """#10720 review F1: the REST wrapper is a PURE DELEGATION, pinned.
+
+        ``hosted_api._telemetry_hook_off_loop`` sits on the request path of FOUR
+        production REST sites (``_abuse_post_auth``, ``_abuse_record_points``,
+        ``_abuse_evaluate_keys`` and the ``first_api_call`` offload), and #10720
+        reduced it to a one-line call into the shared seam. Nothing asserted it:
+        the three tests above call the ``monitoring`` seam DIRECTLY, so the line
+        could be reverted to ``await fn()`` — the hooks then run INLINE ON THE
+        EVENT LOOP, which is the #10602 shape #10720 exists to remove — and no
+        row went red. ``test_whole_request_path_answers_while_the_shared_pool_is_stalled``
+        cannot catch that direction either: an inline call touches no executor,
+        so it still answers inside its bound.
+
+        It also pins the DELEGATION TARGET, ``_monitoring.`` (the #2924
+        call-time-read alias) rather than a from-import binding: a from-import
+        captures the seam at import, so patching it on ``monitoring`` would
+        never reach this wrapper and the docstring's own promise ("reached
+        through the MODULE") would be untested prose.
+        """
+        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
+
+        calls: list[dict] = []
+
+        async def _record(fn, *, op):
+            calls.append({"fn": fn, "op": op})
+
+        def hook() -> None:
+            raise AssertionError(
+                "the hook must NOT be executed by the wrapper — the shared "
+                "seam owns the offload")
+
+        monkeypatch.setattr(mon, "run_abuse_hook_off_loop", _record)
+        asyncio.run(ha._telemetry_hook_off_loop(hook, op="abuse.post_auth"))
+        assert len(calls) == 1, (
+            "the REST wrapper must hand the hook to the shared bounded seam "
+            f"exactly once; got {calls}. A wrapper that runs the hook INLINE "
+            "(``await fn()``) parks every authenticated REST request on the "
+            "event loop BEFORE its handler runs — the #10602 shape #10720 "
+            "removes — and no other row notices it (#10720 review F1)")
+        assert calls[0]["op"] == "abuse.post_auth", (
+            f"the surface label must survive the delegation; got {calls}")
+        assert calls[0]["fn"] is hook, (
+            "the callable must reach the seam UNCHANGED — context confinement "
+            f"is the seam's job, not the wrapper's; got {calls[0]['fn']!r}")
 
     def test_a_bound_miss_is_metered_never_logged_per_request(
             self, monkeypatch, caplog):
@@ -2754,17 +2819,16 @@ class TestPerRequestHooksLeaveTheSharedPool:
         """
         import logging
 
-        import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
 
         async def _bound_miss(fn, **kwargs):
             raise mon.ControlPlaneOffloadError("hook missed its bound",
                                                refused=False)
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _bound_miss)
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
+        monkeypatch.setattr(mon, "run_control_plane_call", _bound_miss)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
         with caplog.at_level(logging.DEBUG):
-            asyncio.run(ha._telemetry_hook_off_loop(lambda: None,
+            asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
         noisy = [r.getMessage() for r in caplog.records
                  if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()
@@ -2786,16 +2850,15 @@ class TestPerRequestHooksLeaveTheSharedPool:
         """
         import logging
 
-        import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
 
         async def _refuse(fn, **kwargs):
             raise mon.ControlPlaneOffloadError("hook refused", refused=True)
 
-        monkeypatch.setattr(ha, "run_control_plane_call", _refuse)
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
-        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
-            asyncio.run(ha._telemetry_hook_off_loop(lambda: None,
+        monkeypatch.setattr(mon, "run_control_plane_call", _refuse)
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
+        with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
+            asyncio.run(mon.run_abuse_hook_off_loop(lambda: None,
                                                     op="abuse.post_auth"))
         hits = [r for r in caplog.records
                 if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()]
@@ -2807,21 +2870,33 @@ class TestPerRequestHooksLeaveTheSharedPool:
     def test_the_refusal_line_is_shed_logged(self, monkeypatch, caplog):
         """#10618: one line per window, not one per request — a saturation of the
         ``abuse`` pool refuses a hook per request for EVERY tenant (the ``operator_alert._log_shed`` rule the #4456
-        billing floor already follows)."""
+        billing floor already follows).
+
+        #10720: the window is PER ``op`` — per surface — so a REST refusal can
+        no longer swallow the ``/mcp`` line. The shed property that matters is
+        unchanged: two refusals for ONE op inside the window emit one line.
+        """
         import logging
 
-        import tortoise.hosted_api as ha
+        import tortoise.monitoring as mon
 
-        monkeypatch.setattr(ha, "_LAST_ABUSE_REFUSED_LOG", None)
-        with caplog.at_level(logging.ERROR, logger="tortoise.hosted_api"):
-            ha._log_abuse_offload_refused("abuse.post_auth")
-            ha._log_abuse_offload_refused("abuse.post_auth")
-            ha._log_abuse_offload_refused("abuse.record_points")
-        hits = [r for r in caplog.records
+        monkeypatch.setattr(mon, "_LAST_ABUSE_REFUSED_LOG", {})
+        with caplog.at_level(logging.ERROR, logger="tortoise.monitoring"):
+            mon.log_abuse_hook_refused("abuse.post_auth")
+            mon.log_abuse_hook_refused("abuse.post_auth")
+            mon.log_abuse_hook_refused("abuse.record_points")
+            mon.log_abuse_hook_refused("abuse.mcp_post_auth")
+        hits = [r.getMessage() for r in caplog.records
                 if "ABUSE_OFFLOAD_REFUSED" in r.getMessage()]
-        assert len(hits) == 1, (
-            f"the refusal floor must shed within its window; got {len(hits)} "
-            f"lines (#10618)")
+        assert len(hits) == 3, (
+            "the refusal floor must shed WITHIN an op's window but not ACROSS "
+            "ops: 2 same-op calls -> 1 line, and each other surface still "
+            f"names itself; got {len(hits)} lines: {hits} (#10720)")
+        for op in ("abuse.post_auth", "abuse.record_points",
+                   "abuse.mcp_post_auth"):
+            assert any(op in line for line in hits), (
+                f"no ABUSE_OFFLOAD_REFUSED line named {op!r} — a surface whose "
+                f"record was dropped is unattributable; got {hits}")
 
 
 # ── #10618 cycle-4: the pool must be QUIESCED between tests ─────────────────
