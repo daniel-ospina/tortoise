@@ -126,6 +126,7 @@ class ConceptResolver:
         self,
         cache: ConceptCache,
         *,
+        shared_snapshot: bool = False,
         embed_fn: Callable[[str], list[float] | None] | None = None,
         reader_model_fn: Callable[[], Any] | None = None,
         in_memory_vectors: dict[str, list[float]] | None = None,
@@ -134,6 +135,7 @@ class ConceptResolver:
         conn_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.cache = cache
+        self._shared_snapshot = shared_snapshot
         self._embed_fn = embed_fn or _default_embed_text
         self._reader_model_fn = reader_model_fn or _default_reader_model
         self._in_memory_vectors: dict[str, list[float]] = (
@@ -143,6 +145,13 @@ class ConceptResolver:
         self.graph_id = graph_id
         self._conn_factory = conn_factory
         self._hydration_attempted: set[str] = set()
+
+    def _writable_cache(self) -> ConceptCache:
+        """Copy only on the first mutation. Exact matches share the read snapshot."""
+        if self._shared_snapshot:
+            self.cache = self.cache.for_resolution()
+            self._shared_snapshot = False
+        return self.cache
 
     def register_vector(self, concept_id: str, vector: Iterable[float]) -> None:
         """Store an in-memory vector for *concept_id* (embedded/DSN-less fallback)."""
@@ -389,9 +398,9 @@ class ConceptResolver:
         scheme_created = False
         if scheme is None:
             if scheme_slug == DEFAULT_TOPIC_SCHEME_SLUG:
-                scheme = self.cache.ensure_default_topic_scheme()
+                scheme = self._writable_cache().ensure_default_topic_scheme()
             else:
-                scheme = self.cache.upsert_scheme(
+                scheme = self._writable_cache().upsert_scheme(
                     slug=scheme_slug,
                     role="topic",
                     governance_mode="open",
@@ -555,7 +564,7 @@ class ConceptResolver:
         )
         slug = self._next_available_slug(scheme.id, norm, cid)
         broader_ids = (broader_parent_id,) if broader_parent_id else ()
-        rec = self.cache.create_governed_concept(
+        rec = self._writable_cache().create_governed_concept(
             concept_id=cid,
             scheme_id=scheme.id,
             slug=slug,
@@ -654,7 +663,7 @@ class ConceptResolver:
         updated = target
         if norm_disp not in existing_norms:
             new_alts = (*target.alt_labels, display)
-            updated = self.cache.update_concept(target.id, alt_labels=new_alts)
+            updated = self._writable_cache().update_concept(target.id, alt_labels=new_alts)
             events.append({
                 "type": "ConceptUpdated",
                 "id": updated.id,

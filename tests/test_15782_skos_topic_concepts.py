@@ -1091,17 +1091,29 @@ def test_merge_repoints_skos_edges_scope_note_retry_events_and_dream_error(tmp_p
             "rel_type": "RELATED",
             "tgt_id": c_peer,
         })
-        # Merge victim -> survivor.
-        _emit_and_apply({
+        # A speculative resolution must stay private until its journal write lands.
+        assert sdk._resolve_filter_concept_ids(proj, "old name") == []
+        staged = sdk._get_concept_resolver(proj)
+        staged.resolve_or_create_topic("uncommitted", allow_llm=False)
+        assert sdk._resolve_filter_concept_ids(proj, "uncommitted") == []
+        replay = ConceptCache.load_from_graph(proj.g)
+        merge = {
             "type": "ConceptSuperseded",
             "id": c_vict,
             "superseded_by": c_surv,
             "merged_into": c_surv,
-            "absorbed_alt_labels": ["Victim"],
-        })
+            "absorbed_alt_labels": "old name",
+        }
+        replay.apply_event(merge)
+        _emit_and_apply(merge)
+        assert replay.resolve_filter_concepts_for_label("old name") == {c_surv, c_child}
+        assert not replay.resolve_by_label("o")
+        assert sdk._resolve_filter_concept_ids(proj, "old name") == sorted([c_surv, c_child])
 
         # Downward filter on Survivor via ConceptCache.load_from_graph must include ChildTopic.
         loaded = ConceptCache.load_from_graph(proj.g)
+        for name in ("old name", "Victim", "o"):
+            assert loaded.resolve_by_label(name) == replay.resolve_by_label(name)
         assert loaded.read_filter_concepts(c_surv) == frozenset({c_surv, c_child})
         assert c_peer in loaded._related.get(c_surv, set())
 

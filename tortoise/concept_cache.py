@@ -168,6 +168,48 @@ class ConceptCache:
         self._version: int = 0
         self._invalidation_hooks: list[Callable[[int], Any]] = []
 
+    @classmethod
+    def snapshot_for_projection(cls, projection: Any) -> ConceptCache:
+        """Read the projection's last committed taxonomy, including other writers' changes.
+
+        The token lives in the graph and changes in the same statement as the
+        taxonomy. A rebuild cannot accidentally reuse a previous generation.
+        Compare again after loading so a racing write never poisons the cache.
+        """
+        graph = projection.g
+
+        def revision():
+            rows = _ro_query(graph)(
+                "MATCH (m:Meta {key:'skos_revision'}) RETURN m.token"
+            ).result_set
+            return rows[0][0] if rows else None
+
+        token = revision()
+        previous = getattr(projection, "_topic_snapshot", None)
+        if previous is not None and previous[0] is graph and previous[1] == token:
+            return previous[2]
+        for _ in range(3):
+            cache = cls.load_from_graph(graph)
+            after = revision()
+            if token == after:
+                projection._topic_snapshot = (graph, token, cache)
+                return cache
+            token = after
+        raise SkosError("taxonomy changed repeatedly during load; retry the operation")
+
+    def for_resolution(self) -> ConceptCache:
+        """Stage creations, aliases and links privately until the journal accepts them."""
+        staged = ConceptCache()
+        staged._schemes = self._schemes.copy()
+        staged._schemes_by_slug = self._schemes_by_slug.copy()
+        staged._concepts = self._concepts.copy()
+        staged._concepts_by_scheme_slug = self._concepts_by_scheme_slug.copy()
+        staged._broader = {k: v.copy() for k, v in self._broader.items()}
+        staged._narrower = {k: v.copy() for k, v in self._narrower.items()}
+        staged._exact_match = {k: v.copy() for k, v in self._exact_match.items()}
+        staged._related = {k: v.copy() for k, v in self._related.items()}
+        return staged
+
     @property
     def version(self) -> int:
         return self._version
@@ -347,6 +389,7 @@ class ConceptCache:
         *,
         allow_core_pack: bool = False,
         extra_alt_labels: Iterable[str] = (),
+        absorb_source_labels: bool = True,
     ) -> tuple[str, ...]:
         """Validate merge preconditions and return normalized merged ``alt_labels`` without mutating cache."""
         if not source_id or not target_id or source_id == target_id:
@@ -363,7 +406,8 @@ class ConceptCache:
         tgt_norm = _normalize_label(tgt.pref_label)
         merged_alts: list[str] = []
         seen_norms: set[str] = set()
-        for candidate in (*tgt.alt_labels, src.pref_label, *src.alt_labels, *extra_alt_labels):
+        source_labels = (src.pref_label, *src.alt_labels) if absorb_source_labels else ()
+        for candidate in (*tgt.alt_labels, *source_labels, *_normalize_alt_labels(extra_alt_labels)):
             if not isinstance(candidate, str):
                 continue
             s = candidate.strip()
@@ -381,6 +425,7 @@ class ConceptCache:
         *,
         allow_core_pack: bool = False,
         extra_alt_labels: Iterable[str] = (),
+        absorb_source_labels: bool = True,
     ) -> ConceptRecord:
         """Merge *source_id* into *target_id*, absorbing aliases & moving SKOS links."""
         merged_alts = self.preview_merge_alt_labels(
@@ -388,6 +433,7 @@ class ConceptCache:
             target_id,
             allow_core_pack=allow_core_pack,
             extra_alt_labels=extra_alt_labels,
+            absorb_source_labels=absorb_source_labels,
         )
         src = self._concepts[source_id]
         tgt = self._concepts[target_id]
@@ -963,7 +1009,10 @@ class ConceptCache:
                     cid,
                     str(sup_by),
                     allow_core_pack=True,
+                    # The journal carries the accepted aliases. Like the graph and
+                    # record folds, never infer additional ones during replay.
                     extra_alt_labels=absorbed,
+                    absorb_source_labels=False,
                 )
             else:
                 self.supersede_concept(

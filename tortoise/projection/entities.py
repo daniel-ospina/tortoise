@@ -18,6 +18,7 @@ import math
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any
+from uuid import uuid4
 
 # #2795: cycle-free helper (tortoise/ids.py is stdlib-only). sdk.py imports
 # projection at module top, so the sdk-private `_content_hash` is NOT
@@ -8643,6 +8644,15 @@ class _EntityHandlers:
     def _exec_skos_cypher(graph: Any, cypher: str, params: dict[str, Any]) -> Any:
         return methodcaller("query", cypher, params=params)(graph)
 
+    def _write_taxonomy(self, graph: Any, cypher: str, params: dict[str, Any]) -> Any:
+        # A random revision also distinguishes two rebuilds with equal event counts.
+        return self._exec_skos_cypher(
+            graph,
+            "MERGE (rev:Meta {key:'skos_revision'}) SET rev.token=$revision WITH rev "
+            + cypher,
+            {**params, "revision": uuid4().hex},
+        )
+
     @staticmethod
     def _skos_alt_labels(raw: Any) -> list[str]:
         if raw is None:
@@ -8675,7 +8685,7 @@ class _EntityHandlers:
         gov = ev.get("governance_mode") or ev.get("governanceMode") or "open"
         title = ev.get("title") or slug
         desc = ev.get("description")
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MERGE (s:ConceptScheme {id:$id}) "
             "SET s.id=$id, s.slug=$slug, s.role=$role, "
@@ -8726,7 +8736,7 @@ class _EntityHandlers:
             else None
         )
         # Note: deliberately NEVER set `embedding` on FalkorDB :Concept nodes (#15781).
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MERGE (c:Concept {id:$id}) "
             "ON CREATE SET c.id=$id, c.schemeId=$scheme_id, c.schemeRole=$scheme_role, "
@@ -8784,7 +8794,7 @@ class _EntityHandlers:
             if isinstance(behavior, dict)
             else None
         )
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$id}) "
             "SET c.prefLabel = CASE WHEN $pref_label IS NOT NULL THEN $pref_label ELSE c.prefLabel END, "
@@ -8836,13 +8846,13 @@ class _EntityHandlers:
                     if norm and norm != t_pref and norm not in seen:
                         seen.add(norm)
                         merged.append(lbl)
-                self._exec_skos_cypher(
+                self._write_taxonomy(
                     self.g,
                     "MATCH (t:Concept {id:$tid}) SET t.altLabels = $alts RETURN t.id",
                     {"tid": target_id, "alts": merged},
                 )
         # Re-point TAGGED edges from source_id -> target_id without duplicate edges.
-        self._exec_skos_cypher(
+        self._write_taxonomy(
             self.g,
             "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}), (t:Concept {id:$tid}) "
             "MERGE (e)-[:TAGGED]->(t) "
@@ -8862,7 +8872,7 @@ class _EntityHandlers:
             x for x in (anc_rows[0][0] if anc_rows and anc_rows[0] else ())
             if isinstance(x, str)
         } | {target_id}
-        self._exec_skos_cypher(
+        self._write_taxonomy(
             self.g,
             "MATCH (c2:Concept)-[r:BROADER]->(c:Concept {id:$cid}), (t:Concept {id:$tid}) "
             "WHERE NOT c2.id IN $blocked "
@@ -8870,7 +8880,7 @@ class _EntityHandlers:
             "RETURN count(c2)",
             {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_parents)},
         )
-        self._exec_skos_cypher(
+        self._write_taxonomy(
             self.g,
             "MATCH (:Concept)-[r:BROADER]->(c:Concept {id:$cid}) "
             "DELETE r RETURN count(r)",
@@ -8886,7 +8896,7 @@ class _EntityHandlers:
             x for x in (desc_rows[0][0] if desc_rows and desc_rows[0] else ())
             if isinstance(x, str)
         } | {target_id}
-        self._exec_skos_cypher(
+        self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$cid})-[r:BROADER]->(c2:Concept), (t:Concept {id:$tid}) "
             "WHERE NOT c2.id IN $blocked "
@@ -8894,7 +8904,7 @@ class _EntityHandlers:
             "RETURN count(c2)",
             {"cid": source_id, "tid": target_id, "blocked": sorted(blocked_children)},
         )
-        self._exec_skos_cypher(
+        self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$cid})-[r:BROADER]->(:Concept) "
             "DELETE r RETURN count(r)",
@@ -8902,7 +8912,7 @@ class _EntityHandlers:
         )
         # Re-point symmetric association edges (RELATED, EXACT_MATCH) avoiding self-loops.
         for rel in ("RELATED", "EXACT_MATCH"):
-            self._exec_skos_cypher(
+            self._write_taxonomy(
                 self.g,
                 f"MATCH (c2:Concept)-[r:{rel}]->(c:Concept {{id:$cid}}), (t:Concept {{id:$tid}}) "
                 "WHERE c2.id <> $tid "
@@ -8911,13 +8921,13 @@ class _EntityHandlers:
                 "RETURN count(c2)",
                 {"cid": source_id, "tid": target_id},
             )
-            self._exec_skos_cypher(
+            self._write_taxonomy(
                 self.g,
                 f"MATCH (c2:Concept {{id:$tid}})-[r:{rel}]->(c:Concept {{id:$cid}}) "
                 "DELETE r RETURN count(r)",
                 {"cid": source_id, "tid": target_id},
             )
-            self._exec_skos_cypher(
+            self._write_taxonomy(
                 self.g,
                 f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept), (t:Concept {{id:$tid}}) "
                 "WHERE c2.id <> $tid "
@@ -8926,7 +8936,7 @@ class _EntityHandlers:
                 "RETURN count(c2)",
                 {"cid": source_id, "tid": target_id},
             )
-            self._exec_skos_cypher(
+            self._write_taxonomy(
                 self.g,
                 f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept {{id:$tid}}) "
                 "DELETE r RETURN count(r)",
@@ -8945,7 +8955,7 @@ class _EntityHandlers:
             ev.get("superseded_by", ev.get("supersededBy"))
             or merged_into
         )
-        r = self._exec_skos_cypher(
+        r = self._write_taxonomy(
             self.g,
             "MATCH (c:Concept {id:$id}) "
             "SET c.status='superseded', "

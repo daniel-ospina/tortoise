@@ -5,6 +5,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from tortoise.entity_identity import display_holder_ids, record_non_folded
 from tortoise.live import epistemic_disjunction
@@ -2180,16 +2181,18 @@ class _EdgeHandlers:
 
             self.g.query(
                 entity_match
+                + "MERGE (rev:Meta {key:'skos_revision'}) "
                 + "MERGE (s:ConceptScheme {id:$scheme_id}) "
                 + "ON CREATE SET s.slug=$scheme_slug, s.role='topic', "
-                + "              s.governanceMode='open', s.title='Topics' "
+                + "              s.governanceMode='open', s.title='Topics', rev.token=$revision "
                 + "MERGE (c:Concept {id:$cid}) "
                 + "ON CREATE SET c.schemeId=$scheme_id, c.schemeRole='topic', c.slug=$slug, "
                 + "              c.prefLabel=$pref_label, c.altLabels=$alt_labels, "
-                + "              c.status=$status, c.origin=$origin "
+                + "              c.status=$status, c.origin=$origin, rev.token=$revision "
                 + "MERGE (e)-[:TAGGED]->(c)",
                 params={
                     "eid": entity_id,
+                    "revision": uuid4().hex,
                     "scheme_id": scheme_id,
                     "scheme_slug": scheme_slug,
                     "cid": cid,
@@ -3689,7 +3692,7 @@ class _EdgeHandlers:
                 "MATCH (s:Concept {id:$sid}), (t:Concept {id:$tid}) "
                 "MERGE (s)-[:EXACT_MATCH]->(t) RETURN count(s)"
             )
-        r = self._exec_skos_cypher(self.g, cypher, {"sid": src_id, "tid": tgt_id})
+        r = self._write_taxonomy(self.g, cypher, {"sid": src_id, "tid": tgt_id})
         matched = int(r.result_set[0][0]) if r.result_set else 0
         return (1, "ok") if matched > 0 else (0, "absent")
 

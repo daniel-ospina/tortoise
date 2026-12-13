@@ -17396,7 +17396,7 @@ class TortoiseSDK:
         from .record_writer import record_dsn, record_tenant_effective
 
         proj = proj or self._get_proj()
-        cache = ConceptCache.load_from_graph(proj.g)
+        cache = ConceptCache.snapshot_for_projection(proj)
         vecs = getattr(self, "_concept_vectors", None)
         if vecs is None:
             vecs = {}
@@ -17434,6 +17434,7 @@ class TortoiseSDK:
 
         return ConceptResolver(
             cache,
+            shared_snapshot=True,
             in_memory_vectors=vecs,
             org_id=org_id,
             graph_id=graph_id,
@@ -35756,7 +35757,7 @@ class TortoiseSDK:
         """Resolve *tag* to downward ``BROADER*`` + ``EXACT_MATCH`` live Concept IDs (#15782)."""
         from .concept_cache import ConceptCache
 
-        cache = ConceptCache.load_from_graph(proj.g)
+        cache = ConceptCache.snapshot_for_projection(proj)
         return sorted(cache.resolve_filter_concepts_for_label(tag))
 
     def _query_points_by_tag(self, tag: str, *,
