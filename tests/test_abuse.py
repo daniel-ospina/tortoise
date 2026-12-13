@@ -1416,11 +1416,17 @@ class TestGeoLockDoesNotSpanTheStoreRoundTrip:
         entered = threading.Event()
 
         class _SlowStore(MemoryAbuseStore):
+            released = False  # set by the slow branch; asserted in the body
+
             def seen_countries(self, org_id: str) -> set[str]:
                 if org_id == "slow-org":
                     entered.set()
-                    assert release.wait(30), (
-                        "the slow lookup was never released — harness defect")
+                    # ⛔ NOT an assert: ``_geo_seen_set`` wraps this call in
+                    # ``except Exception: return None`` (fail-open), so an
+                    # AssertionError raised HERE would be swallowed as a miss
+                    # and the test would then pass/fail for an unrelated
+                    # reason. Record the outcome; assert it in the test body.
+                    self.released = release.wait(30)
                 return super().seen_countries(org_id)
 
         store = _SlowStore()
@@ -1451,6 +1457,9 @@ class TestGeoLockDoesNotSpanTheStoreRoundTrip:
         finally:
             release.set()
             slow.join(30)
+        assert store.released, (
+            "the slow lookup was never released within 30 s — harness defect, "
+            "so this run measured nothing")
 
 
 # ── Signal set (delta 14) ───────────────────────────────────────────────────

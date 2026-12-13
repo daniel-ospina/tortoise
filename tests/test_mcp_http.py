@@ -4116,23 +4116,26 @@ class TestTheMcpAbuseHookLeavesTheSharedPool:
         assert "failure" not in answer, answer.get("failure")
         assert answer["status"] == 200, (
             f"POST /mcp answered {answer['status']}: {answer['body']}")
-        assert hook_entered.is_set(), (
+        assert hook_entered.wait(5.0), (
             "the R4 geo hook never ran, so this test measured the absence of a "
             "hop rather than where the hop goes (#10720)")
 
     def test_the_mcp_hook_rides_the_bounded_abuse_lane(self, tmp_path,
                                                        monkeypatch):
-        """The call SITE is pinned, not only its timing: `dispatch` must submit
-        through `monitoring.run_abuse_hook_off_loop` (pool `abuse`, delivery
-        preserving, under the MCP op name).
+        """The call SITE is pinned by its SURFACE LABEL, not only by timing:
+        `dispatch` must submit through `monitoring.run_abuse_hook_off_loop`
+        under the `/mcp` op name.
 
         A behavioural timing test alone cannot name the lane, and the refusal
         floor needs to say WHICH surface lost a record — so the op is asserted
-        too. Restoring `asyncio.to_thread` records nothing here and reds.
+        here, and it is the ONLY thing asserted. Restoring `asyncio.to_thread`
+        records nothing here and reds.
 
-        The timeout is the ONE knob this test does NOT pin: the shared seam
-        owns it (``test_abuse_integration`` pins all three properties there),
-        so a value re-asserted here would be a second copy free to drift.
+        ⛔ The other knobs — the 1 s bound, `pool="abuse"`,
+        `cancel_on_timeout=False` — are deliberately NOT re-pinned here:
+        ``tests/test_abuse_integration.py`` pins all three on the shared seam,
+        and a second copy in this file is free to drift from it. What is
+        surface-specific is the OP LABEL, which no other test can see.
         """
         import tortoise.monitoring as mon
         from tortoise import abuse as ab
@@ -4172,7 +4175,6 @@ class TestTheMcpAbuseHookLeavesTheSharedPool:
             f"seam at all (ops seen: {[c.get('op') for c in seen]}) — a hop "
             "back on `asyncio.to_thread` rides the loop's SHARED default "
             "executor before the handler (#10720)")
-        assert hook_calls[0]["pool"] == "abuse", hook_calls[0]
-        assert hook_calls[0]["cancel_on_timeout"] is False, (
-            "without cancel_on_timeout=False the bound DROPS a queued geo "
-            "record instead of abandoning only the await (#10720)")
+        # The op LABEL above is the surface-specific assertion. The pool, the
+        # bound and delivery preservation are pinned on the shared seam in
+        # ``tests/test_abuse_integration.py`` — not duplicated here.

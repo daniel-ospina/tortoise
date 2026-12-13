@@ -1669,11 +1669,14 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                         # sync control-plane I/O must ride a worker, not the
                         # event loop — on the loop one degraded control plane
                         # stalls EVERY concurrent request on the process, auth
-                        # included. Same seam as `_abuse.check_new_country`
-                        # below. Safe to thread: the resolver writes no
-                        # ContextVar (it returns the dict; the #9192 ScopeVars
-                        # are applied back on the loop by the caller), so the
-                        # thread's context copy loses nothing.
+                        # included. Same offload PRINCIPLE as the geo hook below
+                        # (a worker, not the loop) — though the geo hook is a
+                        # per-request hook and rides the bounded ``abuse`` lane
+                        # since #10720, while this one is a one-off resolution.
+                        # Safe to thread: the resolver writes no ContextVar (it
+                        # returns the dict; the #9192 ScopeVars are applied back
+                        # on the loop by the caller), so the thread's context
+                        # copy loses nothing.
                         org = await asyncio.to_thread(
                             resolve_oauth_access_token,
                             get_control_plane(), token)
@@ -1890,9 +1893,17 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # the AWAIT, so a queued geo record still lands), it reports a REFUSED
         # submission on a named rate-limited ERROR line instead of dropping it
         # silently, and it wraps the callable in ``confine_context`` so the
-        # request's ContextVars (the tenant/record scope installed just above,
-        # #9192) are still visible inside the hook and nothing the hook sets can
-        # leak into the next request the worker serves.
+        # org/graph ContextVars set above (#2600/C5: ``_current_org_id``,
+        # ``_current_graph_id``, …) are still visible inside the hook and nothing
+        # the hook sets can leak into the next request the worker serves.
+        #
+        # ⛔ CORRECTION (review round 2): this is NOT the #9192 record tenant
+        # scope. ``tenant_scope``/``recording_scope`` are entered ~45 lines
+        # BELOW, wrapping only ``call_next``, so no record-layer scope is active
+        # in this hook. That is fine — ``check_new_country`` reads a seen-countries
+        # set and writes no record — but the distinction is load-bearing: a later
+        # change that adds a RECORD write inside this hook would write
+        # UNATTRIBUTED, and this paragraph must not be read as permission.
         #
         # ⛔ R4 is NOT dropped for the hop: only its EXECUTOR changed, so the
         # check still runs on every authenticated request — that is what makes

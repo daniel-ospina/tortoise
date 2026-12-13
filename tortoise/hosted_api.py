@@ -4544,9 +4544,12 @@ _DREAM_QUEUE_TTL_S = 600
 # auth path (`first_api_call` and `_abuse_post_auth`, both awaited on every
 # authenticated request; they ride the bounded ``abuse`` lane now), which
 # shortens no fuse: the shared pool is still unbounded-wait and still
-# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side still
-# awaits `abuse.check_new_country` there (pre-existing, tracked as #10720) — so
-# read this as "one tenant moved", never "the hazard is gone". While `/health`
+# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side
+# awaited `abuse.check_new_country` there too until #10720 moved that hook onto
+# the bounded ``abuse`` lane; the shared-pool tenants left on this path are
+# fire-and-forget writes (`/v1/agent/signup/recover`'s
+# `record_recovery`/`check_new_country`) — so read this as "some tenants moved",
+# never "the hazard is gone". While `/health`
 # stays green by design (#2850), nothing would notice. That
 # is the #3060 starvation path relocated, not removed. Dream therefore gets its
 # OWN pool: it can only ever starve itself.

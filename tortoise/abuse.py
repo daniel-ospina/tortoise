@@ -3464,9 +3464,10 @@ def record_recovery(ip: str | None, org_id: str | None = None,
 
 _GEO_CACHE: dict[str, tuple[float, set[str]]] = {}
 _GEO_TTL_S = 86400
-#: Guards the two dicts below ONLY — never a store round trip (#10720). See
-#: ``_geo_seen_set``: holding this process-global lock across the PostgREST
-#: lookup let one surface's cold cache park the other surface's workers.
+#: Guards ``_GEO_CACHE`` and ``_GEO_NOTIFIED`` ONLY — never a store round trip
+#: (#10720). See ``_geo_seen_set``: holding this process-global lock across the
+#: PostgREST lookup let one surface's cold cache park the other surface's
+#: workers.
 _GEO_LOCK = threading.Lock()
 # per-org geo-notify flood cap (CF-IPCountry is spoofable on Fly-direct —
 # security review): at most N new-country notifications per org per 24h.
