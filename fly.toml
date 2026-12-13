@@ -580,14 +580,11 @@ kill_timeout = 30
   # the code default and the versioned value reds in review. Attesting a real
   # first-party client means adding its minted `ct_…` client_id here.
   TORTOISE_OAUTH_ATTESTED_CLIENTS = "{}"
-  # ── #13989 / #15822 Phase 1 — usage-signal burn-in ─────────────────────────
+  # ── #13989 / #15822 Phase 1 + Phase 2 — usage-signal & projection eviction ───
   # `TORTOISE_LIVE_GRAPH_METER` is already default-ON since #15838.
-  # `TORTOISE_PROJECTION_EVICTION_ARMED` (default `"0"`) and `TORTOISE_RESIDENCY`
-  # (default `"0"`) stay off during Phase 1 burn-in: while eviction is disarmed
-  # every graph is complete, so enabling `TORTOISE_RESIDENCY` before Phase 2
-  # would add +2 FalkorDB round trips per `GET /v1/search` and change outage
-  # responses before any graph is partial. Both flip together in Phase 2 once
-  # per-tenant serve history has burned in and eviction ranking is verified.
+  # Phase 1 burned in `/data/usage/usage-signal.jsonl` for ~24h (10,406 serves
+  # across 1,870 distinct hot keys, `orderable=True`, `capped=False`,
+  # `pooled=False`, `stale=False`, 0 null tenants, 1.83 MB / 64 MiB).
   #
   # `TORTOISE_USAGE_SIGNAL_PATH` MUST sit on the persistent `/data` volume
   # (isolated under `/data/usage/` alongside `/data/events` and `/data/ingest`):
@@ -595,17 +592,151 @@ kill_timeout = 30
   # (`~/.tortoise/`, ephemeral container rootfs) when `TORTOISE_DB_URI` is a
   # `rediss://` URI, which would wipe serve history on every deploy. Both the
   # append-only serve stream and its per-tenant `.rollup.json` checkpoints live
-  # beside this path. `TORTOISE_USAGE_SIGNAL_MAX_BYTES` raises the fleet-wide
-  # cap from 16 MiB to 64 MiB (~450k–500k served rows on the 9.9 GB `/data`
-  # volume) so Phase 1 burn-in does not cap prematurely.
+  # beside this path. `TORTOISE_USAGE_SIGNAL_MAX_BYTES` sizes the fleet-wide
+  # stream to 64 MiB (≈365k–380k rows at the measured ~176–184 B/serve, on the
+  # 9.9 GB `/data` volume).
   #
-  # All three are non-secret versioned config declared `fly-toml-env` in
+  # Phase 2 arms `TORTOISE_PROJECTION_EVICTION_ARMED = "1"` and
+  # `TORTOISE_RESIDENCY = "1"` together: when an org is at or over its
+  # graph-storage **HARD STOP** (`refuse_at` — the DECLARED margin is `1.5 × cap`,
+  # which `_hard_stop` returns when the reading carries no dispersion pair; with
+  # one it returns `allowance + (used - low)` instead (`allowance_gate.py:2215`,
+  # `:2222-2225`), so `1.5 × cap` is the usual figure and not an identity. The
+  # gate consults the hook only on `used >= refuse_at`, `allowance_gate.py:2713`),
+  # the write-path
+  # make-room hook ranks by the sanctioned usage signal
+  # (`projection_eviction.rank_from_usage_signal`) and evicts cold
+  # Postgres-backed nodes; the residency router faults an evicted node back in
+  # from Postgres on the reads that carry a fault-in consumer (see the caveats
+  # below — not every read door does).
+  #
+  # ⛔ THE TRIGGER IS THE HARD STOP, NOT THE CAP. Between the cap and the stop
+  # the write is SERVED (the band condition is `warn_at <= used < refuse_at`,
+  # `allowance_gate.py:2749`; the warn itself at `:2750-2752`) and NO pass runs —
+  # so an org at 1.2× its cap is behaving as written, not "eviction is broken".
+  # Do not go looking for a sweep there.
+  #
+  # ⛔ THE TWO ARMED FLAGS DO NOT, ON THEIR OWN, MAKE THE WRITE SUCCEED EVERYWHERE.
+  # State the delivered behaviour here, because this comment is what an operator
+  # reads before deploying during a cap incident:
+  #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
+  #    is at least as large as a single graph, and the production pass then
+  #    short-circuits with `return False` — no deletes, "nothing to gain by
+  #    sweeping it" (`projection_eviction.py:1671`, in `_run_production_pass`;
+  #    ⚠️ `:1663` is the OTHER branch, `return True`).
+  #    On a MULTI-GRAPH org whose excess no one graph can absorb the write is
+  #    therefore STILL REFUSED; that is the recorded production shape (#15914,
+  #    OPEN — its four-graph drain is what closes it).
+  #
+  #    ⛔ THE CONVERSE IS THE LOAD-BEARING ONE, because it is what a pass DOES:
+  #    when ONE graph is larger than a POSITIVE excess, `shed_target_mb` returns
+  #    the graph's TARGET, `size - excess` (`projection_eviction.py:512`); for
+  #    `excess <= 0` it returns the graph's own `size` (`:506-509`), a target it
+  #    already meets, so nothing is shed. `make_room` evicts until the graph
+  #    measures at or under the target (docstring
+  #    `:733`, loop exit `:934`).
+  #    ⛔ THE BYTES REMOVED ARE THE EXCESS, NOT the target — the function's own
+  #    contract says so (`:427-428`: "Returns the graph's own target in MB ⛔ NOT
+  #    the amount to shed, which is ``graph_mb - target``"), so a 161 MB graph
+  #    against a 60 MB excess is deleted DOWN TOWARD ~101 MB: up to 60 MB of
+  #    nodes, not 101. ⚠️ One invocation is bounded (`DEFAULT_PASSES = 4` x
+  #    `DEFAULT_BATCH = 250`, `:708-712`, under a 4 s budget), so reaching the
+  #    target may take MORE THAN ONE write if the nodes are small — what is
+  #    certain is the direction and the ceiling. Arming is therefore not inert on
+  #    a single-graph-over-excess org — it is destructive there, by design.
+  #  * the sweep acts on `proj.graph_name`, and which graph is canonical is
+  #    #15138's open P0 ("establish which graph is canonical … before the meter,
+  #    sweep and eviction trust a name"). That blocker is OPEN as of this
+  #    commit; it was recorded beside #15914 in #13989 comment `7638562439`
+  #    and is listed here because this comment is what an operator reads.
+  #  * the fault-in has no consumer on the KEYWORD LEG unless
+  #    `TORTOISE_RECORD_TEXT_LEG` is armed (`record_lexical.ARMING_ENV`,
+  #    `.env.example` DEFAULT OFF, and NOT set here). The traversal door and the
+  #    dense vector leg fault in without it; the keyword leg cannot, so the
+  #    keyword arm of a query never returns an evicted node and emits no
+  #    `residency: faulted-in` marker for it (#15546 owns that root). ⚠️ Do NOT
+  #    read that as "a text search misses it": any non-blank query is FUSED
+  #    (`search_engine.classify_query` — `fts + vector + structural`), the
+  #    fault-in runs over the fused result set, so the dense leg still recovers
+  #    the node for a plain text search — subject to the lever named below.
+  #    Order that flag with the resident-window arming.
+  #
+  # ⛔ WHAT ARMING `TORTOISE_RESIDENCY` COSTS, because the off flag is what buys
+  # it back. It is NOT free on reads that ask for no read-status: the
+  # read-status guard (`if read_status_out is not None and _residency_enabled()`,
+  # `sdk.py:52362-52364`) covers only the SEARCH door, while two other doors pay
+  # a declaration read with no read-status request at all — `_fault_in_seed`
+  # (gated on `residency_enabled()` alone, `sdk.py:1695`) and a point-by-id miss
+  # in `record_serve.point_residency` (gated on `residency_armed()` alone,
+  # `record_serve.py:1634`). On the reads that do consult it, the path reads the
+  # `:Meta` residency declaration once (`residency.read_declaration`: a keyed
+  # `MATCH` bounded at 500 ms — `read_declaration`'s default, `residency.py:295`,
+  # and what the search door passes as `VECTOR_LEG_BUDGET_MS`, which is 500,
+  # `search_engine.py:2580`; ⚠️ on an elevated-timeout read the door passes
+  # `int(_elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)` instead, so that private
+  # benchmark-only path is bounded higher). Those are ONE extra graph statement
+  # each, not the two an earlier revision of this comment estimated: the second
+  # trip belongs to the text leg, which is not armed here.
+  #
+  # ⛔ AND WHAT A *SUCCESSFUL* SWEEP LEAVES BEHIND, because it outlives the pass:
+  # `_declare_partial_residency` writes `coverage=partial, hot_keys=None`, so
+  # `ResidencyDeclaration.covers()` is False for every key from that write on.
+  # A ZERO-HIT read on an ARMED deployment is therefore MARKED `not-hot` (the
+  # marking needs `TORTOISE_RESIDENCY` armed — no declaration is read at all
+  # with the flag off, so an unarmed read is byte-identical; and a read that
+  # returns rows is `hot`, `residency.mark_residency` short-circuits on
+  # `hits > 0`), and a
+  # zero-hit one is reported `status: degraded` UNLESS the record answered and
+  # held nothing too (`record_consulted`), which keeps `empty` — the §17.2 rule
+  # that a partial store may never serve an unconsulted miss as absence. The
+  # marker rides as a TOP-LEVEL `residency` field on the SEARCH response
+  # (`hosted_api.py:18226`) and NESTED under `detail` on the point-by-id 404
+  # (`:16703`/`:16711`), whenever a verdict was reached.
+  #
+  # ⛔ THE DOOR THAT ROUTES A SET-READ TO THE RECORD IS THE TEXT LEG, not armed
+  # here: `record_lexical.set_read_route` is reached only under
+  # `record_lexical.armed()` (`TORTOISE_RECORD_TEXT_LEG`, above). So on THIS
+  # deployment a swept graph's zero-hit set-reads are MARKED `not-hot` rather
+  # than faulted in. Two doors fault in regardless of the TEXT LEG and are
+  # unaffected by its absence: the traversal seed (`_fault_in_seed`, which does
+  # read this declaration) and the dense leg (`_fault_in_missing`, which does not
+  # — it keys on ids the graph could not describe). ⚠️ The dense door's recovery
+  # is conditional on a lever THIS FILE CANNOT SEE: the repair only works on a
+  # candidate generator that READS THE RECORD, i.e. while
+  # `TORTOISE_RECORD_VECTOR_LEG` is armed (`record_vector.ARMING_ENV`, DEFAULT ON
+  # since #13610, a `fly-only:#7879` operator lever). Roll that lever back to `0`
+  # and the dense door reads the graph's own index, which cannot mint an id for a
+  # node it no longer holds — so a swept node is unrecoverable there too and only
+  # the traversal seed reaches it (`docs/architecture/SEARCH-ARCHITECTURE.md`,
+  # §9 "Measurement plan": "The repair is sound only for a candidate generator
+  # that reads the record").
+  #
+  # ⛔ AND THERE IS NO OPERATOR PATH BACK TO `complete` TODAY — measure this
+  # before arming, because it prices a sweep: `residency.clear_residency` is the
+  # only reset that WOULD work on a production graph, and NOTHING CALLS IT — it
+  # has no production caller and no CLI/MCP verb (`tortoise/__main__.py` imports
+  # only `read_declaration`), so on a swept graph it is not reachable at all. A
+  # record projection/restore re-declares COMPLETE when every record key is
+  # materialised (`cache_projection.declaration_for`) — but it is refused on a
+  # production graph, and an empty record yields PARTIAL anyway — and the bulk
+  # path that reaches it —
+  # `record-restore` / `rebuild_from_record` — is refused on a graph whose name
+  # is not `test_*` / `tortoise_test` (the L2 name guard in
+  # `projection/__init__.py`). A full `rebuild_all` is not a way back either: it
+  # deliberately CARRIES the partial declaration (the config-preservation
+  # registry, #7952/§17.2 — `tests/test_rebuild_config_preservation.py`:
+  # `test_rebuild_all_preserves_residency_declaration`). Reversing the ARMED
+  # FLAGS is a config revert; reversing the DECLARATION is not.
+  #
+  # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
   # these names fails the drift gate as a shadow, and (b) `check-fly-machine-env.py`
   # asserts the running machine carries these exact values.
   TORTOISE_USAGE_SIGNAL = "1"
   TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
   TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
+  TORTOISE_PROJECTION_EVICTION_ARMED = "1"
+  TORTOISE_RESIDENCY = "1"
   # ── #13094 / #15857 — `:GraphEvent` cutover to Postgres `public.graph_event` ─
   # All production graphs with `:GraphEvent` rows were backfilled and verified
   # 100% covered in `public.graph_event` (`org_3326a01ea34ae595d84de5d8f9`
