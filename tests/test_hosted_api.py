@@ -16004,6 +16004,39 @@ class TestHostedErrorBoundary16026:
         for leak in ("db.internal", "postgres://", "RuntimeError", "pw"):
             assert leak not in (sub or ""), (leak, sub)
 
+    def test_the_curated_disclosures_are_preserved_and_nothing_rides_along(
+            self):
+        """#16026: the three curated capture disclosures — a RECORDED RULING, not
+        "a setting the customer can change" — survive the boundary verbatim, and a
+        sentence that merely EMBEDS one of them does not.
+        """
+        from tortoise.hosted_errors import sanitize_hosted_capture_warnings
+        from tortoise.sdk import (
+            _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+            _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+            _CAPTURE_NO_PROVIDER_WARNING,
+        )
+
+        kept = [_CAPTURE_NO_PROVIDER_WARNING,
+                _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+                _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING]
+        out, ref = sanitize_hosted_capture_warnings(
+            kept, org_id=TEST_ORG_ID, session_id="s")
+        assert out == kept, out
+        assert ref is None, ref
+
+        # ⛔ THE DISCRIMINATING CASE: the curated sentence PLUS our internals. An
+        # equality test replaces it; a `contains`/prefix test would preserve the
+        # whole thing and leak the path — so this is what pins "equality, never a
+        # contains" (review cycle 1 on this follow-up).
+        smuggled = (_CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING
+                    + " — TORTOISE_INGEST_BASE_DIR=/var/lib/tortoise/ingest")
+        out, ref = sanitize_hosted_capture_warnings(
+            [smuggled], org_id=TEST_ORG_ID, session_id="s")
+        assert out and smuggled not in out, out
+        assert "/var/lib" not in " ".join(out), out
+        _assert_hosted_ref(ref)
+
     def test_a_fault_is_scrubbed_before_it_reaches_sentry(self, monkeypatch):
         """Threat class 7: the report channel is a sink too.
 
