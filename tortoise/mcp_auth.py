@@ -1894,9 +1894,15 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # #9192) are still visible inside the hook and nothing the hook sets can
         # leak into the next request the worker serves.
         #
-        # ⛔ R4 is NOT dropped for the hop: the check still runs on every
-        # request (that is what makes an IP-rotation burst unable to ride the
-        # 60 s LRU past detection — #308 delta 10); only its EXECUTOR changed.
+        # ⛔ R4 is NOT dropped for the hop: only its EXECUTOR changed, so the
+        # check still runs on every authenticated request — that is what makes
+        # an IP-rotation burst unable to ride the 60 s LRU past detection
+        # (#308 delta 10). The ONE narrow exception is a REFUSED submission (the
+        # ``abuse`` pool's backlog is full, 256): that request's geo record
+        # never runs, which the seam reports on the rate-limited named
+        # ``ABUSE_OFFLOAD_REFUSED`` ERROR line with ``op="abuse.mcp_post_auth"``
+        # — attributable, never silent. A BOUND MISS never drops it
+        # (``cancel_on_timeout=False`` abandons only the await).
         try:
             from tortoise import abuse as _abuse
             from tortoise.monitoring import run_abuse_hook_off_loop

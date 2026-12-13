@@ -167,7 +167,6 @@ from tortoise.live import (
 )
 from tortoise.mcp_server import create_http_app
 from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
-    ABUSE_HOOK_OFFLOAD_TIMEOUT_S,  # #10720: the shared abuse-hook bound
     HEALTH_PROBE_REFRESH_S,  # noqa: F401 — re-exported (tests import it here)
     PROBE_HARD_TIMEOUT,
     ControlPlaneOffloadError,
@@ -178,7 +177,6 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     graph_offload_timeout_s,
     heartbeat_record,
     load_persisted_loop_block,  # #12477: the wedge's evidence outlives the exit
-    log_abuse_hook_refused,  # #10720: the refusal floor, one copy for both surfaces
     loop_block_report,
     loop_heartbeat_info,
     loop_heartbeat_task,
@@ -188,7 +186,6 @@ from tortoise.monitoring import (  # #2850/2953 liveness-readiness decouple
     record_analytics_outcome,  # #3820 analytics-sink outcome counter
     record_read_timeout_s,
     record_telemetry_drop,  # #4095 allowlist-drop counter (the /metrics seam)
-    run_abuse_hook_off_loop,  # #10720: the bounded abuse lane, shared with /mcp
     run_control_plane_call,
     run_on_daemon_worker,
     set_cold_start_source,  # #12477: the warming-machine carve-out, both arms
@@ -13307,9 +13304,12 @@ def _suspended_detail() -> dict:
 # ``monitoring.run_abuse_hook_off_loop`` because `/mcp` carries the SAME
 # per-request hook (``mcp_auth.OrgResolutionMiddleware.dispatch``'s R4 geo
 # check) and ``mcp_auth`` may not import this module — so a copy here would have
-# been two implementations of one contract, free to drift. ``_ABUSE_OFFLOAD_
-# TIMEOUT_S`` stays as the alias the tests read.
-_ABUSE_OFFLOAD_TIMEOUT_S = ABUSE_HOOK_OFFLOAD_TIMEOUT_S
+# been two implementations of one contract, free to drift. The bound and the
+# refusal floor are read from ``monitoring`` directly; there is deliberately NO
+# ``_ABUSE_OFFLOAD_TIMEOUT_S`` / ``_log_abuse_offload_refused`` alias left here
+# — a value copy of the bound would be an inert knob (patching it no-ops) and a
+# function alias with no caller is dead surface a reader mistakes for the live
+# one.
 
 
 async def _telemetry_hook_off_loop(fn, *, op: str) -> None:
@@ -13321,13 +13321,13 @@ async def _telemetry_hook_off_loop(fn, *, op: str) -> None:
     deliberate properties (``cancel_on_timeout=False`` delivery preservation, a
     REPORTED refusal, and no per-call line for a bound miss) and for why the
     callable is wrapped in ``monitoring.confine_context`` per submission.
+
+    ⛔ Reached through the MODULE (``_monitoring.``), not a from-import binding:
+    a module-level name is captured at import, so a test that patches the seam
+    on ``monitoring`` would not reach this delegation and nothing could assert
+    it (``_monitoring`` is the #2924 call-time-read alias for the same reason).
     """
-    await run_abuse_hook_off_loop(fn, op=op)
-
-
-def _log_abuse_offload_refused(op: str) -> None:
-    """Back-compat alias for ``monitoring.log_abuse_hook_refused``."""
-    log_abuse_hook_refused(op)
+    await _monitoring.run_abuse_hook_off_loop(fn, op=op)
 
 
 def _abuse_post_auth_sync(method: str, headers: dict, org: dict) -> None:

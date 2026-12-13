@@ -4160,9 +4160,9 @@ class TestTheMcpAbuseHookLeavesTheSharedPool:
         app = create_http_app(allowed_origins=["https://app.premiselabs.co"],
                               _registry_sdk=reg_sdk)
         with _mounted_test_client(app) as tc:
-            tc.headers.update(self._mcp_headers(key))
             response, _body = _mcp_post(
-                tc, {"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+                tc, {"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+                headers=self._mcp_headers(key))
             assert response.status_code == 200, response.text
 
         hook_calls = [c for c in seen

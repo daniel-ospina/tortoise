@@ -4379,7 +4379,9 @@ CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 
 #: #10618: a DEDICATED pool for the per-request ``#308`` telemetry hooks
 #: (``hosted_api._abuse_post_auth`` and its two siblings, plus
-#: ``first_api_call``), which are awaited on EVERY authenticated request.
+#: ``first_api_call``, AND — since #10720 — the `/mcp` R4 geo hook in
+#: ``mcp_auth.OrgResolutionMiddleware.dispatch``), which are awaited on EVERY
+#: authenticated request on either serving surface.
 #:
 #: They are not on ``telemetry`` because that pool also carries the
 #: **unrecoverable** ``billing_notify`` (its ``WebhookEvent`` marker is already
@@ -4397,8 +4399,8 @@ CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 CONTROL_PLANE_ABUSE_WORKERS = 4
 
 #: Hook backlog — the same size as ``telemetry``'s. A refusal here is a real
-#: drop, so it is REPORTED (``hosted_api._log_abuse_offload_refused``) rather
-#: than swallowed.
+#: drop, so it is REPORTED (``log_abuse_hook_refused``, three functions down)
+#: rather than swallowed.
 CONTROL_PLANE_ABUSE_BACKLOG = 256
 
 #: #3669: a THIRD pool, for the OAuth client-resolution lane. A CIMD fetch is
