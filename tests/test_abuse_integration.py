@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import os
 import re
 import sys
@@ -2784,7 +2785,8 @@ class TestPerRequestHooksLeaveTheSharedPool:
         that hands the seam ``monitoring.confine_context(fn)`` is a defensible
         hardening (the seam confines again, re-entrantly, under the same
         wrap-time context) and must not red; what the contract actually says is
-        "the wrapper does not EXECUTE the hook" — which is what ``ran`` checks.
+        "the wrapper hands the hook OVER" — which is what ``ran == []`` checks
+        before the hook is invoked, and what invoking ``handed()`` checks after.
         """
         import tortoise.hosted_api as ha
         import tortoise.monitoring as mon
@@ -2813,6 +2815,22 @@ class TestPerRequestHooksLeaveTheSharedPool:
             "seam — the hook then runs on the event loop before the handler "
             "(#10602/#10720), and the bound, the delivery preservation and the "
             "refusal floor are all bypassed")
+        # ⛔ AND the callable actually handed over IS the hook. Narrowing the
+        # identity check above must not drop the half of the contract that
+        # matters: a wrapper passing ``None`` (or anything else) satisfies
+        # one-call, the label and non-execution, while every REST abuse hook
+        # silently stops running. Asserted by CALLING what was handed over,
+        # which tolerates a wrapper that pre-wraps in ``confine_context``.
+        handed = calls[0]["fn"]
+        assert callable(handed), (
+            f"the wrapper handed the seam a non-callable ({handed!r}) — the "
+            "hook never reaches the bounded lane and silently stops running")
+        _result = handed()
+        if inspect.isawaitable(_result):
+            asyncio.run(_result)
+        assert ran == [1], (
+            "the callable handed to the seam is NOT this hook — the delegation "
+            "is mangled and every REST abuse/activation hook stops running")
 
     def test_a_bound_miss_is_metered_never_logged_per_request(
             self, monkeypatch, caplog):
