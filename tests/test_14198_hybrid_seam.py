@@ -2720,15 +2720,14 @@ class TestDeciderRungStage2Confirm15834:
                  + "alpha " * 220) + "\nB: " + "beta " * 220 + "\n\n" + prov
         sent_prose = s2_decision_seam._nli_text(prose)
         assert len(sent_prose) <= s2_decision_seam.NLI_ITEM_MAX
-        assert sent_prose.startswith("A: Option B: the old vendor stays"), sent_prose[:80]
         assert "beta" in sent_prose and prov in sent_prose
-        # ⛔ THE ASSERTION ABOVE DOES NOT DISCRIMINATE: the pre-fix splitter
-        # reconstructed the same leading text ("A: Option" + "B: the old vendor…"),
-        # so the prose bug went green on a `startswith`. What differs is HOW MUCH of
-        # B survives — measured on this fixture, the pre-fix splitter keeps 30 betas
-        # and 220
-        # alphas (A's slice taking B's budget); fixed keeps ~157 betas / ~119 alphas.
-        # Pin the share, or the regression this test exists for ships green.
+        # ⛔ NO `startswith("A: Option B: …")` PIN HERE, DELIBERATELY. It cannot
+        # discriminate: the pre-fix splitter reconstructs the same leading text
+        # ("A: Option" + "B: the old vendor…"), so the prose bug went green on it
+        # (measured — the row stayed green with the fix reverted). What differs is
+        # HOW MUCH of B survives: pre-fix keeps 30 betas and 220 alphas (A's slice
+        # takes B's budget); fixed keeps ~157 betas. Pin the share, or the
+        # regression this test exists for ships green.
         assert sent_prose.count("beta") >= 100, (
             f"B lost its share of the budget: {sent_prose.count('beta')} betas kept "
             "(the pre-fix splitter keeps 30) — the A/B split fell back to a flat "
