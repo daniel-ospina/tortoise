@@ -286,6 +286,7 @@ this PR's verification run). ⛔ This is NOT the shipped default — `TORTOISE_S
 alone (the `llm-escalate` row) is, and it CONFIRMS every mutating write rather than holding it.
 
 ⛔ **What this matrix settles (`#15834`):**
+
 1. **2-of-3 self-consistency on Jev is NOT a substitute for Stage-2 confirmation** — shipped
    `jev` scored `40/83` (`0/11` replaced, `32/55` false alarms), worse than `--mechanism none`
    (`59/83`); even with proper NLI criteria, 2-of-3 (`24/55` FA, `234` calls) was strictly worse
