@@ -838,10 +838,15 @@ class StatusFoldIndex:
     """
 
     __slots__ = (
+        "by_concept_event",
         "by_event",
+        "concept_ids_by_kind",
         "kind_forms",
         "lifecycle_kinds",
+        "owns_concept_ids",
+        "pipelines_by_concept",
         "pipelines_by_kind",
+        "statuses_by_concept",
         "statuses_by_kind",
     )
 
@@ -850,6 +855,12 @@ class StatusFoldIndex:
         #: [FoldTarget, ...]  (a bare ``(kind, status)`` pair is accepted too —
         #: :meth:`folds_for_event` normalises it)
         self.by_event: dict[str, list] = {}
+        #: (#15783) case-folded event kind → [(concept_id, FoldTarget), ...]
+        self.by_concept_event: dict[str, list[tuple[str, FoldTarget]]] = {}
+        #: (#15783) namespaced kind → SKOS Concept ID
+        self.concept_ids_by_kind: dict[str, str] = {}
+        #: (#15783) SKOS Concept IDs declaring or inheriting a state surface
+        self.owns_concept_ids: frozenset[str] = frozenset()
         #: namespaced object kinds that declare a state surface of their own
         #: (a `statuses` lifecycle OR a `pipeline`) — the set `owns_state`
         #: answers from, and the one that suppresses the built-in connector
@@ -857,19 +868,28 @@ class StatusFoldIndex:
         self.lifecycle_kinds: frozenset[str] = frozenset()
         #: namespaced object kind → declared status tuple (order preserved)
         self.statuses_by_kind: dict[str, tuple[str, ...]] = {}
+        #: (#15783) SKOS Concept ID → status tuple
+        self.statuses_by_concept: dict[str, tuple[str, ...]] = {}
         #: namespaced object kind → its declared ``pipeline`` (#11824 S0). A
         #: stage-targeted fold resolves in THIS declaration, and the fold's own
         #: validation already refused a stage that is not in it — so the index
         #: carries the declaration rather than a stage id whose pipeline would
         #: have to be guessed.
         self.pipelines_by_kind: dict[str, dict] = {}
+        #: (#15783) SKOS Concept ID → pipeline dict
+        self.pipelines_by_concept: dict[str, dict] = {}
         #: every case-folded spelling (``ns:local`` AND bare ``local``) of a
         #: kind that declares a state surface — the built-in connector fold's
         #: ``$declared`` guard, so a bare-spelled ``objectKind`` is suppressed
         #: exactly like its namespaced twin.
         self.kind_forms: frozenset[str] = frozenset()
 
-    def folds_for_event(self, event_kind: str) -> list[FoldTarget]:
+    def folds_for_event(
+        self,
+        event_kind: str,
+        *,
+        kind_concept_id: str | None = None,
+    ) -> list[FoldTarget]:
         """The declared fold TARGETS for one event kind.
 
         Case-insensitive and form-widened: a bare ``disbursement`` and a
@@ -877,13 +897,27 @@ class StatusFoldIndex:
         built-in-only or unknown event — the caller then applies the
         compatibility fold, which knows nothing about kinds.
 
+        When *kind_concept_id* is provided (#15783), targets matching a
+        different Concept ID are excluded so two packs sharing a bare kind name
+        never collide.
+
         A raw ``(kind, status)`` pair is normalised into a status-axis
         :class:`FoldTarget`. That pair was the whole contract before #11824 S0
         and a caller-built index is a supported shape, so accepting it keeps a
         test/hand-built index working instead of silently folding nothing.
         """
+        key = (event_kind or "").lower()
+        if kind_concept_id and hasattr(self, "by_concept_event"):
+            concept_entries = [
+                ft for cid, ft in self.by_concept_event.get(key, ())
+                if cid == kind_concept_id
+            ]
+            if concept_entries:
+                return concept_entries
+            if kind_concept_id in getattr(self, "owns_concept_ids", ()):
+                return []
         out: list[FoldTarget] = []
-        for entry in self.by_event.get((event_kind or "").lower(), ()):
+        for entry in self.by_event.get(key, ()):
             if isinstance(entry, FoldTarget):
                 out.append(entry)
             elif isinstance(entry, (tuple, list)) and len(entry) == 2:
@@ -891,14 +925,43 @@ class StatusFoldIndex:
                                       str(entry[1])))
         return out
 
-    def pipeline_for(self, namespaced_kind: str) -> dict | None:
+    def pipeline_for(
+        self,
+        namespaced_kind: str,
+        *,
+        kind_concept_id: str | None = None,
+    ) -> dict | None:
         """The kind's declared ``pipeline``, or ``None`` when it declares none."""
+        if kind_concept_id and hasattr(self, "pipelines_by_concept"):
+            found = self.pipelines_by_concept.get(kind_concept_id)
+            if found is not None:
+                return found
         return self.pipelines_by_kind.get(namespaced_kind)
 
-    def statuses_for(self, namespaced_kind: str) -> tuple[str, ...]:
+    def statuses_for(
+        self,
+        namespaced_kind: str,
+        *,
+        kind_concept_id: str | None = None,
+    ) -> tuple[str, ...]:
+        if kind_concept_id and hasattr(self, "statuses_by_concept"):
+            found = self.statuses_by_concept.get(kind_concept_id)
+            if found is not None:
+                return found
         return self.statuses_by_kind.get(namespaced_kind, ())
 
-    def owns_state(self, namespaced_kind: str | None) -> bool:
+    def owns_state(
+        self,
+        namespaced_kind: str | None,
+        *,
+        kind_concept_id: str | None = None,
+    ) -> bool:
+        if (
+            kind_concept_id
+            and hasattr(self, "owns_concept_ids")
+            and kind_concept_id in self.owns_concept_ids
+        ):
+            return True
         return bool(namespaced_kind) and namespaced_kind.lower() in self.kind_forms
 
     def kind_forms_for(self, namespaced_kind: str) -> list[str]:
@@ -920,27 +983,29 @@ def _compile_state_surface(
     *, namespaced: str, bare: str, spec, ns_for_events: str,
     statuses_by_kind: dict, pipelines_by_kind: dict,
     by_event: dict, kind_forms: set,
+    concept_id: str | None = None,
+    by_concept_event: dict | None = None,
+    statuses_by_concept: dict | None = None,
+    pipelines_by_concept: dict | None = None,
+    concept_ids_by_kind: dict | None = None,
+    owns_concept_ids: set | None = None,
 ) -> None:
-    """Compile ONE kind's declared state surface into the index parts.
-
-    THE ONE compile path. A pack kindDef and a CORE-owned declaration (#11927)
-    differ only in WHERE the spec came from and WHAT the namespace is; the
-    meaning of ``statuses`` / ``pipeline`` / ``folds`` must not be able to
-    differ between them, so this is a function rather than a loop body copied
-    into two loops.
-
-    ``namespaced`` is the dispatch key the fold targets are bound to
-    (``venture:tranche`` / ``core:goal``), ``bare`` is the spelling a stored
-    ``objectKind`` may carry (``tranche`` / ``goal``), and ``ns_for_events`` is
-    the namespace a fold's event must belong to — the declaring pack's own, or
-    ``core``.
-    """
+    """Compile ONE kind's declared state surface into the index parts."""
     statuses = _spec_statuses(spec)
     if statuses:
         statuses_by_kind[namespaced] = tuple(statuses)
+        if concept_id and statuses_by_concept is not None:
+            statuses_by_concept[concept_id] = tuple(statuses)
     pipeline_decl = _spec_pipeline(spec)
     if pipeline_decl is not None:
         pipelines_by_kind[namespaced] = pipeline_decl
+        if concept_id and pipelines_by_concept is not None:
+            pipelines_by_concept[concept_id] = pipeline_decl
+    if concept_id:
+        if concept_ids_by_kind is not None:
+            concept_ids_by_kind[namespaced] = concept_id
+        if owns_concept_ids is not None:
+            owns_concept_ids.add(concept_id)
     # The built-in fold's `$declared` guard reads these, and the write
     # gate stores the kind verbatim — so BOTH the namespaced and the
     # bare spelling are registered, case-folded, or a bare-spelled
@@ -963,10 +1028,21 @@ def _compile_state_surface(
         # and the form the extraction commit actually writes
         # (`sdk.py::_extract_session_v2` strips the namespace).
         for key in {f"{ns_for_events}:{local}".lower(), local.lower()}:
-            by_event.setdefault(key, []).append(target)
+            existing = by_event.setdefault(key, [])
+            if target not in existing:
+                existing.append(target)
+            if concept_id and by_concept_event is not None:
+                c_existing = by_concept_event.setdefault(key, [])
+                if (concept_id, target) not in c_existing:
+                    c_existing.append((concept_id, target))
 
 
-def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
+def build_status_fold_index(
+    packs,
+    core_decls=None,
+    *,
+    concept_cache=None,
+) -> StatusFoldIndex:
     """Compile the fold index from ``{namespace: PackManifest}`` (+ core).
 
     A kind that declares a STATE SURFACE of its own becomes a state kind, EVEN
@@ -1014,16 +1090,37 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
     pipelines_by_kind: dict[str, dict] = {}
     by_event: dict[str, list[FoldTarget]] = {}
     kind_forms: set[str] = set()
+    by_concept_event: dict[str, list[tuple[str, FoldTarget]]] = {}
+    statuses_by_concept: dict[str, tuple[str, ...]] = {}
+    pipelines_by_concept: dict[str, dict] = {}
+    concept_ids_by_kind: dict[str, str] = {}
+    owns_concept_ids: set[str] = set()
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
     for ns, pack in packs.items():
         for kind in getattr(pack, "object_kinds", ()) or ():
             if not _declares_state(pack, kind):
                 continue
+            namespaced = f"{ns}:{kind}"
+            cid = None
+            if concept_cache is not None:
+                hits = concept_cache.resolve_by_label(namespaced, include_deprecated=True)
+                if hits:
+                    cid = hits[0].id
+            if cid is None:
+                cid = resolve_kind_concept_id(namespaced, table="object")
             _compile_state_surface(
-                namespaced=f"{ns}:{kind}", bare=str(kind),
+                namespaced=namespaced, bare=str(kind),
                 spec=_kind_spec(pack, kind), ns_for_events=ns,
                 statuses_by_kind=statuses_by_kind,
                 pipelines_by_kind=pipelines_by_kind,
-                by_event=by_event, kind_forms=kind_forms)
+                by_event=by_event, kind_forms=kind_forms,
+                concept_id=cid,
+                by_concept_event=by_concept_event,
+                statuses_by_concept=statuses_by_concept,
+                pipelines_by_concept=pipelines_by_concept,
+                concept_ids_by_kind=concept_ids_by_kind,
+                owns_concept_ids=owns_concept_ids)
     decls = CORE_KIND_STATE_DECLS if core_decls is None else core_decls
     # A caller passing a non-map (a list, a string) must not raise out of a
     # function documented as total on a half-loaded graph: the validator returns
@@ -1078,18 +1175,75 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
                 "`pack_registry.validate_core_kind_state_decls()`, which "
                 "names every error)", kind)
             spec = {k: v for k, v in spec.items() if k != "pipeline"}
+        cid = None
+        if concept_cache is not None:
+            hits = concept_cache.resolve_by_label(
+                f"{CORE_STATE_NAMESPACE}:{kind}", include_deprecated=True,
+            )
+            if hits:
+                cid = hits[0].id
+        if cid is None:
+            cid = resolve_kind_concept_id(f"{CORE_STATE_NAMESPACE}:{kind}", table="object")
         _compile_state_surface(
             namespaced=f"{CORE_STATE_NAMESPACE}:{kind}", bare=kind,
             spec=spec, ns_for_events=CORE_STATE_NAMESPACE,
             statuses_by_kind=statuses_by_kind,
             pipelines_by_kind=pipelines_by_kind,
-            by_event=by_event, kind_forms=kind_forms)
+            by_event=by_event, kind_forms=kind_forms,
+            concept_id=cid,
+            by_concept_event=by_concept_event,
+            statuses_by_concept=statuses_by_concept,
+            pipelines_by_concept=pipelines_by_concept,
+            concept_ids_by_kind=concept_ids_by_kind,
+            owns_concept_ids=owns_concept_ids)
+    # Phase 3 (#15783): SKOS Concept inheritance — walk ConceptCache so subtypes
+    # (e.g., acme:securityBug BROADER -> dev:bug) inherit parent statuses/pipeline/folds.
+    if concept_cache is not None:
+        for rec in concept_cache._concepts.values():
+            if rec.status in ("draft", "superseded"):
+                continue
+            eff = concept_cache.effective_behavior(rec.id)
+            if not _spec_declares_state(eff):
+                continue
+            eff_sources = concept_cache.effective_behavior_sources(rec.id)
+            folds_src_cid = eff_sources.get("folds")
+            folds_src = concept_cache.get_concept(folds_src_cid) if folds_src_cid else None
+            ns_for_events = (
+                (folds_src.pack_id if folds_src and folds_src.pack_id else None)
+                or rec.pack_id
+                or rec.slug.partition(":")[0]
+                or CORE_STATE_NAMESPACE
+            )
+            bare_name = rec.slug.split(":", 1)[-1]
+            # Validate pipeline before compiling if malformed
+            p_decl = _spec_pipeline(eff)
+            if p_decl is not None and _validate_pipeline_decl(p_decl):
+                if not _spec_statuses(eff):
+                    continue
+                eff = {k: v for k, v in eff.items() if k != "pipeline"}
+            _compile_state_surface(
+                namespaced=rec.slug, bare=bare_name,
+                spec=eff, ns_for_events=ns_for_events,
+                statuses_by_kind=statuses_by_kind,
+                pipelines_by_kind=pipelines_by_kind,
+                by_event=by_event, kind_forms=kind_forms,
+                concept_id=rec.id,
+                by_concept_event=by_concept_event,
+                statuses_by_concept=statuses_by_concept,
+                pipelines_by_concept=pipelines_by_concept,
+                concept_ids_by_kind=concept_ids_by_kind,
+                owns_concept_ids=owns_concept_ids)
     index.statuses_by_kind = statuses_by_kind
     index.pipelines_by_kind = pipelines_by_kind
     index.lifecycle_kinds = frozenset(statuses_by_kind) | frozenset(
         pipelines_by_kind)
     index.kind_forms = frozenset(kind_forms)
     index.by_event = by_event
+    index.by_concept_event = by_concept_event
+    index.statuses_by_concept = statuses_by_concept
+    index.pipelines_by_concept = pipelines_by_concept
+    index.concept_ids_by_kind = concept_ids_by_kind
+    index.owns_concept_ids = frozenset(owns_concept_ids)
     return index
 
 

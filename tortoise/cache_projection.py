@@ -3623,10 +3623,13 @@ def apply_event_stream_folds(
             continue
         kind = node.props.get("objectKind")
         kind_key = None if kind is None else str(kind).lower()
+        kind_concept_id = node.props.get("kindConceptId")
         # `objectKind` absent => the built-in fold applies (`o.objectKind IS
         # NULL` in the clone's guard); a declared lifecycle kind owns its state
         # and suppresses it (#2725).
-        owns = bool(kind_key) and index.owns_state(kind_key)
+        owns = (bool(kind_key) or bool(kind_concept_id)) and index.owns_state(
+            kind_key, kind_concept_id=kind_concept_id,
+        )
         # ⛔ THE CONNECTOR/PACK LEG IS `:Object` ONLY. `_fold_object_status` emits
         # `MATCH (o:Object {id:$n})` and resolves `about_entities` against
         # `"Object"`, so the live fold can NEVER write a lifecycle word onto a
@@ -3809,24 +3812,21 @@ def apply_event_stream_folds(
             if not object_side:
                 continue
             if kind_key:
-                for fold_target in index.folds_for_event(event.event_kind):
+                for fold_target in index.folds_for_event(
+                    event.event_kind, kind_concept_id=kind_concept_id,
+                ):
                     if kind_key not in index.kind_forms_for(fold_target.kind):
                         continue
+                    target_cid = getattr(index, "concept_ids_by_kind", {}).get(fold_target.kind)
+                    if kind_concept_id and target_cid and kind_concept_id != target_cid:
+                        continue
                     if fold_target.axis == FOLD_AXIS_STAGE:
-                        # The POSITION axis. TWO latches, exactly as the live
-                        # fold applies TWO: `apply_stage_fold`'s own
-                        # (`isClosed` / a terminal current slot) AND the
-                        # STATUS-terminal latch (`entities.py::_fold_object_status`
-                        # returns False when the stored word is terminal, on
-                        # BOTH its arms). The second one is not `apply_stage_fold`'s
-                        # to make — it reads `status`, which that function never
-                        # sees — so it is applied here, mirroring the status arm
-                        # below. Without it a rebuild moved a stage the live fold
-                        # refused (live ≢ rebuilt on the position axis, #11824).
                         if not _is_terminal_object_word(status):
                             _reason, _props = apply_stage_fold(
                                 stage, fold_target.kind,
-                                index.pipeline_for(fold_target.kind),
+                                index.pipeline_for(
+                                    fold_target.kind, kind_concept_id=kind_concept_id,
+                                ),
                                 fold_target.target, reopen=False)
                             if _props:
                                 stage = {

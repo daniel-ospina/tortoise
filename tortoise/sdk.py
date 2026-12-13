@@ -59624,10 +59624,20 @@ class TortoiseSDK:
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
         # Normalize field names for projection compatibility
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
         if label == "Subject" and "subjectKind" in props:
             event["subject_kind"] = props["subjectKind"]
+            if "kindConceptId" not in event:
+                _kcid = resolve_kind_concept_id(props["subjectKind"], table="subject")
+                if _kcid:
+                    event["kindConceptId"] = _kcid
         if label == "Object" and "objectKind" in props:
             event["object_kind"] = props["objectKind"]
+            if "kindConceptId" not in event:
+                _kcid = resolve_kind_concept_id(props["objectKind"], table="object")
+                if _kcid:
+                    event["kindConceptId"] = _kcid
         if label == "Document":
             # D10 (ONTOLOGY v3.15 §4.4): :Document is retired — a document is
             # a :Source keyed ``url = id``. This is a DEPRECATED ALIAS: the
@@ -59636,12 +59646,24 @@ class TortoiseSDK:
             # compatibility — the event vocabulary is unchanged).
             if "documentKind" in props:
                 event["document_kind"] = props["documentKind"]
+                if "genreConceptId" not in event:
+                    _gcid = resolve_kind_concept_id(props["documentKind"], table="document")
+                    if _gcid:
+                        event["genreConceptId"] = _gcid
             label = "Source"
         if label == "Event" and "eventKind" in props:
             event["eventKind"] = event.get("eventKind", props.get("eventKind"))
+            if "kindConceptId" not in event:
+                _kcid = resolve_kind_concept_id(event["eventKind"], table="event")
+                if _kcid:
+                    event["kindConceptId"] = _kcid
             if "eventId" not in event:
                 event["eventId"] = id_val
         if label == "Source":
+            if "sourceKind" in props and "kindConceptId" not in event:
+                _kcid = resolve_kind_concept_id(props["sourceKind"], table="source")
+                if _kcid:
+                    event["kindConceptId"] = _kcid
             # #15702 slice 2 — `url` is a LOOKUP PROPERTY, not the identity.
             # `id_val` is the canonical `id` now, so overwriting the caller's
             # `url` with it would key the node's lookup property to its opaque

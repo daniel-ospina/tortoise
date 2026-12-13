@@ -208,21 +208,21 @@ The narrowing is **not a reopening of §2.0**: the carve-out's own test is *"rec
 
 **LEGEND:** `P` = PRIMARY · `D` = DERIVED/VOLATILE · `U` = UNRESOLVED (as measured) · `P*` = PRIMARY-WITHOUT-CARRIER (journal it).
 
-#### 2.3 Episodic (the plan's “event stream”) — `Event` · `Source` · `Session` (100 names · 94 P · 6 D · 0 U)
+#### 2.3 Episodic (the plan's “event stream”) — `Event` · `Source` · `Session` (103 names · 97 P · 6 D · 0 U)
 
-`Event` (30: 29 P / 1 D) · `Source` (49: 44 P / 5 D) · `Session` (21: 21 P).
+`Event` (31: 30 P / 1 D) · `Source` (51: 46 P / 5 D) · `Session` (21: 21 P).
 
 *Source-layer note: `Source.reliability`, `reliabilityComponents`, `reliability_derived_at` are a **correctly-implemented CQRS cache** — the pattern the rest of the volatile set should follow; `__runId` is a **transient merge token** (stripped from the journal, best-effort removed) and is not a record field.*
 
-#### 2.4 Semantic — `Object` · `Subject` (23 names · 20 P · 3 D · 0 U)
+#### 2.4 Semantic — `Object` · `Subject` (25 names · 22 P · 3 D · 0 U)
 
-`Object` (16 P · 2 D) · `Subject` (4 P · 1 D).
+`Object` (17 P · 2 D) · `Subject` (5 P · 1 D).
 
 *The properties are journaled on `ObjectRegistered` / `SubjectAdded` snapshots; `embedding` on both is **DERIVED** — the writer recomputes `encode_for_store(name)` and never reads `ev.get("embedding")` (`_upsert_object`/`_upsert_subject`, `projection/entities.py`), so it is class 2 (not carried, deterministically recomputable from the carried `name` — §2.1 rule 2), the same shape as `Point.content_hash`. The `Object` lifecycle-fold fields are split in §2.6: `supersededBy` is journal-carried verbatim (**PRIMARY**), `status` is a projection-owned **cache** (**DERIVED**), and `supersededAt` is **PRIMARY** — carried by the event's envelope `ts`, which the live fold must pass (§2.6).*
 
-#### 2.5 Epistemic — `Point` · operators/edges (97 names · 72 P · 17 D · 8 U)
+#### 2.5 Epistemic — `Point` · operators/edges (98 names · 73 P · 17 D · 8 U)
 
-`Point` (78: 59 P / 13 D / 6 U) · edges/operators (19: 13 P / 4 D / 2 U).
+`Point` (79: 60 P / 13 D / 6 U) · edges/operators (19: 13 P / 4 D / 2 U).
 
 *This is where the EP scalars live: `ep_alpha`, `ep_beta`, `ep_dirty`, `ep_dirty_at`, `posterior_alpha`, `posterior_beta`, `confidence`, `c_cal`, `lastDreamedAt`, and the four BP `msg_*`/`back_msg_*` slots — all DERIVED per the carve-out. `content_hash` is DERIVED (a pure function of `content`; deliberately stripped from the journal). The 8 UNRESOLVED are resolved in §2.7.*
 
@@ -255,7 +255,7 @@ The prior pass left 8 names unresolved because their polarity was contestable. A
 
 **The `IMPL.confidence` / `weight` tension is resolved by *home*, not by polarity:** the *edge attribute* is the caller's input (PRIMARY, on the edge); *EP confidence* is the propagated belief (DERIVED, on the operator). They are different fields with the same word; the schema must not collapse them.
 
-**Final counts:** **220 names → 191 PRIMARY · 29 DERIVED/VOLATILE · 0 UNRESOLVED** — the `#7955` figures below (216 names → 187 P) plus the **5 P rows `#2782` adds** (the money value) less the **1 P row `#11827` retires** (`asOf`, a second spelling of the carrier's valid-time start): **187 + 5 − 1 = 191 P**, names **216 + 5 − 1 = 220**, D/V and U unchanged; the pass's own numbers stay attributed to it rather than folded. Arithmetic: the 2026-10-10 pass recorded **185 / 23 / 8**, and **three measured classes are corrected in review — `Object.status` is a projection-owned cache (§2.6), and `Object.embedding`/`Subject.embedding` are recomputed from the carried `name` (§2.4), so they move P→D: 185 − 3 = 182 P · 23 + 3 = 26 D/V · 8 U.** The eight resolutions then move **5 to PRIMARY** (`updatedAt` (P\*), `baseline_source`, `temporal_reviewed` (P\*), `IMPL.confidence`, `IMPL.weight`) and **3 to DERIVED/VOLATILE** (`version`, `inherited_at`, `baseline_set`): **182 + 5 = 187 P**, **26 + 3 = 29 D/V**, **8 − 8 = 0 U**.
+**Final counts:** **226 names → 197 PRIMARY · 29 DERIVED/VOLATILE · 0 UNRESOLVED** — the `#7955` figures below (216 names → 187 P) plus the **5 P rows `#2782` adds** (the money value) less the **1 P row `#11827` retires** (`asOf`, a second spelling of the carrier's valid-time start) plus the **6 P rows `#15783` adds** (`kindConceptId` across Event/Source/Object/Subject/Point and `genreConceptId` on Source): **187 + 5 − 1 + 6 = 197 P**, names **216 + 5 − 1 + 6 = 226**, D/V and U unchanged; the pass's own numbers stay attributed to it rather than folded. Arithmetic: the 2026-10-10 pass recorded **185 / 23 / 8**, and **three measured classes are corrected in review — `Object.status` is a projection-owned cache (§2.6), and `Object.embedding`/`Subject.embedding` are recomputed from the carried `name` (§2.4), so they move P→D: 185 − 3 = 182 P · 23 + 3 = 26 D/V · 8 U.** The eight resolutions then move **5 to PRIMARY** (`updatedAt` (P\*), `baseline_source`, `temporal_reviewed` (P\*), `IMPL.confidence`, `IMPL.weight`) and **3 to DERIVED/VOLATILE** (`version`, `inherited_at`, `baseline_set`): **182 + 5 = 187 P**, **26 + 3 = 29 D/V**, **8 − 8 = 0 U**.
 
 ### 2.8 The `baseline_*` correction to §17.5 (as delivered)
 
@@ -288,13 +288,14 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 
 ### Episodic — `Event`
 
-## Event (node) — 30 properties (PRIMARY 29 · DERIVED/VOLATILE 1 · UNRESOLVED 0)
+## Event (node) — 31 properties (PRIMARY 30 · DERIVED/VOLATILE 1 · UNRESOLVED 0)
 
 | property | class | evidence (writer) | journal carrier | notes |
 |---|---|---|---|---|
 | `id` | P | projection/entities.py props['id']=eid; hosted_api.py SET e.id | EventRecorded.id | dual of eventId (#122) |
 | `eventId` | P | projection/entities.py MERGE (e:Event {eventId:$eid}) | EventRecorded via id= kwarg | MERGE key |
 | `eventKind` | P | projection/entities.py e.eventKind / $props | EventRecorded.eventKind |  |
+| `kindConceptId` | P | projection/entities.py e.kindConceptId=$kcid; record_projection.py | EventRecorded.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:eventTypes`, fallback `core:other`) |
 | `subject` | P | projection/entities.py | EventRecorded.subject |  |
 | `object` | P | projection/entities.py | EventRecorded.object |  |
 | `startedAt` | P | projection/entities.py | EventRecorded.startedAt |  |
@@ -325,7 +326,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 
 ### Episodic — `Source`
 
-## Source (node) — 49 properties (PRIMARY 44 · DERIVED/VOLATILE 5 · UNRESOLVED 0)
+## Source (node) — 51 properties (PRIMARY 46 · DERIVED/VOLATILE 5 · UNRESOLVED 0)
 
 | property | class | evidence (writer) | journal carrier | notes |
 |---|---|---|---|---|
@@ -334,6 +335,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `canonicalUrl` | P | projection/entities.py s.canonicalUrl=$cu; edges.py | SourceCreated ev (S0a/S0b #5012) | identity |
 | `urlAliases` | P | projection/entities.py s.urlAliases=[$raw_url] | SourceCreated ev | identity aliases |
 | `sourceKind` | P | projection/entities.py s.sourceKind=$sk | SourceCreated ev.sourceKind |  |
+| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SourceCreated.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:sourceTypes`, fallback `core:other`) |
 | `contentHash` | P | projection/entities.py hash-diff; sdk.py | SourceCreated/SourceVersioned.contentHash | version anchor |
 | `title` | P | projection/entities.py | SourceCreated ev.title |  |
 | `ingestedAt` | P | projection/entities.py s.ingestedAt=coalesce($ingestedAt,$now) | SourceCreated ev.ingestedAt (#5024) | recorded instant, not replay clock |
@@ -358,6 +360,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `embedding` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.embedding | vector retrieval leg |
 | `about_entities` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.about_entities |  |
 | `documentKind` | P | `_SOURCE_EXTRA_PROPS`; hosted_api.py | SourceCreated ev.documentKind | D10 document-is-a-Source |
+| `genreConceptId` | P | projection/entities.py s.genreConceptId=$gcid; record_projection.py | SourceCreated/DocumentCreated.genreConceptId; EntityKindSet (#15783) | canonical SKOS genre Concept ID (`core:documentGenres`, fallback `core:other`) |
 | `document_kind` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.document_kind |  |
 | `sessionId` | P | `_SOURCE_EXTRA_PROPS`; `_SOURCE_NODE_PROPS` | SourceCreated ev.sessionId | capture writer |
 | `capturedAt` | P | `_SOURCE_NODE_PROPS` | SourceCreated ev.capturedAt | session-capture writer |
@@ -409,13 +412,14 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 
 ### Semantic — `Object`
 
-## Object (node) — 18 properties (PRIMARY 16 · DERIVED/VOLATILE 2 · UNRESOLVED 0)
+## Object (node) — 19 properties (PRIMARY 17 · DERIVED/VOLATILE 2 · UNRESOLVED 0)
 
 | property | class | evidence (writer) | journal carrier | notes |
 |---|---|---|---|---|
 | `id` | P | projection/entities.py ON CREATE o.id=$id; commit_ops.py | ObjectRegistered.id | identity |
 | `name` | P | projection/entities.py MERGE (o:Object {name:$name}) | ObjectRegistered.name | MERGE key; #1155 |
 | `objectKind` | P | projection/entities.py o.objectKind=coalesce($ok,'other') | ObjectRegistered.object_kind |  |
+| `kindConceptId` | P | projection/entities.py o.kindConceptId=$kcid; record_projection.py | ObjectRegistered.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:objectTypes`, fallback `core:other`) |
 | `createdAt` | P | projection/entities.py o.createdAt=coalesce($ca,$now) | ObjectRegistered.createdAt | #2295/#2194 |
 | `title` | P | projection/entities.py o.title=coalesce($title,'') | ObjectRegistered (open-set snapshot) |  |
 | `embedding` | D | projection/entities.py o.embedding=CASE..vecf32; #4524 REMOVE | recomputed from `name` — `_upsert_object` calls `encode_for_store(name)` and never reads `ev.get("embedding")` (#7845) | **DERIVED** (§2.1 rule 2) — not a payload key on `ObjectRegistered`; recomputable from the carried `name`, same shape as `Point.content_hash` |
@@ -434,19 +438,20 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 
 ### Semantic — `Subject`
 
-## Subject (node) — 5 properties (PRIMARY 4 · DERIVED/VOLATILE 1 · UNRESOLVED 0)
+## Subject (node) — 6 properties (PRIMARY 5 · DERIVED/VOLATILE 1 · UNRESOLVED 0)
 
 | property | class | evidence (writer) | journal carrier | notes |
 |---|---|---|---|---|
 | `id` | P | projection/entities.py s.id=$id / coalesce; edges.py stub | SubjectAdded.id | #1918 canonical id wins |
 | `name` | P | projection/entities.py MERGE (s:Subject {name:$name}) | SubjectAdded.name | MERGE key |
 | `subjectKind` | P | projection/entities.py s.subjectKind=coalesce($sk,'other') | SubjectAdded.subject_kind |  |
+| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SubjectAdded.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:subjectTypes`, fallback `core:other`) |
 | `createdAt` | P | projection/entities.py s.createdAt=coalesce($ca,$now) | SubjectAdded.createdAt | #2295 |
 | `embedding` | D | projection/entities.py s.embedding=CASE..vecf32; #4524 REMOVE | recomputed from `name` — `_upsert_subject` calls `encode_for_store(name)` and never reads `ev.get("embedding")` (#7845) | **DERIVED** (§2.1 rule 2) — recomputable from the carried `name` |
 
 ### Epistemic — `Point`
 
-## Point (node) — 78 properties (PRIMARY 59 · DERIVED/VOLATILE 13 · UNRESOLVED 6)
+## Point (node) — 79 properties (PRIMARY 60 · DERIVED/VOLATILE 13 · UNRESOLVED 6)
 
 | property | class | evidence (writer) | journal carrier | notes |
 |---|---|---|---|---|
@@ -455,6 +460,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `is_operator` | P | projection/entities.py n.is_operator=$isop | PointAdded.point.is_operator | identity flag; #5048 |
 | `op_type` | P | projection/entities.py n.op_type=$opt | OperatorAdded.point.op_type | operator kind |
 | `pointKind` | P | projection/entities.py n.pointKind=coalesce($pk,..) | PointAdded.point.pointKind | kind |
+| `kindConceptId` | P | projection/entities.py n.kindConceptId=$kcid; record_projection.py | PointAdded.point.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:pointTypes`, fallback `core:other`) |
 | `status` | P | projection/entities.py n.status=coalesce($st,..,'live'); sdk.py | PointAdded.point.status, PointRevised, PointPromoted, PointRetracted | lifecycle, journaled by dedicated events |
 | `authoredBy` | P | projection/entities.py n.authoredBy=coalesce($ab,..) | PointAdded.point.authoredBy (`_META_KEY` handled as edge) |  |
 | `confidence` | D | projection/entities.py n.confidence=coalesce($cf,..); ep.py; dream.py | ConfidenceChanged {confidence}; ALSO written from PointAdded payload | §17.5 + §3: EP scalar 'never stored independently'. ⚠ TENSION: the fixed clause DOES persist a payload value (coalesce), so the code stores what the doc calls derived |

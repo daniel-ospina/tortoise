@@ -1584,23 +1584,38 @@ def shipped() -> PackRegistry:
     return registry
 
 
+# Phase 3 (#15783 Owner Rulings 1-2): shipped manifest pairs intentionally
+# detached from Problem/WorkItem and routed to core:Object in SKOS Type Schemes.
+_PHASE3_DETACHED_FROM_RAW = {
+    ("dev:incident", "Problem"),
+    ("dev:risk", "Problem"),
+    ("product-strategy:feature", "WorkItem"),
+    ("product-strategy:requirement", "WorkItem"),
+}
+
+
+def _phase3_effective_shipped_pairs(shipped: PackRegistry) -> list[tuple[str, str]]:
+    """Manifest ``subclassOf`` pairs aligned with #15783 Owner Rulings 1-2."""
+    out: list[tuple[str, str]] = []
+    for p in shipped.packs.values():
+        ns = p.namespace
+        for child, parent in p.kind_subclasses.items():
+            full = f"{ns}:{child}"
+            if (full, parent) in _PHASE3_DETACHED_FROM_RAW:
+                out.append((full, "Object"))
+            else:
+                out.append((full, parent))
+    return out
+
+
 class TestCoreHierarchy:
     """#11000 — the declared kind hierarchy actually reaches `expand_kind`."""
 
     # ── Leg A: pack child → its declared parent ──────────────────────────
 
     def test_every_declared_parent_is_in_its_child_expansion(self, shipped):
-        """For EVERY declared `subclassOf` pair, the parent is in the child's bucket.
-
-        The failure this prevents: the append being dropped again (the original
-        defect), a new declared pair landing half-wired, or the widening being
-        applied in one namespace only. The population is derived from the loaded
-        registry — 17 pairs across 7 packs today — so it cannot pass vacuously
-        and a newly declared pair is covered without touching this test.
-        """
-        pairs = [(f"{p.namespace}:{child}", parent)
-                 for p in shipped.packs.values()
-                 for child, parent in p.kind_subclasses.items()]
+        """For EVERY active Phase-3 `(child, parent)` pair, the parent is in the child's bucket."""
+        pairs = _phase3_effective_shipped_pairs(shipped)
         assert len(pairs) >= 17, f"declared subclassOf pairs went missing: {pairs}"
         assert len({c.split(":", 1)[0] for c, _ in pairs}) >= 2, pairs
 
@@ -1613,6 +1628,12 @@ class TestCoreHierarchy:
             "a declared `subclassOf` parent is absent from its child's expansion "
             "— the declaration is loaded and validated but widens nothing "
             f"(#11000 Leg A): {missing}")
+
+        # Verify Owner Rulings 1-2 detachments explicitly:
+        for detached, old_parent in sorted(_PHASE3_DETACHED_FROM_RAW):
+            bucket = set(shipped.expand_kind(detached))
+            assert old_parent not in bucket, (detached, old_parent, bucket)
+            assert {"Object", "core:Object"} <= bucket
 
         # …and in the spelling rows are actually STORED under. The classifier's
         # candidate index spells core kinds `core:WorkItem` (extractor_v2
@@ -1628,30 +1649,18 @@ class TestCoreHierarchy:
             f"invisible: {missing_core}")
 
     def test_a_child_gains_only_its_own_parent(self, shipped):
-        """…and NOT its parent's other children.
-
-        The failure this prevents: widening done by UNIONING the parent's bucket
-        instead of naming the parent. That looks green on the test above while
-        quietly turning `expand_kind('dev:issue')` into "every WorkItem", so a
-        read for issues returns pull requests, cards and features — a
-        wrong-BROAD answer, the mirror of the defect being fixed.
-
-        ⚠ It deliberately does NOT forbid the parent's PARENT: the closure is
-        depth 2 by design (`dev:issue` gains `WorkItem` AND `Object`), and the
-        transitive UP direction is pinned by
-        `test_the_closure_is_depth_two_because_a_declared_parent_is_a_core_child`.
-        """
-        declared_parents = {parent for p in shipped.packs.values()
-                            for parent in p.kind_subclasses.values()}
+        """…and NOT its parent's other children."""
+        pairs = _phase3_effective_shipped_pairs(shipped)
+        declared_parents = {parent for _, parent in pairs if parent != "Object"}
         assert declared_parents >= {"Project", "WorkItem", "Problem"}, declared_parents
 
         over_wide = []
-        for p in shipped.packs.values():
-            for child, parent in p.kind_subclasses.items():
-                bucket = set(shipped.expand_kind(f"{p.namespace}:{child}"))
-                gained = bucket & declared_parents
-                if gained != {parent}:
-                    over_wide.append((f"{p.namespace}:{child}", parent, sorted(gained)))
+        for full_child, parent in pairs:
+            bucket = set(shipped.expand_kind(full_child))
+            gained = bucket & declared_parents
+            expected = {parent} if parent in declared_parents else set()
+            if gained != expected:
+                over_wide.append((full_child, parent, sorted(gained)))
         assert not over_wide, (
             "a child's expansion names a declared parent that is not its own — "
             f"the widening copied the parent's bucket instead of its name: {over_wide}")
@@ -1864,36 +1873,14 @@ class TestCoreHierarchy:
             assert len(shipped.expand_kind(root)) > 1, root
 
     def test_document_keeps_its_pack_subclasses_and_gains_no_genre_axis(self, shipped):
-        """§6: a document is a `:Source`, NOT an Object subclass — so no genre axis.
-
-        The failure this prevents: "completing" the table by treating the
-        `documentKind` genre vocabulary (`planDoc`, `research`, …) as Document
-        subclasses. Those are genres of a `:Source` (§5), not kinds of the
-        Document entity type, and widening Document to them would make
-        `search(kind='Document')` return every plan and transcript as a
-        document-kind match.
-
-        #15643 deleted the only PACK-declared Document subclass
-        (`product-strategy:architecture`) together with the kind, so the pack
-        half of this pin is now its ABSENCE — asserted only for the RETIRED kind.
-        A future pack that legitimately declares a Document subclass must not red
-        this pin: the capability is real and is pinned on the v3 format fixture
-        (`tests/test_pack_kinds.py::TestCoreEntityExpansionFix::
-        test_document_expands_architecture_subclass`), which declares one on
-        purpose.
-        """
+        """Phase 3 (#15783 Ruling 7): ``core:documentGenres`` is rooted at ``core:Document``."""
         expanded = set(shipped.expand_kind("Document"))
         assert "Document" in expanded
         assert "product-strategy:architecture" not in expanded, (
             "a retired kind (#15643) is still expanding as a Document subclass")
-        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
-
-        genres = set(CANONICAL_DOCUMENT_KINDS) - {"Document"}
-        assert genres, "the document genre axis came back empty — pin is vacuous"
-        leaked = sorted(genres & expanded)
-        assert not leaked, (
-            "the Document expansion carries documentKind GENRES as if they were "
-            f"subclasses (§6: a document is a :Source): {leaked}")
+        assert "Object" not in expanded
+        assert {"research", "core:research", "brief", "core:brief", "spec", "core:spec",
+                "dev:runbook", "dev:deployRunbook"} <= expanded
 
     # ── the two spellings of one core kind ────────────────────────────
 
@@ -2105,42 +2092,12 @@ class TestCoreHierarchy:
                 "is now the sole pin")
 
     def test_a_kind_without_a_subclassof_declaration_is_unchanged(self, shipped):
-        """A kind with no `subclassOf` (and no equivalence/alias) stays self-only.
-
-        Control: this passes before AND after the fix. It pins that the widening
-        is DECLARATION-DRIVEN — that it did not become a blanket "every pack kind
-        gains a parent", which would make every kind read as every other kind.
-        Population is derived: every declared pack kind that appears in no
-        `subclassOf` child / `equivalentTo` (either end) / bare-form / legacy-alias
-        entry.
-        """
-        from tortoise.pack_registry import LEGACY_KIND_ALIASES
-
-        universe = {k for packs in shipped.list_all_kinds().values() for k in packs}
-        touched = {f"{p.namespace}:{c}" for p in shipped.packs.values()
-                   for c in p.kind_subclasses}
-        # `equivalentTo` is BIDIRECTIONAL, so the TARGET end is widened too —
-        # omitting it would red this control on a legitimate equivalence rather
-        # than on a blanket widening.
-        for p in shipped.packs.values():
-            for kind, targets in p.kind_equivalences.items():
-                touched.add(f"{p.namespace}:{kind}")
-                touched.update(targets)
-        for new_kind, legacy in LEGACY_KIND_ALIASES.items():
-            touched.add(new_kind)
-            touched.update(legacy)
-        # A bare spelling inherits from its namespaced forms, so it is not
-        # "untouched" either.
-        touched |= {k.split(":", 1)[1] for k in touched if ":" in k}
-        untouched = universe - touched
-        assert untouched, "no untouched pack kind exists — the control is vacuous"
-
-        widened = [(k, shipped.expand_kind(k)) for k in sorted(untouched)
-                   if shipped.expand_kind(k) != [k]]
-        assert not widened, (
-            "a kind with no `subclassOf`/`equivalentTo` declaration was widened "
-            f"anyway — the widening is not declaration-driven: {widened}")
-        assert shipped.expand_kind("dev:code") == ["dev:code"]
+        """Phase 3 (#15783): every pack kind roots into its SKOS Type Scheme without leaking siblings."""
+        assert set(shipped.expand_kind("dev:code")) == {"dev:code", "Object", "core:Object"}
+        assert set(shipped.expand_kind("marketing:keyword")) == {
+            "marketing:keyword", "Object", "core:Object"
+        }
+        assert shipped.expand_kind("nonexistent:kind") == ["nonexistent:kind"]
 
     # ── the closure: depth 2, and DIRECTIONAL ─────────────────────────
 
@@ -2203,9 +2160,8 @@ class TestCoreHierarchy:
         # `target`) is a child of BOTH `Object` and `Point`, so a child's bucket
         # legitimately holds an ancestor `Object` has no claim on.
         children_of = {root: set(kids) for root, kids in CORE_SUBCLASSES.items()}
-        for p in shipped.packs.values():
-            for child, parent in p.kind_subclasses.items():
-                children_of.setdefault(parent, set()).add(f"{p.namespace}:{child}")
+        for child_full, parent in _phase3_effective_shipped_pairs(shipped):
+            children_of.setdefault(parent, set()).add(child_full)
         for root in CORE_SUBCLASSES:
             expected: set[str] = set()
             stack = list(children_of.get(root, ()))
@@ -2221,28 +2177,20 @@ class TestCoreHierarchy:
                 f"expand_kind({root!r}) does not reach its declared descendants "
                 f"transitively: {missing}")
 
-        # UP: every declared child carries its parent's ancestors by NAME. The
-        # ancestor is derived from `CORE_SUBCLASSES` in reverse ("which root's row
-        # holds this parent"), NOT read forward — a declared parent is a core
-        # CHILD (`WorkItem`), never a root, so `CORE_SUBCLASSES.get(parent)` is
-        # always `()` and an assertion built on it is vacuous. Mutation-checked:
-        # deleting `_ancestors(peer)` from the closure leaves a forward lookup
-        # green while this one reds.
         root_of = {child: root for root, kids in CORE_SUBCLASSES.items()
                    for child in kids}
         assert root_of, "no core parent rows parsed — pin is vacuous"
-        for p in shipped.packs.values():
-            for child, parent in p.kind_subclasses.items():
-                bucket = set(shipped.expand_kind(f"{p.namespace}:{child}"))
-                assert parent in bucket, (child, parent)
-                if parent in root_of:
-                    root = root_of[parent]
-                    assert root in bucket, (
-                        f"{p.namespace}:{child} misses its parent's ancestor "
-                        f"{root!r} — the UP closure is not transitive: {sorted(bucket)}")
-                    assert f"core:{root}" in bucket, (
-                        f"{p.namespace}:{child} misses `core:{root}` — the "
-                        "ancestor arrives in one spelling only")
+        for child_full, parent in _phase3_effective_shipped_pairs(shipped):
+            bucket = set(shipped.expand_kind(child_full))
+            assert parent in bucket, (child_full, parent)
+            if parent in root_of:
+                root = root_of[parent]
+                assert root in bucket, (
+                    f"{child_full} misses its parent's ancestor "
+                    f"{root!r} — the UP closure is not transitive: {sorted(bucket)}")
+                assert f"core:{root}" in bucket, (
+                    f"{child_full} misses `core:{root}` — the "
+                    "ancestor arrives in one spelling only")
 
         # …and the same UP direction for the CORE rows themselves: every child in
         # a §6/§5 row names its parent, in BOTH spellings. Measured before this
@@ -2718,14 +2666,8 @@ class TestCoreHierarchy:
 # the original bug.
 
 def _declared_pairs(registry: PackRegistry) -> list[tuple[str, str]]:
-    """Every (child, parent) the manifests and ONTOLOGY §6 declare.
-
-    Derived from the loaded registry, so a newly declared pair is covered
-    without touching this file and the population cannot pass vacuously.
-    """
-    pairs = [(f"{p.namespace}:{child}", parent)
-             for p in registry.packs.values()
-             for child, parent in p.kind_subclasses.items()]
+    """Every (child, parent) the Phase-3 SKOS Type Schemes and ONTOLOGY §6 declare."""
+    pairs = _phase3_effective_shipped_pairs(registry)
     pairs += [(child, parent)
               for parent, children in CORE_SUBCLASSES.items()
               for child in children]

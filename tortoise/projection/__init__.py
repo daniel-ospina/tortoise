@@ -9095,6 +9095,7 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     "ConceptUpdated",
     "ConceptSuperseded",
     "ConceptLinked",
+    "EntityKindSet",
 })
 
 
@@ -14630,6 +14631,9 @@ class FalkorProjection(
             matched, _reason = self._fold_concept_linked(ev)
             if matched == 0:
                 _skip()
+        elif t == "EntityKindSet":
+            if self._fold_entity_kind_set(ev) == 0:
+                _skip()
         elif t in _NO_PROJECTION_FOLD:
             # Recognized, intentionally folded elsewhere or not at all: the
             # audit-only markers and the JSONL-only batch snapshot replayed
@@ -17893,6 +17897,8 @@ class FalkorProjection(
                 self._fold_concept_superseded(ev)
             elif t == "ConceptLinked":
                 concept_link_events.append((seq, ev))
+            elif t == "EntityKindSet":
+                self._fold_entity_kind_set(ev)
             elif t in _NO_PROJECTION_FOLD:
                 # Recognized, intentionally not folded here — the audit-only
                 # markers and the JSONL-only batch snapshot (replayed in pass
@@ -19439,6 +19445,7 @@ class FalkorProjection(
             entity_link_events, hard_delete_seqs)
         for _seq, _cev in concept_link_events:
             self._fold_concept_linked(_cev)
+        self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +
         # DirectEdgeRepoint descriptor replay — AFTER pass-2 rebuilt operator
@@ -25404,6 +25411,27 @@ class FalkorProjection(
                     for k in _sm:
                         state.pop(k)
                     _denied = sorted(_denied + _sm)
+            # #15783: when a patch sets a legacy *kind property, also derive
+            # kindConceptId / genreConceptId deterministically if omitted.
+            from ..skos_kind_resolver import resolve_kind_concept_id
+
+            _lk_prop = {
+                "Object": "objectKind",
+                "Subject": "subjectKind",
+                "Point": "pointKind",
+                "Event": "eventKind",
+                "Source": "sourceKind",
+            }.get(label)
+            if _lk_prop and _lk_prop in state and "kindConceptId" not in state:
+                _rk = state.get(_lk_prop)
+                _rk_cid = resolve_kind_concept_id(_rk, entity_label=label) if isinstance(_rk, str) else None
+                if _rk_cid:
+                    state["kindConceptId"] = _rk_cid
+            if label == "Source" and ("documentKind" in state or "document_kind" in state) and "genreConceptId" not in state:
+                _dg = state.get("documentKind") or state.get("document_kind")
+                _dg_cid = resolve_kind_concept_id(_dg, entity_label="Document") if isinstance(_dg, str) else None
+                if _dg_cid:
+                    state["genreConceptId"] = _dg_cid
             if _denied:
                 logger.warning(
                     "rebuild: EntityMutated for :%s %r carried %d "

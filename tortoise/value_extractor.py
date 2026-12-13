@@ -372,7 +372,21 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         _obj = {str(k) for k in (onto.get("objectKinds") or [])}
         document_axis[ns] = {str(k) for k in (onto.get("documentKinds") or [])} - _obj
         kd = onto.get("kindDefs") or {}
+        _concepts_raw = onto.get("concepts")
+        _deprecated_slugs: set[str] = set()
+        if isinstance(_concepts_raw, list):
+            for _c in _concepts_raw:
+                if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                    _cs = str(_c.get("slug") or "").strip()
+                    if _cs:
+                        _deprecated_slugs.add(_cs.split(":", 1)[-1])
+        elif isinstance(_concepts_raw, dict):
+            for _cs, _c in _concepts_raw.items():
+                if isinstance(_c, dict) and _c.get("status") == "deprecated":
+                    _deprecated_slugs.add(str(_cs).split(":", 1)[-1])
         for k, spec in kd.items():
+            if k in _deprecated_slugs:
+                continue
             kinds[f"{ns}:{k}"] = {
                 "description": spec.get("description", ""),
                 "nearMisses": spec.get("nearMisses", []),
@@ -678,22 +692,47 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
     # `kind_index.cache_key_for` serializes with `sort_keys=True`, so key order
     # cannot reach the digest (#9964 review — the old "#2818 hashes the spec
     # JSON" rationale was measured false and is corrected, not repeated).
-    for k, section in core_sections().items():
-        desc = _declared_desc[section](k)
-        spec[k] = {"text": _surface(k, desc, [], []), "section": section,
-                   "description": desc, "synonyms": [], "examples": [],
-                   "nearMisses": []}
-    # packs: the kindDefs FULL key set (compile_value_brief drops
-    # synonyms/examples — read the manifests directly); the section is
-    # derived from the pack's kind declarations (eventKinds → events,
-    # documentKinds/objectKinds → objects) so Task 4's per-type candidate
-    # restriction is correct. Pack pointKinds are NOT classifiable — the
-    # design doc locks point classification to "statement" (FIX A: the
-    # index's "points" section must contain ONLY "statement"), so point-
-    # only kinds are SKIPPED from the spec entirely.
     from tortoise.pack_registry import PackRegistry
     reg = PackRegistry(packs_dir)
     reg.load_all()
+    cache = reg.concept_cache
+
+    def _concept_for_slug(slug: str):
+        hits = cache.resolve_by_label(slug, include_deprecated=True)
+        for h in hits:
+            if h.slug == slug:
+                return h
+        return hits[0] if hits else None
+
+    def _extra_alt_labels(rec, bare_kind: str) -> list[str]:
+        if rec is None:
+            return []
+        ignore = {rec.slug.lower(), bare_kind.lower(), rec.pref_label.lower()}
+        return [a for a in rec.alt_labels if a.lower() not in ignore]
+
+    for k, section in core_sections().items():
+        desc = _declared_desc[section](k)
+        c_rec = _concept_for_slug(k)
+        c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
+        spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
+                   "description": desc, "synonyms": c_syns, "examples": [],
+                   "nearMisses": []}
+    # Phase 3 (#15783): core:budget carries altLabels in core:objectTypes and
+    # sits after the historic core_sections() prefix so key-order invariants stay
+    # exact while semantic retrieval resolves spending/cost budget phrases.
+    budget_rec = _concept_for_slug("core:budget")
+    if budget_rec is not None and budget_rec.status != "deprecated" and "core:budget" not in spec:
+        b_desc = budget_rec.definition or "Spending allocation or budget envelope"
+        b_syns = _extra_alt_labels(budget_rec, "budget")
+        spec["core:budget"] = {
+            "text": _surface("core:budget", b_desc, b_syns, []),
+            "section": "objects",
+            "description": b_desc,
+            "synonyms": b_syns,
+            "examples": [],
+            "nearMisses": [],
+        }
+
     for ns, pack in reg.packs.items():
         # #5163: the SAME namespace gate the brief applies. Without it the
         # kind INDEX (the classifier's candidate set) offers kinds from a
@@ -716,19 +755,18 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
             # document/event declaration) is never classifiable — skip it.
             if kind in (pack.point_kinds or []) and kind not in declared:
                 continue
-            # The fallback used to be the whole brief ENTRY, stringified — and
-            # #2818 added `values` to that entry, which would have leaked a
-            # declared value field into the index text (rotating the npz cache
-            # key) for a description-less kind. Keep the pre-#2818 fallback
-            # text EXACTLY (the entry's description/nearMisses, as before) by
-            # excluding the new key: byte-identical with or without a
-            # declaration, for every kind.
+            c_rec = _concept_for_slug(k)
+            if c_rec is not None and c_rec.status == "deprecated":
+                continue
             fallback = brief.get(k, "")
             if isinstance(fallback, dict):
                 fallback = {kk: vv for kk, vv in fallback.items()
                             if kk != "values"}
             desc = str(kd.get("description", fallback) or "")
             syns = [str(s) for s in (kd.get("synonyms") or [])]
+            for alt in _extra_alt_labels(c_rec, kind):
+                if alt not in syns:
+                    syns.append(alt)
             exs = [str(e) for e in (kd.get("examples") or [])]
             nms = [str(n) for n in (kd.get("nearMisses") or [])]
             spec[k] = {"text": _surface(k, desc, syns, exs),
@@ -738,17 +776,33 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
                        "nearMisses": nms}
         # FIX L: declared-but-kindDefs-less pack kinds (dev:apiSpec,
         # marketing:keyword, pm:kanbanBoard, ALL 8 pm eventKinds, ...) are
-        # never in the index → the classifier can't assign them and
-        # nearMisses refs to them resolve to ∅. Synthesize name-only spec
-        # entries (section derived from the declaration; pointKinds already
-        # excluded above per FIX A). An existing kindDefs entry is never
-        # clobbered.
+        # synthesized unless suppressed by Phase 3 (#15715: object kind without
+        # a kindDef whose SKOS BROADER parent is a non-root subtype like
+        # dev:api -> product-strategy:interface, or deprecated status).
+        doc_kinds_set = set(pack.document_kinds or ())
         for kind, section in declared.items():
             k = f"{ns}:{kind}"
             if k in spec:
                 continue  # a kindDefs entry already rode through
-            spec[k] = {"text": k, "section": section,
-                       "description": "", "synonyms": [], "examples": [],
+            c_rec = _concept_for_slug(k)
+            if c_rec is not None:
+                if c_rec.status == "deprecated":
+                    continue
+                if section == "objects" and kind not in doc_kinds_set:
+                    parent_cids = cache._broader.get(c_rec.id, ())
+                    parent_slugs = {
+                        cache.get_concept(pid).slug
+                        for pid in parent_cids
+                        if cache.get_concept(pid) is not None
+                    }
+                    # #15715: suppress kindDef-less object subtype under a
+                    # non-root parent (e.g., dev:api BROADER -> product-strategy:interface).
+                    if parent_slugs and not (parent_slugs <= {"core:Object", "core:Document"}):
+                        continue
+            syns = _extra_alt_labels(c_rec, kind)
+            spec[k] = {"text": _surface(k, "", syns, []) if syns else k,
+                       "section": section,
+                       "description": "", "synonyms": syns, "examples": [],
                        "nearMisses": []}
     _KIND_SPEC_CACHE.put_if_absent(_memo_key, spec)
     return copy.deepcopy(spec)

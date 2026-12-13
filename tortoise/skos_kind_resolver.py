@@ -1,0 +1,310 @@
+"""Stdlib-only deterministic SKOS Type Scheme kind -> Concept ID resolver (#15783).
+
+Single source of truth shared by :mod:`tortoise.record_projection` (which is
+loaded standalone under ``python3 -S`` in the PGlite schema drill without a
+virtualenv), :mod:`tortoise.skos_type_seeder`, and :mod:`tortoise.concept_cache`.
+"""
+
+from __future__ import annotations
+
+from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
+
+CORE_OBJECT_TYPES_SCHEME = "core:objectTypes"
+CORE_SUBJECT_TYPES_SCHEME = "core:subjectTypes"
+CORE_POINT_TYPES_SCHEME = "core:pointTypes"
+CORE_EVENT_TYPES_SCHEME = "core:eventTypes"
+CORE_SOURCE_TYPES_SCHEME = "core:sourceTypes"
+CORE_DOCUMENT_GENRES_SCHEME = "core:documentGenres"
+
+ALL_TYPE_SCHEME_SLUGS: tuple[str, ...] = (
+    CORE_OBJECT_TYPES_SCHEME,
+    CORE_SUBJECT_TYPES_SCHEME,
+    CORE_POINT_TYPES_SCHEME,
+    CORE_EVENT_TYPES_SCHEME,
+    CORE_SOURCE_TYPES_SCHEME,
+    CORE_DOCUMENT_GENRES_SCHEME,
+)
+
+CORE_OTHER_SLUG = "core:other"
+CORE_OTHER_CONCEPT_ID = deterministic_concept_id(CORE_OBJECT_TYPES_SCHEME, CORE_OTHER_SLUG)
+
+_TABLE_DEFAULT_SCHEME: dict[str, str] = {
+    "object": CORE_OBJECT_TYPES_SCHEME,
+    "subject": CORE_SUBJECT_TYPES_SCHEME,
+    "point": CORE_POINT_TYPES_SCHEME,
+    "event": CORE_EVENT_TYPES_SCHEME,
+    "source": CORE_SOURCE_TYPES_SCHEME,
+    "document": CORE_DOCUMENT_GENRES_SCHEME,
+}
+
+_LABEL_TO_TABLE: dict[str, str] = {
+    "Object": "object",
+    "Subject": "subject",
+    "Point": "point",
+    "Event": "event",
+    "Source": "source",
+    "Document": "document",
+}
+
+
+def _cid(scheme_slug: str, concept_slug: str) -> str:
+    return deterministic_concept_id(scheme_slug, concept_slug)
+
+
+# Per-table canonical + legacy alias maps -> deterministic cpt_<sha256[:16]>.
+# Every key listed here MUST match supabase/migrations/20261213000010_record_skos_type_schemes.sql.
+
+OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
+        "budget", "indicator", "target", "goal", "outcome", "plan", "strategy",
+        "skill", "tool", "user", "workflow", "other", "tag",
+    )},
+    **{f"core:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
+        "budget", "indicator", "target", "goal", "outcome", "plan", "strategy",
+        "skill", "tool", "user", "workflow", "other", "tag",
+    )},
+    "product-strategy:workflow": _cid(CORE_OBJECT_TYPES_SCHEME, "core:workflow"),
+    # Owner Ruling 3: customer / competitor live in core:subjectTypes
+    "customer": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:customer"),
+    "product-strategy:customer": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:customer"),
+    "competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
+    "product-strategy:competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
+    # agent-ops
+    "rule": _cid(CORE_OBJECT_TYPES_SCHEME, "agent-ops:rule"),
+    "agent-ops:rule": _cid(CORE_OBJECT_TYPES_SCHEME, "agent-ops:rule"),
+    # dev
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
+        "epic", "issue", "pullRequest", "bug", "technicalDebt",
+        "incident", "risk", "code", "infrastructure", "database",
+        "api", "software", "doraMetric", "theme",
+    )},
+    **{f"dev:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
+        "epic", "issue", "pullRequest", "bug", "technicalDebt",
+        "incident", "risk", "code", "infrastructure", "database",
+        "api", "software", "doraMetric", "theme",
+    )},
+    # portfolio (investment-portfolio-manager)
+    "mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),
+    "portfolio:mandate": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:mandate"),
+    "allocationTarget": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:allocationTarget"),
+    "portfolio:allocationTarget": _cid(CORE_OBJECT_TYPES_SCHEME, "portfolio:allocationTarget"),
+    # marketing
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"marketing:{k}") for k in (
+        "campaign", "content", "channel", "audience", "keyword", "competitorContent",
+    )},
+    **{f"marketing:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"marketing:{k}") for k in (
+        "campaign", "content", "channel", "audience", "keyword", "competitorContent",
+    )},
+    # product-strategy
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"product-strategy:{k}") for k in (
+        "product", "feature", "requirement", "capability", "customerProblem",
+        "customerSegment", "market", "component", "interface", "jobToBeDone",
+        "useCase", "userJourney", "valueProposition",
+    )},
+    **{f"product-strategy:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"product-strategy:{k}") for k in (
+        "product", "feature", "requirement", "capability", "customerProblem",
+        "customerSegment", "market", "component", "interface", "jobToBeDone",
+        "useCase", "userJourney", "valueProposition",
+    )},
+    # pm (bare "issue" resolves to dev:issue which is EXACT_MATCH <-> pm:issue)
+    "pm:issue": _cid(CORE_OBJECT_TYPES_SCHEME, "pm:issue"),
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"pm:{k}") for k in ("card", "sprint", "kanbanBoard")},
+    **{f"pm:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"pm:{k}") for k in ("card", "sprint", "kanbanBoard")},
+    # venture
+    **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"venture:{k}") for k in (
+        "investment", "program", "asset", "fundingAgreement",
+        "tranche", "condition", "actionItem",
+    )},
+    **{f"venture:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"venture:{k}") for k in (
+        "investment", "program", "asset", "fundingAgreement",
+        "tranche", "condition", "actionItem",
+    )},
+}
+
+SUBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_SUBJECT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Subject", "naturalPerson", "legalPerson", "organization",
+        "team", "role", "agent",
+    )},
+    **{f"core:{k}": _cid(CORE_SUBJECT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Subject", "naturalPerson", "legalPerson", "organization",
+        "team", "role", "agent",
+    )},
+    "person": _cid(CORE_SUBJECT_TYPES_SCHEME, "core:naturalPerson"),
+    "org": _cid(CORE_SUBJECT_TYPES_SCHEME, "core:organization"),
+    "customer": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:customer"),
+    "product-strategy:customer": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:customer"),
+    "competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
+    "product-strategy:competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
+    "other": CORE_OTHER_CONCEPT_ID,
+    "core:other": CORE_OTHER_CONCEPT_ID,
+}
+
+POINT_KIND_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_POINT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Point", "statement", "vision", "goal", "plan", "strategy",
+        "target", "decision", "observation", "hypothesis",
+    )},
+    **{f"core:{k}": _cid(CORE_POINT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Point", "statement", "vision", "goal", "plan", "strategy",
+        "target", "decision", "observation", "hypothesis",
+    )},
+    "rationale": _cid(CORE_POINT_TYPES_SCHEME, "agent-ops:rationale"),
+    "agent-ops:rationale": _cid(CORE_POINT_TYPES_SCHEME, "agent-ops:rationale"),
+    "contentPerformance": _cid(CORE_POINT_TYPES_SCHEME, "marketing:contentPerformance"),
+    "marketing:contentPerformance": _cid(CORE_POINT_TYPES_SCHEME, "marketing:contentPerformance"),
+    "estimate": _cid(CORE_POINT_TYPES_SCHEME, "pm:estimate"),
+    "pm:estimate": _cid(CORE_POINT_TYPES_SCHEME, "pm:estimate"),
+    "retrospective": _cid(CORE_POINT_TYPES_SCHEME, "pm:retrospective"),
+    "pm:retrospective": _cid(CORE_POINT_TYPES_SCHEME, "pm:retrospective"),
+    "technicalDebt": _cid(CORE_OBJECT_TYPES_SCHEME, "dev:technicalDebt"),
+    "dev:technicalDebt": _cid(CORE_OBJECT_TYPES_SCHEME, "dev:technicalDebt"),
+    "other": CORE_OTHER_CONCEPT_ID,
+    "core:other": CORE_OTHER_CONCEPT_ID,
+}
+
+EVENT_KIND_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_EVENT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Event", "milestone", "friction", "documentCreated", "extraction",
+        "decision", "review", "sessionCaptured", "AgentSession", "deployment",
+        "humanApproval", "pointAdded", "occurrence", "turn", "roleCreated",
+        "meeting", "experiment",
+    )},
+    **{f"core:{k}": _cid(CORE_EVENT_TYPES_SCHEME, f"core:{k}") for k in (
+        "Event", "milestone", "friction", "documentCreated", "extraction",
+        "decision", "review", "sessionCaptured", "AgentSession", "deployment",
+        "humanApproval", "pointAdded", "occurrence", "turn", "roleCreated",
+        "meeting", "experiment",
+    )},
+    "dev:deployment": _cid(CORE_EVENT_TYPES_SCHEME, "core:deployment"),
+    "ruleRevised": _cid(CORE_EVENT_TYPES_SCHEME, "agent-ops:ruleRevised"),
+    "agent-ops:ruleRevised": _cid(CORE_EVENT_TYPES_SCHEME, "agent-ops:ruleRevised"),
+    **{k: _cid(CORE_EVENT_TYPES_SCHEME, f"dev:{k}") for k in (
+        "prOpened", "prReviewed", "prMerged", "prClosed",
+        "incidentDeclared", "incidentResolved",
+    )},
+    **{f"dev:{k}": _cid(CORE_EVENT_TYPES_SCHEME, f"dev:{k}") for k in (
+        "prOpened", "prReviewed", "prMerged", "prClosed",
+        "incidentDeclared", "incidentResolved",
+    )},
+    "valuationMark": _cid(CORE_EVENT_TYPES_SCHEME, "portfolio:valuationMark"),
+    "portfolio:valuationMark": _cid(CORE_EVENT_TYPES_SCHEME, "portfolio:valuationMark"),
+    **{k: _cid(CORE_EVENT_TYPES_SCHEME, f"pm:{k}") for k in (
+        "cardCreated", "cardMoved", "sprintStarted", "sprintCompleted",
+        "stepStarted", "stepCompleted", "gatePassed", "gateBlocked",
+    )},
+    **{f"pm:{k}": _cid(CORE_EVENT_TYPES_SCHEME, f"pm:{k}") for k in (
+        "cardCreated", "cardMoved", "sprintStarted", "sprintCompleted",
+        "stepStarted", "stepCompleted", "gatePassed", "gateBlocked",
+    )},
+    **{k: _cid(CORE_EVENT_TYPES_SCHEME, f"venture:{k}") for k in (
+        "disbursement", "conditionMet", "actionItemCompleted",
+    )},
+    **{f"venture:{k}": _cid(CORE_EVENT_TYPES_SCHEME, f"venture:{k}") for k in (
+        "disbursement", "conditionMet", "actionItemCompleted",
+    )},
+    "other": CORE_OTHER_CONCEPT_ID,
+    "core:other": CORE_OTHER_CONCEPT_ID,
+}
+
+SOURCE_KIND_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_SOURCE_TYPES_SCHEME, f"core:{k}") for k in (
+        "Source", "T0", "T1", "T2", "T3", "T4", "document", "github_issue",
+        "github_pr", "slack_message", "linear_card", "linear_cycle",
+        "agentSession", "meeting_summary", "meeting_transcript",
+        "meeting_minutes", "conversation",
+    )},
+    **{f"core:{k}": _cid(CORE_SOURCE_TYPES_SCHEME, f"core:{k}") for k in (
+        "Source", "T0", "T1", "T2", "T3", "T4", "document", "github_issue",
+        "github_pr", "slack_message", "linear_card", "linear_cycle",
+        "agentSession", "meeting_summary", "meeting_transcript",
+        "meeting_minutes", "conversation",
+    )},
+    "other": CORE_OTHER_CONCEPT_ID,
+    "core:other": CORE_OTHER_CONCEPT_ID,
+}
+
+DOCUMENT_GENRE_TO_CONCEPT_ID: dict[str, str] = {
+    **{k: _cid(CORE_DOCUMENT_GENRES_SCHEME, f"core:{k}") for k in (
+        "Document", "research", "brief", "spec", "planDoc", "decisionDoc",
+        "experimentResults", "strategyDoc", "reflectPostmortem", "transcript",
+        "visionDoc", "evidenceLog", "roadmap", "handoff", "meetingNotes",
+    )},
+    **{f"core:{k}": _cid(CORE_DOCUMENT_GENRES_SCHEME, f"core:{k}") for k in (
+        "Document", "research", "brief", "spec", "planDoc", "decisionDoc",
+        "experimentResults", "strategyDoc", "reflectPostmortem", "transcript",
+        "visionDoc", "evidenceLog", "roadmap", "handoff", "meetingNotes",
+    )},
+    **{k: _cid(CORE_DOCUMENT_GENRES_SCHEME, f"dev:{k}") for k in (
+        "runbook", "deployRunbook", "architectureDoc", "apiSpec",
+    )},
+    **{f"dev:{k}": _cid(CORE_DOCUMENT_GENRES_SCHEME, f"dev:{k}") for k in (
+        "runbook", "deployRunbook", "architectureDoc", "apiSpec",
+    )},
+    **{k: _cid(CORE_DOCUMENT_GENRES_SCHEME, f"marketing:{k}") for k in (
+        "contentBrief", "contentCalendar", "performanceReport", "brandGuide",
+    )},
+    **{f"marketing:{k}": _cid(CORE_DOCUMENT_GENRES_SCHEME, f"marketing:{k}") for k in (
+        "contentBrief", "contentCalendar", "performanceReport", "brandGuide",
+    )},
+    **{k: _cid(CORE_DOCUMENT_GENRES_SCHEME, f"product-strategy:{k}") for k in (
+        "competitiveAnalysis", "marketResearch", "productSpec", "featureSpec",
+    )},
+    **{f"product-strategy:{k}": _cid(CORE_DOCUMENT_GENRES_SCHEME, f"product-strategy:{k}") for k in (
+        "competitiveAnalysis", "marketResearch", "productSpec", "featureSpec",
+    )},
+    "other": CORE_OTHER_CONCEPT_ID,
+    "core:other": CORE_OTHER_CONCEPT_ID,
+}
+
+TABLE_KIND_MAPS: dict[str, dict[str, str]] = {
+    "object": OBJECT_KIND_TO_CONCEPT_ID,
+    "subject": SUBJECT_KIND_TO_CONCEPT_ID,
+    "point": POINT_KIND_TO_CONCEPT_ID,
+    "event": EVENT_KIND_TO_CONCEPT_ID,
+    "source": SOURCE_KIND_TO_CONCEPT_ID,
+    "document": DOCUMENT_GENRE_TO_CONCEPT_ID,
+}
+
+_LOWER_TABLE_KIND_MAPS: dict[str, dict[str, str]] = {
+    tbl: {k.lower(): v for k, v in mapping.items()}
+    for tbl, mapping in TABLE_KIND_MAPS.items()
+}
+
+# Deterministic scheme IDs for each core Type Scheme.
+SCHEME_IDS: dict[str, str] = {
+    slug: deterministic_scheme_id(slug) for slug in ALL_TYPE_SCHEME_SLUGS
+}
+
+
+def resolve_kind_concept_id(
+    raw_kind: str | None,
+    *,
+    table: str | None = None,
+    entity_label: str | None = None,
+) -> str | None:
+    """Resolve a legacy *raw_kind* string to its deterministic Concept ID.
+
+    Returns ``None`` if *raw_kind* is empty/absent. Unrecognized non-empty
+    strings deterministically resolve to :data:`CORE_OTHER_CONCEPT_ID`
+    (``core:other``).
+    """
+    if not isinstance(raw_kind, str):
+        return None
+    cleaned = raw_kind.strip()
+    if not cleaned:
+        return None
+    lowered = cleaned.lower()
+    tbl = table or (_LABEL_TO_TABLE.get(entity_label or "") if entity_label else None)
+    if tbl and tbl in TABLE_KIND_MAPS:
+        hit = TABLE_KIND_MAPS[tbl].get(cleaned) or _LOWER_TABLE_KIND_MAPS[tbl].get(lowered)
+        if hit is not None:
+            return hit
+        return CORE_OTHER_CONCEPT_ID
+    for tbl_key in ("object", "subject", "point", "event", "source", "document"):
+        hit = TABLE_KIND_MAPS[tbl_key].get(cleaned) or _LOWER_TABLE_KIND_MAPS[tbl_key].get(lowered)
+        if hit is not None:
+            return hit
+    return CORE_OTHER_CONCEPT_ID

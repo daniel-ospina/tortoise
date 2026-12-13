@@ -217,12 +217,17 @@ def resolve_tier(
     credibility_tier: str | None,
     source_kind: str | None = None,
     registry_defaults: dict[str, str | None] | None = None,
+    *,
+    concept_cache=None,
+    kind_concept_id: str | None = None,
 ) -> str | None:
     """Resolve a source's effective tier.
 
     Precedence: explicit ``credibilityTier`` (must be a valid T0-T4 form) >
-    ``sourceKind`` tier-form (T0-T4) > registry default > None (neutral).
-    Malformed values ("T9", "t1", "T1 ") resolve to None — never crash.
+    ``sourceKind`` tier-form (T0-T4) > registry default > SKOS ``ConceptCache``
+    ``credibilityTier`` (inherited along ``BROADER`` in ``core:sourceTypes``) >
+    None (neutral). Malformed values ("T9", "t1", "T1 ") resolve to None —
+    never crash.
 
     ⛔ ``agentSession`` is NOT resolved here, by design: an agent session is a
     SESSION source whose weight depends on whether it ORIGINATES the claim
@@ -237,11 +242,31 @@ def resolve_tier(
     for candidate in (credibility_tier, source_kind):
         if candidate in _TIER_FORM:
             return candidate
+    if source_kind == "agentSession":
+        return None
     if source_kind:
         table = registry_defaults if registry_defaults is not None else SOURCE_KIND_DEFAULTS
         hint = table.get(source_kind)
         if hint in _TIER_FORM:
             return hint
+    if concept_cache is not None and (kind_concept_id or source_kind):
+        cid = kind_concept_id
+        if not cid and source_kind:
+            from tortoise.skos_kind_resolver import SCHEME_IDS
+
+            scheme_id = SCHEME_IDS["core:sourceTypes"]
+            hits = concept_cache.resolve_by_label(source_kind, scheme_id=scheme_id)
+            if not hits and ":" not in source_kind:
+                hits = concept_cache.resolve_by_label(f"core:{source_kind}", scheme_id=scheme_id)
+            if hits:
+                cid = hits[0].id
+        if cid:
+            rec = concept_cache.get_concept(cid)
+            if rec is not None and rec.slug != "core:agentSession":
+                eff = concept_cache.effective_behavior(cid)
+                inherited = eff.get("credibilityTier")
+                if inherited in _TIER_FORM:
+                    return inherited
     return None
 
 

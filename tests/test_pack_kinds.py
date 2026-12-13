@@ -199,8 +199,10 @@ class TestKindExpansion:
         assert registry.expand_kind("nonexistent") == ["nonexistent"]
 
     def test_leaf_kind_only_self(self, registry):
+        # Phase 3 (#15783 Ruling 5): dev:code lives under core:Object in core:objectTypes
+        # (does not pull siblings like dev:bug or intermediate types like Problem).
         expanded = registry.expand_kind("dev:code")
-        assert expanded == ["dev:code"]
+        assert set(expanded) == {"dev:code", "Object", "core:Object"}
 
     # ── #6146: expansion is ADDITIVE, never a replacement ────────────────
 
@@ -1120,7 +1122,10 @@ class TestPerPackLoadIsolation:
         assert "dev" in registry.packs
         assert len(registry.list_packs()) == 1
         assert registry.register_kinds()["registered"] == 4  # issue, code, debtItem, architectureDoc
-        assert registry.expand_kind("dev:issue") == ["dev:issue"]
+        # In Phase 3 (#15783), declared pack objectKinds anchor to core:Object in SKOS Type Schemes.
+        expanded = set(registry.expand_kind("dev:issue"))
+        assert {"dev:issue", "Object", "core:Object"} <= expanded
+        assert "dev:code" not in expanded
 
     def test_unresolved_cross_pack_ref_keeps_pack_loaded(self):
         """#2781: a namespaced ref into an ABSENT pack no longer isolates the

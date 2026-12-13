@@ -12446,6 +12446,9 @@ def _object_kind_forms(master: dict) -> set[str]:
     failure degrades to the master-forms-only set (mirrors
     _event_kind_forms)."""
     forms = master_kind_forms(master)
+    # Phase 3 (#15783): core:budget and core:spec are governed Core Type Scheme
+    # concepts and are always writable alongside core §5 kinds.
+    forms |= {"budget", "core:budget", "spec", "core:spec"}
     gate = _installed_pack_ns(master)
     pack_forms = _PACK_OBJECT_FORMS.get(gate)
     if pack_forms is None:
@@ -12458,12 +12461,17 @@ def _object_kind_forms(master: dict) -> set[str]:
             packs_dir = default_packs_dir()
             reg = PackRegistry(packs_dir)
             reg.load_all()
+            cache = reg.concept_cache
             for ns, pack in reg.packs.items():
                 if gate is not None and f"{ns}:" not in gate:
                     continue
                 for k in (pack.object_kinds or []) + \
                         (pack.document_kinds or []):
-                    pack_forms.add(f"{ns}:{k}".lower())
+                    full_k = f"{ns}:{k}"
+                    hits = cache.resolve_by_label(full_k, include_deprecated=True)
+                    if hits and hits[0].status == "deprecated":
+                        continue
+                    pack_forms.add(full_k.lower())
                     pack_forms.add(k.lower())
         except Exception:  # noqa: BLE001, RUF100 — never let the write
             # gate raise (fail-open to the master-forms-only gate)

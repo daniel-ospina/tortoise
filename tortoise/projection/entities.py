@@ -2391,6 +2391,7 @@ class _EntityHandlers:
         # exact array the live write unioned. `_aliasText` is the derived flat
         # mirror RediSearch can index (#5444); it is never caller-supplied.
         "aliases", "_aliasText",
+        "kindConceptId", "kind_concept_id",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
         "id", "name", "object_kind", "objectKind", "createdAt", "title",
@@ -2404,6 +2405,7 @@ class _EntityHandlers:
         # (the clobber guard: superseded stays superseded on re-mention).
         # #15708: own union clause, exactly as on :Subject above.
         "aliases", "_aliasText",
+        "kindConceptId", "kind_concept_id",
     })
     _DOCUMENT_HANDLED: frozenset = frozenset({
         "id", "title", "document_kind", "documentKind", "content",
@@ -2416,12 +2418,14 @@ class _EntityHandlers:
         # node props (_persist_extra_props skip-set membership).
         "source_url",
         "suppress_embedding",
+        "kindConceptId", "kind_concept_id", "genreConceptId", "genre_concept_id",
     })
     _EVENT_HANDLED: frozenset = frozenset({
         "id", "eventId", "eventKind", "event",
         "subject", "object", "startedAt", "endedAt",
         "parentEvent", "participants", "classificationLevel",
         "format", "embedding",
+        "kindConceptId", "kind_concept_id",
         "aboutSubject", "aboutObject", "objectType", "uses",
         "childEvents", "scopedFacts",
         # #8019: the connector content carrier. `itemState` is the canonical
@@ -2584,6 +2588,7 @@ class _EntityHandlers:
         # silently loses a property that is on the node.
         "domain", "status", "embedding", "about_entities",
         "documentKind", "document_kind",
+        "kindConceptId", "genreConceptId",
         # #3998: the DOCUMENT writer's own payload (`api.DocumentCreated` →
         # `_upsert_document`, whose passthrough passes no `allow_keys`, so every
         # one of these lands on the document `:Source`). They are the same
@@ -2658,6 +2663,7 @@ class _EntityHandlers:
     _SOURCE_HANDLED: frozenset = frozenset({
         "id", "url", "sourceKind", "contentHash",
         "title", "ingestedAt", "version", "externalId", "updatedAt",
+        "kindConceptId", "kind_concept_id", "genreConceptId", "genre_concept_id",
         # #5024: the version-transition record's own key. It describes the
         # TRANSITION (which version this one superseded), never a node property
         # — it is the fact that keeps the prior version addressable from the
@@ -2862,6 +2868,7 @@ class _EntityHandlers:
     _POINT_HANDLED: frozenset = frozenset({
         "id",  # MERGE key (n:Point {id:$id}) — not a SET clause
         "content", "is_operator", "op_type", "pointKind", "status",
+        "kindConceptId", "kind_concept_id",
         # #8488 scope 1 (schema A′): the enriched text a captured turn's vector
         # describes, stored on the node beside ``content`` (which stays raw and
         # keyword-searchable). Own clause in ``_upsert_point_props``, so the
@@ -3722,19 +3729,22 @@ class _EntityHandlers:
             if _alias_text:
                 set_clauses.append("n._aliasText=$alias_text")
                 params["alias_text"] = _alias_text
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _pk_cid = p.get("kindConceptId") or p.get("kind_concept_id") or resolve_kind_concept_id(
+            p.get("pointKind"), table="point",
+        )
+        if isinstance(_pk_cid, str) and _pk_cid.strip():
+            set_clauses.append("n.kindConceptId=coalesce($kcid, n.kindConceptId)")
+            params["kcid"] = _pk_cid
         # Phase 2 #49: context removed — never written
-        # #4457/#4520: the shared clear-then-set seam (`tortoise/vector_write.py`)
-        # clears the property FIRST, in the same atomic query, so the
-        # conditional `vecf32` write below actually lands on the embedded
-        # engine (the overwrite there can be silently discarded). The Cypher
-        # guard fires only when a real vector is written, so the CASE's
-        # preserve-the-existing-value branch is unaffected and a `MERGE`-created
-        # node simply has nothing to remove.
         self.g.query(
             "MERGE (n:Point {id:$id}) " + clear_then_set_prefix("n")
             + "SET " + ", ".join(set_clauses),
             params=params,
         )
+        if isinstance(_pk_cid, str) and _pk_cid.strip():
+            self._link_entity_kind_concept("Point", "id", p["id"], "HAS_KIND", _pk_cid)
         # Ontology v2.1: also store extractedFrom as property for query convenience.
         # #3263: many-to-many — the EDGES are authoritative (see
         # _upsert_point_edges). This scalar/array prop is a query convenience
@@ -5633,92 +5643,40 @@ class _EntityHandlers:
         clear_embedding(self.g, f"(s:Subject {{{merge_key}:$key}})", "s",
                         {"key": merge_value}, embedding)
         _set_emb = set_embedding_clause("s")
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _sk = ev.get("subject_kind") or ev.get("subjectKind")
+        _sk_cid = (
+            ev.get("kindConceptId")
+            or ev.get("kind_concept_id")
+            or resolve_kind_concept_id(_sk, table="subject")
+        )
         self.g.query(
             f"MERGE (s:Subject {{{merge_key}:$key}}) "
             "ON CREATE SET s.id=$id, s.name=$name, "
-            # #9572: the discriminator is written ON MATCH as
-            # ``coalesce($sk, s.subjectKind)`` — which preserves a stored kind
-            # ONLY if "the caller named none" arrives as NULL. So the DEFAULT
-            # is applied here, on CREATE, and never at the door: this arm used
-            # to read ``s.subjectKind=$sk`` with ``ev.get("subject_kind",
-            # "other")``, so a fabricated door default and a caller value were
-            # indistinguishable and a bare re-create reset a stored `team` to
-            # `other` (the Object arm already coalesced here — the Subject twin
-            # was the gap).
             "s.subjectKind=coalesce($sk, 'other'), "
+            "s.kindConceptId=$kcid, "
             "s.createdAt=coalesce($ca, $now), "
-            # #1423: status ON CREATE only — the Subject twin of the #1350
-            # Object clause. Before this, `status` rode the extra-props lane
-            # (`_SUBJECT_HANDLED` lacked it, #2295), which applies on MATCH as
-            # well — so ANY SubjectAdded replayed over a superseded node reset
-            # it to 'live' (measured), and a re-mention clobbered the live node
-            # while replay kept the supersession: the #2193 live≠replay class.
-            # With status projection-owned, this clause SEEDS a fresh/
-            # re-created Subject and ON MATCH never touches it.
-            #
-            # #9974 R1: the seed is DERIVED-OR-ABSENT, never defaulted. It used
-            # to read ``coalesce($st, 'live')``, which FABRICATED the one value
-            # §2.6 says this projection must COMPUTE: the record-sourced route
-            # (``cache_projection``) derives ``status`` from the carriers and
-            # leaves it ABSENT where they are silent (#10189's no-fabrication
-            # rule, pinned there by mutation), so the fold's fabricated `live`
-            # made the two rebuild routes materialise two different graphs for
-            # the same record — the §2.0 divergence. ``$st`` is the creation
-            # record's own payload (the caller's status, or nothing); a NULL
-            # write leaves the property ABSENT, which ``live._terminal_excluded``
-            # reads as LIVE by its documented legacy rule — so no read surface
-            # changes meaning, and the fabricated claim is gone.
             "            s.status=$st, "
-            # #12047 review F-A: `canonical_name` is the FOLD of `name`, so it
-            # follows `name`'s discipline — written ON CREATE, never re-written
-            # by a later mention. It rode the extra-props lane (`SET s += $extra`,
-            # which applies ON MATCH), so a create that RESOLVED onto an existing
-            # entity — the merged-away spelling resolving to its survivor, the
-            # exact path `apply_entity_merge` promises — overwrote the survivor's
-            # own key with the alias's fold. The survivor was then unaddressable
-            # under its own name and the next create minted the duplicate this
-            # issue exists to remove. Only a RENAME moves it, explicitly, through
-            # `_update_entity` (which journals it).
             "            s.canonical_name=$cn, "
             "            " + _set_emb + " "
             "ON MATCH SET s.id=coalesce($id, s.id), "
-            # #7936: adoption CLEARS the event-stub discriminator the
-            # first-registration probe excludes. `SET ... = NULL` REMOVES the
-            # property (not `false`), so an adopted live node's property set
-            # stays byte-identical to the one replay's ON CREATE builds (which
-            # never writes `_stub`). A legacy random-ulid stub carries no
-            # `_stub`, so this is a no-op there.
             "            s._stub=NULL, "
-            # #12047 round-4 finding 2: FILL an absent key on match, never
-            # overwrite one. ON CREATE alone left every pre-#12047 row without a
-            # fold forever — the rung stayed blind on exactly the population this
-            # issue measured, and the next variant spelling minted a twin. The
-            # `coalesce` shape is the one two lines below already uses for
-            # `title`/`createdAt`, and it cannot re-introduce F-A (whose defect was
-            # the UNCONDITIONAL overwrite).
             "            s.canonical_name=coalesce(s.canonical_name, $cn), "
             "            s.subjectKind=coalesce($sk, s.subjectKind), "
-            # #2295: ON MATCH createdAt ADOPTS only when absent
-            # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
-            # #2194 Object clause (_upsert_object) for the Subject stub-
-            # adoption path. A name-stub minted by a raw/connector producer
-            # (no createdAt) adopted by a journaled SDK create (or any
-            # EventAPI add_subject mention) must carry the journaled/mention
-            # createdAt so live == journal == replay (the #2164-P4 drift
-            # class). Byte-identity is guaranteed only for createdAt-LESS
-            # stubs — a createdAt-CARRYING EventAPI-first node keeps its own
-            # value under existing-wins (accepted divergence, #2295 plan).
+            "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
             "            s.createdAt=coalesce(s.createdAt, $ca), "
             "            " + _set_emb,
             params={"key": merge_value, "id": sid, "name": name,
-                    # #9572: NULL default — see the ON CREATE clause above. A
-                    # fabricated default here is the defect, not the fix.
                     "sk": ev.get("subject_kind"),
+                    "kcid": _sk_cid,
                     "ca": ev.get("createdAt"), "now": _now_iso(),
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE only
-                    "st": ev.get("status"),  # #1423: status ON CREATE only
+                    "cn": ev.get("canonical_name"),
+                    "st": ev.get("status"),
                     "embedding": embedding},
         )
+        if isinstance(_sk_cid, str) and _sk_cid.strip():
+            self._link_entity_kind_concept("Subject", "id", sid, "HAS_KIND", _sk_cid)
         # #228: persist arbitrary caller-supplied props. The anchor is the
         # entity's id (#3590) — the same node the MERGE above keyed, so the
         # caller's props land on exactly one entity.
@@ -5834,50 +5792,39 @@ class _EntityHandlers:
         clear_embedding(self.g, f"(o:Object {{{merge_key}:$key}})", "o",
                         {"key": merge_value}, embedding)
         _set_emb = set_embedding_clause("o")
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _ok_eff = ok if ok is not None else ev.get("objectKind")
+        _ok_cid = (
+            ev.get("kindConceptId")
+            or ev.get("kind_concept_id")
+            or resolve_kind_concept_id(_ok_eff, table="object")
+        )
         self.g.query(
             f"MERGE (o:Object {{{merge_key}:$key}}) "
-            "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
-            # #9974 R1: DERIVED-OR-ABSENT, never defaulted — the Object twin of
-            # the Subject clause above (``$st`` is the creation record's own
-            # payload; NULL leaves the property absent, which reads LIVE).
+            "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
             "            o.status=$st, "
-            # #12047 review F-A: the Object twin of the Subject clause above —
-            # ON CREATE only, so a re-mention cannot rewrite the key that
-            # resolved it.
             "            o.canonical_name=$cn, "
             "            " + _set_emb + " "
             "ON MATCH SET o.id=coalesce($id, o.id), "
-            # #7936: adoption CLEARS the event-stub discriminator the
-            # first-registration probe excludes (see _upsert_subject).
             "            o._stub=NULL, "
-            # #12047 round-4 finding 2: the Object twin of the Subject fill.
             "            o.canonical_name=coalesce(o.canonical_name, $cn), "
             "            o.objectKind=coalesce($ok, o.objectKind), "
+            "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
             "            o.createdAt=coalesce(o.createdAt, $ca), "
             "            o.title=coalesce($title, o.title), "
             "            " + _set_emb,
             params={"key": merge_value, "id": oid, "name": name,
                     "ok": ok,
-                    "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE only
-                    "st": ev.get("status"),  # #1350: status ON CREATE only —
-                    # ON MATCH never touches it (the clobber guard: a
-                    # re-mention cannot reset superseded→live).
-                    # #2194: ON MATCH createdAt ADOPTS only when absent
-                    # (coalesce(o.createdAt, $ca) — existing value wins, so a
-                    # canonical re-mention's fresh $ca is a no-op; the clause
-                    # exists for the stub-adoption path, where the SDK
-                    # journals a synthesized createdAt that must land on the
-                    # adopted live node so live == journal == replay — the
-                    # #2164-P4 drift class). Shared with the EventAPI lane:
-                    # api.add_object always sends a fresh createdAt →
-                    # canonical re-mentions keep their existing value
-                    # (idempotent); a createdAt-less stub adopted by an
-                    # EventAPI mention now gets stamped (previously stayed
-                    # absent) — benign, more consistent.
+                    "kcid": _ok_cid,
+                    "cn": ev.get("canonical_name"),
+                    "st": ev.get("status"),
                     "ca": ev.get("createdAt"), "now": _now_iso(),
                     "title": title,
                     "embedding": embedding},
         )
+        if isinstance(_ok_cid, str) and _ok_cid.strip():
+            self._link_entity_kind_concept("Object", "id", oid, "HAS_KIND", _ok_cid)
         # #228: persist arbitrary caller-supplied props on the entity the MERGE
         # above addressed by id (#3590).
         self._union_entity_aliases("Object", oid, ev)
@@ -6366,91 +6313,30 @@ class _EntityHandlers:
         # written, so the ``ELSE s.embedding`` preserve branch is untouched.
         # #5026/D10: the node is the document ``:Source`` (retired ``:Document``),
         # so the REMOVE and the SET list both bind ``s``.
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _dk_eff = ev.get("document_kind") or ev.get("documentKind")
+        _doc_gcid = (
+            ev.get("genreConceptId")
+            or ev.get("genre_concept_id")
+            or resolve_kind_concept_id(_dk_eff, table="document")
+        )
+        _doc_kcid = (
+            ev.get("kindConceptId")
+            or ev.get("kind_concept_id")
+            or resolve_kind_concept_id("document", table="source")
+        )
         self.g.query(
             "MERGE (s:Source {id:$id}) " + clear_then_set_prefix("s") +
-            # #15702 slice 2: `url` is a LOOKUP property, written on CREATE and
-            # never moved by a re-write (a rename is the one write that DOES move
-            # it, and it must not be undone by the next metadata re-emit).
             "SET s.url=coalesce(s.url, $url), "
-            # S0a/S0b (#5012/#5053) identity, parity with `_upsert_source`'s
-            # clauses (#5140 finding 12): without them this node is INVISIBLE
-            # to the shared resolver, so the SAME identity in the other ORDER
-            # still minted a second `:Source` — a `DocumentCreated` on a URL
-            # variant, then `create_source` on the plain url, produced two
-            # nodes because `resolve_source_key` had no `canonicalUrl` to match
-            # on (measured). `coalesce` = never overwrite a stored identity.
             "    s.canonicalUrl=coalesce(s.canonicalUrl, $cu), "
             "    s.urlAliases=CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN coalesce(s.urlAliases, []) "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END, "
-            # ⛔ `_searchText` is written BEFORE `s.title` (#8870): its
-            # last-resort fallback READS `s.title`, and on the server engine a
-            # same-clause read observes the value an earlier item just wrote.
-            # With this item below the title write, a text-less re-emit fell
-            # back to the title THAT SAME WRITE had just installed
-            # (`'https://example.test/doc-title2'`) on the server engine while
-            # the embedded engine fell back to the stored `'stub title'` — one
-            # clause, two answers, decided by the backend. Above the title
-            # write, both engines use the stored title.
             "    s._searchText=coalesce($st, s._searchText, s.title), "
             "    s.title=coalesce($title, s.title), "
-            # #5082 (ONTOLOGY §4.6 + #5013 Q2): a document IS a `:Source`, and
-            # §4.6 marks `sourceKind` REQUIRED (✅) on every `:Source` — it is
-            # the TYPE axis, distinct from `documentKind`'s genre axis (§4.4:
-            # "`documentKind` is not `sourceKind` … neither absorbs the
-            # other"). This writer wrote none, so a document node carried
-            # `sourceKind = NULL` — a declared-but-unwritten REQUIRED field —
-            # while the sibling mint path `_mint_source_stub`
-            # (`projection/edges.py`) already defaults any non-`session:` url
-            # to exactly `'document'`: two writers of one node, disagreeing on
-            # a REQUIRED field. `'document'` is the registered §5 vocabulary
-            # term and `SOURCE_KIND_DEFAULTS` registers it NEUTRAL, so no
-            # credibility inheritance moves (#398).
-            # SET-ON-CREATE-ONLY via `coalesce`: #398's never-overwrite
-            # contract — a node that already carries an authoritative
-            # `sourceKind` (a stub, a connector Source, a session Source)
-            # keeps it, and a partial re-write cannot change it.
             "    s.sourceKind=coalesce(s.sourceKind, 'document'), "
-            # #5422: the document :Source's version anchor (ONTOLOGY §4.6 —
-            # the hash names a version, identity is `url`). Gated so a write
-            # that CARRIES no hash ($ch IS NULL) or an EMPTY one ($ch = '' —
-            # the spelling `_mint_source_stub`/`_materialize_session_source`/
-            # `hosted_api` use for "no hash") PRESERVES the stored value: a
-            # metadata-only re-emit and the #900 index path's `_doc_write`
-            # cannot un-anchor a document. An empty STORED hash (a
-            # `_mint_source_stub` stub, or a pre-#5422 document node) is
-            # COMPLETED by a real hash; a DIFFERING hash REPLACES it on the
-            # SAME node (never a second `:Source`).
-            # `version` advances with the hash exactly as §4.6 specifies
-            # ("1 at creation, +1 on each content-hash change") and exactly
-            # as `_upsert_source` does — so the pair is never half-written,
-            # and because the gate can only move the hash to a value it does
-            # not already hold, running BOTH folds over one url cannot
-            # double-bump (the second sees stored == $ch).
-            # ⛔ ORDER IS LOAD-BEARING (#8870, #7362 class). TWO ENGINES READ A
-            # `SET` LIST DIFFERENTLY and only ONE order is correct on BOTH:
-            #   * a SERVER engine (falkordb/falkordb:6.0.1 — the production
-            #     `TORTOISE_DB_URI` backend) applies the items LEFT TO RIGHT,
-            #     each item seeing what the EARLIER ones just wrote. Writing
-            #     `contentHash` first made this clause's own
-            #     `s.contentHash <> $ch` guard read the hash the clause had
-            #     just installed — always false — so the ordinal froze at its
-            #     first value (`['sha-v2', 1]`, measured).
-            #   * the EMBEDDED engine (falkordblite, the carve-out lane) and
-            #     falkordb-server v4.20.6 (the CI docker lane) evaluate every
-            #     right-hand side against the PRE-write record, so the order is
-            #     a no-op there — which is WHY a green CI lane was never
-            #     evidence about production. MEASURED 2026-10-18, same
-            #     statement + node: 6.0.1 gives `['sha2', 1]` (hash first) vs
-            #     `['sha2', 2]` (version first); v4.20.6 and embedded give 2
-            #     either way.
-            # `version` therefore goes FIRST — that one order is correct on
-            # both engines — and, generally, every SET item whose expression
-            # READS `s.contentHash` must precede the item that WRITES it
-            # (pinned order-only and engine-independently by
-            # `tests/test_source_version_set_order_7362.py`). Pinned
-            # behaviourally here by
-            # `test_document_version_counter_advances_with_the_hash`.
+            "    s.kindConceptId=coalesce(s.kindConceptId, $kcid), "
             "    s.version=CASE "
             "        WHEN $ch IS NULL OR $ch = '' THEN coalesce(s.version, 1) "
             "        WHEN s.contentHash IS NULL OR s.contentHash = '' "
@@ -6462,50 +6348,13 @@ class _EntityHandlers:
             "        WHEN s.contentHash IS NULL OR s.contentHash = '' "
             "             OR s.contentHash <> $ch THEN $ch "
             "        ELSE s.contentHash END, "
-            # D10 B3 (adversarial): the three-argument coalesce gives a
-            # document node a NON-NULL kind on CREATE. `$dk` is Cypher null
-            # for an explicit `document_kind: null` (ingest's YAML `type:`
-            # decodes to None; `EventAPI.add_document(document_kind=None)`; a
-            # null field in a replayed JSONL line) AND for an omitted key, so
-            # the old two-argument form left `documentKind` NULL on CREATE —
-            # and the documents meter (`documentKind IS NOT NULL`) then read
-            # 0, letting the document escape the cap. The trailing `''` is the
-            # SAME non-null CREATE default the sibling clauses already use
-            # (topics/summary/sessionId/eventId/needs_extraction); on a
-            # re-write that OMITS the kind the middle term preserves the
-            # stored value (#125 coalesce semantics).
-            #
-            # ⛔ #5140 P1 (review cycle 2): this clause is what made the
-            # `documents` meter escapable from THIS writer too. `documentKind`
-            # is the METER key (`quota.DOCUMENT_METER_PREDICATE`), and the
-            # plain coalesce OVERWROTE an existing document's genre with
-            # whatever `$dk` carried — `EventAPI.add_document(<doc id>,
-            # document_kind='transcript')` and `_doc_write(frontmatter
-            # type='transcript', <doc id>)` (the `/v1/index/docs`
-            # re-index path) both demoted a metered document to `transcript`
-            # and dropped it out of the cap: MEASURED, 3 seeded documents,
-            # meter 3 -> 2 -> 1, one call each. A metered document therefore
-            # KEEPS its genre: `$dk` may ADD a kind where none is stored, and
-            # RETARGET one metered genre to another (report -> brief — both
-            # are counted), but it cannot move the node out of the metered
-            # class. Enforced in THIS clause rather than in the Python caller
-            # because the same statement is the REPLAY fold: a journal that
-            # already holds a pre-guard demotion must re-materialise to the
-            # metered genre, not abort the rebuild (a raise here would make
-            # `rebuild_all` fail on an existing log). The PRODUCERS that take a
-            # genre from a TENANT (`EventAPI.add_document`, `_doc_write`)
-            # REFUSE BEFORE the journal append
-            # (`quota.refuse_document_writer_demotion`), and the two `:Source`
-            # surfaces (`create_source`/`update_entity`) raise
-            # (`sdk._refuse_document_kind_demotion`) — neither is replay, and a
-            # silent no-op would leave the caller believing it wrote. So a LIVE
-            # write reaches this CASE only when nothing metered is stored.
             "    s.documentKind=CASE "
             "        WHEN s.documentKind IS NOT NULL "
             "             AND s.documentKind <> 'transcript' "
             "             AND $dk = 'transcript' "
             "        THEN s.documentKind "
             "        ELSE coalesce($dk, s.documentKind, '') END, "
+            "    s.genreConceptId=coalesce($gcid, s.genreConceptId), "
             "    s.format=coalesce($fmt, s.format), "
             "    s.topics=coalesce($topics, s.topics, []), "
             "    s.summary=coalesce($summary, s.summary, ''), "
@@ -6516,35 +6365,15 @@ class _EntityHandlers:
             "    s.ingestedAt=coalesce(s.ingestedAt, $now), "
             "    " + set_embedding_clause("s") + ", "
             "    s.updatedAt=$now "
-            # D10 B6 (fourth door, review round 3): the retired fields must be
-            # SCRUBBED on promotion, not merely refused on write. A PRE-RULING
-            # node can still carry `content`/`objectKind` — the write paths no
-            # longer produce one (ruling B on #3998 refuses them on EVERY
-            # `:Source`), but legacy and raw-Cypher nodes do — and a document
-            # creator MERGEs onto that SAME node by `url`, inheriting the
-            # retired values live AND on replay. The deny-sets above (and in
-            # `_upsert_source`) stop NEW writes; this REMOVE clears an
-            # INHERITED one.
-            # ⛔ GENERATED from the ONE registry (#5135) rather than spelled
-            # again: the previous hand-written literal was a fourth copy of
-            # the retirement, so a member added to `_DOC_RETIRED_KEYS` would
-            # not have been scrubbed here.
             "REMOVE " + ", ".join(
                 f"s.{k}" for k in sorted(self._DOC_RETIRED_KEYS)),
             params={"id": doc_id, "url": did_url,
                     "title": ev.get("title", did),
-                    # S0a/S0b: the identity form and the RAW spelling this
-                    # record named (the alias set `_upsert_source` keeps), from
-                    # the event's own id — deterministic on replay.
                     "cu": normalize_source_url(raw_did),
-                    # `_resolved.alias`, not the raw id: an identity is not a
-                    # spelling (see `source_identity.SourceKey.alias`).
                     "raw_url": _resolved.alias,
-                    # NO "" default here: a present null and an omitted key
-                    # both stay Cypher null and fall to the third coalesce
-                    # term ("") only on CREATE, so a partial re-write cannot
-                    # wipe the stored kind (see the clause comment above).
                     "dk": ev.get("document_kind"),
+                    "kcid": _doc_kcid,
+                    "gcid": _doc_gcid,
                     "fmt": ev.get("format", "markdown"),
                     "topics": topics, "summary": summary, "sid": sid,
                     "eid": eid, "nx": nx, "st": st, "sp": sp,
@@ -6552,6 +6381,10 @@ class _EntityHandlers:
                     "embedding": embedding,
                     "now": _now_iso()},
         )
+        if isinstance(_doc_kcid, str) and _doc_kcid.strip():
+            self._link_entity_kind_concept("Source", "id", doc_id, "HAS_KIND", _doc_kcid)
+        if isinstance(_doc_gcid, str) and _doc_gcid.strip():
+            self._link_entity_kind_concept("Source", "id", doc_id, "HAS_GENRE", _doc_gcid)
         # #228: persist arbitrary caller-supplied props (before edge wiring
         # so that extra props land on the Source node regardless of edge
         # success). D10 retired keys (content/doc_status/objectKind) are denied
@@ -6756,26 +6589,29 @@ class _EntityHandlers:
                 inner.get("classificationLevel"), "internal"),
             "format": _or_absent(inner.get("format"), "jsonl"),
         }
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _ev_kind = inner.get("eventKind")
+        _ev_kcid = (
+            inner.get("kindConceptId")
+            or inner.get("kind_concept_id")
+            or resolve_kind_concept_id(_ev_kind, table="event")
+        )
+        if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+            props["kindConceptId"] = _ev_kcid
         if not guard:
-            # ── PLAIN path — legacy/replay calls, byte-identical (SC4) ──
-            # #5140: the record's OWN instant, for the document `:Source` this
-            # fold can mint (§4.6 marks `ingestedAt` REQUIRED). It rides the
-            # RECORD, not the nested payload — ``EventAPI._emit`` stamps ``ts``
-            # on every line IT writes — so a replay reads the value the live
-            # write recorded instead of re-stamping a replay clock (#5024's
-            # rule for `updatedAt`, applied to the same slot).
             self._event_plain_merge(eid, props, embedding, inner,
                                     record_ts=event.get("ts"),
                                     encode_attempted=_encode_attempted)
-            # #388: connector Source materialization at the choke point (all
-            # connector events flow here via proj.apply; the guarded meeting
-            # path never carries connector metadata, so the gate is plain-path
-            # scoped). Fire only on a registered connector sourceKind or an
-            # explicit sourceUrl — never on bare `source`.
+            if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+                self._link_entity_kind_concept("Event", "id", eid, "HAS_KIND", _ev_kcid)
             self._materialize_connector_source(inner, eid)
             return None
-        # ── MEETING GUARD path (cycle-12/13/17/18; the ONLY guard consumer) ──
-        return self._event_guarded_merge(inner, eid, props, guard_source_file)
+        _g_res = self._event_guarded_merge(inner, eid, props, guard_source_file)
+        if isinstance(_ev_kcid, str) and _ev_kcid.strip():
+            _g_eid = _g_res[0] if isinstance(_g_res, tuple) and _g_res else eid
+            self._link_entity_kind_concept("Event", "id", _g_eid, "HAS_KIND", _ev_kcid)
+        return _g_res
 
     def _fold_object_status(self, name: str | None, event_kind: str, *,
                             about_names=(), object_id: str | None = None,
@@ -6920,36 +6756,26 @@ class _EntityHandlers:
                 for fold_target in declared:
                     target_kind = fold_target.kind
                     kinds = index.kind_forms_for(target_kind)
+                    _target_kcid = getattr(index, "concept_ids_by_kind", {}).get(target_kind)
                     if fold_target.axis == FOLD_AXIS_STAGE:
-                        # ── #11824 S0: the POSITION axis ──
-                        # A migrated kind's words are its pipeline stages, so
-                        # the fold advances a stage instead of writing a status.
-                        # The declaration the target resolves in is the kind's
-                        # own `pipeline` (carried on the index — the fold's
-                        # validation already refused a stage that is not in it),
-                        # and the move goes through
-                        # `pipeline.apply_stage_fold` so the fold and the
-                        # `advance_stage` verb share ONE decision.
                         applied = self._fold_object_stage(
                             key_value, kinds,
                             pipeline_key=target_kind,
-                            decl=index.pipeline_for(target_kind),
+                            decl=index.pipeline_for(target_kind, kind_concept_id=_target_kcid),
                             stage_ref=fold_target.target,
-                            reopen=False, excluded=excluded)
+                            reopen=False, excluded=excluded,
+                            concept_id=_target_kcid)
                         if applied:
                             matched_any = True
                             continue
                         if not report:
                             continue
-                        # No write: the terminal guard refused (correct,
-                        # silent) or no Object of the declaring kind exists
-                        # (a fold violation) — the same split the status arm
-                        # makes below.
                         present = self.g.query(
                             "MATCH (o:Object {id:$n}) "
                             "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                            "  AND ($kcid IS NULL OR o.kindConceptId IS NULL OR o.kindConceptId = $kcid) "
                             "RETURN count(o) AS n",
-                            params={"n": key_value, "kinds": kinds},
+                            params={"n": key_value, "kinds": kinds, "kcid": _target_kcid},
                         ).result_set
                         if not (present and present[0][0]):
                             missed.append((target_kind, target_name))
@@ -6957,10 +6783,12 @@ class _EntityHandlers:
                     rows = self.g.query(
                         "MATCH (o:Object {id:$n}) "
                         "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                        "  AND ($kcid IS NULL OR o.kindConceptId IS NULL OR o.kindConceptId = $kcid) "
                         "  AND (o.status IS NULL OR NOT (o.status IN $excluded)) "
                         "SET o.status = $status "
                         "RETURN count(o) AS n",
                         params={"n": key_value, "kinds": kinds,
+                                "kcid": _target_kcid,
                                 "status": fold_target.target,
                                 "excluded": excluded},
                     ).result_set
@@ -6969,14 +6797,12 @@ class _EntityHandlers:
                         continue
                     if not report:
                         continue
-                    # No write: either the terminal guard refused (correct,
-                    # silent) or no Object of the declaring kind exists (a
-                    # fold violation).
                     present = self.g.query(
                         "MATCH (o:Object {id:$n}) "
                         "WHERE toLower(toStringOrNull(o.objectKind)) IN $kinds "
+                        "  AND ($kcid IS NULL OR o.kindConceptId IS NULL OR o.kindConceptId = $kcid) "
                         "RETURN count(o) AS n",
-                        params={"n": key_value, "kinds": kinds},
+                        params={"n": key_value, "kinds": kinds, "kcid": _target_kcid},
                     ).result_set
                     if not (present and present[0][0]):
                         missed.append((target_kind, target_name))
@@ -7150,51 +6976,27 @@ class _EntityHandlers:
                            pipeline_key: str, decl: dict | None,
                            stage_ref: str, reopen: bool,
                            excluded, declared_kinds: list[str] | None = None,
+                           concept_id: str | None = None,
                            ) -> bool:
-        """Advance ONE Object's pipeline stage for a fold — ``True`` if written.
-
-        #11824 S0. The DECISION is `pipeline.apply_stage_fold`'s (the same
-        function the `advance_stage` verb calls, so a fold and a verb cannot
-        drift); this method only does the graph mechanics round it:
-
-        * read the Object's current stage props and its ``status``;
-        * refuse silently when the Object's KIND is not the declaring one
-          (``kinds``) or when the kind OWNS its state (``declared_kinds`` — the
-          built-in fold's ownership guard, contract 2);
-        * refuse silently when the Object's ``status`` is TERMINAL — the latch
-          this fold has always applied, now spelled once. A dead Object is not
-          revived by a passing connector event (#2164/#3309), and `deprecated`
-          is final, so the status half must survive the axis moving;
-        * write the props the decision returned, and nothing on a refusal.
-
-        ⚠️ ``kinds`` is the DECLARING kind's admissible spellings (the status
-        arm's ``$kinds`` test, so a bare-spelled ``objectKind`` folds like its
-        namespaced twin); it is ``None`` for the built-in arm, which instead
-        applies when the Object's kind is NOT in ``declared_kinds`` (or is
-        absent — the pre-#2729 shape, which always folded).
-        """
+        """Advance ONE Object's pipeline stage for a fold — ``True`` if written."""
         from tortoise.pipeline import apply_stage_fold
 
         row = self.g.query(
             "MATCH (o:Object {id:$n}) "
             "RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed, "
-            "       o.status, o.objectKind",
+            "       o.status, o.objectKind, o.kindConceptId",
             params={"n": object_id},
         ).result_set
         if not row or row[0] is None:
             return False
-        stage_id, cur_key, is_closed, status, object_kind = row[0]
+        stage_id, cur_key, is_closed, status, object_kind, obj_kcid = row[0]
         if status is not None and status in excluded:
             return False
         kind_text = None if object_kind is None else str(object_kind).lower()
         if kinds is not None and (kind_text is None or kind_text not in kinds):
             return False
-        # The built-in arm's ownership guard, verbatim in behaviour: apply when
-        # the kind is absent, non-string, or NOT a state-declaring kind. A
-        # non-string can never be a declared kind, which is why the coercion
-        # above is exact. (The two arms are mutually exclusive at every call
-        # site — a caller passes one of `kinds`/`declared_kinds` — and both
-        # refuse the same way, so they share one body.)
+        if concept_id and obj_kcid and obj_kcid != concept_id:
+            return False
         if (declared_kinds is not None and object_kind is not None
                 and kind_text in declared_kinds):
             return False
@@ -8188,35 +7990,30 @@ class _EntityHandlers:
         # and the `RETURN` hands it back on the write's own QueryResult. The
         # written node is untouched by this prefix — the ON CREATE/ON MATCH
         # clauses are byte-identical to before.
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        _src_kind = ev.get("sourceKind", "document")
+        _src_kcid = (
+            ev.get("kindConceptId")
+            or ev.get("kind_concept_id")
+            or resolve_kind_concept_id(_src_kind, table="source")
+        )
+        _src_genre = ev.get("documentKind") or ev.get("document_kind")
+        _src_gcid = ev.get("genreConceptId") or ev.get("genre_concept_id")
+        if not (isinstance(_src_gcid, str) and _src_gcid.strip()) and (
+            isinstance(_src_genre, str) and _src_genre.strip()
+        ):
+            _src_gcid = resolve_kind_concept_id(_src_genre, table="document")
         r = self.g.query(
             "OPTIONAL MATCH (_prev:Source {id: $id}) "
             "WITH _prev, properties(_prev) AS _prev_props "
             "MERGE (s:Source {id: $id}) "
-            # Lane L5 (#5097): the two CREATOR-ONLY defaults below (`version`,
-            # `externalId`) are suppressed for a record that COMPLETES a stub
-            # instead of creating a Source (`$stub_completion`, set only by
-            # `sdk._materialize_session_source`). Its live node was created by a
-            # stub MINT, and no mint writes either — `_link_source` on every
-            # non-capture path, or, since #8501, that same `_mint_source_stub`
-            # called by `_materialize_session_source` itself (the capture path
-            # mints the stub it completes). So an ON CREATE arm that wrote them
-            # would make a replay GAIN `version=1`/`externalId=''` the live node
-            # never had, and (worse) restart a version ordinal for a writer that
-            # does not advance one. `NULL` is the removal/no-op value, so the
-            # property simply stays absent, exactly as live has it. Every other
-            # record is byte-identical to before (`$stub_completion` is false).
-            #
-            # ⛔ #15702 slice 2 REMOVED the third member of that list, `id`. It
-            # was suppressed here because a stub mint wrote NO id — so `id` was
-            # the identity NOBODY had, which is the defect this slice removes.
-            # `id` is now the MERGE KEY (it cannot be NULL: the pattern above
-            # supplies it), and the stub mint stamps it deterministically
-            # (``_mint_source_stub``), so live and replay hold the same value on
-            # both arms and there is nothing left to suppress.
             "ON CREATE SET s.url = $url, "
             "              s.canonicalUrl = $cu, "
             "              s.urlAliases = [$raw_url], "
             "              s.sourceKind = $sk, "
+            "              s.kindConceptId = $kcid, "
+            "              s.genreConceptId = $gcid, "
             "              s.contentHash = coalesce($hash, ''), "
             # `coalesce($title, $url)`, not `$title`: a record that carries no
             # title (every producer but the capture's — `create_source` defaults
@@ -8445,6 +8242,8 @@ class _EntityHandlers:
             # D10 (§4.4/§9.5 Q3): `format` is a Source property now; a caller
             # supplying it must land on the node, overwriting an existing value
             # (parity with the old open-passthrough write it replaces).
+            "           s.kindConceptId = coalesce($kcid, s.kindConceptId), "
+            "           s.genreConceptId = coalesce($gcid, s.genreConceptId), "
             "           s.format = coalesce($fmt, s.format), "
             # ⛔ LAST, and it must stay last — see the ORDER note at the head of
             # this ON MATCH clause (#8870).
@@ -8460,7 +8259,9 @@ class _EntityHandlers:
                 "url": key, "id": sid,
                 "cu": canonical,
                 "raw_url": resolved.alias,
-                "sk": ev.get("sourceKind", "document"),
+                "sk": _src_kind,
+                "kcid": _src_kcid,
+                "gcid": _src_gcid,
                 "hash": ev.get("contentHash"),
                 "title": ev.get("title", key),
                 "now": _now_iso(),
@@ -8545,6 +8346,10 @@ class _EntityHandlers:
                 "key to _SOURCE_EXTRA_PROPS if it is genuine metadata.",
                 len(_denied), key, sorted(_denied),
             )
+        if isinstance(_src_kcid, str) and _src_kcid.strip():
+            self._link_entity_kind_concept("Source", "id", sid, "HAS_KIND", _src_kcid)
+        if isinstance(_src_gcid, str) and _src_gcid.strip():
+            self._link_entity_kind_concept("Source", "id", sid, "HAS_GENRE", _src_gcid)
         return r
 
     def _fold_source_versioned(self, ev: dict) -> None:
@@ -8642,6 +8447,127 @@ class _EntityHandlers:
     @staticmethod
     def _exec_skos_cypher(graph: Any, cypher: str, params: dict[str, Any]) -> Any:
         return methodcaller("query", cypher, params=params)(graph)
+
+    def _link_entity_kind_concept(
+        self,
+        entity_label: str,
+        id_prop: str,
+        entity_key: str,
+        rel_type: str,
+        concept_id: str,
+    ) -> int:
+        """Create a ``(Entity)-[:HAS_KIND|HAS_GENRE]->(:Concept)`` link if Concept exists."""
+        from tortoise.security import validate_rel_type
+
+        if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
+            return 0
+        if rel_type not in ("HAS_KIND", "HAS_GENRE"):
+            return 0
+        validate_rel_type(rel_type)
+        cypher = (
+            f"MATCH (e:{entity_label} {{{id_prop}: $eid}}), (c:Concept {{id: $cid}}) "
+            f"MERGE (e)-[:{rel_type}]->(c) "
+            "RETURN count(e)"
+        )
+        res = self._exec_skos_cypher(
+            self.g, cypher, {"eid": entity_key, "cid": concept_id},
+        )
+        rows = getattr(res, "result_set", None) or ()
+        return int(rows[0][0]) if rows and rows[0] else 0
+
+    def _fold_entity_kind_set(self, ev: dict) -> int:
+        """Fold an ``EntityKindSet`` journal event onto the graph entity + Concept edge."""
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        if not isinstance(ev, dict):
+            return 0
+        entity_id = (
+            ev.get("entity_id")
+            or ev.get("entityId")
+            or ev.get("id")
+            or ev.get("key")
+        )
+        entity_label = (
+            ev.get("entity_label")
+            or ev.get("entityLabel")
+            or ev.get("label")
+        )
+        if (
+            not isinstance(entity_id, str)
+            or not entity_id.strip()
+            or entity_label not in ("Object", "Subject", "Point", "Event", "Source")
+        ):
+            return 0
+        table = entity_label.lower()
+        kcid = ev.get("kind_concept_id") or ev.get("kindConceptId")
+        if not (isinstance(kcid, str) and kcid.strip()):
+            raw_kind = (
+                ev.get("kind")
+                or ev.get("objectKind")
+                or ev.get("subjectKind")
+                or ev.get("pointKind")
+                or ev.get("eventKind")
+                or ev.get("sourceKind")
+            )
+            kcid = resolve_kind_concept_id(raw_kind, table=table) if isinstance(raw_kind, str) else None
+        gcid = ev.get("genre_concept_id") or ev.get("genreConceptId")
+        if entity_label == "Source" and not (isinstance(gcid, str) and gcid.strip()):
+            raw_genre = ev.get("genre") or ev.get("documentKind") or ev.get("document_kind")
+            gcid = resolve_kind_concept_id(raw_genre, table="document") if isinstance(raw_genre, str) else None
+        if not kcid and not (entity_label == "Source" and gcid):
+            return 0
+        set_parts: list[str] = []
+        params: dict[str, Any] = {"eid": entity_id}
+        if kcid:
+            set_parts.append("e.kindConceptId = $kcid")
+            params["kcid"] = kcid
+        if gcid and entity_label == "Source":
+            set_parts.append("e.genreConceptId = $gcid")
+            params["gcid"] = gcid
+        cypher = (
+            f"MATCH (e:{entity_label} {{id: $eid}}) "
+            f"SET {', '.join(set_parts)} "
+            "RETURN count(e)"
+        )
+        res = self._exec_skos_cypher(self.g, cypher, params)
+        rows = getattr(res, "result_set", None) or ()
+        matched = int(rows[0][0]) if rows and rows[0] else 0
+        if matched > 0:
+            if kcid:
+                self._exec_skos_cypher(
+                    self.g,
+                    f"MATCH (e:{entity_label} {{id: $eid}})-[r:HAS_KIND]->(c:Concept) "
+                    "WHERE c.id <> $cid DELETE r",
+                    {"eid": entity_id, "cid": kcid},
+                )
+                self._link_entity_kind_concept(entity_label, "id", entity_id, "HAS_KIND", kcid)
+            if gcid and entity_label == "Source":
+                self._exec_skos_cypher(
+                    self.g,
+                    "MATCH (e:Source {id: $eid})-[r:HAS_GENRE]->(c:Concept) "
+                    "WHERE c.id <> $cid DELETE r",
+                    {"eid": entity_id, "cid": gcid},
+                )
+                self._link_entity_kind_concept("Source", "id", entity_id, "HAS_GENRE", gcid)
+        return matched
+
+    def _materialize_rebuild_kind_concept_edges(self) -> None:
+        """Materialize ``HAS_KIND``/``HAS_GENRE`` edges once all entities and Concepts exist."""
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (n) WHERE n.kindConceptId IS NOT NULL "
+            "AND (n:Object OR n:Subject OR n:Point OR n:Event OR n:Source) "
+            "MATCH (c:Concept {id: n.kindConceptId}) "
+            "MERGE (n)-[:HAS_KIND]->(c)",
+            {},
+        )
+        self._exec_skos_cypher(
+            self.g,
+            "MATCH (s:Source) WHERE s.genreConceptId IS NOT NULL "
+            "MATCH (c:Concept {id: s.genreConceptId}) "
+            "MERGE (s)-[:HAS_GENRE]->(c)",
+            {},
+        )
 
     @staticmethod
     def _skos_alt_labels(raw: Any) -> list[str]:

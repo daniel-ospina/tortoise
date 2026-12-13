@@ -502,6 +502,14 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `concept` if dropped or absent.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261212000010_record_skos_concept_foundation.sql", None),
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes schema extension & idempotent
+    # backfill: widens `concept.status` CHECK with `'deprecated'`, adds nullable
+    # `kind_concept_id` / `genre_concept_id` columns + indexes with `IF NOT
+    # EXISTS`, backfills deterministic `cpt_*` IDs, and inserts `HAS_KIND` /
+    # `HAS_GENRE` `relation` rows `ON CONFLICT DO NOTHING`. `creates=None` is
+    # required because this migration alters existing tables cleanly on replay.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261213000010_record_skos_type_schemes.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

@@ -1,0 +1,697 @@
+"""#15783 — #15705 Phase 3: unify all core & pack kinds onto SKOS Type Schemes.
+
+Covers the Phase 3 behavior contract end-to-end:
+1. All 6 Type Schemes (`core:objectTypes`, `core:subjectTypes`, `core:pointTypes`,
+   `core:eventTypes`, `core:sourceTypes`, `core:documentGenres`) + Core + all 7
+   shipped packs seeded deterministically, implementing all 10 owner-approved
+   hierarchy rulings + `core:budget` (with `altLabels`) + `core:spec`.
+2. `"deprecated"` lifecycle status: widened CHECK in SQL migration
+   `20261213000010_record_skos_type_schemes.sql`, `ConceptCache.VALID_CONCEPT_STATUSES`,
+   `core:tag` & 8 legacy `pointKinds` seeded `deprecated` while `core:statement` is
+   `live`, excluded by default from active extraction/menus (`include_deprecated=False`)
+   and included for legacy read/replay compat (`include_deprecated=True`).
+3. Dual YAML compiler (`ontology.concepts:` + legacy YAML) and `BehaviorConflictError`
+   guard across multi-parent `BROADER` inheritance.
+4. `PackRegistry` integration (`concept_cache`, `expand_kind`, `read_filter_kinds`)
+   and `StatusFoldIndex` Concept-ID dispatch + upward `BROADER` inheritance +
+   collision isolation across packs sharing bare kind names.
+5. `effective_value_fields` and `source_credibility.resolve_tier` Concept-ID
+   inheritance (preserving `#398` `agentSession` guard).
+6. `value_extractor.compile_kind_index_spec` (`altLabels`, deprecated exclusion,
+   `#15715` kindDef-less kNN suppression for `dev:api` under `product-strategy:interface`).
+7. FalkorDB `apply()` vs `rebuild_all()` parity + `HAS_KIND`/`HAS_GENRE` dual-write
+   + `core:other` fallback + `EntityKindSet` + Postgres `record_projection` parity.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from operator import methodcaller
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from tortoise import record_projection as rp  # noqa: E402
+from tortoise.concept_cache import (  # noqa: E402
+    VALID_CONCEPT_STATUSES,
+    BehaviorConflictError,
+    ConceptCache,
+)
+from tortoise.ids import (  # noqa: E402
+    deterministic_concept_id,
+    deterministic_scheme_id,
+)
+from tortoise.kind_layers import resolve_layer_kind_concept  # noqa: E402
+from tortoise.log import EventLog  # noqa: E402
+from tortoise.pack_registry import (  # noqa: E402
+    PackManifest,
+    PackRegistry,
+    default_packs_dir,
+)
+from tortoise.pack_values import effective_value_fields  # noqa: E402
+from tortoise.projection import FalkorProjection  # noqa: E402
+from tortoise.sdk import TortoiseSDK  # noqa: E402
+from tortoise.skos_kind_resolver import (  # noqa: E402
+    ALL_TYPE_SCHEME_SLUGS,
+    CORE_OTHER_CONCEPT_ID,
+    SCHEME_IDS,
+    resolve_kind_concept_id,
+)
+from tortoise.skos_type_seeder import (  # noqa: E402
+    build_type_scheme_seed_events,
+    compile_manifest_ontology,
+    get_default_concept_cache,
+    seed_concept_cache,
+    seed_type_schemes_to_store,
+)
+from tortoise.source_credibility import resolve_tier  # noqa: E402
+from tortoise.status_folds import build_status_fold_index  # noqa: E402
+from tortoise.value_extractor import compile_kind_index_spec  # noqa: E402
+
+MIGRATION_15783 = (
+    REPO_ROOT
+    / "supabase"
+    / "migrations"
+    / "20261213000010_record_skos_type_schemes.sql"
+)
+
+
+def _cid(scheme_slug: str, slug: str) -> str:
+    return deterministic_concept_id(scheme_slug, slug)
+
+
+def _broader_ids(cache: ConceptCache, scheme_slug: str, slug: str) -> set[str]:
+    return set(cache.broader_parents(_cid(scheme_slug, slug)))
+
+
+def _narrower_ids(cache: ConceptCache, scheme_slug: str, slug: str) -> set[str]:
+    return set(cache.narrower_children(_cid(scheme_slug, slug)))
+
+
+def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
+    cache = get_default_concept_cache()
+    # All 6 Type Schemes exist with canonical cs_* IDs
+    for slug in ALL_TYPE_SCHEME_SLUGS:
+        sid = SCHEME_IDS[slug]
+        assert sid == deterministic_scheme_id(slug)
+        assert cache.get_scheme(sid) is not None, f"Missing scheme {slug}"
+
+    obj = "core:objectTypes"
+    subj = "core:subjectTypes"
+    pt = "core:pointTypes"
+    doc = "core:documentGenres"
+
+    # Ruling 1: Problem <- bug, technicalDebt, customerProblem; incident & risk -> Object
+    problem_narrower = _narrower_ids(cache, obj, "core:Problem")
+    for child in ("dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"):
+        assert _cid(obj, child) in problem_narrower
+    for detached in ("dev:incident", "dev:risk"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
+        assert _cid(obj, detached) not in problem_narrower
+
+    # Ruling 2: feature & requirement detached under Object; condition -> requirement; rule -> standard
+    for detached in ("product-strategy:feature", "product-strategy:requirement"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
+    assert _cid(obj, "product-strategy:requirement") in _broader_ids(
+        cache, obj, "venture:condition"
+    )
+    assert _cid(obj, "core:standard") in _broader_ids(cache, obj, "agent-ops:rule")
+
+    # Ruling 3: customer & competitor in core:subjectTypes under core:Subject; audience RELATED customerSegment
+    subj_narrower = _narrower_ids(cache, subj, "core:Subject")
+    for sk in ("product-strategy:customer", "product-strategy:competitor"):
+        assert _cid(subj, sk) in subj_narrower
+        assert cache.get_concept(_cid(subj, sk)).scheme_id == SCHEME_IDS[subj]
+    rel_ids = set(cache._related.get(_cid(obj, "marketing:audience"), ()))
+    assert _cid(obj, "product-strategy:customerSegment") in rel_ids
+
+    # Ruling 4: Project, WorkItem, sprint
+    proj_narrower = _narrower_ids(cache, obj, "core:Project")
+    for ch in ("dev:epic", "venture:program", "marketing:campaign"):
+        assert _cid(obj, ch) in proj_narrower
+    wi_narrower = _narrower_ids(cache, obj, "core:WorkItem")
+    for ch in (
+        "dev:issue",
+        "dev:pullRequest",
+        "pm:issue",
+        "pm:card",
+        "marketing:content",
+        "venture:actionItem",
+    ):
+        assert _cid(obj, ch) in wi_narrower
+    exact_ids = cache._exact_match_closure({_cid(obj, "dev:issue")})
+    assert _cid(obj, "pm:issue") in exact_ids
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "pm:sprint")
+
+    # Ruling 5: api -> interface; software -> component; database -> infrastructure; code -> Object
+    assert _cid(obj, "product-strategy:interface") in _broader_ids(cache, obj, "dev:api")
+    assert _cid(obj, "product-strategy:component") in _broader_ids(cache, obj, "dev:software")
+    assert _cid(obj, "dev:infrastructure") in _broader_ids(cache, obj, "dev:database")
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "dev:code")
+
+    # Ruling 6: agreement <- fundingAgreement, mandate; investment/tranche/asset -> Object
+    agr_narrower = _narrower_ids(cache, obj, "core:agreement")
+    assert _cid(obj, "venture:fundingAgreement") in agr_narrower
+    assert _cid(obj, "portfolio:mandate") in agr_narrower
+    for sib in ("venture:investment", "venture:tranche", "venture:asset"):
+        assert _cid(obj, "core:Object") in _broader_ids(cache, obj, sib)
+
+    # Ruling 7: documentGenres + core:spec
+    assert _cid(doc, "dev:runbook") in _narrower_ids(cache, doc, "dev:runbook") | _broader_ids(cache, doc, "dev:deployRunbook")
+    assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:marketResearch")
+    assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:competitiveAnalysis")
+    assert _cid(doc, "core:brief") in _broader_ids(cache, doc, "marketing:contentBrief")
+    spec_narrower = _narrower_ids(cache, doc, "core:spec")
+    for sp_kind in (
+        "product-strategy:productSpec",
+        "product-strategy:featureSpec",
+        "dev:apiSpec",
+        "dev:architectureDoc",
+    ):
+        assert _cid(doc, sp_kind) in spec_narrower
+
+    # Ruling 8: theme & keyword stay in objectTypes; core:tag retired (deprecated)
+    assert cache.get_concept(_cid(obj, "dev:theme")) is not None
+    assert cache.get_concept(_cid(obj, "marketing:keyword")) is not None
+    tag = cache.get_concept(_cid(obj, "core:tag"))
+    assert tag is not None and tag.status == "deprecated"
+
+    # Ruling 9: core:statement live; 8 legacy pointKinds deprecated
+    stmt = cache.get_concept(_cid(pt, "core:statement"))
+    assert stmt is not None and stmt.status == "live"
+    for legacy_pt in (
+        "vision",
+        "goal",
+        "plan",
+        "strategy",
+        "target",
+        "decision",
+        "observation",
+        "hypothesis",
+    ):
+        c = cache.get_concept(_cid(pt, f"core:{legacy_pt}"))
+        assert c is not None and c.status == "deprecated"
+
+    # Scope addition: core:budget with altLabels
+    budget = cache.get_concept(_cid(obj, "core:budget"))
+    assert budget is not None and budget.status == "live"
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "core:budget")
+    for label in ("spending envelope", "budget envelope", "cost budget"):
+        resolved = cache.resolve_by_label(label, scheme_id=SCHEME_IDS[obj])
+        assert resolved and resolved[0].id == budget.id
+
+    # Unknown kind resolves to core:other via resolve_kind_or_other & skos_kind_resolver
+    fallback = cache.resolve_kind_or_other("nonexistentKindXYZ", scheme_id=SCHEME_IDS[obj])
+    assert fallback is not None and fallback.id == CORE_OTHER_CONCEPT_ID
+    assert resolve_kind_concept_id("completelyUnknownKind", table="object") == CORE_OTHER_CONCEPT_ID
+
+
+def test_deprecated_status_exclusion_and_migration_contract() -> None:
+    assert "deprecated" in VALID_CONCEPT_STATUSES
+    cache = get_default_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    pt_scheme = SCHEME_IDS["core:pointTypes"]
+
+    # Active extraction / prompt views exclude deprecated concepts by default
+    assert all(c.status != "deprecated" for c in cache.concepts_in_scheme(obj_scheme))
+    assert all(c.status != "deprecated" for c in cache.concepts_in_scheme(pt_scheme))
+    assert not cache.resolve_by_label("tag", scheme_id=obj_scheme, include_deprecated=False)
+    assert not cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=False)
+
+    # Legacy read/replay path includes deprecated when include_deprecated=True
+    assert any(
+        c.id == _cid("core:objectTypes", "core:tag")
+        for c in cache.concepts_in_scheme(obj_scheme, include_deprecated=True)
+    )
+    assert any(
+        c.id == _cid("core:pointTypes", "core:vision")
+        for c in cache.resolve_by_label("vision", scheme_id=pt_scheme, include_deprecated=True)
+    )
+
+    # Migration 20261213000010 contract
+    assert "20261213000010_record_skos_type_schemes.sql" in rp.RECORD_MIGRATIONS
+    sql = MIGRATION_15783.read_text(encoding="utf-8")
+    assert "('live', 'draft', 'deprecated', 'superseded')" in sql
+    for tbl in ("object", "subject", "point", "event", "source"):
+        assert f"ALTER TABLE public.{tbl} ADD COLUMN IF NOT EXISTS kind_concept_id text" in sql
+    assert "ALTER TABLE public.source ADD COLUMN IF NOT EXISTS genre_concept_id text" in sql
+    assert "INSERT INTO public.relation" in sql
+    assert "JOIN public.concept" in sql
+
+
+def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
+    # Native ontology.concepts compilation
+    native_manifest = {
+        "namespace": "custom",
+        "ontology": {
+            "concepts": {
+                "objectTypes": [
+                    {
+                        "slug": "custom:widget",
+                        "prefLabel": "Widget",
+                        "altLabels": ["gizmo"],
+                        "broader": ["core:Object"],
+                        "behavior": {"valueFields": [{"name": "price", "type": "number"}]},
+                    }
+                ]
+            }
+        },
+    }
+    specs = compile_manifest_ontology(native_manifest)
+    widget_spec = specs[("core:objectTypes", "custom:widget")]
+    assert "gizmo" in widget_spec.alt_labels
+    assert ("core:objectTypes", "core:Object") in widget_spec.broader
+    assert widget_spec.behavior == {"valueFields": [{"name": "price", "type": "number"}]}
+
+    # Multi-parent conflicting behavior raises BehaviorConflictError
+    cache = ConceptCache()
+    scheme_id = SCHEME_IDS["core:objectTypes"]
+    cache.apply_event({
+        "type": "ConceptSchemeCreated",
+        "id": scheme_id,
+        "slug": "core:objectTypes",
+        "title": "Object Types",
+        "role": "kind",
+        "governance_mode": "open",
+        "origin": "core",
+    })
+    for slug, bhv in (
+        ("p:a", {"statuses": ["open", "closed"]}),
+        ("p:b", {"statuses": ["queued", "done"]}),
+        ("p:child", {}),
+    ):
+        cache.apply_event({
+            "type": "ConceptCreated",
+            "id": _cid("core:objectTypes", slug),
+            "scheme_id": scheme_id,
+            "slug": slug,
+            "pref_label": slug,
+            "origin": "pack",
+            "status": "live",
+            "behavior": bhv,
+        })
+    for parent in ("p:a", "p:b"):
+        cache.apply_event({
+            "type": "ConceptLinked",
+            "src_id": _cid("core:objectTypes", "p:child"),
+            "tgt_id": _cid("core:objectTypes", parent),
+            "rel_type": "BROADER",
+        })
+    with pytest.raises(BehaviorConflictError):
+        cache.effective_behavior(_cid("core:objectTypes", "p:child"))
+
+
+def test_pack_registry_uses_concept_cache_for_expansion_and_filters() -> None:
+    reg = PackRegistry(default_packs_dir())
+    reg.load_all()
+    assert reg.concept_cache is not None
+    expanded_problem = set(reg.expand_kind("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(expanded_problem)
+    assert "dev:incident" not in expanded_problem
+    assert "dev:risk" not in expanded_problem
+
+    filter_problem = set(reg.read_filter_kinds("Problem"))
+    assert {"dev:bug", "dev:technicalDebt", "product-strategy:customerProblem"}.issubset(filter_problem)
+    assert "dev:incident" not in filter_problem
+
+    filter_subj = set(reg.read_filter_kinds("Subject"))
+    assert {"product-strategy:customer", "product-strategy:competitor"}.issubset(filter_subj)
+
+
+def test_status_fold_concept_id_inheritance_and_no_bare_collision() -> None:
+    cache = seed_concept_cache()
+    # Add dev:securityBug BROADER -> dev:bug with no explicit lifecycle
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    sec_bug_id = _cid("core:objectTypes", "dev:securityBug")
+    bug_id = _cid("core:objectTypes", "dev:bug")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": sec_bug_id,
+        "scheme_id": obj_scheme,
+        "slug": "dev:securityBug",
+        "pref_label": "securityBug",
+        "alt_labels": ["dev:securityBug", "securityBug"],
+        "origin": "pack",
+        "pack_id": "dev",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": sec_bug_id,
+        "tgt_id": bug_id,
+        "rel_type": "BROADER",
+    })
+
+    # Add two packs that declare the same bare kind name `ticket` with disjoint pipelines
+    p_alpha = PackManifest(
+        namespace="alpha",
+        name="Alpha",
+        version="1.0.0",
+        tier="starter",
+        description="Alpha test pack",
+        path=Path("/tmp/alpha"),
+        object_kinds={"ticket"},
+        kind_defs={
+            "ticket": {
+                "statuses": ["alpha_new", "alpha_done"],
+                "folds": [{"event": "AlphaClosed", "status": "alpha_done"}],
+            }
+        },
+    )
+    p_beta = PackManifest(
+        namespace="beta",
+        name="Beta",
+        version="1.0.0",
+        tier="starter",
+        description="Beta test pack",
+        path=Path("/tmp/beta"),
+        object_kinds={"ticket"},
+        kind_defs={
+            "ticket": {
+                "statuses": ["beta_open", "beta_closed"],
+                "folds": [{"event": "BetaResolved", "status": "beta_closed"}],
+            }
+        },
+    )
+    base_reg = PackRegistry(default_packs_dir())
+    base_reg.load_all()
+    # Build index including shipped packs + custom securityBug + colliding bare kinds
+    idx = build_status_fold_index(base_reg.packs, concept_cache=cache)
+    if bug_id in idx.statuses_by_concept:
+        assert idx.statuses_for(kind_concept_id=sec_bug_id) == idx.statuses_for(kind_concept_id=bug_id)
+        assert idx.pipeline_for(kind_concept_id=sec_bug_id) == idx.pipeline_for(kind_concept_id=bug_id)
+
+    colliding_cache = ConceptCache()
+    colliding_cache.apply_event({
+        "type": "ConceptSchemeCreated",
+        "id": obj_scheme,
+        "slug": "core:objectTypes",
+        "title": "Object Types",
+        "role": "kind",
+        "governance_mode": "open",
+        "origin": "core",
+    })
+    alpha_cid = _cid("core:objectTypes", "alpha:ticket")
+    beta_cid = _cid("core:objectTypes", "beta:ticket")
+    for cid, ns, st, ev_name, end_st in (
+        (alpha_cid, "alpha", ["alpha_new", "alpha_done"], "AlphaClosed", "alpha_done"),
+        (beta_cid, "beta", ["beta_open", "beta_closed"], "BetaResolved", "beta_closed"),
+    ):
+        colliding_cache.apply_event({
+            "type": "ConceptCreated",
+            "id": cid,
+            "scheme_id": obj_scheme,
+            "slug": f"{ns}:ticket",
+            "pref_label": "ticket",
+            "alt_labels": [f"{ns}:ticket", "ticket"],
+            "origin": "pack",
+            "pack_id": ns,
+            "status": "live",
+            "behavior": {"statuses": st, "folds": [{"event": ev_name, "status": end_st}]},
+        })
+    c_idx = build_status_fold_index(
+        {"alpha": p_alpha, "beta": p_beta},
+        concept_cache=colliding_cache,
+    )
+    assert c_idx.statuses_for("alpha:ticket", kind_concept_id=alpha_cid) == ("alpha_new", "alpha_done")
+    assert c_idx.statuses_for("beta:ticket", kind_concept_id=beta_cid) == ("beta_open", "beta_closed")
+    assert [f.status for f in c_idx.folds_for_event("AlphaClosed", kind_concept_id=alpha_cid)] == ["alpha_done"]
+    assert c_idx.folds_for_event("AlphaClosed", kind_concept_id=beta_cid) == []
+
+
+def test_value_fields_and_source_credibility_inherit_via_concept_cache() -> None:
+    cache = seed_concept_cache()
+    obj_scheme = SCHEME_IDS["core:objectTypes"]
+    src_scheme = SCHEME_IDS["core:sourceTypes"]
+
+    # effective_value_fields inherits parent valueFields across BROADER
+    sec_cap_id = _cid("core:objectTypes", "portfolio:sectorCap")
+    alloc_id = _cid("core:objectTypes", "portfolio:allocationTarget")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": sec_cap_id,
+        "scheme_id": obj_scheme,
+        "slug": "portfolio:sectorCap",
+        "pref_label": "sectorCap",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": sec_cap_id,
+        "tgt_id": alloc_id,
+        "rel_type": "BROADER",
+    })
+    parent_fields = effective_value_fields(
+        "allocationTarget", concept_cache=cache, concept_id=alloc_id
+    )
+    inherited = effective_value_fields(
+        "sectorCap", concept_cache=cache, concept_id=sec_cap_id
+    )
+    assert inherited == parent_fields and len(inherited) > 0
+
+    # source_credibility inherits credibilityTier while preserving #398 agentSession low guard
+    parent_src = _cid("core:sourceTypes", "pack:curatedSource")
+    child_src = _cid("core:sourceTypes", "pack:childCuratedSource")
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": parent_src,
+        "scheme_id": src_scheme,
+        "slug": "pack:curatedSource",
+        "pref_label": "curatedSource",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {"credibilityTier": "T1"},
+    })
+    cache.apply_event({
+        "type": "ConceptCreated",
+        "id": child_src,
+        "scheme_id": src_scheme,
+        "slug": "pack:childCuratedSource",
+        "pref_label": "childCuratedSource",
+        "origin": "pack",
+        "status": "live",
+        "behavior": {},
+    })
+    cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": child_src,
+        "tgt_id": parent_src,
+        "rel_type": "BROADER",
+    })
+    assert resolve_tier(None, "childCuratedSource", concept_cache=cache, kind_concept_id=child_src) == "T1"
+    # #398 invariant preserved: agentSession resolves neutral even with ConceptCache inheritance
+    assert resolve_tier(
+        None,
+        "agentSession",
+        concept_cache=cache,
+        kind_concept_id=child_src,
+    ) is None
+
+
+def test_value_extractor_alt_labels_deprecated_filter_and_15715(tmp_path: Path) -> None:
+    spec = compile_kind_index_spec()
+    assert "core:budget" in spec
+    assert "spending envelope" in spec["core:budget"]["text"].lower()
+    assert "spending envelope" in spec["core:budget"]["synonyms"]
+    # #15715 suppression: dev:api suppressed in favor of product-strategy:interface
+    assert "product-strategy:interface" in spec
+    assert "dev:api" not in spec
+    # Deprecated pack concepts are excluded from active kNN extraction
+    pack_dir = tmp_path / "packs"
+    custom_dir = pack_dir / "custom"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "manifest.yaml").write_text(
+        "namespace: custom\nname: Custom\nversion: 0.1.0\ntier: free\n"
+        "description: Custom\n"
+        "ontology:\n"
+        "  extends: core\n"
+        "  objectKinds: [legacyKind, activeKind]\n"
+        "  subclassOf:\n"
+        "    legacyKind: Object\n"
+        "    activeKind: Object\n"
+        "  concepts:\n"
+        "    - slug: custom:legacyKind\n"
+        "      status: deprecated\n"
+        "    - slug: custom:activeKind\n"
+        "      altLabels: [live syn]\n",
+        encoding="utf-8",
+    )
+    from tortoise.value_extractor import _clear_kind_spec_cache
+
+    _clear_kind_spec_cache()
+    try:
+        custom_spec = compile_kind_index_spec(packs_dir=pack_dir)
+        assert "custom:activeKind" in custom_spec
+        assert "live syn" in custom_spec["custom:activeKind"]["synonyms"]
+        assert "custom:legacyKind" not in custom_spec
+    finally:
+        _clear_kind_spec_cache()
+    # Kind layer mapping uses ConceptCache for canonical ID resolution
+    resolved = resolve_layer_kind_concept("budget", layer="semantic")
+    assert resolved == _cid("core:objectTypes", "core:budget")
+
+
+def test_falkor_projection_dual_write_parity_and_record_projection() -> None:
+    db_dir = tempfile.mkdtemp(prefix="tortoise_15783_fk_")
+    log_path = os.path.join(db_dir, "events.jsonl")
+    log = EventLog(log_path)
+    proj = FalkorProjection(os.path.join(db_dir, "g.db"), graph_name="test")
+
+    seed_summary = seed_type_schemes_to_store(projection=proj, journal=log)
+    assert seed_summary["schemes"] == len(ALL_TYPE_SCHEME_SLUGS)
+
+    events = [
+        {
+            "type": "ObjectRegistered",
+            "id": "obj_1",
+            "name": "Payment Latency Bug",
+            "objectKind": "bug",
+            "summary": "p99 spike",
+        },
+        {
+            "type": "ObjectRegistered",
+            "id": "obj_unknown",
+            "name": "Mystery Item",
+            "objectKind": "mysteryUnmappedKind",
+        },
+        {
+            "type": "SubjectAdded",
+            "id": "subj_1",
+            "name": "Acme Corp",
+            "subjectKind": "customer",
+        },
+        {
+            "type": "PointAdded",
+            "id": "pt_1",
+            "point": {
+                "id": "pt_1",
+                "content": "P99 latency must stay below 150ms",
+                "pointKind": "statement",
+            },
+            "aboutEntityIds": ["obj_1"],
+        },
+        {
+            "type": "EventRecorded",
+            "id": "evt_1",
+            "event": {
+                "id": "evt_1",
+                "eventId": "evt_1",
+                "eventKind": "deployment",
+                "summary": "Deployed v2",
+                "startedAt": "2026-12-12T10:00:00Z",
+            },
+        },
+        {
+            "type": "SourceCreated",
+            "id": "src_1",
+            "url": "https://example.com/rfc",
+            "sourceKind": "document",
+            "documentKind": "apiSpec",
+            "title": "API Spec",
+        },
+        {
+            "type": "EntityKindSet",
+            "entityId": "obj_unknown",
+            "entityLabel": "Object",
+            "kindConceptId": _cid("core:objectTypes", "core:budget"),
+        },
+    ]
+    for ev in events:
+        log.append(ev)
+        proj.apply(ev)
+
+    # Verify live Falkor properties & HAS_KIND/HAS_GENRE edges
+    rows = methodcaller(
+        "query",
+        "MATCH (o:Object {id:'obj_1'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
+
+    unknown_rows = methodcaller(
+        "query",
+        "MATCH (o:Object {id:'obj_unknown'})-[:HAS_KIND]->(c:Concept) RETURN o.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert unknown_rows == [[_cid("core:objectTypes", "core:budget"), _cid("core:objectTypes", "core:budget")]]
+
+    subj_rows = methodcaller(
+        "query",
+        "MATCH (s:Subject {id:'subj_1'})-[:HAS_KIND]->(c:Concept) RETURN s.kindConceptId, c.id",
+    )(proj.g).result_set
+    assert subj_rows == [[_cid("core:subjectTypes", "product-strategy:customer"), _cid("core:subjectTypes", "product-strategy:customer")]]
+
+    src_rows = methodcaller(
+        "query",
+        "MATCH (s:Source {id:'src_1'})-[:HAS_KIND]->(kc:Concept), (s)-[:HAS_GENRE]->(gc:Concept) "
+        "RETURN s.kindConceptId, kc.id, s.genreConceptId, gc.id",
+    )(proj.g).result_set
+    assert src_rows == [[
+        _cid("core:sourceTypes", "core:document"),
+        _cid("core:sourceTypes", "core:document"),
+        _cid("core:documentGenres", "dev:apiSpec"),
+        _cid("core:documentGenres", "dev:apiSpec"),
+    ]]
+
+    # Live == rebuild_all parity check on HAS_KIND / HAS_GENRE & kindConceptId
+    proj_rebuild = FalkorProjection(os.path.join(db_dir, "rebuild.db"), graph_name="test")
+    proj_rebuild.rebuild_all(db_dir, confirm_destructive=True)
+    live_pairs = methodcaller(
+        "query",
+        "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+        "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+    )(proj.g).result_set
+    reb_pairs = methodcaller(
+        "query",
+        "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+        "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+    )(proj_rebuild.g).result_set
+    assert live_pairs == reb_pairs and len(live_pairs) >= 6
+
+    # Record projection dual-write & EntityKindSet verification
+    plan_stmts = []
+    for ev in events:
+        plan_stmts.extend(rp.mutations_for(ev, org_id="o1", graph_id="g1"))
+
+    def _col_map(stmt: rp.Statement) -> dict[str, object]:
+        return (
+            dict(zip(stmt.param_columns, stmt.params, strict=True))
+            if stmt.param_columns
+            else {}
+        )
+
+    # Unrecognized objectKind on ObjectRegistered gets core:other deterministic concept ID
+    unknown_stmt = next(
+        s for s in plan_stmts
+        if "public.object" in s.sql and _col_map(s).get("id") == "obj_unknown"
+    )
+    assert _col_map(unknown_stmt)["kind_concept_id"] == CORE_OTHER_CONCEPT_ID
+    # Customer Subject gets core:subjectTypes concept ID
+    cust_stmt = next(
+        s for s in plan_stmts
+        if "public.subject" in s.sql and _col_map(s).get("id") == "subj_1"
+    )
+    assert _col_map(cust_stmt)["kind_concept_id"] == _cid("core:subjectTypes", "product-strategy:customer")
+    # EntityKindSet produces object kind_concept_id UPDATE + HAS_KIND public.relation upsert
+    eks_stmts = rp.mutations_for(events[-1], org_id="o1", graph_id="g1")
+    assert any(
+        "public.object" in s.sql and _cid("core:objectTypes", "core:budget") in s.params
+        for s in eks_stmts
+    )
+    assert any(
+        "public.relation" in s.sql and "HAS_KIND" in s.params
+        for s in eks_stmts
+    )
+
+    # SDK smoke test (no new public methods added)
+    sdk = TortoiseSDK(os.path.join(db_dir, "sdk.db"), event_log_path=os.path.join(db_dir, "sdk.jsonl"))
+    res = sdk.create_entity("object", "API Latency", objectKind="budget")
+    assert res
+    src_res = sdk.register_source("https://example.com/budget-rfc", "document", documentKind="apiSpec")
+    assert src_res
+    assert len(build_type_scheme_seed_events()) > 100

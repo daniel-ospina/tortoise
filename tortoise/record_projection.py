@@ -419,6 +419,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `embedding_vec`), extends `node_identity` with `'Concept' -> 'id'`, and
     # enforces DAG acyclicity on `BROADER` relations via `prevent_broader_cycle()`.
     "20261212000010_record_skos_concept_foundation.sql",
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes: widens `concept.status` CHECK
+    # with `'deprecated'`, adds nullable `kind_concept_id`/`genre_concept_id` +
+    # indexes to entity tables, backfills deterministic `cpt_*` IDs, and
+    # inserts `HAS_KIND`/`HAS_GENRE` relations where Concepts exist.
+    "20261213000010_record_skos_type_schemes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -866,12 +871,13 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "EntityBindingRefused",
     "IngestStarted",
     "CalibrationRecorded",
-    # SKOS taxonomy (#15781, #15705 Phase 1)
+    # SKOS taxonomy (#15781, #15705 Phase 1 & Phase 3)
     "ConceptSchemeUpserted",
     "ConceptCreated",
     "ConceptUpdated",
     "ConceptSuperseded",
     "ConceptLinked",
+    "EntityKindSet",
 })
 
 
@@ -2095,6 +2101,10 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "ConceptLinked": Mutation(
         SkosMutation("link_concept", table="relation"),
         note="#15781 — SKOS BROADER/RELATED/EXACT_MATCH edge in public.relation",
+    ),
+    "EntityKindSet": Mutation(
+        SkosMutation("set_entity_kind", table="relation"),
+        note="#15783 — set entity kind_concept_id/genre_concept_id + HAS_KIND/HAS_GENRE",
     ),
 }
 
@@ -6100,6 +6110,7 @@ def _op_dispatch_statements(
             # `_record_column_value`).
             patch=True,
         )
+        _inject_kind_concept_columns(table, col_values, columns, only_if_legacy_present=True)
         # ⛔ A RENAME THAT APPLIES NO NAME IS THE SILENT-KEEP DEFECT (#9881).
         #
         # `_patch_statement`'s "a patch with nothing to write is a 0-row no-op by
@@ -7617,7 +7628,157 @@ def _skos_mutation_statements(
             ),
         )]
 
+    if action == "set_entity_kind":
+        entity_id = (
+            record.get("entity_id")
+            or record.get("entityId")
+            or record.get("id")
+            or record.get("key")
+        )
+        entity_label = (
+            record.get("entity_label")
+            or record.get("entityLabel")
+            or record.get("label")
+        )
+        _entity_tables = {
+            "Object": "object",
+            "Subject": "subject",
+            "Point": "point",
+            "Event": "event",
+            "Source": "source",
+        }
+        if not isinstance(entity_id, str) or not entity_id.strip():
+            raise RecordProjectionError("EntityKindSet requires non-empty 'entity_id' / 'id'")
+        if not isinstance(entity_label, str) or entity_label not in _entity_tables:
+            raise RecordProjectionError(
+                f"EntityKindSet invalid entity_label {entity_label!r}"
+            )
+        table = _entity_tables[entity_label]
+        from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+        kcid = record.get("kind_concept_id") or record.get("kindConceptId")
+        if not (isinstance(kcid, str) and kcid.strip()):
+            raw_kind = (
+                record.get("kind")
+                or record.get("objectKind")
+                or record.get("subjectKind")
+                or record.get("pointKind")
+                or record.get("eventKind")
+                or record.get("sourceKind")
+            )
+            kcid = resolve_kind_concept_id(raw_kind, table=table) if isinstance(raw_kind, str) else None
+        gcid = record.get("genre_concept_id") or record.get("genreConceptId")
+        if table == "source" and not (isinstance(gcid, str) and gcid.strip()):
+            raw_genre = (
+                record.get("genre")
+                or record.get("documentKind")
+                or record.get("document_kind")
+            )
+            gcid = resolve_kind_concept_id(raw_genre, table="document") if isinstance(raw_genre, str) else None
+        if not kcid and not (table == "source" and gcid):
+            raise RecordProjectionError(
+                "EntityKindSet requires kindConceptId/kind_concept_id or genreConceptId/genre_concept_id"
+            )
+        stmts: list[Statement] = []
+        set_clauses: list[str] = []
+        update_params: list[Any] = []
+        if kcid:
+            set_clauses.append("kind_concept_id = %s")
+            update_params.append(kcid)
+        if gcid and table == "source":
+            set_clauses.append("genre_concept_id = %s")
+            update_params.append(gcid)
+        if table == "source":
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s)"
+            where_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id)
+            src_subquery = (
+                "(SELECT node_key FROM public.source "
+                "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s) "
+                "ORDER BY node_key COLLATE \"C\" LIMIT 1) src"
+            )
+            src_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id)
+        else:
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
+            where_params = (org_id, graph_id, entity_id)
+            src_subquery = (
+                "(SELECT node_key FROM public.node_identity "
+                "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s) src"
+            )
+            src_params = (org_id, graph_id, entity_label, entity_id)
+        stmts.append(Statement(
+            f"UPDATE public.{table} SET {', '.join(set_clauses)} {where_sql}",
+            (*update_params, *where_params),
+        ))
+        for rel_type, cid_val in (
+            ("HAS_KIND", kcid),
+            ("HAS_GENRE", gcid if table == "source" else None),
+        ):
+            if not cid_val:
+                continue
+            stmts.append(Statement(
+                "INSERT INTO public.relation "
+                "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
+                f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
+                f"FROM {src_subquery}, "
+                "(SELECT node_key FROM public.concept "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
+                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+                "tgt_label, tgt_key, idx) DO NOTHING",
+                (
+                    org_id, graph_id, rel_type, entity_label,
+                    *src_params,
+                    org_id, graph_id, cid_val,
+                ),
+            ))
+        return stmts
+
     raise RecordProjectionError(f"unknown SKOS mutation action {action!r}")
+
+
+_LEGACY_KIND_COLUMN_BY_TABLE: dict[str, str] = {
+    "object": "object_kind",
+    "subject": "subject_kind",
+    "point": "point_kind",
+    "event": "event_kind",
+    "source": "source_kind",
+}
+
+
+def _inject_kind_concept_columns(
+    table: str,
+    col_values: dict[str, Any],
+    columns: Mapping[str, frozenset[str]],
+    *,
+    only_if_legacy_present: bool = False,
+) -> None:
+    """Dual-write deterministic ``kind_concept_id`` / ``genre_concept_id`` (#15783).
+
+    Populates the FK/column from legacy ``*kind`` strings when the journal
+    payload does not already carry ``kindConceptId`` / ``genreConceptId``.
+    Unrecognized non-empty legacy kind strings fall back to ``core:other``.
+    """
+    tbl_cols = columns.get(table, frozenset())
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    if "kind_concept_id" in tbl_cols and not col_values.get("kind_concept_id"):
+        legacy_col = _LEGACY_KIND_COLUMN_BY_TABLE.get(table)
+        if legacy_col and (not only_if_legacy_present or legacy_col in col_values):
+            raw_kind = col_values.get(legacy_col)
+            if isinstance(raw_kind, str) and raw_kind.strip():
+                resolved = resolve_kind_concept_id(raw_kind, table=table)
+                if resolved is not None:
+                    col_values["kind_concept_id"] = resolved
+    if (
+        table == "source"
+        and "genre_concept_id" in tbl_cols
+        and not col_values.get("genre_concept_id")
+        and (not only_if_legacy_present or "document_kind" in col_values)
+    ):
+            raw_genre = col_values.get("document_kind")
+            if isinstance(raw_genre, str) and raw_genre.strip():
+                resolved_genre = resolve_kind_concept_id(raw_genre, table="document")
+                if resolved_genre is not None:
+                    col_values["genre_concept_id"] = resolved_genre
 
 
 def _declared_mutations(
@@ -7779,6 +7940,7 @@ def _declared_mutations(
                 props = {k: v for k, v in props.items() if k != "aliases"}
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused, drop=effect.drop)
+        _inject_kind_concept_columns(node.table, col_values, columns)
         if derived:
             # #13220 — the values the RECORD computes that the JOURNAL does not
             # carry (`object`/`subject` fingerprints, an event's composed vector,

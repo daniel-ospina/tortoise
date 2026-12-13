@@ -15194,6 +15194,8 @@ ROWED_BY_THIS_FOLD = (
     "test_15735_source_canonical_id.py",
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation.
     "test_15781_skos_concept_foundation.py",
+    # #15783 (#15705 Phase 3) — SKOS Type Schemes unification & ontology-aligned hierarchy.
+    "test_15783_skos_type_schemes.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,
     # registered on `core` AND on `tier1` because every subject it guards
     # (`tools/capstone_12186_recall.py`, `docs/evidence/12186-capstone/{README.md,

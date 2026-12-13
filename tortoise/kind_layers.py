@@ -408,3 +408,44 @@ def entity_route(kind: Any) -> str | None:
         return None
     found = sorted(layers)
     return found[0] if len(found) == 1 else None
+
+
+_LAYER_TO_TABLE = {
+    "object": "object",
+    "subject": "subject",
+    "point": "point",
+    "event": "event",
+    "source": "source",
+    "document": "document",
+}
+
+
+def resolve_layer_kind_concept(
+    kind: Any,
+    *,
+    layer: str | None = None,
+    concept_cache=None,
+) -> str | None:
+    """Resolve *kind* on *layer* to a SKOS Concept ID with ``core:other`` fallback."""
+    if not isinstance(kind, str) or not kind.strip():
+        return None
+    table = _LAYER_TO_TABLE.get(layer or "", layer)
+    if concept_cache is not None:
+        from tortoise.skos_kind_resolver import CORE_OTHER_CONCEPT_ID, SCHEME_IDS
+
+        scheme_slug_by_table = {
+            "object": "core:objectTypes",
+            "subject": "core:subjectTypes",
+            "point": "core:pointTypes",
+            "event": "core:eventTypes",
+            "source": "core:sourceTypes",
+            "document": "core:documentGenres",
+        }
+        scheme_slug = scheme_slug_by_table.get(table or "")
+        scheme_id = SCHEME_IDS.get(scheme_slug or "") if scheme_slug else None
+        rec = concept_cache.resolve_kind_or_other(kind, scheme_id=scheme_id, include_deprecated=True)
+        if rec is not None and rec.id != CORE_OTHER_CONCEPT_ID:
+            return rec.id
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    return resolve_kind_concept_id(kind, table=table)
