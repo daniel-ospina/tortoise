@@ -4189,3 +4189,84 @@ class TestTheMcpAbuseHookLeavesTheSharedPool:
         # The op LABEL above is the surface-specific assertion. The pool, the
         # bound and delivery preservation are pinned on the shared seam in
         # ``tests/test_abuse_integration.py`` — not duplicated here.
+
+    def test_the_auth_resolution_rides_the_bounded_auth_lane(self, monkeypatch):
+        """#10720/#16149: BOTH Supabase-hosted resolutions are off the loop and
+        off the shared default executor, in the same pre-`call_next` block as
+        the geo hook.
+
+        * `resolve_oauth_access_token` used to ride `asyncio.to_thread` — the
+          loop's SHARED pool, the mechanism this issue removes — and OAuth is a
+          first-class hosted path (`/mcp` is mounted with
+          `emit_oauth_challenge=True` under tenant auth, so a connector's `oat_`
+          token lands here).
+        * `resolve_api_key` used to be called INLINE, i.e. ON the event loop
+          (#16149): no worker and no bound at all, so one degraded control plane
+          stalled EVERY concurrent request in the process. REST already
+          offloaded the identical call through this same seam
+          (`hosted_api._cp_offload(op="resolve_api_key")`), so the two surfaces
+          now match instead of diverging one line apart.
+
+        Driven through `dispatch` directly: the tenant-mode Supabase branch is
+        not reachable from the mounted app in this suite (`is_supabase_enabled()`
+        is False there, so the app-level tests take the local registry path),
+        and a test that never enters the branch cannot pin it.
+
+        The LANE is asserted (`pool="auth"`) because that is the one thing the
+        shared seam's own pins cannot express: the same seam serves the
+        best-effort hooks on `abuse`, and an auth resolution that landed on THAT
+        pool would let a saturated geo hook consume the capacity authentication
+        needs — the split #10618 exists to keep.
+        """
+        from starlette.requests import Request
+
+        import tortoise.monitoring as mon
+        import tortoise.supabase_control as sc
+        from tortoise import mcp_auth as ma
+
+        org = {"org_id": "org-auth-lane", "key_id": None, "scopes": [],
+               "delegation_depth": None}
+        seen: list[tuple[str, str | None]] = []
+        real = mon.run_control_plane_call
+
+        async def _record(fn, **kwargs):
+            seen.append((kwargs.get("op"), kwargs.get("pool")))
+            return await real(fn, **kwargs)
+
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+        monkeypatch.setattr(sc, "resolve_api_key", lambda cp, tok: dict(org))
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+
+        import tortoise.oauth as oauth_mod
+        monkeypatch.setattr(oauth_mod, "resolve_oauth_access_token",
+                            lambda cp, tok: dict(org))
+
+        async def _call_next(_request):
+            return "REACHED-HANDLER"
+
+        def _request(token: str) -> Request:
+            return Request({
+                "type": "http", "method": "POST", "path": "/mcp/",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+                "query_string": b"",
+            })
+
+        async def _run() -> list:
+            return [
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("tt_auth_lane_key"), _call_next),
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("oat_auth_lane_token"), _call_next),
+            ]
+
+        outcomes = asyncio.run(_run())
+        assert outcomes == ["REACHED-HANDLER", "REACHED-HANDLER"], outcomes
+        assert seen == [("resolve_api_key", "auth"),
+                        ("oauth.resolve_access_token", "auth")], (
+            "both hosted /mcp auth resolutions must ride the bounded control-"
+            f"plane seam on the AUTH lane; ops/pools seen: {seen}. A resolution "
+            "that runs inline blocks the loop; one on `asyncio.to_thread` rides "
+            "the SHARED executor before any handler; and one on the `abuse` "
+            "lane lets a saturated telemetry hook starve authentication "
+            "(#10720/#16149)")

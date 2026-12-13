@@ -1657,6 +1657,42 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                     get_control_plane, is_supabase_enabled, resolve_api_key,
                 )
                 if is_supabase_enabled():
+                    # ⛔ NOTHING IN THIS BLOCK RUNS ON THE EVENT LOOP OR ON THE
+                    # LOOP'S SHARED DEFAULT EXECUTOR (#10720 review P2/P3).
+                    # Both resolutions are sync PostgREST ladders (up to 8
+                    # dependent round trips for a key; three graph reads + an
+                    # org read + an insert + an adopt-read for a MISS on the
+                    # OAuth path), awaited BEFORE ``call_next`` on the same path
+                    # every authenticated `/mcp` request takes.
+                    #
+                    # * ``resolve_api_key`` used to be called INLINE, i.e. ON
+                    #   the loop — the #16149 defect: no worker and no bound at
+                    #   all, so one degraded control plane stalled EVERY
+                    #   concurrent request in the process, ``/health`` included.
+                    #   REST already offloads the identical call through this
+                    #   same bounded seam with ``op="resolve_api_key"``
+                    #   (`hosted_api._cp_offload`), so MCP now matches it
+                    #   instead of diverging one line away.
+                    # * ``resolve_oauth_access_token`` used to ride
+                    #   ``asyncio.to_thread`` — the loop's SHARED pool, exactly
+                    #   the mechanism #10618/#10720 remove. OAuth is a
+                    #   first-class hosted path: `/mcp` is mounted with
+                    #   ``emit_oauth_challenge=True`` under tenant auth, so a
+                    #   connector's ``oat_`` token lands here.
+                    #
+                    # ``pool="auth"`` (not ``abuse``): these are
+                    # AUTH-CRITICAL resolutions, so they belong on the auth lane
+                    # and must NOT consume the best-effort hooks' capacity —
+                    # the two-lane split #10618 made for exactly this reason. A
+                    # bound miss raises ``ControlPlaneOffloadError`` and falls
+                    # into the ``except`` below, which is the SAME retryable 503
+                    # this block has always returned on a resolution failure, so
+                    # the seam changes WHERE the call runs, never what its
+                    # failure means. ``confine_context`` is wrapped per
+                    # submission: the pool thread is process-lifetime.
+                    from tortoise.monitoring import (  # noqa: I001
+                        confine_context, run_control_plane_call,
+                    )
                     if is_oauth:
                         from tortoise.oauth import resolve_oauth_access_token
                         # #10046 review P2: this resolution is no longer read-only.
@@ -1670,18 +1706,24 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                         # event loop — on the loop one degraded control plane
                         # stalls EVERY concurrent request on the process, auth
                         # included. Same offload PRINCIPLE as the geo hook below
-                        # (a worker, not the loop) — though the geo hook is a
-                        # per-request hook and rides the bounded ``abuse`` lane
-                        # since #10720, while this one is a one-off resolution.
+                        # (a worker, not the loop) — but a DIFFERENT LANE: the
+                        # geo hook is a per-request hook on the bounded
+                        # ``abuse`` pool, while this is an auth-critical
+                        # resolution and rides ``auth``.
                         # Safe to thread: the resolver writes no ContextVar (it
                         # returns the dict; the #9192 ScopeVars are applied back
-                        # on the loop by the caller), so the thread's context
+                        # on the loop by the caller), so the worker's context
                         # copy loses nothing.
-                        org = await asyncio.to_thread(
-                            resolve_oauth_access_token,
-                            get_control_plane(), token)
+                        org = await run_control_plane_call(
+                            confine_context(functools.partial(
+                                resolve_oauth_access_token,
+                                get_control_plane(), token)),
+                            op="oauth.resolve_access_token", pool="auth")
                     else:
-                        org = resolve_api_key(get_control_plane(), token)
+                        org = await run_control_plane_call(
+                            confine_context(functools.partial(
+                                resolve_api_key, get_control_plane(), token)),
+                            op="resolve_api_key", pool="auth")
                 else:
                     if is_oauth:
                         org = None
@@ -1750,16 +1792,18 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # belt-and-braces against the REST lane's window, not the removal of
             # a per-call cost on the cold path. What REMAINS is the same-key
             # PATCH on the loop the first time each window opens.
-            # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
-            # ``resolve_api_key`` above is UN-threaded (3+ sequential PostgREST
-            # round trips on the event loop — ``api_keys``, the orgs row, the
-            # ``graphs`` row, plus a lineage read per ancestor; ``monitoring``'s
-            # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
-            # for exactly this reason). Left untouched here — a separate defect,
-            # not a claim of this change — and TRACKED as #16149 (filed by
-            # #16145's review, which is why #10720 closing does not cover it:
-            # #10720 moved the ABUSE hook off the shared executor, while this is
-            # worse — no worker and no bound at all, so it stalls the loop).
+            # ⛔ THE PER-WINDOW LOOP BLOCK THAT USED TO BE DESCRIBED HERE IS
+            # GONE (#10720 review P3): ``resolve_api_key`` — 3+ sequential
+            # PostgREST round trips (``api_keys``, the orgs row, the ``graphs``
+            # row, plus a lineage read per ancestor; ``monitoring``'s seam
+            # docstring counts up to 8) — is now offloaded through the bounded
+            # ``auth`` lane exactly as REST's ``_cp_offload(op="resolve_api_key")``
+            # does, and its OAuth twin with it, so #16149 is delivered by this
+            # change rather than deferred. What REMAINS is the same-key PATCH
+            # BELOW the first time each window opens — still called INLINE, on
+            # the loop, a separate pre-existing defect of this same class
+            # (#16147), deliberately not folded in: it sits inside #10893's
+            # coalescing window, whose release/retry contract needs its own pins.
             # ⛔ BOUND BEFORE THE ``try`` (#10893 review cycle 8, P3): the
             # ``except`` arm below releases the window by ``_key_id``, so an
             # assignment that happened INSIDE the ``try`` would make that arm
