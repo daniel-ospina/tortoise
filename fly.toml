@@ -618,7 +618,8 @@ kill_timeout = 30
   #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
   #    is at least as large as a single graph, and the production pass then
   #    short-circuits with `return False` — no deletes, "nothing to gain by
-  #    sweeping it" (`projection_eviction.py:1662-1668`, in `_run_production_pass`).
+  #    sweeping it" (`projection_eviction.py:1671`, in `_run_production_pass`;
+  #    ⚠️ `:1663` is the OTHER branch, `return True`).
   #    On a MULTI-GRAPH org whose excess no one graph can absorb the write is
   #    therefore STILL REFUSED; that is the recorded production shape (#15914,
   #    OPEN — its four-graph drain is what closes it).
@@ -626,13 +627,17 @@ kill_timeout = 30
   #    ⛔ THE CONVERSE IS THE LOAD-BEARING ONE, because it is what a pass DOES:
   #    when ONE graph is larger than the excess, `shed_target_mb` returns the
   #    graph's TARGET, `size - excess` (`projection_eviction.py:512`), and
-  #    `make_room` evicts until the graph measures at or under it (`:731`).
+  #    `make_room` evicts until the graph measures at or under it (docstring
+  #    `:733`, loop exit `:934`).
   #    ⛔ THE BYTES REMOVED ARE THE EXCESS, NOT the target — the function's own
   #    contract says so (`:427-428`: "Returns the graph's own target in MB ⛔ NOT
   #    the amount to shed, which is ``graph_mb - target``"), so a 161 MB graph
-  #    against a 60 MB excess is deleted down to ~101 MB: up to 60 MB of nodes,
-  #    not 101. Arming is therefore not inert on a single-graph-over-excess org
-  #    — it is destructive there, by design, once.
+  #    against a 60 MB excess is deleted DOWN TOWARD ~101 MB: up to 60 MB of
+  #    nodes, not 101. ⚠️ One invocation is bounded (`DEFAULT_PASSES = 4` x
+  #    `DEFAULT_BATCH = 250`, `:708-712`, under a 4 s budget), so reaching the
+  #    target may take MORE THAN ONE write if the nodes are small — what is
+  #    certain is the direction and the ceiling. Arming is therefore not inert on
+  #    a single-graph-over-excess org — it is destructive there, by design.
   #  * the sweep acts on `proj.graph_name`, and which graph is canonical is
   #    #15138's open P0 ("establish which graph is canonical … before the meter,
   #    sweep and eviction trust a name"). That blocker is OPEN as of this
