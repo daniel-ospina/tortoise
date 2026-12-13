@@ -1587,6 +1587,9 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
         successor = props.get("superseded_by")
         return {"content": props.get("content") or "",
                 "kind": props.get("pointKind") or "",
+                "sessionId": (_safe_session_tag(props.get("sessionId"))
+                              or _safe_session_tag(props.get("session_id"))),
+                "claimClass": props.get("claimClass"),
                 "status": props.get("status") or "",
                 "outdated": props.get("outdated"),
                 "isClosed": props.get("isClosed"),
@@ -53906,23 +53909,32 @@ class TortoiseSDK:
             except Exception as e:
                 _logger.warning("recency weighting failed (%s) — plain RRF", e)
 
+        checked_residents: set[str] | None = None
         if (_record_point_ids and result_ids
-                and (expanded_kinds or (not include_terminal and len(result_ids) > limit))):
+                and (expanded_kinds or (len(result_ids) > limit
+                                        and (not include_terminal or claim_class is not None)))):
             # An update to a resident Point may be newer than the journal.
             # Check the kind and lifecycle we'll serve before cutting the page.
             # Only missing IDs keep the record's own kind verdict.
             try:
+                class_column = ", n.claimClass" if claim_class is not None else ""
                 resident_rows = graph.ro_query(
                     "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, n.pointKind, "
-                    f"{_terminal_expression('n.status')}",
+                    f"{_terminal_expression('n.status')}{class_column}",
                     params={"ids": result_ids}, timeout=_leg_budget_ms,
                 ).result_set
                 resident = {row[0] for row in resident_rows}
-                allowed = {pid for pid, current_kind, ended in resident_rows
-                           if (not expanded_kinds or current_kind in expanded_kinds)
-                           and (include_terminal or not ended)}
+                # The same node has to satisfy every filter. Different nodes
+                # sharing an ID can carry different kinds and claim classes.
+                allowed = {
+                    row[0] for row in resident_rows
+                    if (not expanded_kinds or row[1] in expanded_kinds)
+                    and (include_terminal or not row[2])
+                    and (claim_class is None or _claim_class.normalize(row[3]) == claim_class)
+                }
                 result_ids = [pid for pid in result_ids if pid in allowed or (
                     pid not in resident and (not expanded_kinds or pid in _record_point_ids))]
+                checked_residents = resident
             except Exception:
                 _logger.warning("Could not check resident Point filters", exc_info=True)
         elif (kind or _kinds) and expanded_kinds and query is not None and result_ids:
@@ -53992,11 +54004,11 @@ class TortoiseSDK:
                     traversal_path,
                 )
 
-        def cold_point_rows(graph_rows):
+        def cold_point_rows(graph_ids):
             # Use a successful filter read to establish absence. A timeout
             # cannot tell us whether a newer graph value supersedes the record.
             if _record_point_ids:
-                resident_ids = {row[0] for row in graph_rows}
+                resident_ids = set(graph_ids)
                 for pid in result_ids:
                     if pid in _record_point_ids and pid not in resident_ids and pid in _text_props:
                         yield pid, _text_props[pid]
@@ -54024,8 +54036,10 @@ class TortoiseSDK:
                     ).result_set
                 if _record_point_ids:
                     status_excluded_ids = {pid for pid, status in status_rows if status in excluded}
-                    status_excluded_ids |= {pid for pid, props in cold_point_rows(status_rows)
-                                            if props.get("status") in excluded}
+                    status_excluded_ids |= {
+                        pid for pid, props in cold_point_rows(row[0] for row in status_rows)
+                        if props.get("status") in excluded
+                    }
                 else:
                     status_excluded_ids = {row[0] for row in status_rows}
                 if status_excluded_ids:
@@ -54066,17 +54080,22 @@ class TortoiseSDK:
             _wanted = claim_class
             try:
                 claim_classes = _claim_class.classes_for_ids(graph, result_ids)
-                result_ids = [
-                    pid for pid in result_ids
-                    if _wanted in (claim_classes.get(pid)
-                                   or frozenset({_claim_class.DEFAULT}))
-                ]
             except Exception:
                 _logger.warning(
-                    "claim-class filter failed — pass-through, without the "
-                    "class annotation", exc_info=True)
-                claim_classes = {}
+                    "claim-class lookup failed — no class annotation", exc_info=True)
                 _claim_classes_ok = False
+            # On timeout the earlier check has already filtered residents.
+            # Its ID set still distinguishes cold hits from unmarked residents.
+            known_residents = claim_classes.keys() if _claim_classes_ok else checked_residents
+            if known_residents is not None:
+                for pid, props in cold_point_rows(known_residents):
+                    marker = _claim_class.normalize(props.get(_claim_class.PROP))
+                    claim_classes[pid] = frozenset({marker})
+            result_ids = [
+                pid for pid in result_ids
+                if (not _claim_classes_ok and pid not in claim_classes)
+                or _wanted in (claim_classes.get(pid) or frozenset({_claim_class.DEFAULT}))
+            ]
 
         # 5d-bis (#4509). Apply the OPT-IN turn-echo exclusion at the SAME
         #     pre-truncation seam as exclude_status (#898): a caller that names
@@ -54099,7 +54118,7 @@ class TortoiseSDK:
                 ).result_set
                 echo_rows = [*echo_rows, *(
                     (pid, props.get("pointKind"), props.get("content"))
-                    for pid, props in cold_point_rows(echo_rows)
+                    for pid, props in cold_point_rows(row[0] for row in echo_rows)
                 )]
                 echo_ids = {
                     row[0] for row in echo_rows
@@ -54709,6 +54728,8 @@ class TortoiseSDK:
 
         # 7. Fetch entity content in BATCH (not N+1)
         entity_data: dict[str, dict] = {}
+        filtered_residents: set[str] = set()
+        check_hydrated_class = bool(_record_point_ids and _claim_class_applies)
         # #13103: a FAILED batch fetch is not a fault-in — see the `except` below.
         _graph_fetch_failed = False
         try:
@@ -54792,6 +54813,8 @@ class TortoiseSDK:
                 # lifecycle with the content even if optional decoration fails.
                 _lifecycle_cols = (", n.status, n.outdated, n.isClosed, n.pipelineSlot"
                                    if _record_points else "")
+                if check_hydrated_class:
+                    _lifecycle_cols += ", n.claimClass"
                 rows = _gq(
                     "MATCH (n:Point) WHERE n.id IN $ids "
                     "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
@@ -54812,6 +54835,15 @@ class TortoiseSDK:
                 edge_sids: dict[str, list[str]] = {}
                 for row in rows:
                     pid = row[0]
+                    if check_hydrated_class and (
+                        _claim_class.normalize(row[_prov_q + 8]) != claim_class
+                        or (expanded_kinds and row[2] not in expanded_kinds)
+                    ):
+                        # A refill can race the class lookup. Only hydrate
+                        # matching rows of a mixed fan-out, and never fault
+                        # a resident ID back in from its older record.
+                        filtered_residents.add(pid)
+                        continue
                     entity_data[pid] = {
                         "content": row[1],
                         "kind": row[2],
@@ -54829,7 +54861,7 @@ class TortoiseSDK:
                     if _record_points:
                         entity_data[pid] |= dict(zip(
                             ("status", "outdated", "isClosed", "pipelineSlot"),
-                            row[_prov_q + 4:], strict=True))
+                            row[_prov_q + 4:_prov_q + 8], strict=True))
                     # #8658: verbatim provenance — PRESENT-ONLY, exactly like
                     # the row's other optional fields. A falsy ``at``-style
                     # empty quote and a null ``source_turn_id`` (FalkorDB
@@ -55064,6 +55096,9 @@ class TortoiseSDK:
             # "content is empty" would relabel a whole degraded page as served
             # from the record. Nothing was served from the record here.
             _graph_fetch_failed = True
+            if check_hydrated_class and status_trace is not None:
+                status_trace.append(_trace_entry(
+                    "point_content", ran=False, degraded=True, reason="query_failed", count=0))
 
         # 7.2. THE FAULT-IN (#13103) — hits the window demoted, read back from the
         #      RECORD. `SEARCH-ARCHITECTURE.md` §9.1: a `db.idx.fulltext` index
@@ -55077,7 +55112,8 @@ class TortoiseSDK:
         #      is empty is `#5090`'s Q2 defect at the answer surface — "we served
         #      this" and "we cannot see this" must not share a wire shape.
         if not _graph_fetch_failed:
-            _missing = [pid for pid in result_ids if pid not in entity_data]
+            _missing = [pid for pid in result_ids
+                        if pid not in entity_data and pid not in filtered_residents]
             if _missing:
                 # `|=` rather than `.update(`: the union keeps this a plain dict
                 # merge at the call site (`_fault_in_missing` returns a mapping),
@@ -55152,6 +55188,11 @@ class TortoiseSDK:
             state_status = point_state.get(pid, {}).get("status")
             hit_status = state_status or pt.get("status", "")
             if entity_type == "point":
+                if check_hydrated_class and _graph_fetch_failed:
+                    continue
+                if (_claim_class_applies and pt.get("residency") == "faulted-in"
+                        and _claim_class.normalize(pt.get(_claim_class.PROP)) != claim_class):
+                    continue
                 if exclude_status and (state_status in exclude_status
                                        or pt.get("status") in exclude_status):
                     continue

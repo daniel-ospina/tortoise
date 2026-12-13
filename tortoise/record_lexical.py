@@ -611,12 +611,14 @@ def text_statement(
         tail.append(f"coalesce({created}, '') DESC")
     tail.append(f"coalesce({key_column}, '') DESC")
     # The SDK can hydrate an evicted Point from this same scoped snapshot.
-    # Project only the display and lifecycle fields, never vectors or raw props.
+    # Keep the identity values typed so the SDK can reject non-string tags.
+    # Select individual properties only, never vectors or the raw props map.
     detail = ""
     if include_point_props and entity_type == "point":
         detail = (", t.content, t.point_kind, t.status, t.outdated, "
                   "t.props->'isClosed', t.props->>'pipelineSlot', "
-                  "t.props->>'superseded_by'")
+                  "t.props->>'superseded_by', t.props->'claimClass', "
+                  "t.props->'sessionId', t.props->'session_id'")
     sql = (
         f"SELECT {key_column} AS key, {score} AS score{detail} "
         f"FROM public.{table} AS t "
@@ -758,7 +760,8 @@ def text_search(
         if point_props is not None and entity_type == "point":
             point_props[str(key)] = dict(zip(
                 ("content", "pointKind", "status", "outdated", "isClosed",
-                 "pipelineSlot", "superseded_by"), row[2:], strict=True))
+                 "pipelineSlot", "superseded_by", "claimClass", "sessionId",
+                 "session_id"), row[2:], strict=True))
         out.append((str(key), float(score or 0.0)))
     return out
 

@@ -211,6 +211,7 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
 
     from tests.test_13989_eviction_arming import _by_node_count, _fold
     from tools.projection_eviction_shadow import _unwind_create
+    from tortoise import claim_class, projection
     from tortoise.extractor_v2 import search_graph
     from tortoise.projection_eviction import _open_record_probe, make_room
     from tortoise.record_projection import replay
@@ -227,12 +228,16 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
     needle = "dhow nungwi charter canvas"
     residents = [{"id": f"warm{i}", "content": "dhow sailing"}
                  for i in range(DEFAULT_POOL_SIZE)]
-    points = [*residents, {"id": "cold", "content": needle}]
+    cold_point = {"id": "cold", "content": needle, "claimClass": "derived", "session_id": "SS11"}
+    points = [*residents, cold_point]
     with closing(_sdk(tenant)) as sdk:
         sdk._bind_record_tenant(*tenant)
         proj = sdk._get_proj()
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
-                       "pointKind:'claim', status:'live'})", points)
+                       "pointKind:'claim', status:'live'})", residents)
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', status:'live', claimClass:r.claimClass, "
+                       "session_id:r.session_id})", [cold_point])
         # A graph-only closure may be newer than the last journal snapshot.
         lag = {"id": "lag", "content": "charter charter availability"}
         _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
@@ -251,7 +256,8 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             prior = {"id": "prior", "content": "charter charter charter"}
             # The record still matches the claim filter and the transcript
             # prefix, while the projection now carries a live decision.
-            older = {**changed, "content": "[user] canvas canvas quay", "status": "draft"}
+            older = {**changed, "content": "[user] canvas canvas quay", "status": "draft",
+                     "claimClass": "derived", "session_id": "stale"}
             cold_hits = [
                 {"id": "sess_t0", "pointKind": "event", "content": "skiff skiff dinghy dinghy"},
                 {"id": "sess_t1", "content": "[user] skiff skiff"},
@@ -259,6 +265,11 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
                 {"id": "other_t0", "pointKind": "event", "content": "[user] skiff"},
                 {"id": "draft", "status": "draft", "content": "mooring mooring"},
                 {"id": "withdrawn", "status": "retracted", "content": "ballast ballast"},
+                {"id": "logbook", "content": "logbook logbook", "claimClass": "derived",
+                 "sessionId": "SS12", "session_id": "older"},
+                {"id": "logentry", "content": "logbook", "sessionId": "bad] tag",
+                 "session_id": "SS13"},
+                {"id": "SS14_t9", "content": "compass", "sessionId": 42},
             ]
             events = [{"type": "PointAdded", "ts": "2026-12-13T00:00:00Z",
                        "id": p["id"], "point": {"pointKind": "claim", "status": "live",
@@ -269,6 +280,14 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
             conn.commit()
 
+        def claim_hits(text, wanted, **options):
+            rows = sdk._tortoise_fts_query(text, claim_class=wanted, limit=1,
+                                           _lexical_only=True, **options)
+            return [(row["id"], row.get("claim_class"), row.get("sessionId")) for row in rows]
+
+        before = claim_hits("nungwi", "derived")
+        assert before == [("cold", "derived", "SS11")]
+        assert claim_hits("nungwi", "asserted") == []
         probe, close = _open_record_probe(*tenant)
         try:
             sweep = make_room(proj, target_mb=len(residents) + 3, measure=_by_node_count(proj, 1),
@@ -276,6 +295,17 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             assert sweep.removed == 1, sweep.as_dict()
         finally:
             close()
+
+        # Explicit identity and provenance survive eviction. A higher-ranked
+        # hit of the other class must not consume the only slot.
+        assert (claim_hits("nungwi", "derived"), claim_hits("nungwi", "asserted")) == (before, [])
+        top = sdk._tortoise_fts_query("logbook", limit=1, _lexical_only=True)
+        assert top[0]["id"] == "logbook" and "claim_class" not in top[0]
+        assert claim_hits("logbook", "derived") == [("logbook", "derived", "SS12")]
+        assert claim_hits("logbook", "asserted") == [("logentry", "asserted", "SS13")]
+        assert claim_hits("compass", "asserted") == [("SS14_t9", "asserted", "")]
+        assert claim_hits("quay", "asserted") == [("sess_t7", "asserted", "")]
+        assert claim_hits("quay", "derived") == []
 
         # The graph can fill even the candidate pool with partial matches.
         warm = run_fts_query(proj.g, query, entity_type="point", limit=len(residents))
@@ -328,21 +358,59 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # A filter timeout still leaves the SDK able to hydrate current graph
         # values. A newer draft turn must not leak through either exclusion.
         with monkeypatch.context() as stalled:
-            graph_type = type(proj.g)
-            normal_query = graph_type.query
+            dispatch = projection._dispatch_decided
 
-            def fail_filter(graph, statement, *args, **kwargs):
-                if "statuses" in (kwargs.get("params") or {}) or "n.pointKind, n.content" in statement:
+            def fail_filter(graph, verb, statement, *args, **kwargs):
+                if ("statuses" in (kwargs.get("params") or {})
+                        or "n.pointKind, n.content" in statement or "coalesce(n.claimClass" in statement):
                     raise TimeoutError("filter read unavailable")
-                return normal_query(graph, statement, *args, **kwargs)
+                return dispatch(graph, verb, statement, *args, **kwargs)
 
-            stalled.setattr(graph_type, "query", fail_filter)
+            stalled.setattr(projection, "_dispatch_decided", fail_filter)
             stalled.setattr("tortoise.search_engine.fetch_point_epistemic_state",
                             lambda *args, **kwargs: {})
             assert first("quay", exclude_status=["draft"],
                          exclude_turn_echo_session="sess") == ["sess_t7"]
             assert (first("harbor", exclude_status=["draft"]),
                     first("harbor", exclude_turn_echo_session="sess")) == ([], [])
+            assert claim_hits("nungwi", "asserted") == []
+            after_timeout = claim_hits("logbook", "asserted")
+            assert claim_hits("canvas", "derived") == [("cold", None, "SS11")]
+
+        # A refill can race the read. Never attach the record's older class
+        # to the graph content that arrived after the class lookup.
+        with monkeypatch.context() as refill:
+            lookup = claim_class.classes_for_ids
+
+            def refill_after_lookup(graph, ids):
+                classes = lookup(graph, ids)
+                _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                               "pointKind:'decision', status:'live'})",
+                               [{"id": "logbook", "content": "logbook resident"}])
+                return classes
+
+            refill.setattr(claim_class, "classes_for_ids", refill_after_lookup)
+            after_refill = claim_hits("logbook", "derived")
+        assert (after_timeout, after_refill) == ([("logentry", None, "SS13")], [])
+        assert claim_hits("logbook", "asserted") == [("logbook", "asserted", "")]
+        _unwind_create(proj, "UNWIND $rows AS r CREATE (:Point {id:r.id, content:r.content, "
+                       "pointKind:'claim', status:'live', claimClass:'derived', sessionId:'SS15'})",
+                       [{"id": "logbook", "content": "logbook derived"}])
+        assert claim_hits("logbook", "derived") == [("logbook", "derived", "SS15")]
+        assert claim_hits("logbook", "asserted") == [("logbook", "asserted", "")]
+        # No single resident is both asserted and a claim. The eligible
+        # record-only runner-up must get the slot.
+        combined = claim_hits("logbook", "asserted", kind="claim")
+        with monkeypatch.context() as stalled:
+            def fail_content(graph, verb, statement, *args, **kwargs):
+                if "OPTIONAL MATCH (sess:Session)" in statement:
+                    raise TimeoutError("Point contents unavailable")
+                return dispatch(graph, verb, statement, *args, **kwargs)
+
+            stalled.setattr(projection, "_dispatch_decided", fail_content)
+            status = {}
+            assert claim_hits("quay", "asserted", read_status_out=status) == []
+        assert (combined, status["status"]) == ([("logentry", "asserted", "SS13")], "degraded")
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
         assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
         history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}
