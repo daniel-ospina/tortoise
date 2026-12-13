@@ -12457,9 +12457,14 @@ class FalkorProjection(
 
         concepts_meta: dict[str, dict] = {}
         raw_tagged: list[tuple[int, str, str, str]] = []
+        _hint_types = frozenset({"ConceptCreated", "ConceptUpdated", "EntityTagged"})
         for seq, raw_ev in enumerate(events):
             if not isinstance(raw_ev, dict):
                 continue
+            if raw_ev.get("type") not in _hint_types:
+                pt = raw_ev.get("point")
+                if not isinstance(pt, dict) or pt.get("type") not in _hint_types:
+                    continue
             ev = self._norm(raw_ev)
             t = ev.get("type")
             if t == "ConceptCreated":
