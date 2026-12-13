@@ -557,7 +557,10 @@ def test_cli_off_then_on_round_trip(cli):
     assert "now records Tortoise sessions on this machine" not in on.stdout, (
         "the recorder is installed but the per-machine opt-in is closed — the "
         "verb must not claim recording")
-    assert "recorder is installed on this machine" in on.stdout
+    # The LOCATION phrasing is not the subject of this test (it names the
+    # project dir for Claude's project-scoped seam, #16017); "installed" and
+    # "not recording" are.
+    assert "recorder is installed" in on.stdout
     assert "TORTOISE_CAPTURE=1" in on.stdout
 
     off = run("record", "off", "--harness", "claude")

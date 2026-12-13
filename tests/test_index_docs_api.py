@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("TORTOISE_ENCRYPTION_KEY",
@@ -818,7 +819,13 @@ def test_null_kind_source_not_counted(client, tmp_path, monkeypatch,
 def test_unset_base_fails_closed(client, tmp_path, monkeypatch):
     """TORTOISE_INGEST_BASE_DIR unset ⇒ honest job failure, NO writes
     (fail-closed — the endpoint is tenant-reachable; the ingest_dir_is_safe
-    'any absolute path when unset' leniency does not apply here)."""
+    'any absolute path when unset' leniency does not apply here).
+
+    #16026: the job body no longer names the switch — a hosted tenant cannot set
+    it, so the name is a server-configuration fact, not a remedy. It carries a
+    quotable ``err_<12hex>`` instead, and the switch name (with the operational
+    detail) is in the server log beside that same ref.
+    """
     _provision(client.db_path, org_id=client.org_id)
     monkeypatch.delenv("TORTOISE_INGEST_BASE_DIR", raising=False)
     entries, blobs = _mk_files("docs/README.md")
@@ -834,7 +841,8 @@ def test_unset_base_fails_closed(client, tmp_path, monkeypatch):
     monkeypatch.setattr(GitHubDocsIndexer, "_get_client", _fake_get_client)
     r = client.tc.post("/v1/index/docs", json={"org": "acme"})
     body = _poll_until(client.tc, r.json()["job_id"], "failed")
-    assert "TORTOISE_INGEST_BASE_DIR" in body["error"]
+    assert "TORTOISE_INGEST_BASE_DIR" not in body["error"], body
+    assert re.search(r"err_[0-9a-zA-Z]+", body["error"]), body
     assert body["documents_indexed"] == 0
     assert _docs_count(client) == 0
     state = client.tc.get("/v1/onboarding/state").json()["onboarding"]

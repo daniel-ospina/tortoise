@@ -102,6 +102,17 @@ restores). `llm-escalate` = the SHIPPED DEFAULT from this change. `jev` = the op
 
 ## The number that decides the ship
 
+⛔ **The `jev` column below is NOT reproducible from the current tree.** It records what
+`--mechanism jev` did under the RETIRED wiring (`classify_decider`, 2-of-3 self-consistency, no
+Stage-2 confirm — hence `240 calls` = 80 pairs × 3 rounds). `#15834` changed `--mechanism jev` to
+build `s2_decision_seam.dispatch_decider` (1-shot `nli_choose`, `confirms_on_write=False`) with no
+escalate slot, so `connection_dispatch._ask` now returns `held` for every
+`contradiction`/`replacement`: **`jev` writes zero NANDs here and spends ~80 calls, not 240.**
+The `none` and `llm-escalate` columns are unaffected. The re-measured matrix — including the
+`post-fix` and Stage-2 arms — is in `evals/claim-relations/README.md` §"Jev Stage-1 + Stage-2
+Confirmation Matrix"; re-run `replay.py --mechanism jev` to replace this column rather than reading
+it as current.
+
 | configuration | spurious written, **counted** (of 90) | spurious written, `graph_only` (of 11) | legitimate written (of 30) | spend on this population |
 |---|---|---|---|---|
 | `none` (pre-`#15629`) | **0** | 0 | 0 | free |

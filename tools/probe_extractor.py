@@ -155,6 +155,11 @@ UNDESCRIBED_CORE_KINDS = frozenset({
     # lane's), and claiming it described while `CORE_SEMANTICS` carries no row
     # would be the silent narrowing this sized exception exists to prevent.
     "outcome",
+    # #14936 (owner ruling 2026-12-12) promoted `rule` to a core Object kind.
+    # Undescribed here for the same reason: the confusable-kind hints
+    # (`standard`, `agreement`, `workflow`) are rubric authoring, not a
+    # vocabulary guard's job.
+    "rule",
 })
 NEAR_MISS_ENTITY_KINDS = (
     "product-strategy:useCase, product-strategy:userJourney, "

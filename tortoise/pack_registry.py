@@ -72,7 +72,8 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
     # like the rest of the §5 object vocabulary. #2727 aligned this set with
     # ONTOLOGY §5 and extractor_v2.CORE_OBJECT_KEYS — the three-way diff is now
-    # empty (17 kinds each). `tag` was the other silent omission; both were
+    # empty (18 kinds each; 17 at #2727, then `rule` at #14936). `tag` was the
+    # other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
     # `agent` left this set in #15707 (owner ruling 2026-12-09, 4C): it is an
@@ -112,6 +113,14 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # untouched by this row — no shipped pack declares `outcome` as a KIND, so
     # this reservation collides with nothing.
     "outcome",
+    # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` — an atomic,
+    # durable operational directive or invariant governing how people, teams, or
+    # systems act (distinct from `core:standard`, a formalized specification or
+    # benchmark). It was reachable only as the `agent-ops` pack's `rule`, so a
+    # business/operating-model source could not name it without installing the
+    # agent pack. `agent-ops:rule` is retired into it (#2786 canonical name
+    # uniqueness) and its stored rows stay readable via LEGACY_KIND_ALIASES below.
+    "rule",
 })
 
 CANONICAL_EVENT_KINDS = frozenset({
@@ -403,6 +412,19 @@ LEGACY_KIND_ALIASES: dict[str, tuple[str, ...]] = {
     "component": ("product-strategy:architecture", "architecture"),
     "product-strategy:component": ("product-strategy:architecture",
                                    "architecture"),
+    # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` is promoted
+    # to a core Object kind and the `agent-ops` pack's `rule` objectKind is
+    # retired into it (#2786 — a bare name has one canonical identity, and a pack
+    # that declares a core-owned name is dropped with the whole pack). Rows
+    # already stored as `agent-ops:rule` are NOT rewritten; BOTH current
+    # spellings are listed under both keys, for the same load-bearing reason as
+    # `component` above: a stored row carries either form, and the
+    # bare-name ↔ namespaced-name equivalence is built from the DECLARED kinds
+    # BEFORE this table is applied, so an alias spelling this table does not name
+    # in its own right never joins the class, and one kind read two ways answers
+    # NARROWER through one spelling.
+    "rule": ("agent-ops:rule",),
+    "core:rule": ("agent-ops:rule",),
 }
 
 # kindDefs value keys (R6 §3.1/§3.5)

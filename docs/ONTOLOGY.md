@@ -1,17 +1,17 @@
 ---
-title: "Tortoise — Canonical Ontology v3.44"
+title: "Tortoise — Canonical Ontology v3.45"
 type: data
 domain: data
 status: live
 created: 2026-08-05
-updated: 2026-12-10
+updated: 2026-12-12
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.44
+# Tortoise — Canonical Ontology v3.45
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -575,6 +575,11 @@ outcome                         # the REALISED end state — what actually chang
                                 # (one measurement: a number, not a change). You can move an
                                 # indicator WITHOUT an outcome, which is why business
                                 # architecture keeps the word.
+rule                            # an atomic, durable operational directive or invariant
+                                # governing how people, teams, or systems act (distinct from
+                                # `core:standard`, which is a formalized specification or
+                                # benchmark). Encompasses principles and actionable policy
+                                # clauses.
 ```
 
 > **Problem family:** `Problem` = a deviation between actual and desired state (anchored in a core `standard`, SLO/target, or declared need). Packs subclass it (`dev:bug` — code deviates from expected behavior; `dev:incident` — a service deviates from its SLO/standard; `product-strategy:customerProblem` — an unmet customer need) and `risk` is its potential form — a dev `risk` POINT (claim) that a problem may occur; when the problem materializes, the claim point is superseded/deprecated and the materialized `bug`/`incident` Object carries the state (Point supersession is Point→Point; Object creation is separate).
@@ -583,7 +588,7 @@ outcome                         # the REALISED end state — what actually chang
 >
 > **The commitment-state kinds carry two orthogonal fields.** `status` is the claim **lifecycle** (§4.0) — whether the node is promoted for use. `goalState` is the goal's **achievement** state — the closed vocabulary in §4.0. `guideline` is **not** an achievement: whether a goal is directional is a question about **priority**, which has no design yet. The two must not be conflated: a goal that reads `status='met'` is a lifecycle violation, and `goalState` is never `draft`/`live`. Because a **draft Point that is only ever a TARGET is EP-inert** while convergence is still reported, a `goal`-kind **Point** created without an explicit status is **born live** — a goal that can never influence a verdict must not be creatable by default. The canonical representation of a goal remains an **Object**; the born-live rule is the legacy-Point-leg safety net.
 >
-> **Legacy extraction subset:** the Phase-2 entity stage in `tortoise/extractor.py` (`_OBJECT_KIND_VOCAB`) intentionally supports a narrower 13-kind subset only — it omits the four commitment-state kinds, which are extraction surfaces of `extractor_v2.CORE_OBJECT_KEYS`; the legacy path collapses any that still appear to `other`. `indicator` and `outcome` ARE in that 13-kind subset, so the omission set stays exactly the four commitment-state kinds. A core Object kind added later belongs in this subset too, or it silently widens the documented gap.
+> **Legacy extraction subset:** the Phase-2 entity stage in `tortoise/extractor.py` (`_OBJECT_KIND_VOCAB`) intentionally supports a narrower 14-kind subset only — it omits the four commitment-state kinds, which are extraction surfaces of `extractor_v2.CORE_OBJECT_KEYS`; the legacy path collapses any that still appear to `other`. `indicator`, `outcome` and `rule` ARE in that 14-kind subset, so the omission set stays exactly the four commitment-state kinds. A core Object kind added later belongs in this subset too, or it silently widens the documented gap.
 
 ### Event Kind Vocabulary (core)
 
@@ -705,7 +710,7 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 
 | Parent | Core subclasses |
 |--------|-----------------|
-| Object | Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome |
+| Object | Project, WorkItem, Problem, tag, user, skill, tool, workflow, agreement, standard, other, strategy, plan, goal, target, indicator, outcome, rule |
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
 | Subject | organization, team, role, legalPerson, naturalPerson, agent |
 

@@ -266,16 +266,31 @@ class TestNearMissRetrySignal:
         expectations derive from the AMBIENT manifest (agent-ops extraction
         enforcement.kinds rule: retry) + the near-miss structure in the
         real compiled index. A future manifest edit that removes either
-        fails with a clear message instead of an opaque stat mismatch."""
+        fails with a clear message instead of an opaque stat mismatch.
+
+        #14936: `rule` is a CORE kind now, so the index entry is `core:rule`
+        and the near-miss pair it drives moved to
+        `value_extractor.CORE_KIND_NEAR_MISSES`. The pack still declares the
+        level under the bare core name, so BOTH spellings must resolve retry —
+        `agent-ops:rule` exercises the #2030 declaring-pack branch (the
+        namespaced-local-name form) and `core:rule` is the production index
+        spelling.
+        """
         from tortoise.enforcement import resolve_enforcement
         from tortoise.value_extractor import compile_kind_index_spec
-        assert resolve_enforcement(kind="agent-ops:rule") == "retry", \
-            "TestNearMissRetrySignal needs the installed agent-ops pack to " \
-            "declare extraction.enforcement.kinds rule: retry"
+        for spelling in ("rule", "core:rule", "agent-ops:rule"):
+            assert resolve_enforcement(kind=spelling) == "retry", (
+                f"TestNearMissRetrySignal needs the installed agent-ops pack to "
+                f"declare extraction.enforcement.kinds rule: retry (missing for "
+                f"{spelling!r})")
         spec = compile_kind_index_spec()
-        assert "agent-ops:rule" in spec and "core:standard" in spec, \
+        assert "core:rule" in spec and "core:standard" in spec, \
             "TestNearMissRetrySignal needs the rule↔standard near-miss " \
             "pair in the compiled kind index"
+        assert spec["core:rule"]["nearMisses"], (
+            "#14936: the rule↔standard near-miss pair must reach the index, or "
+            "the retry level it drives is declared-but-inert (the rerank and "
+            "its near_miss_retries signal fire only on a DECLARED pair)")
 
     def test_rerank_chosen_agent_ops_rule_records_near_miss_retry(self):
         """rule↔standard tie (one-sided nearMiss — rule declares standard)
@@ -312,6 +327,25 @@ class TestNearMissRetrySignal:
         assert a["mode"] == "rerank"
         assert out["stats"]["assigned_rerank"] == 1
         assert out["stats"].get("near_miss_retries") == 1  # seam fired
+
+    def test_the_real_index_carries_the_promoted_rule_near_miss_pair(self):
+        """#14936: the COMPILED index — not a fixture — must carry the pair the
+        promotion moved off the pack kindDef.
+
+        This is the half the fixture-based tests cannot cover: they build their
+        own spec, so they would stay green if `CORE_KIND_NEAR_MISSES` were
+        deleted and `core:rule` reached the index with no near-miss at all —
+        which is exactly the state that makes the pack's `rule: retry`
+        declared-but-inert (`_near_miss_rerank` fires only on a declared pair).
+        """
+        from tortoise.value_extractor import compile_kind_index_spec
+        spec = compile_kind_index_spec()
+        index = KindIndex.build(spec, encoder=KeywordEncoder(), persist=False)
+        assert index.near_misses("core:rule") == {"core:standard"}
+        # one-sided by design: `rule` declares its confusable `standard`, never the
+        # reverse (a mutual pair routes the tie to the LLM tail instead of reranking
+        # — see `test_mutual_near_miss_tie_goes_to_tail_without_recording`).
+        assert index.near_misses("core:standard") == set()
 
     def test_classifier_never_re_attempts_encode(self):
         """The classifier is NOT the retry consumer: one classify pass = one
