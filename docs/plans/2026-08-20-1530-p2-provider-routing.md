@@ -81,6 +81,14 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > single-lane pre-flight probe still aborts on it. Live pins:
 > `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402
 > test beside it.
+>
+> ⚠️ This note also governs the **heading above** ("failover triggers only on
+> the TRANSIENT class") and the `is_fatal` one-liner lower in this decision
+> (`# True → M3 aborts immediately, P2 never fails over`): both are the ORIGINAL
+> decision and are kept as written for the audit trail, but the shipped gate is
+> `is_fatal(e) and not is_billing_exhausted(e)`, so the billing half (bare 402 +
+> key-limit 403) fails over and the TRANSIENT **and** UNKNOWN classes fail over
+> exactly as before.
 
 `RoutingModel.complete()`: try primary; classify the exception:
 
@@ -91,7 +99,7 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 
 ### D5 — No flip-flop
 
-- **Per-extraction stickiness:** one `RoutingModel` instance per `extract_session_v2` call (the v2 pipeline already passes one model object through S1–S4). Once a call fails over, `last_route` flips to the fallback and **stays** there for the rest of that extraction — forward-only, never back mid-extraction.
+- **Per-extraction stickiness:** one `RoutingModel` instance per `extract_session_v2` call (the v2 pipeline already passes one model object through S1–S4). Once a call fails over, the wrapper's ACTIVE `route` flips to the fallback and **stays** there for the rest of that extraction — forward-only. (`last_route` is NOT that field: it is per-call and names whichever lane answered the most recent call. And "never back mid-extraction" has one designed exception — the #2384 option-A half-open probe: when the fallback is cooling from its own abort and the primary's cooldown has lapsed, one probe may return the session to the primary, clearing the sticky `_failed_over` on success.)
 - **In-process cooldown (flap guard):** module-level `{provider: last_failure_ts}` with a `threading.Lock`; a primary in cooldown is skipped (fallback used directly). `TORTOISE_EXTRACTOR_FAILOVER_COOLDOWN` seconds, **default 300**, `0` = disabled. This is the #1350 protection: under a sustained OpenRouter collapse the eval saw 476/500 connection failures — without a cooldown every extraction pays a dead-primary attempt first. Process-local by design (per-worker); cross-process coordination is out of scope (see Open Questions).
 
 ### D6 — Model-id normalization per route
