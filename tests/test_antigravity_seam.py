@@ -1719,9 +1719,9 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
 def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
     """#16017/#16098/#16102: the scope-aware verbs REFUSE an unresolvable `$HOME`.
 
-    (Not every verb in the CLI: `install <h> --uninstall` and `session verify`
-    still traceback on this input through `Path.home()` sites this PR does not
-    own — filed separately rather than claimed here.)
+    (Not every verb in the CLI: `install <h> --uninstall`, `session verify` and
+    `onboard --scope …` still traceback on this input through `Path.home()`
+    sites this PR does not own — filed as #16106 rather than claimed here.)
 
     `Path.home()` / `expanduser()` raise on a literal `$HOME` (`HOME='~'`) and on a
     `~user` that cannot be resolved — NOT on a relative one (that writes a

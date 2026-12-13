@@ -1132,9 +1132,10 @@ def _workspace_dir_refusal(harness: str, scope: str | None,
         return None
     # ⛔ `Path.home()` IS INSIDE THE GUARD. Evaluated at the call site it raised
     # `RuntimeError: Could not determine home directory.` straight through
-    # `record on|off --scope workspace` (a literal/relative `$HOME`), i.e. a
-    # traceback where every sibling resolution reports an InstallResult — the
-    # raise-set `default_root` documents and this module's catch-all exists for.
+    # `record on|off --scope workspace` on a LITERAL `$HOME` (`'~'`, `'~/x'`),
+    # i.e. a traceback where every sibling resolution reports an InstallResult —
+    # the raise-set `default_root` documents and this module's catch-all exists
+    # for. (A RELATIVE `$HOME` does not raise; it resolves cwd-relative, #16110.)
     try:
         layout = hook_install.get_layout("antigravity")
         global_root = hook_install.default_root(
@@ -4278,9 +4279,11 @@ def install_capture(
         return InstallResult(harness, error=refusal)
     # ⛔ THE ROOT EXPANSION IS A RAISE SITE, so it sits inside a boundary like
     # every other resolution here: `Path(root).expanduser()` raises on a
-    # literal/relative `$HOME` (the raise-set `hook_install.default_root`
-    # documents), and uncaught it turned `record on --scope workspace --dir
-    # '~/repo'` into a traceback instead of an InstallResult (#16098 review).
+    # LITERAL `$HOME` (`'~'`, `'~/x'`) and on a `~user` it cannot resolve
+    # (`~nosuchuser/repo`), and uncaught it turned `record on --scope workspace
+    # --dir …` into a traceback instead of an InstallResult (#16098/#16102
+    # review). ⚠️ A RELATIVE `$HOME` does NOT raise — it expands to a
+    # cwd-relative path and passes silently, which is its own defect (#16110).
     try:
         ag_target_root = (
             antigravity_workspace_root(Path(root))
