@@ -5337,6 +5337,7 @@ jobs:
           mkdir -p "$SCRATCH"
           timeout -s INT -k 10 5m stdbuf -oL python -m pytest \
             tests/test_13337_cache_graph_declaration.py \
+            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

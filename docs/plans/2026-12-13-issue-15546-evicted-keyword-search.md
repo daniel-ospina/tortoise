@@ -1,3 +1,14 @@
+---
+title: "Keyword search after eviction (#15546)"
+type: engineering
+domain: platform
+doc_status: live
+subjects.team: epistemic-team
+aboutSubjects: tortoise-infra
+aboutObjects: falkordb, postgres, search
+created: 2026-12-13
+---
+
 <!-- research-path: #research -->
 <!-- plan-review: cycles=1, status=clean, version=2.3.0 -->
 # Keyword search after eviction · #15546
@@ -36,11 +47,13 @@ Read the Point display and lifecycle fields alongside the ranked IDs in the same
 | Both | Fly secret drift and machine environment checks | Detect shadowing and missing runtime values. |
 
 ### Review Scope Contract
+
 **Class:** code
 
 **Rounds:** 1 (verifiers: 1, class: code)
 
-**Risk surface**
+#### Risk surface
+
 - R1 · A full graph page hides the record match. Verify a labelled cold result with content through the SDK using the Fly environment.
 - R2 · Graph index retirement or record failure loses resident results. Exercise fallback and distinguish a failed miss from a genuine empty answer.
 - R3 · A request can see another tenant's content. Run concurrent searches with isolated local tenants.
