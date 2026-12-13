@@ -653,14 +653,34 @@ def _declare_partial_residency(graph: Any) -> None:
 
     ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
     claims NO key (`ResidencyDeclaration.covers` is False for every key once the
-    marker is PARTIAL and unenumerated), so from this write on every set-read
-    routes to the record instead of the cache until something re-declares
-    coverage. That is the CORRECT direction for #15546 — a miss must fault in,
-    never be served as absent — and it is the plan's declared shape
-    (`hot_keys=None`) rather than an enumeration of survivors: the surviving set
-    is a graph's whole resident population, and writing it into one `:Meta`
-    property would cost more than the reads it saves. A rebuild (`clear_residency`
-    / `rebuild_all`) is what restores COMPLETE coverage.
+    marker is PARTIAL and unenumerated), so from this write on, on a deployment
+    with ``TORTOISE_RESIDENCY`` armed, a ZERO-HIT set-read is MARKED
+    ``not-hot`` (a read that returns rows is ``hot`` —
+    ``residency.mark_residency`` short-circuits on ``hits > 0``; with the flag
+    off no declaration is read at all, so such a read is unchanged), and the doors
+    that consult this declaration answer from the record instead of the cache
+    until something re-declares coverage: the record's lexical reader (only when
+    ``TORTOISE_RECORD_TEXT_LEG`` is armed, #15546) and the traversal seed
+    (``sdk._fault_in_seed``). The dense leg's repair of ids the graph could not
+    describe (``sdk._fault_in_missing``) does NOT read the declaration — it
+    repairs on a complete store just the same. That is the CORRECT direction for
+    #15546 — a miss must fault in, never be served as absent — and it is the
+    plan's declared shape (`hot_keys=None`) rather than an enumeration of
+    survivors: the surviving set is a graph's whole resident population, and
+    writing it into one `:Meta` property would cost more than the reads it saves.
+
+    ⛔ A REBUILD IS NOT THE WAY BACK. `rebuild_all` deliberately CARRIES this
+    declaration (the config-preservation registry in `projection/__init__.py`,
+    #7952/§17.2 — `tests/test_rebuild_config_preservation.py::
+    test_rebuild_all_preserves_residency_declaration`), and
+    `residency.clear_residency` — the reset that does work, on any graph — has NO
+    production caller. A record projection DOES re-declare COMPLETE
+    (`cache_projection.declaration_for`), but the bulk path to it
+    (`record-restore` / `rebuild_from_record`) refuses a graph whose name is not
+    `test_*`/`tortoise_test` (`rebuild_from_record` calls the projection's
+    `_assert_test_graph`). So a swept production graph stays PARTIAL. An earlier
+    revision of this docstring named the rebuild as a restore path, which is
+    exactly the repair that leaves the store PARTIAL.
     """
     try:
         from .residency import (
