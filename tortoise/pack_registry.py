@@ -1956,9 +1956,11 @@ class PackManifest:
 
     # Ontology
     object_kinds: list[str] = dataclasses.field(default_factory=list)
+    subject_kinds: list[str] = dataclasses.field(default_factory=list)
     event_kinds: list[str] = dataclasses.field(default_factory=list)
     point_kinds: list[str] = dataclasses.field(default_factory=list)
     document_kinds: list[str] = dataclasses.field(default_factory=list)
+    source_kinds: list[str] = dataclasses.field(default_factory=list)
     action_kinds: list[str] = dataclasses.field(default_factory=list)
     relations: list[dict] = dataclasses.field(default_factory=list)
     #: #14924 — the pack's DECLARED business-logic constraints (sum bounds, capacity,
@@ -2469,11 +2471,13 @@ class PackRegistry:
             tier=raw.get("tier", "free"),
             description=raw.get("description", ""),
             path=path.parent,
-            object_kinds=ont.get("objectKinds", []),
-            event_kinds=ont.get("eventKinds", []),
-            point_kinds=ont.get("pointKinds", []),
-            document_kinds=ont.get("documentKinds", []),
-            action_kinds=ont.get("actionKinds", []),
+            object_kinds=ont.get("objectKinds", []) or [],
+            subject_kinds=ont.get("subjectKinds", []) or [],
+            event_kinds=ont.get("eventKinds", []) or [],
+            point_kinds=ont.get("pointKinds", []) or [],
+            document_kinds=ont.get("documentKinds", []) or [],
+            source_kinds=ont.get("sourceKinds", []) or [],
+            action_kinds=ont.get("actionKinds", []) or [],
             relations=ont.get("relations", []),
             constraints=ont.get("constraints", []) or [],
             kind_defs=ont.get("kindDefs", {}),

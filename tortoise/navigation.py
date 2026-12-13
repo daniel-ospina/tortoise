@@ -253,7 +253,6 @@ _SKOS_TAXONOMY_WHERE = (
 
 _STRUCTURAL_ONLY_WHERE = (
     "AND type(r) <> 'IMPL' AND type(r) <> 'NAND' "
-    "AND type(r) <> 'TAGGED' "
     "AND (m.is_operator IS NULL OR m.is_operator = false) "
     "AND m.op_type IS NULL "
 )

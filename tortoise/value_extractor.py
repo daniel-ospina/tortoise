@@ -880,29 +880,19 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
                        "nearMisses": nms}
         # FIX L: declared-but-kindDefs-less pack kinds (dev:apiSpec,
         # marketing:keyword, pm:kanbanBoard, ALL 8 pm eventKinds, ...) are
-        # synthesized unless suppressed by Phase 3 (#15715: object kind without
-        # a kindDef whose SKOS BROADER parent is a non-root subtype like
-        # dev:api -> product-strategy:interface, or deprecated status).
-        doc_kinds_set = set(pack.document_kinds or ())
+        # synthesized unless deprecated or suppressed by #15715 (dev:api
+        # superseded by product-strategy:interface without touching active
+        # object subtypes such as dev:software or dev:database).
+        _TYPE_VALUE_SUPPRESSED_KINDS = frozenset({"dev:api"})
         for kind, section in declared.items():
             k = f"{ns}:{kind}"
             if k in spec:
                 continue  # a kindDefs entry already rode through
             c_rec = _concept_for_slug(k)
-            if c_rec is not None:
-                if c_rec.status == "deprecated":
-                    continue
-                if section == "objects" and kind not in doc_kinds_set:
-                    parent_cids = cache._broader.get(c_rec.id, ())
-                    parent_slugs = {
-                        cache.get_concept(pid).slug
-                        for pid in parent_cids
-                        if cache.get_concept(pid) is not None
-                    }
-                    # #15715: suppress kindDef-less object subtype under a
-                    # non-root parent (e.g., dev:api BROADER -> product-strategy:interface).
-                    if parent_slugs and not (parent_slugs <= {"core:Object", "core:Document"}):
-                        continue
+            if c_rec is not None and c_rec.status == "deprecated":
+                continue
+            if k in _TYPE_VALUE_SUPPRESSED_KINDS:
+                continue
             syns = _extra_alt_labels(c_rec, kind)
             spec[k] = {"text": _surface(k, "", syns, []) if syns else k,
                        "section": section,

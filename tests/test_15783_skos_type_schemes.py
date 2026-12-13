@@ -527,9 +527,12 @@ def test_value_extractor_alt_labels_deprecated_filter_and_15715(tmp_path: Path) 
     assert "core:budget" in spec
     assert "spending envelope" in spec["core:budget"]["text"].lower()
     assert "spending envelope" in spec["core:budget"]["synonyms"]
-    # #15715 suppression: dev:api suppressed in favor of product-strategy:interface
+    # #15715 suppression: dev:api suppressed in favor of product-strategy:interface,
+    # while active subtypes dev:software and dev:database stay in the spec.
     assert "product-strategy:interface" in spec
     assert "dev:api" not in spec
+    assert "dev:software" in spec
+    assert "dev:database" in spec
     # Deprecated pack concepts are excluded from active kNN extraction
     pack_dir = tmp_path / "packs"
     custom_dir = pack_dir / "custom"

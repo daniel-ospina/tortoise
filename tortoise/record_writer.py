@@ -2307,11 +2307,16 @@ class RecordWriter:
                 # without a cursor made three `plan_refused` pins read
                 # `write_failed`).
                 # The seed is idempotent and retried on the NEXT write when it
-                # fails (`_SEEDED_RECORD_TENANTS` is only marked on success), so a
-                # skip costs one deferred vocabulary, not a lost write. A failure
-                # that left the caller's transaction ABORTED is still bounded: the
-                # statements that follow it fail too, and the write is reported as
-                # `write_failed` — the honest classification for a store fault.
+                # fails. With `defer_seed_mark=True` (the live door's path), the
+                # tenant cache entry is marked only after `connection.commit()`
+                # succeeds so a rolled-back transaction retries seeding on the
+                # next write; with `defer_seed_mark=False` (a caller-owned
+                # transaction), `_SEEDED_RECORD_TENANTS` is marked when seeding
+                # completes so the caller's write does not re-seed unnecessarily.
+                # A failure that left the caller's transaction ABORTED is still
+                # bounded: the statements that follow it fail too, and the write
+                # is reported as `write_failed` — the honest classification for
+                # a store fault.
                 from .skos_type_seeder import ensure_record_type_schemes_seeded
 
                 try:
