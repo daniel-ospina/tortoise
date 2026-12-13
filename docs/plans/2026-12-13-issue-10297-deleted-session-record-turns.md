@@ -35,7 +35,7 @@ predicate).
 | # | Shape | Verdict |
 |---|---|---|
 | A | **Enumerate the turn keys from the RECORD** and emit one `EntityMutated op=delete` per turn (the established #3299 hard-delete record), on the delete path, gated by the existing `_record_tenant_for_read` capability answer. | **Chosen.** Same instrument the capture-side surplus sweep already uses for exactly these rows (`sdk.py` `_write_capture_turns`' stale-turn loop); replay reproduces it because it IS a journal record; no schema change; no new read door. |
-| B | Give the turn rows a real parent FK with `ON DELETE CASCADE` (issue's direction 2). | **Rejected.** The record **deliberately** has no FK from a session-owned table into `public.session` — `supabase/migrations/20261023000001_record_session_narrative.sql:141`, `-- ⛔ It must NOT be a foreign key into \`public.session\`: a narrative's` (a session id may be named before/without a session row; the FK would abort the whole record batch on the live door). Reversing that is a `reopen`, not an implementation choice. It would also need a new column + backfill on the largest table and still miss a session that has turn rows but no `public.session` row. |
+| B | Give the turn rows a real parent FK with `ON DELETE CASCADE` (issue's direction 2). | **Rejected.** The record **deliberately** has no FK from a session-owned table into `public.session` — `supabase/migrations/20261023000001_record_session_narrative.sql:141`, ``-- ⛔ It must NOT be a foreign key into `public.session`: a narrative's`` (a session id may be named before/without a session row; the FK would abort the whole record batch on the live door). Reversing that is a `reopen`, not an implementation choice. It would also need a new column + backfill on the largest table and still miss a session that has turn rows but no `public.session` row. |
 | C | Attach a raw `DELETE FROM public.point …` statement to `SessionDeleted`. | **Rejected.** `record_projection.py:4785` states the FK parent (`node_identity`) must be removed first or the record keeps an identity row + incident edges; a bare child-row delete is the documented defect `_identity_delete_statement` exists to prevent. |
 | D | Read-side guard only: `session_text` refuses when no narrative row and no owning live session. | **Rejected as the fix**, kept as a residual note. It treats the symptom: the rows stay in the **system of record** (that is the data-erasure gap that makes this a P0-blocker for #10000's purge step). The predicate "no `public.session` row" cannot distinguish a deleted session from a session captured on a lane whose Session record never landed — the #10000 P0-3 class, where a record read blanked a live transcript. |
 
@@ -106,9 +106,11 @@ a review nobody paid for. The plan's load-bearing claims are the `research: v1` 
 quoted at write time so the harness reviewer can re-open them.
 
 ### Review Scope Contract
+
 **Class:** `code`
 
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 the delete path journal a record for an id the graph never held, and a replay then deletes a
   live entity → dedup against the graph walk's own result, plus the existing replay pins
   (`tests/test_7951_delete_resurrection.py`) which assert a sibling session survives.
@@ -126,6 +128,7 @@ quoted at write time so the harness reviewer can re-open them.
   is derived from `turn_count`.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - pre-existing defects outside the diff (e.g. `source.story_arc` accepting a non-prose value)
 - a read-side `session_text` guard (alternative D) — argued against above, and it carries a
   live-transcript-blanking risk
