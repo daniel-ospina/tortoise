@@ -1714,3 +1714,88 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
         "the no-op named the global file a workspace-scoped run never "
         "inspected: " + none_line[0])
     assert not ws_dir.exists() or not (ws_dir / "hooks.json").exists()
+
+
+def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
+    """#16017/#16098/#16102: the scope-aware verbs REFUSE an unresolvable `$HOME`.
+
+    (Not every verb in the CLI: `install <h> --uninstall`, `session verify` and
+    `onboard --scope …` still traceback on this input through `Path.home()`
+    sites this PR does not own — filed as #16106 rather than claimed here.)
+
+    `Path.home()` / `expanduser()` raise on a literal `$HOME` (`HOME='~'`) and on a
+    `~user` that cannot be resolved — NOT on a relative one (that writes a
+    cwd-relative tree and reports success; #16110, a different failure mode).
+    The workspace-scope work added several resolution sites on the raising path,
+    and each one, uncaught, turned a refusal into a traceback (the raise-set
+    `hook_install.default_root` documents and `capture_install`'s catch-all
+    exists for). `hooks status|upgrade` already pins this; the scope-aware verbs
+    are pinned here — INCLUDING the `~/…` `--dir` form (the `expanduser()` raise
+    site) and the `--api-key` handoff, which are separate boundaries.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": "~"}
+    verbs = [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        # `~/…` is the EXPANDUSER raise site (an absolute `--dir` never hits it).
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~/repo"),
+        ("install", "antigravity", "--scope", "workspace", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "workspace", "--dir", "~/repo"),
+        ("install", "antigravity", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "global", "--dir", str(repo)),
+        # The uninstall arm resolves `$HOME` for BOTH halves.
+        ("install", "antigravity", "--uninstall", "--scope", "workspace",
+         "--dir", str(repo)),
+        ("install", "antigravity", "--uninstall", "--scope", "global"),
+        # The `--api-key` handoff writes `~/.tortoise/credentials.json` BEFORE
+        # the verb's own boundaries — BOTH call sites (the antigravity arm and
+        # the generic one every other harness uses).
+        ("install", "antigravity", "--api-key", "tt_test", "--scope", "global"),
+        ("install", "claude", "--api-key", "tt_test"),
+    ]
+    for argv in verbs:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env=env, capture_output=True, text=True, check=False)
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable $HOME: " + combined[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        # …and the refusal NAMES the cause, so a blanket `except` that reported
+        # some other failure would not satisfy this pin.
+        assert "Could not determine home directory" in combined, (argv, combined)
+
+    # ⛔ A RESOLVABLE `$HOME` IS NOT ENOUGH — the `--dir` VALUE is a second raise
+    # site. `--dir '~someone/repo'` names a user `expanduser()` cannot resolve,
+    # so it raises even though `$HOME` itself is fine; the `Path.home()` guard
+    # upstream succeeds, only the `--dir` expansion fails. Without the boundary
+    # around it, `record on|off` died with a raw traceback here while
+    # `install antigravity` refused on the identical `--dir` (#16102 review
+    # round 4, P2) — so this half is pinned with the box's real `$HOME`.
+    # ⛔ `HOME` is set EXPLICITLY (and exists) rather than inherited: on a box
+    # whose own `$HOME` is unresolvable the home boundary fires before the `--dir`
+    # expansion is ever reached, so an inherited `HOME` makes every assertion
+    # below pass with the regression installed — the half would be vacuous on
+    # exactly the box class this file exists for (round 5 review, P2).
+    resolvable_home = tmp_path / "home"
+    resolvable_home.mkdir()
+    for argv in [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("install", "antigravity", "--scope", "workspace",
+         "--dir", "~nosuchuser/repo"),
+    ]:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env={**os.environ, "HOME": str(resolvable_home)},
+                           capture_output=True, text=True, check=False)
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable `--dir` user: " + combined[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        assert "Could not determine home directory" in combined, (argv, combined)
