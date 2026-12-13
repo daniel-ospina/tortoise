@@ -509,12 +509,13 @@ class AdminShutdown(Exception):
     failure raises, with no ``pgcode`` at all.
 
     ⚠️ A fake named after the DB-API class while carrying a ``pgcode`` — or named
-    after one condition class while carrying ANOTHER's code, which is how this
-    pair reached main once as ``AdminShutdown/42703`` — confirms a token the
-    driver never emits, which is the defect this naming exists to prevent: the
-    map's whole purpose is to name what an operator would grep for. And no
-    driver class at all belongs on the ``plan_refused`` arm, which runs before
-    any statement (see ``_plan_arm`` below).
+    after one condition class while carrying ANOTHER's code, which this branch
+    produced once as ``AdminShutdown/42703`` (caught in review, never on
+    ``main``) — confirms a token the driver never emits, which is the defect this
+    naming exists to prevent: the map's whole purpose is to name what an
+    operator would grep for. And no driver class at all belongs on the
+    ``plan_refused`` arm, which runs before any statement (see ``_plan_arm``
+    below).
     """
 
     def __init__(self, message: str, pgcode: str) -> None:
@@ -820,20 +821,21 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     forwarding `cause=` left both suites green — the class could regress to
     `None` silently on the two arms where it does the most work:
 
-    * `plan_refused` — ⛔ whose cause set is the PROJECTOR's own classes, never a
-      driver one: the plan build executes NO statement (`replay_plan`: "Every
-      statement a full replay emits, in order, WITHOUT executing any"), so what
-      can be raised there is `RecordProjectionError` (a schema not on disk), its
-      subclasses under their OWN names (`UnknownJournalRecordType` for an
-      undeclared record type, `RefusedJournalOperation` — `_failure_cause` names
-      the concrete frame), `TypeError` (`json.dumps` on an unserializable
-      payload), or an `OSError`/`UnicodeDecodeError` from the migrations-file
-      read — none carrying a SQLSTATE. A `DatatypeMismatch` is a statement that
-      RAN, which the runbook already records as `write_failed`, and the
+    * `plan_refused` — ⛔ whose cause is the PROJECTOR's own class, never a
+      driver's: the plan build executes NO statement and holds no connection
+      (`replay_plan`: "Every statement a full replay emits, in order, WITHOUT
+      executing any"), so the token is whatever IT raised, named by its
+      innermost frame. ⛔ That set is OPEN — the projector's classes,
+      `TypeError`/`ValueError` from payload serialization, `OSError`/
+      `UnicodeDecodeError` from the migrations-file read — so it must not be
+      pinned as a closed list; what is closed is the other half, that none of
+      them can carry a SQLSTATE. A `DatatypeMismatch` is a statement that RAN,
+      which the runbook already records as `write_failed`, and the
       schema-not-on-disk case is `RecordProjectionError` from the migrations-file
-      parse, not a `ProgrammingError` from a server. The class separates the
-      shapes (a `TypeError` is a payload fix, a missing schema is a redeploy); a
-      driver class in this chain would name a pair the arm cannot emit.
+      parse, not a `ProgrammingError` from a server. The class still separates
+      the shapes (a `TypeError` is a payload fix, a missing schema is a
+      redeploy); a driver class in this chain would name a pair the arm cannot
+      emit.
     * the ALLOCATOR arm's `CursorNotActive` vs `PositionCollision` are likewise
       two different repairs that the bare token cannot separate.
 

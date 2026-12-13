@@ -2914,10 +2914,14 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     ``RecordWriteError`` they seal adds nothing over the reason token). None of
     those contributes a bucket, so read this BESIDE
     :func:`record_write_failure_counts`, which is the total. ⚠️ The
-    ``plan_refused`` arm DOES state a class, but never a driver one: the plan
-    build runs before any statement, so its tokens are the PROJECTOR's own
-    (``RecordProjectionError``, ``UnknownJournalRecordType``,
-    ``RefusedJournalOperation``) or a ``TypeError`` — bare, with no SQLSTATE. A
+    ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
+    driver one: the plan build runs before any statement and holds no
+    connection, so its token is whatever ``replay_plan`` raised, named by its
+    innermost frame — the projector's own classes, a ``TypeError``/``ValueError``
+    from payload serialization, an ``OSError``/``UnicodeDecodeError`` from the
+    migrations-file read. ⛔ Do not write that down as a closed list: it is open
+    for the same reason this map is capped rather than published as a metric
+    label, and three review rounds each found a "complete" list missing one. A
     bare class on this map means "the frame named itself and the driver had no
     code to add", which is a different fact from a ``class/SQLSTATE`` pair.
 

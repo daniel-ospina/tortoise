@@ -4990,20 +4990,23 @@ def write_live_record(record: Mapping[str, Any], *,
             # exception text below, never this token.
             # ⛔ The cause rides BESIDE the token here too (#12822): a plan refusal
             # is deterministic per SHAPE, and the class is what names the shape
-            # — but ⛔ the classes here are the PROJECTOR's own, never a driver's:
-            # `replay_plan` executes NO statement, so what this arm can carry is
-            # `RecordProjectionError` (a schema not on disk), its subclasses under
-            # their OWN names (`UnknownJournalRecordType` for an undeclared record
-            # type, `RefusedJournalOperation` — `_failure_cause` names the concrete
-            # frame, not the base), a `TypeError` (`json.dumps` on an
-            # unserializable payload), or an `OSError`/`UnicodeDecodeError` from
-            # the migrations-file read — NONE carrying a SQLSTATE. They are
-            # different repairs (a payload shape, a missing schema, a broken
-            # deploy artifact), and the token alone cannot separate them. ⚠️ A
+            # — but ⛔ the token here is the PROJECTOR's own class, never a
+            # driver's: `replay_plan` executes NO statement and holds no
+            # connection, so the cause is whatever IT raised, named by its
+            # innermost frame (`_failure_cause` publishes `type(frame).__name__`,
+            # so a subclass appears under its own name, not its base's). ⛔ THAT
+            # SET IS OPEN — the projector's classes, serialization
+            # (`TypeError`/`ValueError`), the migrations-file read
+            # (`OSError`/`UnicodeDecodeError`) — so do not write it down as a
+            # closed list: the plan build owns its own tail, and a refusal added
+            # there is classified correctly with no edit here. What IS closed is
+            # the other half: none of them can carry a SQLSTATE, because no
+            # driver is in this chain. The classes are different repairs (a
+            # payload shape, a missing schema, a broken deploy artifact), which is
+            # why the reason token beside them is not enough. ⚠️ A
             # `DatatypeMismatch` is a statement that RAN, which is `write_failed`
             # (runbook: "refused with `DatatypeMismatch` and counted" on that
-            # token), and a driver class in this chain would name a pair this arm
-            # never emits.
+            # token).
             _count_write_failure("plan_refused", lost=journal_skipped,
                                  cause=_failure_cause(exc))
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
