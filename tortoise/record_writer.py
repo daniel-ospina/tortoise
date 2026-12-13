@@ -2166,7 +2166,7 @@ class RecordWriter:
         position: bool = True,
         allocate: bool = False,
         carried_positions: bool = False,
-        defer_seed_mark: bool = False,
+        defer_seed_mark: bool = True,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2309,12 +2309,13 @@ class RecordWriter:
                 # without a cursor made three `plan_refused` pins read
                 # `write_failed`).
                 # The seed is idempotent and retried on the NEXT write when it
-                # fails. With `defer_seed_mark=True` (the live door's path), the
-                # tenant cache entry is marked only after `connection.commit()`
+                # fails. `defer_seed_mark` defaults to `True` because
+                # `RecordWriter.write` returns any opened connection uncommitted
+                # to its caller: the live door (and any committing caller) marks
+                # `_SEEDED_RECORD_TENANTS` only after `connection.commit()`
                 # succeeds so a rolled-back transaction retries seeding on the
-                # next write; with `defer_seed_mark=False` (a caller-owned
-                # transaction), `_SEEDED_RECORD_TENANTS` is marked when seeding
-                # completes so the caller's write does not re-seed unnecessarily.
+                # next write. Pass `defer_seed_mark=False` only when the caller
+                # guarantees the seed transaction commits or manages marking.
                 # A failure that left the caller's transaction ABORTED is still
                 # bounded: the statements that follow it fail too, and the write
                 # is reported as `write_failed` — the honest classification for
@@ -2550,7 +2551,7 @@ def write_records(
     allocate: bool = False,
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
-    defer_seed_mark: bool = False,
+    defer_seed_mark: bool = True,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -4227,7 +4228,7 @@ def _write_records_with_retry(
     first_seq: int,
     allocate: bool,
     lost: bool,
-    defer_seed_mark: bool = False,
+    defer_seed_mark: bool = True,
 ) -> Any:
     """One record, written with a BOUNDED retry of an aborted transaction (#14860).
 
@@ -4263,8 +4264,8 @@ def _write_records_with_retry(
         try:
             write = write_records(
                 [record], org_id=org_id, graph_id=graph_id,
-                position=position, first_seq=first_seq, allocate=allocate,
-                defer_seed_mark=defer_seed_mark)
+                defer_seed_mark=defer_seed_mark,
+                position=position, first_seq=first_seq, allocate=allocate)
         except Exception as exc:
             reason = _retryable_cause(exc)
             if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:

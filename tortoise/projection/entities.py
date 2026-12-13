@@ -9057,6 +9057,7 @@ class _EntityHandlers:
     def _invalidate_graph_concept_cache(self) -> None:
         self._graph_concept_cache = None
         self._merged_concept_cache = None
+        self._unresolved_kind_misses = set()
 
     def _active_concept_cache(self, *, refresh: bool = False):
         """Return a merged ConceptCache covering loaded packs and graph :Concept nodes."""
@@ -9137,25 +9138,37 @@ class _EntityHandlers:
             return None
         from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
+        miss_key = (table, entity_label, raw_kind.strip().lower())
+        misses = getattr(self, "_unresolved_kind_misses", None)
+        if misses is None:
+            misses = set()
+            self._unresolved_kind_misses = misses
+
         cc = self._active_concept_cache()
         res = resolve_kind_concept_id(
             raw_kind, table=table, entity_label=entity_label,
             concept_cache=cc, fallback_to_other=False,
         )
         if res is not None:
+            misses.discard(miss_key)
             return res
-        cc2 = self._active_concept_cache(refresh=True)
-        if cc2 is not cc:
-            res = resolve_kind_concept_id(
-                raw_kind, table=table, entity_label=entity_label,
-                concept_cache=cc2, fallback_to_other=False,
-            )
-            if res is not None:
-                return res
+        cc_for_fallback = cc
+        if miss_key not in misses:
+            cc2 = self._active_concept_cache(refresh=True)
+            cc_for_fallback = cc2
+            if cc2 is not cc:
+                res = resolve_kind_concept_id(
+                    raw_kind, table=table, entity_label=entity_label,
+                    concept_cache=cc2, fallback_to_other=False,
+                )
+                if res is not None:
+                    misses.discard(miss_key)
+                    return res
+            misses.add(miss_key)
         if fallback_to_other:
             return resolve_kind_concept_id(
                 raw_kind, table=table, entity_label=entity_label,
-                concept_cache=cc2, fallback_to_other=True,
+                concept_cache=cc_for_fallback, fallback_to_other=True,
             )
         return None
 

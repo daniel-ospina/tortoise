@@ -7714,14 +7714,32 @@ def _skos_mutation_statements(
             set_clauses.append("genre_concept_id = %s")
             update_params.append(gcid)
         if table == "source":
-            where_sql = "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s)"
-            where_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id)
+            where_sql = (
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (id = %s OR node_key = %s OR url = %s)"
+            )
+            where_params: tuple[Any, ...] = (
+                org_id, graph_id, entity_id, entity_id, entity_id,
+            )
             src_key_select = (
                 "SELECT node_key FROM public.source "
-                "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s) "
-                "ORDER BY (node_key = %s) DESC, node_key COLLATE \"C\" LIMIT 1"
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (id = %s OR node_key = %s OR url = %s) "
+                "ORDER BY (id = %s) DESC, (node_key = %s) DESC, "
+                "node_key COLLATE \"C\" LIMIT 1"
             )
-            src_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id, entity_id)
+            src_params: tuple[Any, ...] = (
+                org_id, graph_id, entity_id, entity_id, entity_id,
+                entity_id, entity_id,
+            )
+        elif table in ("object", "subject"):
+            where_sql = "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            where_params = (org_id, graph_id, entity_id)
+            src_key_select = (
+                f"SELECT node_key FROM public.{table} "
+                "WHERE org_id = %s AND graph_id = %s AND id = %s"
+            )
+            src_params = (org_id, graph_id, entity_id)
         else:
             where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             where_params = (org_id, graph_id, entity_id)

@@ -11225,7 +11225,24 @@ def _apply_one(points: dict[str, dict], ev: dict,
                     and _store_holds_prop_value(_rev_kcid)):
                 p["kindConceptId"] = _rev_kcid
             elif _pk_changed:
-                p.pop("kindConceptId", None)
+                from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+                _cc = None
+                try:
+                    from tortoise.domain_loader import _get_registry
+
+                    _reg = _get_registry()
+                    if _reg is not None:
+                        _cc = _reg.concept_cache
+                except Exception:
+                    _cc = None
+                _resolved_kcid = resolve_kind_concept_id(
+                    _rev_pk, table="point", concept_cache=_cc, fallback_to_other=False,
+                )
+                if _resolved_kcid:
+                    p["kindConceptId"] = _resolved_kcid
+                else:
+                    p.pop("kindConceptId", None)
     elif t == "OperatorAnnotated":
         # #3689: the explicit annotation record — parity with apply() /
         # rebuild_all pass-1b. A plain property write on the operator's

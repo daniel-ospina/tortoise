@@ -1808,3 +1808,116 @@ def test_p2_resolver_strict_scheme_pref_only_and_seeding_degradation(
         assert getattr(sdk2, "_type_schemes_seeded", False) is True
     finally:
         sdk2.close()
+
+
+def test_track_b_negative_miss_cache_entity_kind_set_id_and_apply_one_revise(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Track B: negative-miss cache avoids repeated graph loads; EntityKindSet keys on id;
+    _apply_one PointRevised resolves pointKind directly."""
+    from tortoise.concept_cache import ConceptCache
+    from tortoise.projection import FalkorProjection, _apply_one, _live_write_scope
+
+    # 1. Negative-miss cache on _resolve_live_kind_concept_id
+    proj = FalkorProjection(str(tmp_path / "neg_miss.db"), graph_name="test")
+    try:
+        seed_type_schemes_to_store(projection=proj)
+        load_calls = {"n": 0}
+        orig_load = ConceptCache.load_from_graph
+
+        @classmethod
+        def counted_load(cls, g):
+            load_calls["n"] += 1
+            return orig_load(g)
+
+        monkeypatch.setattr(ConceptCache, "load_from_graph", counted_load)
+
+        # First lookup per unknown kind does initial load + at most 1 refresh
+        assert proj._resolve_live_kind_concept_id("event", table="point") is None
+        after_first_event = load_calls["n"]
+        assert after_first_event <= 2
+        # Repeated lookups for "event" hit negative-miss cache with 0 extra graph loads
+        for _ in range(5):
+            assert proj._resolve_live_kind_concept_id("event", table="point") is None
+            assert proj._resolve_live_kind_concept_id("  EVENT ", table="point") is None
+        assert load_calls["n"] == after_first_event
+
+        # Second distinct unknown kind triggers at most 1 refresh, then is cached too
+        assert proj._resolve_live_kind_concept_id("assessment", table="point") is None
+        after_first_assess = load_calls["n"]
+        assert after_first_assess == after_first_event + 1
+        for _ in range(5):
+            assert proj._resolve_live_kind_concept_id("assessment", table="point") is None
+        assert load_calls["n"] == after_first_assess
+
+        # Upserting a new Concept for "assessment" clears _unresolved_kind_misses
+        with _live_write_scope():
+            proj._upsert_concept({
+                "id": _cid("core:pointTypes", "custom:assessment"),
+                "scheme_id": SCHEME_IDS["core:pointTypes"],
+                "slug": "custom:assessment",
+                "pref_label": "assessment",
+                "origin": "runtime",
+                "status": "live",
+            })
+        assert proj._resolve_live_kind_concept_id("assessment", table="point") == _cid(
+            "core:pointTypes", "custom:assessment",
+        )
+    finally:
+        proj.close()
+
+    # 2. EntityKindSet matches Object/Subject on `id` (distinct from `node_key`) and writes relation
+    kcid = _cid("core:objectTypes", "core:budget")
+    obj_eks = rp.mutations_for(
+        {
+            "type": "EntityKindSet",
+            "entityId": "obj_stable_id_1",
+            "entityLabel": "Object",
+            "kindConceptId": kcid,
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.object SET kind_concept_id = %s WHERE org_id = %s AND graph_id = %s AND id = %s"
+        in s.sql
+        and s.params == (kcid, "o1", "g1", "obj_stable_id_1")
+        for s in obj_eks
+    )
+    assert any(
+        "INSERT INTO public.relation" in s.sql
+        and "FROM (SELECT node_key FROM public.object WHERE org_id = %s AND graph_id = %s AND id = %s) src"
+        in s.sql
+        and "obj_stable_id_1" in s.params
+        for s in obj_eks
+    )
+    src_eks = rp.mutations_for(
+        {
+            "type": "EntityKindSet",
+            "entityId": "src_stable_id_1",
+            "entityLabel": "Source",
+            "kindConceptId": _cid("core:sourceTypes", "core:document"),
+        },
+        org_id="o1",
+        graph_id="g1",
+    )
+    assert any(
+        "UPDATE public.source" in s.sql
+        and "(id = %s OR node_key = %s OR url = %s)" in s.sql
+        for s in src_eks
+    )
+
+    # 3. _apply_one PointRevised directly resolves pointKind -> kindConceptId
+    pts: dict[str, dict] = {}
+    _apply_one(pts, {
+        "type": "PointAdded",
+        "id": "p_rev_1",
+        "point": {"id": "p_rev_1", "content": "Initial", "pointKind": "statement"},
+    })
+    _apply_one(pts, {
+        "type": "PointRevised",
+        "id": "p_rev_1",
+        "pointKind": "observation",
+    })
+    assert pts["p_rev_1"]["pointKind"] == "observation"
+    assert pts["p_rev_1"]["kindConceptId"] == _cid("core:pointTypes", "core:observation")
