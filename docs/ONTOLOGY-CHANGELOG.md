@@ -73,6 +73,22 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > loses its population. This table is the READ path only; `migrate_kinds` remains an opt-in normaliser,
 > never a read precondition (#6146).
 >
+> **Two surfaces moved WITH the kind, and they are not optional.**
+> 1. *The near-miss rubric.* The pack's `kindDefs.rule.nearMisses: [standard]` was the deterministic
+>    `rule`/`standard` discrimination, and it also gated the pack's
+>    `extraction.enforcement.kinds.rule: retry`: `KindClassifier` reranks only on a DECLARED pair and
+>    records `near_miss_retries` only on a rerank, so deleting the rubric without a new home would have
+>    left the retry level **declared-but-inert**. The pair therefore lives in
+>    `value_extractor.CORE_KIND_NEAR_MISSES` (`core:rule` ← `core:standard`) — the core-kind home a
+>    pack-independent rubric needs, because a pack may not declare anything on a core kind (#2786).
+> 2. *The pack's prompt surface.* `rule` was `agent-ops`' only `kindDef`, and a brief key is minted per
+>    kindDef, so the pack now contributes no `pack_kinds` row. Its remaining extractor surfaces are the
+>    core kind itself (always offered), its `kindDefs`-less declared event kind (`agent-ops:ruleRevised`,
+>    synthesised into the classifier index), and `memory_granularity` + its chain. The compact-render
+>    fallback was changed to match: "nothing matched" is now a statement about **namespaces**, not about
+>    the selection set, or the six `agent-ops` trigger words (`policy`, `standing rule`, `protocol`, …)
+>    would have widened to the whole catalog on exactly the corpus this promotion exists for.
+>
 > **SKOS note (owed to #15705 / #15781).** The target's `altLabel` synonyms are `policy`, `principle`,
 > `guideline`, `directive`, `invariant` — recorded here so the SKOS phase that follows the #15781
 > migration has the owned list rather than re-deriving it from the kind description.

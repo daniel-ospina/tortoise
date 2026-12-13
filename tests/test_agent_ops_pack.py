@@ -244,18 +244,29 @@ class TestMemoryGranularity:
     def test_agent_ops_kinds_in_v2_master_list(self):
         """#5165 / #14936: `rule` is a CORE kind now, so it rides the v2 master
         list's core `objects` section (the S2/S4 prompt vocabulary) and is no
-        longer minted as a pack kind. The pack's own kinds (rationale,
-        ruleRevised) still ride `pack_kinds` because the brief derives them —
-        no hardcoded namespace tuple is consulted."""
+        longer minted as a pack kind.
+
+        Measured, not assumed: the pack contributes **no** `pack_kinds` row at
+        all. `rationale` is a pointKind (never prompt-offered by design) and
+        `ruleRevised` has no kindDef, so the brief — minted per kindDef — has
+        nothing to carry. The pack's remaining extractor surfaces are asserted
+        POSITIVELY here, so a future silent drop reds instead of passing as an
+        absence: the core kind (above), `memory_granularity`, and its event kind
+        in the classifier index.
+        """
         master = v2.build_master_list()
         assert "core:rule" in master["objects"]
-        # #14936: the pack declares no kindDef at all now (`rule` is core and
-        # `rationale`/`ruleRevised` never had one), so it contributes NO
-        # pack_kinds row — the prompt offers `rule` through the core section, and
-        # the declared-but-kindDefs-less pack kinds are still admitted to the
-        # classifier's gate (FIX L / `_object_kind_forms`).
         assert "agent-ops:rule" not in master["pack_kinds"]
         assert "agent-ops:rationale" not in master["pack_kinds"]
+        assert master["memory_granularity"].get("agent-ops")
+        from tortoise.value_extractor import compile_kind_index_spec
+        spec = compile_kind_index_spec()
+        assert "agent-ops:ruleRevised" in spec, (
+            "the pack's declared event kind must stay classifier-assignable — "
+            "FIX L synthesises a kindDefs-less declared kind into the index")
+        assert "agent-ops:rule" not in spec, (
+            "the index offers the CORE spelling now; the legacy pack spelling is "
+            "a read alias, never a candidate")
 
 
 # ── E2E-4 happy path + negative (a) — extraction integration ────────────────

@@ -30,7 +30,13 @@ form (78/79 index kinds). A namespaced kind resolves the LOCAL name against
 THE declaring pack (kindDefs / extraction.enforcement.kinds are keyed by
 bare local names) — exclusively, never the cross-pack max-severity scan
 (a stripped name would collide across namespaces: `issue`, `workflow`, …).
-Unknown/malformed namespaces (there is no `core` pack) degrade to warn —
+`core:<kind>` is the ONE exception: there is no `core` pack, so it folds to
+its bare name and joins the cross-pack scan — a pack may declare
+enforcement for a CORE kind under the bare spelling (`agent-ops` declares
+`rule: retry` for the now-core `rule`, #14936), and without the fold that
+declaration would be unreachable from the spelling the classifier emits.
+The fold cannot mis-attribute: a bare core name is owned by exactly one
+kind (#2786). Every OTHER unknown/malformed namespace degrades to warn —
 never raise. Bare kinds keep the cross-pack max-severity scan below.
 
 Dispatchers:

@@ -41,6 +41,23 @@ from tortoise.pack_registry import CORE_KINDS as _CORE_KINDS
 RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs",
                                 "pack_document_kinds"})
 
+#: #14936 — the near-miss partners of CORE kinds.
+#:
+#: A near-miss rubric used to be declarable only on a PACK `kindDef`, so when a kind is
+#: promoted to core the pack may no longer restate it (#2786 refuses a pack that declares a
+#: core-owned name) and the pair would vanish. That is not cosmetic: `KindClassifier`'s
+#: rerank fires only on a DECLARED pair (`kind_index.near_misses`) and the `near_miss_retries`
+#: enforcement signal fires only on a rerank, so dropping the pair makes a pack's
+#: `extraction.enforcement.kinds.<kind>: retry` **declared-but-inert**.
+#:
+#: `core:rule` ← `core:standard` is the pair `packs/agent-ops` declared before the promotion
+#: (its `kindDefs.rule.nearMisses: [standard]`) — the exact confusion the promotion exists to
+#: settle. Keys and values are the INDEX spellings (`core:` prefixed); `near_misses()` resolves
+#: either form. Add a row here when promoting a kind whose pack carried a near-miss rubric.
+CORE_KIND_NEAR_MISSES: dict[str, tuple[str, ...]] = {
+    "core:rule": ("core:standard",),
+}
+
 
 def _relation_endpoint_refs(raw: object, namespace: str | None = None) \
         -> dict[str, list[str]]:
@@ -688,9 +705,11 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
     # JSON" rationale was measured false and is corrected, not repeated).
     for k, section in core_sections().items():
         desc = _declared_desc[section](k)
+        # #14936: a core kind's near-miss partners ride here — see
+        # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
         spec[k] = {"text": _surface(k, desc, [], []), "section": section,
                    "description": desc, "synonyms": [], "examples": [],
-                   "nearMisses": []}
+                   "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
     # packs: the kindDefs FULL key set (compile_value_brief drops
     # synonyms/examples — read the manifests directly); the section is
     # derived from the pack's kind declarations (eventKinds → events,

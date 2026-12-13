@@ -1168,14 +1168,18 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     of them form a CYCLE (`dev` ↔ `product-strategy`), so transitively
     co-selecting whole dependency NAMESPACES collapses the narrowing this
     function exists for — a `marketing:` story would pull
-    marketing+product-strategy+dev+pm (33 of the 47 shipped kinds), and every
+    marketing+product-strategy+dev+pm (33 of the 46 shipped kinds), and every
     `dev:` story would pull dev+product-strategy+pm (29). The kinds a selected
     pack actually references are the ones whose absence makes a declared
     relation unemittable, and they are named by the declarations themselves — so
     the closure is taken over THOSE. Measured over the real catalog, the
     fixpoint leaves every story narrow and leaves ZERO half-offered relations
-    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 1-24 of the 47 shipped kinds
-    across all 53 trigger words, i.e. never the all-packs set. Both qualifiers are
+    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-26 of the 46 shipped kinds
+    across all 53 trigger words, i.e. never the all-packs set. ⛔ The range's 0 is
+    deliberate (#14936): a story whose only trigger match is a namespace that
+    contributes NO pack kind (`agent-ops`, whose `rule` became core) selects
+    nothing rather than widening to the catalog — see the fallback below, which
+    keys on the NAMESPACE match, never on the selection set. Both qualifiers are
     measurements, not hedges: the count is over the endpoints `pack_kinds` holds
     (a declared endpoint with no `kindDef` never reaches the catalog brief — the
     narrow-prompt gap recorded in `docs/EXPANSION_PACKS.md` — so no closure can
@@ -1206,7 +1210,22 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
         if triggers is None or any(t in low for t in triggers):
             selected[k] = v
     if not selected:
-        return dict(pack_kinds)  # nothing matched → all (safe)
+        # ⛔ #14936: "nothing matched" is a statement about NAMESPACES, never about
+        # the selection SET. A namespace whose kinds are all CORE (`agent-ops`
+        # after the `rule` promotion) contributes no `pack_kinds` row, so the old
+        # `if not selected` test could not tell "no trigger word matched" from
+        # "a matched namespace offers no pack kinds" — and widened six
+        # operating-model trigger words (`policy`, `standing rule`, `protocol`, …,)
+        # from 1 kind to the WHOLE catalog, on exactly the corpus the promotion
+        # exists for. Keying the fallback on the trigger match keeps the unmatched
+        # story's safe all-packs render and stops a matched-but-core-only namespace
+        # from inverting the mode's purpose. Falling through to `selected` (which
+        # may be empty) loses nothing: every core kind is still rendered by the
+        # core section, which this function never touches.
+        if not any(t in low for triggers in _PACK_TRIGGERS.values()
+                   for t in triggers):
+            return dict(pack_kinds)  # nothing matched → all (safe)
+        return selected
     # #9733: reference closure over the SELECTED kinds' declared pairings,
     # iterated to a fixpoint — a kind added by the closure brings the kinds ITS
     # declarations name, or the list offers a kind and forbids the partners of

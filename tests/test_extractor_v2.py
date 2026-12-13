@@ -8467,6 +8467,31 @@ class TestCompactReferenceClosure:
             "zzz no trigger word at all zzz", m["pack_kinds"], m["pack_refs"])
         assert hit == m["pack_kinds"]
 
+    def test_a_matched_namespace_with_no_pack_kinds_does_not_widen_to_the_catalog(
+            self):
+        """#14936: "nothing matched" is a statement about NAMESPACES.
+
+        `agent-ops` contributed the ONLY kind that its trigger words could
+        select (`rule`), and the promotion moved that kind to core — so the pack
+        now contributes no `pack_kinds` row at all. The fallback used to test the
+        SELECTION set, so those stories rendered the whole catalog: measured
+        `policy` / `standing rule` / `protocol` / `destructive action` went from
+        1 kind to all 46, on exactly the corpus the promotion exists for.
+
+        A matched-but-core-only namespace must therefore leave the selection empty
+        rather than inverting the mode: the core kinds (including `core:rule`) are
+        still rendered by the core section, so nothing the model needs is lost.
+        """
+        m = v2.build_master_list()
+        assert "agent-ops" not in {k.split(":")[0] for k in m["pack_kinds"]}
+        story = "the standing rule on destructive action is a policy"
+        hit = v2._select_pack_kinds(story, m["pack_kinds"], m["pack_refs"])
+        assert hit == {}, hit
+        rendered = v2._render_master_compact(m, story)
+        assert "core:rule" in rendered, (
+            "the promoted kind must still be offered — the PACK KINDS section is "
+            "where it left, never the core section")
+
     def test_the_namespace_closure_is_deliberately_not_taken(self):
         """RECORDED DECISION (#9733): the closure is over REFERENCES, not over
         `depends_on` NAMESPACES.
