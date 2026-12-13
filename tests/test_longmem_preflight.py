@@ -223,6 +223,32 @@ def test_preflight_probe_through_the_router_absorbs_a_primary_402(monkeypatch):
         "backup-served probe looks identical to a funded primary")
     assert router.failover_used is True
 
+    # The FATAL shape names the leg that RAISED, not the configured primary: a
+    # transient on the primary fails over, the BACKUP then refuses with a 401,
+    # and the operator must be pointed at `openrouter` to re-key it.
+    class _DeadPrimary(_RecordingExtractor):
+        def complete(self, **kw):
+            raise requests.ConnectionError("reset")
+
+    class _BadKeyBackup(_RecordingExtractor):
+        provider = "openrouter"
+        key_env = "OPENROUTER_API_KEY"
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            raise _http_err(401)
+
+    _reset_failover_cooldown()
+    router2 = RoutingModel(_DeadPrimary(), _BadKeyBackup(), cooldown_s=0)
+    with pytest.raises(PreflightError) as ei:
+        run_preflight(reader=_RecordingReader(), judge=_RecordingJudge(),
+                      extractor_model=router2)
+    fatal_probe = ei.value.failures[0]
+    assert fatal_probe["status"] == "fatal"
+    assert fatal_probe["route"] == "openrouter", (
+        "a refusal must be attributed to the lane that raised it — the "
+        "wrapper's `route` still reads the configured primary here")
+
 
 def test_preflight_probe_names_the_primary_again_after_a_failover(monkeypatch):
     """#16050: ``route`` follows the lane that ANSWERED, not the wrapper's

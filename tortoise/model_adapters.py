@@ -1287,6 +1287,13 @@ class RoutingModel:
         # to attribute the stall to the WEDGED adapter, never to the last
         # successful one (stale ``route``).
         self._in_flight = None
+        # #16050: the provider of the adapter whose call RAISED most recently
+        # (None after a success). ``route`` only flips on a SUCCESSFUL call, so
+        # without this a refusal from the fallback is invisible: every identity
+        # field still names the configured primary, and an operator reading the
+        # failure would re-key the wrong lane. Consumed by the eval pre-flight
+        # probe (`tools/longmem_eval/preflight.py`); nothing else reads it.
+        self.last_error_provider: str | None = None
 
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
@@ -1354,8 +1361,12 @@ class RoutingModel:
             # decision was REOPENED and reversed in its own home, on the issue
             # — do not re-read the retirement as an accident of history.
             #
-            # What did NOT move: `FATAL_STATUS_CODES`/`is_fatal` are untouched
-            # (402 stays FATAL for M2/M3 and preflight), and a 401, a 403 with
+            # What did NOT move: `FATAL_STATUS_CODES`/`is_fatal` are untouched,
+            # so 402 still CLASSIFIES fatal for M2/M3 — and a single-lane
+            # preflight probe still aborts on it. What that does not keep: a
+            # consumer probing THROUGH this wrapper never OBSERVES the 402 once a
+            # backup is configured (`tools/longmem_eval/preflight.py` now reports
+            # ok + the serving `route`). And a 401, a 403 with
             # no key-limit body, and the config 4xx set still re-raise with no
             # failover — the bug there is the same on every leg.
             if (is_fatal(e) and not is_billing_exhausted(e)) or self.fallback is None:
@@ -1372,10 +1383,15 @@ class RoutingModel:
               max_tokens: int | None = None,
               can_failover: bool = False) -> str:
         self._in_flight = adapter  # #2339: who is serving right now
+        self.last_error_provider = None   # #16050: cleared per call, set on raise
         try:
             out = adapter.complete(system=system, user=user,
                                    max_tokens=max_tokens)
         except BaseException as e:  # noqa: BLE001, RUF100 — classify, then re-raise
+            # #16050: WHO refused. `route` cannot answer this — it only flips on
+            # a successful failover — so a refusal from the fallback would
+            # otherwise be attributed to the configured primary.
+            self.last_error_provider = getattr(adapter, "provider", None)
             # #16025: the ONE alert site for this wrapper. Before it, the #3873
             # record was reachable only from ``RotatingModel`` — which needs >= 3
             # providers, while the Fly deployment configures 2 and therefore runs

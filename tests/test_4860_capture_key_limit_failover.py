@@ -232,11 +232,16 @@ def test_capture_two_key_routing_fails_over_to_openrouter_on_deepseek_402(
     actually served. A deployment that loses its primary must still be
     identifiable as that deployment.
 
-    Non-vacuity: on pre-#16050 code the 402 was re-raised, so deepseek is hit
-    once and the extraction aborts — ``extraction_mode`` becomes ``"error"``
-    (a non-empty ``extraction_errors`` forces it), and both the mode equality
-    and the ``extraction_provider`` equality red. ``calls["deepseek"] == 1``
-    additionally pins that the dead leg is not re-hit on every S-stage call.
+    Non-vacuity, measured rather than assumed: on pre-#16050 code the 402 was
+    re-raised, so deepseek is hit once and the extraction aborts — the FIRST
+    assertion to red is ``calls["openrouter"] >= 1`` (the backup was never
+    reached), and ``extraction_mode`` then reds at ``"error"`` (a non-empty
+    ``extraction_errors`` forces it). ⚠️ ``extraction_provider`` does NOT
+    discriminate and is not a failover pin: it reads ``deepseek-direct`` on BOTH
+    trees, exactly as the paragraph above says. Do not weaken the two
+    discriminating clauses on the belief that this one catches the regression.
+    ``calls["deepseek"] == 1`` additionally pins that the dead leg is not re-hit
+    on every S-stage call.
     """
     import tortoise.operator_alert as oa
     from tortoise.operator_alert import PROVIDER_BILLING_EXHAUSTED_KIND

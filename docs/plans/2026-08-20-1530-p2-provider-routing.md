@@ -73,14 +73,14 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > "FATAL (401/402/403) → re-raise immediately. No retry, **no failover**". That
 > holds for **401**, a signature-less **403**, and the config-4xx set — but NOT
 > for 402: the owner ruling of 2026-12-12 made OpenRouter the automatic backup
-> when DeepSeek answers HTTP 402 (**OVERRIDES #1987/#1509/#4960**, recorded on
-> #16050, #4960 and #1987), so `RoutingModel` fails over on the FULL
-> `is_billing_exhausted` class (bare 402 + key-limit 403, #4960's carve-out
-> preserved). `FATAL_STATUS_CODES` / `is_fatal(402)` are untouched — 402 is
-> still FATAL to M2/M3. Live pins:
+> when DeepSeek answers HTTP 402 (**OVERRIDES #1987/#1509/#4960** — this D4
+> authored the rule those issues pinned, recorded on #16050, #4960 and #1987), so
+> `RoutingModel` fails over on the FULL `is_billing_exhausted` class (bare 402 +
+> key-limit 403, #4960's carve-out preserved). `FATAL_STATUS_CODES` /
+> `is_fatal(402)` are untouched — M2/M3 still classifies 402 FATAL, and a
+> single-lane pre-flight probe still aborts on it. Live pins:
 > `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402
 > test beside it.
-
 `RoutingModel.complete()`: try primary; classify the exception:
 
 - **FATAL (401/402/403)** → re-raise immediately. No retry, **no failover**. (E2E-8 owned negative.)

@@ -174,17 +174,25 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     ABSORBED there: the probe returns ``ok`` and ``route`` names the lane that
     served (``openrouter``), while ``provider`` stays the CONFIGURED primary.
     That is the correct verdict (the lane works) and it must not be read as
-    "the primary's balance is funded" — the operator alert covers that. ``route``
-    is recorded on BOTH result shapes so the distinction is visible in the gate
-    output rather than inferred; with no backup configured the refusal escapes
-    and stays fatal. Pinned by
-    ``test_preflight_probe_through_the_router_absorbs_a_primary_402``.
+    "the primary's balance is funded" — the operator alert covers that. With no
+    backup configured the refusal escapes and stays fatal.
 
-    ``route`` is resolved by :func:`_serving_route`, which reads the lane that
-    answered the MOST RECENT call (`last_route`) before the wrapper's active
-    `route` — the wrapper flips `route` forward on failover and only restores it
-    on the next successful primary call, so `route` alone is stale for exactly
-    the half-open-probe case this field exists to make visible.
+    ``route`` always names the LANE INVOLVED, and the two shapes resolve it
+    differently because they know different things:
+
+    * **``ok``** — :func:`_serving_route`, i.e. ``last_route`` (the wrapper's own
+      "route of the most recent call") before the active ``route``. The wrapper
+      flips ``route`` forward on failover and restores it only on the next
+      successful PRIMARY call, so ``route`` alone is stale for exactly the
+      half-open-probe case the field exists to make visible.
+    * **``fatal``/``transient``** — ``RoutingModel.last_error_provider`` (set in
+      ``_call``'s handler, the only place that knows which adapter raised),
+      falling back to :func:`_serving_route` for objects that expose neither. A
+      refusal from the BACKUP would otherwise be attributed to the configured
+      primary — pointing an operator at the wrong lane to re-key.
+
+    Pinned by ``test_preflight_probe_through_the_router_absorbs_a_primary_402``
+    (both shapes) and ``test_preflight_probe_names_the_primary_again_after_a_failover``.
     """
     t0 = time.monotonic()
     try:
@@ -201,7 +209,15 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
             "what": what,
             "model_id": _adapter_meta(model, "id"),
             "provider": _adapter_meta(model, "provider"),
-            "route": _serving_route(model),
+            # The leg that RAISED. ``_serving_route`` reads the wrapper's own
+            # "route of the most recent call", which is still the last SUCCESS —
+            # so on a refusal from the fallback it would name a lane that did not
+            # raise. ``RoutingModel.last_error_provider`` (#16050) is set in
+            # ``_call``'s handler, the only place that knows which adapter raised;
+            # ``_serving_route`` remains the fallback for objects exposing
+            # neither (a bare adapter raising IS the lane).
+            "route": (_adapter_meta(model, "last_error_provider")
+                      or _serving_route(model)),
             "key_env": _adapter_meta(model, "key_env"),
             "status": status,
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
