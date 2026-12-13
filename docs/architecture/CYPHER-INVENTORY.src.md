@@ -34,7 +34,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **350** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **351** files scanned |
 | files carrying at least one statement site | **111** |
 | **statement sites (this census)** | **1392** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **919** (629 read, 290 write) |
@@ -1247,11 +1247,11 @@ index RESOLVED (`--check` now prints `25 pinned counts match`), never by arithme
 
 ⛔ **THE `#16025` CUT — ONE new scanned product file that carries NO Cypher, so exactly ONE pin moves (`files_scanned` 347→**348**).** `tortoise/provider_balance.py` is the out-of-band DeepSeek balance monitor: it reads a provider's HTTP balance, tiers it with hysteresis, and pages over Telegram/Resend, keeping its state in R2. It issues no Cypher and imports no store client — measured, not asserted: `grep -cE '\.(ro_)?(query|execute)\s*\('` reads **0** on the module, so no Appendix A row is added and `sites` **1392**, `files` **111**, `unresolved` **106**, `candidates` **629**, `non_cypher_door_calls` and every shape and shape-role pin are unchanged. Re-cut by RUNNING `tools/cypher_inventory.py --check` at the merged tree (this pin moved from `main`'s **347** by this branch's own added module, and the same run prints **25 pinned counts match**). §0's table and finding are unchanged because no count in them but this one moved.
 
-⛔ **THE `#15783` CUT — TWO new scanned product modules that carry NO Cypher, so `files_scanned` moves 348→**350**.** `tortoise/skos_kind_resolver.py` and `tortoise/skos_type_seeder.py` unify core & pack kinds onto the six SKOS Type Schemes without adding any new FalkorDB door call (`skos_type_seeder.py` routes Postgres seeding through `record_projection.replay` and FalkorDB seeding through `projection.apply`); `grep -cE '\.(ro_)?(query|execute)\s*\('` reads **0** on both modules, so `sites` **1392**, `files` **111**, `unresolved` **106**, `candidates` **629**, `non_cypher_door_calls` **286**, `ast_door_calls` **1678**, and every shape and shape-role pin stay unchanged. Re-cut by RUNNING `tools/cypher_inventory.py --check` at the merged tree (**25 pinned counts match**).
+⛔ **THE `#15783` CUT — TWO new scanned product modules that carry NO Cypher, so `files_scanned` moves +2 across the merge to **351** (re-measured after merging `origin/main` `524211afc6`, which carried 349 scanned files).** `tortoise/skos_kind_resolver.py` and `tortoise/skos_type_seeder.py` unify core & pack kinds onto the six SKOS Type Schemes without adding any new FalkorDB door call (`skos_type_seeder.py` routes Postgres seeding through `record_projection.replay` and FalkorDB seeding through `projection.apply`); `grep -cE '\.(ro_)?(query|execute)\s*\('` reads **0** on both modules, so `sites` **1392**, `files` **111**, `unresolved` **106**, `candidates` **629**, `non_cypher_door_calls` **286**, `ast_door_calls` **1678**, and every shape and shape-role pin stay unchanged. Re-cut by RUNNING `tools/cypher_inventory.py --check` at the merged tree (**25 pinned counts match**).
 
 <!-- cypher-inventory:sites = 1392 -->
 <!-- cypher-inventory:files = 111 -->
-<!-- cypher-inventory:files_scanned = 350 -->
+<!-- cypher-inventory:files_scanned = 351 -->
 <!-- cypher-inventory:unresolved = 106 -->
 <!-- cypher-inventory:candidates = 629 -->
 <!-- cypher-inventory:shape_adjacency = 313 -->

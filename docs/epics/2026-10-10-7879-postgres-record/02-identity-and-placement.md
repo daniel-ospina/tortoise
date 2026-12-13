@@ -295,7 +295,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `id` | P | projection/entities.py props['id']=eid; hosted_api.py SET e.id | EventRecorded.id | dual of eventId (#122) |
 | `eventId` | P | projection/entities.py MERGE (e:Event {eventId:$eid}) | EventRecorded via id= kwarg | MERGE key |
 | `eventKind` | P | projection/entities.py e.eventKind / $props | EventRecorded.eventKind |  |
-| `kindConceptId` | P | projection/entities.py e.kindConceptId=$kcid; record_projection.py | EventRecorded.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:eventTypes`, fallback `core:other`) |
+| `kindConceptId` | P | projection/entities.py e.kindConceptId=$kcid; record_projection.py | EventRecorded.kindConceptId; EntityMutated.state.kindConceptId (plus EntityKindSet) | SKOS Type Concept ID (`core:eventTypes`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `subject` | P | projection/entities.py | EventRecorded.subject |  |
 | `object` | P | projection/entities.py | EventRecorded.object |  |
 | `startedAt` | P | projection/entities.py | EventRecorded.startedAt |  |
@@ -335,7 +335,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `canonicalUrl` | P | projection/entities.py s.canonicalUrl=$cu; edges.py | SourceCreated ev (S0a/S0b #5012) | identity |
 | `urlAliases` | P | projection/entities.py s.urlAliases=[$raw_url] | SourceCreated ev | identity aliases |
 | `sourceKind` | P | projection/entities.py s.sourceKind=$sk | SourceCreated ev.sourceKind |  |
-| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SourceCreated.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:sourceTypes`, fallback `core:other`) |
+| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SourceCreated.kindConceptId; DocumentCreated.kindConceptId; EntityMutated.state.kindConceptId (plus EntityKindSet) | SKOS Type Concept ID (`core:sourceTypes`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `contentHash` | P | projection/entities.py hash-diff; sdk.py | SourceCreated/SourceVersioned.contentHash | version anchor |
 | `title` | P | projection/entities.py | SourceCreated ev.title |  |
 | `ingestedAt` | P | projection/entities.py s.ingestedAt=coalesce($ingestedAt,$now) | SourceCreated ev.ingestedAt (#5024) | recorded instant, not replay clock |
@@ -360,7 +360,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `embedding` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.embedding | vector retrieval leg |
 | `about_entities` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.about_entities |  |
 | `documentKind` | P | `_SOURCE_EXTRA_PROPS`; hosted_api.py | SourceCreated ev.documentKind | D10 document-is-a-Source |
-| `genreConceptId` | P | projection/entities.py s.genreConceptId=$gcid; record_projection.py | SourceCreated/DocumentCreated.genreConceptId; EntityKindSet (#15783) | canonical SKOS genre Concept ID (`core:documentGenres`, fallback `core:other`) |
+| `genreConceptId` | P | projection/entities.py s.genreConceptId=$gcid; record_projection.py | DocumentCreated.genreConceptId; SourceCreated.genreConceptId; EntityMutated.state.genreConceptId (plus EntityKindSet) | SKOS genre Concept ID (`core:documentGenres`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `document_kind` | P | `_SOURCE_EXTRA_PROPS` | SourceCreated ev.document_kind |  |
 | `sessionId` | P | `_SOURCE_EXTRA_PROPS`; `_SOURCE_NODE_PROPS` | SourceCreated ev.sessionId | capture writer |
 | `capturedAt` | P | `_SOURCE_NODE_PROPS` | SourceCreated ev.capturedAt | session-capture writer |
@@ -419,7 +419,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `id` | P | projection/entities.py ON CREATE o.id=$id; commit_ops.py | ObjectRegistered.id | identity |
 | `name` | P | projection/entities.py MERGE (o:Object {name:$name}) | ObjectRegistered.name | MERGE key; #1155 |
 | `objectKind` | P | projection/entities.py o.objectKind=coalesce($ok,'other') | ObjectRegistered.object_kind |  |
-| `kindConceptId` | P | projection/entities.py o.kindConceptId=$kcid; record_projection.py | ObjectRegistered.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:objectTypes`, fallback `core:other`) |
+| `kindConceptId` | P | projection/entities.py o.kindConceptId=$kcid; record_projection.py | ObjectRegistered.kindConceptId; EntityMutated.state.kindConceptId (plus EntityKindSet) | SKOS Type Concept ID (`core:objectTypes`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `createdAt` | P | projection/entities.py o.createdAt=coalesce($ca,$now) | ObjectRegistered.createdAt | #2295/#2194 |
 | `title` | P | projection/entities.py o.title=coalesce($title,'') | ObjectRegistered (open-set snapshot) |  |
 | `embedding` | D | projection/entities.py o.embedding=CASE..vecf32; #4524 REMOVE | recomputed from `name` — `_upsert_object` calls `encode_for_store(name)` and never reads `ev.get("embedding")` (#7845) | **DERIVED** (§2.1 rule 2) — not a payload key on `ObjectRegistered`; recomputable from the carried `name`, same shape as `Point.content_hash` |
@@ -445,7 +445,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `id` | P | projection/entities.py s.id=$id / coalesce; edges.py stub | SubjectAdded.id | #1918 canonical id wins |
 | `name` | P | projection/entities.py MERGE (s:Subject {name:$name}) | SubjectAdded.name | MERGE key |
 | `subjectKind` | P | projection/entities.py s.subjectKind=coalesce($sk,'other') | SubjectAdded.subject_kind |  |
-| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SubjectAdded.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:subjectTypes`, fallback `core:other`) |
+| `kindConceptId` | P | projection/entities.py s.kindConceptId=$kcid; record_projection.py | SubjectAdded.kindConceptId; EntityMutated.state.kindConceptId (plus EntityKindSet) | SKOS Type Concept ID (`core:subjectTypes`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `createdAt` | P | projection/entities.py s.createdAt=coalesce($ca,$now) | SubjectAdded.createdAt | #2295 |
 | `embedding` | D | projection/entities.py s.embedding=CASE..vecf32; #4524 REMOVE | recomputed from `name` — `_upsert_subject` calls `encode_for_store(name)` and never reads `ev.get("embedding")` (#7845) | **DERIVED** (§2.1 rule 2) — recomputable from the carried `name` |
 
@@ -460,7 +460,7 @@ The full per-property table (**216 rows from the `#7955` pass, plus the 5 `#2782
 | `is_operator` | P | projection/entities.py n.is_operator=$isop | PointAdded.point.is_operator | identity flag; #5048 |
 | `op_type` | P | projection/entities.py n.op_type=$opt | OperatorAdded.point.op_type | operator kind |
 | `pointKind` | P | projection/entities.py n.pointKind=coalesce($pk,..) | PointAdded.point.pointKind | kind |
-| `kindConceptId` | P | projection/entities.py n.kindConceptId=$kcid; record_projection.py | PointAdded.point.kindConceptId; EntityKindSet (#15783) | canonical SKOS Type Concept ID (`core:pointTypes`, fallback `core:other`) |
+| `kindConceptId` | P | projection/entities.py n.kindConceptId=$kcid; record_projection.py | PointAdded.point.kindConceptId; PointRevised.kindConceptId; EntityMutated.state.kindConceptId (plus EntityKindSet) | SKOS Type Concept ID (`core:pointTypes`, fallback `core:other`); primary per §2.1 rule 1 (live writes emit it; legacy records fall back deterministically) |
 | `status` | P | projection/entities.py n.status=coalesce($st,..,'live'); sdk.py | PointAdded.point.status, PointRevised, PointPromoted, PointRetracted | lifecycle, journaled by dedicated events |
 | `authoredBy` | P | projection/entities.py n.authoredBy=coalesce($ab,..) | PointAdded.point.authoredBy (`_META_KEY` handled as edge) |  |
 | `confidence` | D | projection/entities.py n.confidence=coalesce($cf,..); ep.py; dream.py | ConfidenceChanged {confidence}; ALSO written from PointAdded payload | §17.5 + §3: EP scalar 'never stored independently'. ⚠ TENSION: the fixed clause DOES persist a payload value (coalesce), so the code stores what the doc calls derived |

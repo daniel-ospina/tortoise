@@ -242,17 +242,71 @@ def _extraction_hints(extraction: object) -> dict:
     return out
 
 
-def _value_fields_entry(spec: object) -> dict:
+def _value_fields_entry(
+    spec: object,
+    *,
+    kind: str | None = None,
+    onto: dict | None = None,
+    concept_cache=None,
+) -> dict:
     """The brief's per-kind ``values`` key — present ONLY when declared (#2818).
 
     A props-less kind contributes ``{}``, so its brief dict and every rendered
     prompt stay byte-identical to pre-#2818 (the master gains one EMPTY
     ``pack_values`` section, the same always-present shape as ``pack_hints``).
-    The declaration is normalized by ``pack_values.declared_value_fields``
-    (which trusts nothing and drops a malformed section rather than raising).
+    Resolves ``BROADER`` inheritance through ``pack_values.effective_value_fields``
+    when ``concept_cache`` is available, preserving local ``declared_value_fields``
+    overrides (including tenant overlay manifests).
     """
-    from tortoise.pack_values import declared_value_fields
-    values = declared_value_fields(spec)
+    from tortoise.pack_values import declared_value_fields, effective_value_fields
+
+    local_values = declared_value_fields(spec)
+    eff_values: list[dict] = []
+    if concept_cache is not None and isinstance(kind, str) and kind.strip():
+        eff_values = effective_value_fields(kind, concept_cache=concept_cache)
+        if not eff_values and isinstance(onto, dict):
+            short = kind.split(":", 1)[-1]
+            parent: str | None = None
+            sub = onto.get("subclassOf")
+            if isinstance(sub, dict):
+                parent_raw = sub.get(short) or sub.get(kind)
+                if isinstance(parent_raw, str) and parent_raw.strip():
+                    parent = parent_raw.strip()
+            if not parent:
+                concepts = onto.get("concepts")
+                if isinstance(concepts, dict):
+                    cdef = concepts.get(short) or concepts.get(kind)
+                    if isinstance(cdef, dict):
+                        broader = cdef.get("broader")
+                        if isinstance(broader, str) and broader.strip():
+                            parent = broader.strip()
+                        elif isinstance(broader, list) and broader and isinstance(broader[0], str):
+                            parent = broader[0].strip()
+                elif isinstance(concepts, list):
+                    for cdef in concepts:
+                        if not isinstance(cdef, dict):
+                            continue
+                        slug = str(cdef.get("slug") or "").strip()
+                        if slug in (short, kind):
+                            broader = cdef.get("broader")
+                            if isinstance(broader, str) and broader.strip():
+                                parent = broader.strip()
+                            elif isinstance(broader, list) and broader and isinstance(broader[0], str):
+                                parent = broader[0].strip()
+                            break
+            if parent:
+                eff_values = effective_value_fields(parent, concept_cache=concept_cache)
+    if eff_values and local_values:
+        by_name: dict[str, dict] = {f["name"]: f for f in eff_values}
+        order: list[str] = [f["name"] for f in eff_values]
+        for lf in local_values:
+            name = lf["name"]
+            if name not in by_name:
+                order.append(name)
+            by_name[name] = lf
+        values = [by_name[n] for n in order]
+    else:
+        values = eff_values or local_values
     return {"values": values} if values else {}
 
 
@@ -412,7 +466,12 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 # key is ABSENT for every props-less kind, so the brief and
                 # every render of it stay byte-identical for the shipped
                 # catalog.
-                **_value_fields_entry(spec),
+                **_value_fields_entry(
+                    spec,
+                    kind=f"{ns}:{k}",
+                    onto=onto,
+                    concept_cache=reg.concept_cache,
+                ),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
     # Kind Vocabulary (18 kinds — Problem added by the #2238 problem-family
@@ -498,7 +557,12 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                         # too — this loop IS the tenant-view compile, so a
                         # tenant pack's value fields reach its prompt the same
                         # way its kinds do (absent when undeclared).
-                        **_value_fields_entry(spec),
+                        **_value_fields_entry(
+                    spec,
+                    kind=f"{ns}:{k}",
+                    onto=onto,
+                    concept_cache=reg.concept_cache,
+                ),
                     }
                     declared.discard(k)
                 # Declared-but-kindDefs-less kinds (the #1935 fixture shape:
@@ -507,7 +571,19 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 # them (FIX M parity; _PACK_*_FORMS only serve the shared
                 # catalog, never tenant packs).
                 for k in sorted(declared):
-                    kinds.setdefault(f"{ns}:{k}", {"description": "", "nearMisses": []})
+                    kinds.setdefault(
+                        f"{ns}:{k}",
+                        {
+                            "description": "",
+                            "nearMisses": [],
+                            **_value_fields_entry(
+                                {},
+                                kind=f"{ns}:{k}",
+                                onto=onto,
+                                concept_cache=reg.concept_cache,
+                            ),
+                        },
+                    )
                 g = onto.get("memory_granularity")
                 if g:
                     granularity[ns] = g

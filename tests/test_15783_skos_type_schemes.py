@@ -332,26 +332,26 @@ def test_pack_registry_uses_concept_cache_for_expansion_and_filters() -> None:
 
 def test_status_fold_concept_id_inheritance_and_no_bare_collision() -> None:
     cache = seed_concept_cache()
-    # Add dev:securityBug BROADER -> dev:bug with no explicit lifecycle
+    # Add venture:grantTranche BROADER -> venture:tranche (which declares a pipeline)
     obj_scheme = SCHEME_IDS["core:objectTypes"]
-    sec_bug_id = _cid("core:objectTypes", "dev:securityBug")
-    bug_id = _cid("core:objectTypes", "dev:bug")
+    grant_tranche_id = _cid("core:objectTypes", "venture:grantTranche")
+    tranche_id = _cid("core:objectTypes", "venture:tranche")
     cache.apply_event({
         "type": "ConceptCreated",
-        "id": sec_bug_id,
+        "id": grant_tranche_id,
         "scheme_id": obj_scheme,
-        "slug": "dev:securityBug",
-        "pref_label": "securityBug",
-        "alt_labels": ["dev:securityBug", "securityBug"],
+        "slug": "venture:grantTranche",
+        "pref_label": "grantTranche",
+        "alt_labels": ["venture:grantTranche", "grantTranche"],
         "origin": "pack",
-        "pack_id": "dev",
+        "pack_id": "venture",
         "status": "live",
         "behavior": {},
     })
     cache.apply_event({
         "type": "ConceptLinked",
-        "src_id": sec_bug_id,
-        "tgt_id": bug_id,
+        "src_id": grant_tranche_id,
+        "tgt_id": tranche_id,
         "rel_type": "BROADER",
     })
 
@@ -388,11 +388,13 @@ def test_status_fold_concept_id_inheritance_and_no_bare_collision() -> None:
     )
     base_reg = PackRegistry(default_packs_dir())
     base_reg.load_all()
-    # Build index including shipped packs + custom securityBug + colliding bare kinds
+    # Build index including shipped packs + custom grantTranche inheriting pipeline from venture:tranche
     idx = build_status_fold_index(base_reg.packs, concept_cache=cache)
-    if bug_id in idx.statuses_by_concept:
-        assert idx.statuses_for(kind_concept_id=sec_bug_id) == idx.statuses_for(kind_concept_id=bug_id)
-        assert idx.pipeline_for(kind_concept_id=sec_bug_id) == idx.pipeline_for(kind_concept_id=bug_id)
+    assert tranche_id in idx.pipelines_by_concept
+    assert grant_tranche_id in idx.pipelines_by_concept
+    assert idx.pipeline_for("venture:grantTranche", kind_concept_id=grant_tranche_id) == idx.pipeline_for("venture:tranche", kind_concept_id=tranche_id)
+    assert idx.statuses_for("venture:grantTranche", kind_concept_id=grant_tranche_id) == idx.statuses_for("venture:tranche", kind_concept_id=tranche_id)
+    assert grant_tranche_id in idx.owns_concept_ids
 
     colliding_cache = ConceptCache()
     colliding_cache.apply_event({
@@ -648,20 +650,53 @@ def test_falkor_projection_dual_write_parity_and_record_projection() -> None:
 
     # Live == rebuild_all parity check on HAS_KIND / HAS_GENRE & kindConceptId
     proj_rebuild = FalkorProjection(os.path.join(db_dir, "rebuild.db"), graph_name="test")
-    proj_rebuild.rebuild_all(db_dir, confirm_destructive=True)
-    live_pairs = methodcaller(
-        "query",
-        "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
-        "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
-    )(proj.g).result_set
-    reb_pairs = methodcaller(
-        "query",
-        "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
-        "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
-    )(proj_rebuild.g).result_set
-    assert live_pairs == reb_pairs and len(live_pairs) >= 6
+    try:
+        proj_rebuild.rebuild_all(db_dir, confirm_destructive=True)
+        live_pairs = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+        )(proj.g).result_set
+        reb_pairs = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r)",
+        )(proj_rebuild.g).result_set
+        assert live_pairs == reb_pairs and len(live_pairs) >= 6
 
-    # Record projection dual-write & EntityKindSet verification
+        # _upsert_document metered-genre #5140 guard preserves genreConceptId & HAS_GENRE
+        doc_url = "https://example.com/metered-report"
+        proj.apply({
+            "type": "DocumentCreated",
+            "ts": "2026-12-12T01:00:00Z",
+            "id": doc_url,
+            "title": "Q4 Spec",
+            "document_kind": "spec",
+        })
+        proj.apply({
+            "type": "DocumentCreated",
+            "ts": "2026-12-12T02:00:00Z",
+            "id": doc_url,
+            "title": "Q4 Spec Retried",
+            "document_kind": "transcript",
+        })
+        metered_rows = methodcaller(
+            "query",
+            "MATCH (s:Source {url: $u})-[:HAS_GENRE]->(c:Concept) "
+            "RETURN s.documentKind, s.genreConceptId, c.id",
+            params={"u": doc_url},
+        )(proj.g).result_set
+        spec_cid = resolve_kind_concept_id("spec", table="document")
+        assert metered_rows == [[
+            "spec",
+            spec_cid,
+            spec_cid,
+        ]]
+    finally:
+        proj_rebuild.close()
+        proj.close()
+
+    # Record projection dual-write & EntityKindSet verification (pure SQL plan)
     plan_stmts = []
     for ev in events:
         plan_stmts.extend(rp.mutations_for(ev, org_id="o1", graph_id="g1"))
@@ -695,11 +730,141 @@ def test_falkor_projection_dual_write_parity_and_record_projection() -> None:
         "public.relation" in s.sql and "HAS_KIND" in s.params
         for s in eks_stmts
     )
+    assert any(
+        "DELETE FROM public.relation" in s.sql and "tgt_key <> %s" in s.sql
+        for s in eks_stmts
+    )
 
-    # SDK smoke test (no new public methods added)
-    sdk = TortoiseSDK(os.path.join(db_dir, "sdk.db"), event_log_path=os.path.join(db_dir, "sdk.jsonl"))
-    res = sdk.create_entity("object", "API Latency", objectKind="budget")
-    assert res
-    src_res = sdk.register_source("https://example.com/budget-rfc", "document", documentKind="apiSpec")
-    assert src_res
     assert len(build_type_scheme_seed_events()) > 100
+
+
+def test_sdk_live_kind_updates_and_rebuild_parity(tmp_path):
+    """Live update / PointRevised / EntityMutated clean up stale HAS_KIND edges and match rebuild_all."""
+    from operator import methodcaller
+
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+
+    sdk_dir = str(tmp_path / "sdk_live")
+    sdk = TortoiseSDK(sdk_dir, event_log_path=str(tmp_path / "sdk_events.jsonl"))
+    try:
+        with _replay_write_scope():
+            seed_type_schemes_to_store(
+                projection=sdk._get_proj(),
+                journal=sdk._get_event_log(),
+            )
+        ent_res = sdk.create_entity("object", "API Latency", objectKind="budget")
+        ent_id = ent_res["node"]["id"]
+        sdk._update_entity(ent_id, objectKind="bug")
+        pt_res = sdk._create_point("statement", "Some claim")
+        pt_id = pt_res["id"]
+        sdk._update_point(pt_id, pointKind="observation")
+        src_res = sdk.register_source("https://example.com/budget-rfc", "document", documentKind="apiSpec")
+        assert src_res
+
+        live_sdk_edges = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r), c.id",
+        )(sdk._get_proj().g).result_set
+        assert ["Object", ent_id, "HAS_KIND", _cid("core:objectTypes", "dev:bug")] in live_sdk_edges
+        assert ["Object", ent_id, "HAS_KIND", _cid("core:objectTypes", "core:budget")] not in live_sdk_edges
+        assert ["Point", pt_id, "HAS_KIND", _cid("core:pointTypes", "core:observation")] in live_sdk_edges
+        assert ["Point", pt_id, "HAS_KIND", _cid("core:pointTypes", "core:statement")] not in live_sdk_edges
+    finally:
+        sdk.close()
+
+    sdk_reb = FalkorProjection(str(tmp_path / "sdk_reb.db"), graph_name="test")
+    try:
+        sdk_reb.rebuild_all(str(tmp_path), confirm_destructive=True)
+        reb_sdk_edges = methodcaller(
+            "query",
+            "MATCH (n)-[r:HAS_KIND|HAS_GENRE]->(c:Concept) "
+            "RETURN labels(n)[0], n.id, type(r), c.id ORDER BY n.id, type(r), c.id",
+        )(sdk_reb.g).result_set
+        assert live_sdk_edges == reb_sdk_edges
+    finally:
+        sdk_reb.close()
+
+
+def test_runtime_pack_values_and_source_credibility_inherit_via_concept_cache(tmp_path):
+    """compile_value_brief & sdk source prior resolve BROADER behavior inheritance."""
+    from operator import methodcaller
+
+    from tortoise.projection import _replay_write_scope
+    from tortoise.sdk import _get_kind_expander
+    from tortoise.skos_type_seeder import seed_type_schemes_to_store
+    from tortoise.value_extractor import compile_value_brief
+
+    tenant_manifest = """
+name: acme
+namespace: acme
+version: "1.0.0"
+ontology:
+  objectKinds: [specialTarget]
+  subclassOf:
+    specialTarget: portfolio:allocationTarget
+  kindDefs:
+    specialTarget:
+      description: "Custom portfolio target subtype inheriting parent values"
+"""
+    brief = compile_value_brief(tenant_manifests={"acme": tenant_manifest})
+    special = brief["acme:specialTarget"]
+    assert special.get("values"), "expected inherited values from portfolio:allocationTarget"
+
+    # Source credibility: Concept in core:sourceTypes inheriting credibilityTier via BROADER
+    store_dir = str(tmp_path / "cred_db")
+    sdk = TortoiseSDK(store_dir, event_log_path=str(tmp_path / "cred.jsonl"))
+    cc = _get_kind_expander().concept_cache
+    orig_concepts = dict(cc._concepts)
+    orig_broader = dict(cc._broader)
+    orig_narrower = dict(cc._narrower)
+    try:
+        with _replay_write_scope():
+            seed_type_schemes_to_store(
+                projection=sdk._get_proj(),
+                journal=sdk._get_event_log(),
+            )
+
+            parent_src_cid = _cid("core:sourceTypes", "core:T1")
+            child_src_cid = _cid("core:sourceTypes", "acme:preprint")
+            sdk._get_proj().g.query(
+                "MATCH (p:Concept {id: $pid}) "
+                "CREATE (c:Concept {id: $cid, slug: 'acme:preprint', prefLabel: 'Preprint', "
+                "schemeId: p.schemeId, status: 'live'}) "
+                "CREATE (c)-[:BROADER]->(p) "
+                "RETURN c.id",
+                params={"pid": parent_src_cid, "cid": child_src_cid},
+            )
+        cc.apply_event({
+            "type": "ConceptCreated",
+            "id": child_src_cid,
+            "scheme_id": SCHEME_IDS["core:sourceTypes"],
+            "slug": "acme:preprint",
+            "pref_label": "Preprint",
+            "alt_labels": ["acme:preprint", "preprint"],
+            "origin": "pack",
+            "pack_id": "acme",
+            "status": "live",
+            "behavior": {},
+        })
+        cc.apply_event({
+            "type": "ConceptLinked",
+            "src_id": child_src_cid,
+            "tgt_id": parent_src_cid,
+            "rel_type": "BROADER",
+        })
+        src_url = "https://arxiv.org/abs/2612.00001"
+        sdk.register_source(src_url, "preprint")
+        methodcaller(
+            "query",
+            "MATCH (s:Source {url: $u}) SET s.kindConceptId = $kcid",
+            params={"u": src_url, "kcid": child_src_cid},
+        )(sdk._get_proj().g)
+        prior = sdk._compute_source_prior(src_url)
+        assert prior is not None and prior["tier"] == "T1"
+    finally:
+        cc._concepts = orig_concepts
+        cc._broader = orig_broader
+        cc._narrower = orig_narrower
+        sdk.close()

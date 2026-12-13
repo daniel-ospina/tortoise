@@ -4926,7 +4926,8 @@ class PackRegistry:
 
         # Phase 3 (#15783): SKOS ConceptCache is the single source of truth for
         # BROADER hierarchy and EXACT_MATCH equivalences across Core + packs.
-        self._concept_cache = None
+        # (`load_all()` already resets `self._concept_cache = None`, so callers
+        # or test fixtures injecting a pre-built cache keep it.)
         cache = self.concept_cache
         for rec in cache._concepts.values():
             expansions.setdefault(rec.slug, [rec.slug])

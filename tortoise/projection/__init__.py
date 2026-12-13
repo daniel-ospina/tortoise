@@ -25186,6 +25186,10 @@ class FalkorProjection(
             f"SET {', '.join(set_clauses)}",
             params=params,
         )
+        if not skip_content and isinstance(_rev_kcid, str) and _rev_kcid.strip():
+            self._sync_entity_kind_concept_edges(
+                "Point", "id", pid, kind_concept_id=_rev_kcid,
+            )
         # #2897: reconcile the `:Tag`/`TAGGED` half for a tag EDIT — AFTER the
         # property write, so the edges match what the node now holds (the live
         # `update_point` runs the same two steps). Placed outside the atomic
@@ -25427,19 +25431,27 @@ class FalkorProjection(
             # kindConceptId / genreConceptId deterministically if omitted.
             from ..skos_kind_resolver import resolve_kind_concept_id
 
-            _lk_prop = {
-                "Object": "objectKind",
-                "Subject": "subjectKind",
-                "Point": "pointKind",
-                "Event": "eventKind",
-                "Source": "sourceKind",
-            }.get(label)
-            if _lk_prop and _lk_prop in state and "kindConceptId" not in state:
-                _rk = state.get(_lk_prop)
-                _rk_cid = resolve_kind_concept_id(_rk, entity_label=label) if isinstance(_rk, str) else None
+            _lk_prop, _lk_snake = {
+                "Object": ("objectKind", "object_kind"),
+                "Subject": ("subjectKind", "subject_kind"),
+                "Point": ("pointKind", "point_kind"),
+                "Event": ("eventKind", "event_kind"),
+                "Source": ("sourceKind", "source_kind"),
+            }.get(label, (None, None))
+            _rk = (
+                state.get(_lk_prop)
+                if (_lk_prop and _lk_prop in state)
+                else (state.get(_lk_snake) if (_lk_snake and _lk_snake in state) else None)
+            )
+            _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+            if isinstance(_rk, str) and not (isinstance(_existing_kcid, str) and _existing_kcid.strip()):
+                _rk_cid = resolve_kind_concept_id(_rk, entity_label=label)
                 if _rk_cid:
                     state["kindConceptId"] = _rk_cid
-            if label == "Source" and ("documentKind" in state or "document_kind" in state) and "genreConceptId" not in state:
+            _existing_gcid = state.get("genreConceptId") or state.get("genre_concept_id")
+            if label == "Source" and ("documentKind" in state or "document_kind" in state) and not (
+                isinstance(_existing_gcid, str) and _existing_gcid.strip()
+            ):
                 _dg = state.get("documentKind") or state.get("document_kind")
                 _dg_cid = resolve_kind_concept_id(_dg, entity_label="Document") if isinstance(_dg, str) else None
                 if _dg_cid:
@@ -25481,6 +25493,7 @@ class FalkorProjection(
             # live producer performed. #3998's :Source filter above feeds this
             # SAME loop — the two fixes are orthogonal, not alternatives.
             matched = 0
+            matched_prop = prop
             for match_prop in (prop, *secondary_entity_id_props(label)):
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $s "
@@ -25489,9 +25502,32 @@ class FalkorProjection(
                 )
                 matched = (r.result_set[0][0] or 0) if r.result_set else 0
                 if matched:
+                    matched_prop = match_prop
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
+            else:
+                _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
+                _mut_gcid = (
+                    (state.get("genreConceptId") or state.get("genre_concept_id"))
+                    if label == "Source"
+                    else None
+                )
+                self._sync_entity_kind_concept_edges(
+                    label,
+                    matched_prop,
+                    rid,
+                    kind_concept_id=(
+                        _mut_kcid
+                        if isinstance(_mut_kcid, str) and _mut_kcid.strip()
+                        else None
+                    ),
+                    genre_concept_id=(
+                        _mut_gcid
+                        if isinstance(_mut_gcid, str) and _mut_gcid.strip()
+                        else None
+                    ),
+                )
             return matched or 0
 
         if op != "delete":

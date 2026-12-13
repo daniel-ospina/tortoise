@@ -7691,19 +7691,21 @@ def _skos_mutation_statements(
         if table == "source":
             where_sql = "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s)"
             where_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id)
-            src_subquery = (
-                "(SELECT node_key FROM public.source "
+            src_key_select = (
+                "SELECT node_key FROM public.source "
                 "WHERE org_id = %s AND graph_id = %s AND (node_key = %s OR url = %s) "
-                "ORDER BY node_key COLLATE \"C\" LIMIT 1) src"
+                "ORDER BY (node_key = %s) DESC, node_key COLLATE \"C\" LIMIT 1"
             )
-            src_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id)
+            src_subquery = f"({src_key_select}) src"
+            src_params: tuple[Any, ...] = (org_id, graph_id, entity_id, entity_id, entity_id)
         else:
             where_sql = "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             where_params = (org_id, graph_id, entity_id)
-            src_subquery = (
-                "(SELECT node_key FROM public.node_identity "
-                "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s) src"
+            src_key_select = (
+                "SELECT node_key FROM public.node_identity "
+                "WHERE org_id = %s AND graph_id = %s AND node_label = %s AND node_key = %s"
             )
+            src_subquery = f"({src_key_select}) src"
             src_params = (org_id, graph_id, entity_label, entity_id)
         stmts.append(Statement(
             f"UPDATE public.{table} SET {', '.join(set_clauses)} {where_sql}",
@@ -7715,6 +7717,16 @@ def _skos_mutation_statements(
         ):
             if not cid_val:
                 continue
+            stmts.append(Statement(
+                "DELETE FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
+                "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
+                f"AND src_key IN ({src_key_select})",
+                (
+                    org_id, graph_id, rel_type, entity_label, cid_val,
+                    *src_params,
+                ),
+            ))
             stmts.append(Statement(
                 "INSERT INTO public.relation "
                 "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "

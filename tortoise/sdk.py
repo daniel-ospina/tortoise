@@ -20794,6 +20794,14 @@ class TortoiseSDK:
                     ),
                     what="create_point CREATE(:Point)",
                 )
+                _eff_pt_kcid = props.get("kindConceptId") or _pt_kcid
+                if isinstance(_eff_pt_kcid, str) and _eff_pt_kcid.strip():
+                    self._graph_write_with_retry(
+                        lambda: proj._link_entity_kind_concept(
+                            "Point", "id", pid, "HAS_KIND", _eff_pt_kcid,
+                        ),
+                        what="create_point HAS_KIND edge",
+                    )
                 # No post-CREATE re-resolve: the `falkordb` Graph is STATELESS (it
                 # re-issues `GRAPH.QUERY <name>` per call), so a replaced-graph abort is
                 # a per-query race and `proj` is as valid after a retry as before it
@@ -26556,6 +26564,15 @@ class TortoiseSDK:
         # separate declared gap #5046. Gated on the KEY, so this fires only
         # when the caller supplied none.
         _derived_embedding = False
+        if "pointKind" in props and "kindConceptId" not in props:
+            from .skos_kind_resolver import resolve_kind_concept_id as _resolve_up_pt_kcid
+            _up_pt_kcid = (
+                _resolve_up_pt_kcid(props["pointKind"], table="point")
+                if isinstance(props.get("pointKind"), str) and props["pointKind"].strip()
+                else None
+            )
+            if _up_pt_kcid:
+                props["kindConceptId"] = _up_pt_kcid
         _new_content = props.get("content")
         if ("content" in props and "embedding" not in props
                 and _new_content is not None):
@@ -27224,6 +27241,10 @@ class TortoiseSDK:
         # the caller used. `_sync_tags` MERGEs each TAGGED edge and DELETEs the
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
+        if isinstance(props.get("kindConceptId"), str) and props["kindConceptId"].strip():
+            proj._sync_entity_kind_concept_edges(
+                "Point", "id", id, kind_concept_id=props["kindConceptId"],
+            )
         if "tags" in props:
             # `sweep_orphans` is passed only from the SECOND attempt on
             # (#8854 review P3). The orphan-`:Tag` GC normally keys off the
@@ -47554,13 +47575,14 @@ class TortoiseSDK:
         where = (
             "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
             "AND (n.pointKind IS NULL OR n.pointKind <> 'assessment') "
-            "AND (s.credibilityTier IS NOT NULL OR s.sourceKind IS NOT NULL) "
+            "AND (s.credibilityTier IS NOT NULL OR s.sourceKind IS NOT NULL "
+            "OR s.kindConceptId IS NOT NULL) "
         )
         rows = proj.g.query(
             f"MATCH (n:Point)-[:extractedFrom]->(s:Source) {where} "
             "RETURN n.id, s.url, s.credibilityTier, s.sourceKind, "
             "s.sourceDate, s.ingestedAt, n.baseline_source, n.inherited_at, "
-            "s.canonicalUrl, n.credibility",
+            "s.canonicalUrl, n.credibility, s.kindConceptId",
             params={},
         ).result_set
 
@@ -47599,7 +47621,8 @@ class TortoiseSDK:
         # tier groups and folded in as ``extra_support_pc``.
         session_sources: list[tuple[str, str]] = []  # (pid, session_url)
         author_word: dict[str, str] = {}  # pid -> declared label (T0-T4 form)
-        for pid, url, ctier, skind, sdate, ingested, bl_src, inherited_at, canonurl, word_label in rows:  # noqa: B007
+        _skos_cc = _get_kind_expander().concept_cache
+        for pid, url, ctier, skind, sdate, ingested, bl_src, inherited_at, canonurl, word_label, skcid in rows:  # noqa: B007
             # #398: the point's declared label (persisted at create) marks its
             # baseline as an authored assertion — captured before the
             # neutral-source `continue` so a label on a point whose only source
@@ -47620,7 +47643,9 @@ class TortoiseSDK:
             if skind == "agentSession" or ctier == "agentSession":
                 session_sources.append((pid, url))
                 continue
-            tier = resolve_tier(ctier, skind)
+            tier = resolve_tier(
+                ctier, skind, concept_cache=_skos_cc, kind_concept_id=skcid,
+            )
             if tier is None:
                 continue  # neutral source — no inheritance contribution
             # Identity = the ALREADY-MATERIALISED S0a key. `:Source` carries
@@ -48082,14 +48107,15 @@ class TortoiseSDK:
             # than re-querying per Point.
             "coalesce(n.outdated, false) AS outdated, "
             "n.baseline_source AS bl_source, "
-            "s.credibilityTier, s.sourceKind, s.url AS src_url",
+            "s.credibilityTier, s.sourceKind, s.url AS src_url, s.kindConceptId",
             params=params,
         ).result_set
         
+        _audit_cc = _get_kind_expander().concept_cache
         results = []
         for row in rows:
             (pid, content, pk, calibrated, bl_flag, status, outdated,
-             bl_source, ctier, skind, src_url) = row
+             bl_source, ctier, skind, src_url, skcid) = row
             item = {"id": pid, "content": content, "pointKind": pk,
                     "calibrated": calibrated, "status": status,
                     "outdated": outdated,
@@ -48116,7 +48142,9 @@ class TortoiseSDK:
                     )
             # Effective tier: explicit credibilityTier > sourceKind tier-form >
             # registry default (issue #398 Task 6 — legacy-inherited advisory).
-            eff_tier = resolve_tier(ctier, skind)
+            eff_tier = resolve_tier(
+                ctier, skind, concept_cache=_audit_cc, kind_concept_id=skcid,
+            )
             
             if not calibrated:
                 if bl_flag:
@@ -63436,6 +63464,30 @@ class TortoiseSDK:
                     belief_updates = {
                         k: point_props[k] for k in BELIEF_PROPS
                         if k in point_props}
+                    if ("pointKind" in point_props or "point_kind" in point_props) and not (
+                        isinstance(
+                            point_props.get("kindConceptId") or point_props.get("kind_concept_id"),
+                            str,
+                        )
+                        and (point_props.get("kindConceptId") or point_props.get("kind_concept_id")).strip()
+                    ):
+                        from .skos_kind_resolver import (
+                            resolve_kind_concept_id as _resolve_pt_mut_kcid,
+                        )
+                        _rk_pt = point_props.get("pointKind") or point_props.get("point_kind")
+                        if isinstance(_rk_pt, str) and _rk_pt.strip():
+                            _rk_pt_cid = _resolve_pt_mut_kcid(_rk_pt, entity_label="Point")
+                            if _rk_pt_cid:
+                                if point_props is props:
+                                    point_props = dict(props)
+                                point_props["kindConceptId"] = _rk_pt_cid
+                    if "pointKind" in point_props:
+                        journaled_updates["pointKind"] = point_props["pointKind"]
+                    elif "point_kind" in point_props:
+                        journaled_updates["pointKind"] = point_props["point_kind"]
+                    _pt_kcid = point_props.get("kindConceptId") or point_props.get("kind_concept_id")
+                    if isinstance(_pt_kcid, str) and _pt_kcid.strip():
+                        journaled_updates["kindConceptId"] = _pt_kcid
                     for match_prop in id_keys:
                         res = proj.g.query(
                             f"MATCH (n:{label} {{{match_prop}:$id}}) SET n += $p "
@@ -63457,6 +63509,13 @@ class TortoiseSDK:
                     if res.result_set and res.result_set[0][0]:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
+                        if isinstance(_pt_kcid, str) and _pt_kcid.strip():
+                            proj._sync_entity_kind_concept_edges(
+                                label,
+                                match_prop,
+                                point_props.get(match_prop) or id_val,
+                                kind_concept_id=_pt_kcid,
+                            )
                         # #15691: the write LANDED on this Point — record the
                         # POST-write key (a re-key moves the address, and the
                         # resolution below runs post-write).
@@ -63631,6 +63690,29 @@ class TortoiseSDK:
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
+                    )
+                    _np_kcid = label_props.get("kindConceptId") or label_props.get("kind_concept_id")
+                    _np_gcid = (
+                        (label_props.get("genreConceptId") or label_props.get("genre_concept_id"))
+                        if label == "Source"
+                        else None
+                    )
+                    proj._sync_entity_kind_concept_edges(
+                        label,
+                        match_prop,
+                        label_props[match_prop]
+                        if isinstance(label_props.get(match_prop), str)
+                        else id_val,
+                        kind_concept_id=(
+                            _np_kcid
+                            if isinstance(_np_kcid, str) and _np_kcid.strip()
+                            else None
+                        ),
+                        genre_concept_id=(
+                            _np_gcid
+                            if isinstance(_np_gcid, str) and _np_gcid.strip()
+                            else None
+                        ),
                     )
         # ── #15691: mark the belief network, through the ONE mechanism ──
         # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
@@ -69006,13 +69088,18 @@ class TortoiseSDK:
         proj = self._get_proj()
         rows = proj.g.query(
             "MATCH (s:Source {url:$url}) "
-            "RETURN s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt",
+            "RETURN s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.kindConceptId",
             params={"url": url},
         ).result_set
         if not rows:
             return None
-        ctier, skind, sdate, ingested = rows[0]
-        tier = resolve_tier(ctier, skind)
+        ctier, skind, sdate, ingested, skcid = rows[0]
+        tier = resolve_tier(
+            ctier,
+            skind,
+            concept_cache=_get_kind_expander().concept_cache,
+            kind_concept_id=skcid,
+        )
         if tier is None:
             return None
 
@@ -69080,12 +69167,12 @@ class TortoiseSDK:
         rows = proj.g.query(
             "MATCH (s:Source {url:$url}) "
             "RETURN s.reliability, s.reliabilityComponents, s.reliability_derived_at, "
-            "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt",
+            "s.credibilityTier, s.sourceKind, s.sourceDate, s.ingestedAt, s.kindConceptId",
             params={"url": url},
         ).result_set
         cached = None
         if rows and rows[0][2]:
-            cached_rel, cached_comp_raw, cached_at, c_tier, c_kind, c_sdate, c_ingested = rows[0]  # noqa: RUF059
+            cached_rel, cached_comp_raw, cached_at, c_tier, c_kind, c_sdate, c_ingested, c_kcid = rows[0]  # noqa: RUF059
             fresh = False
             try:
                 derived = datetime.fromisoformat(str(cached_at).replace("Z", "+00:00"))
@@ -69100,7 +69187,12 @@ class TortoiseSDK:
                     cached_comp = _json.loads(cached_comp_raw) if cached_comp_raw else {}
                     # Inputs unchanged → serve cache (tier, sourceDate, ingestedAt
                     # are the derivation inputs; assessments clear the cache at write)
-                    if (cached_comp.get("tier") == resolve_tier(c_tier, c_kind)
+                    if (cached_comp.get("tier") == resolve_tier(
+                            c_tier,
+                            c_kind,
+                            concept_cache=_get_kind_expander().concept_cache,
+                            kind_concept_id=c_kcid,
+                        )
                             and cached_comp.get("sourceDate") == c_sdate
                             and cached_comp.get("ingestedAt") == rows[0][5]):
                         cached = (cached_rel, cached_comp)
