@@ -7333,18 +7333,28 @@ def _cmd_install_antigravity(args) -> int:
             # removed" was false for every other repository a workspace install
             # had written (#16054 review, P2).
             _ws_hooks = antigravity_workspace_root(Path(workspace)) / "hooks.json"
+            _ws_mcp = antigravity_workspace_root(Path(workspace)) / "mcp_config.json"
+            # ⛔ EACH ARM NAMES WHAT IT DID NOT TOUCH. The default install is
+            # `both`, so a `--scope global` uninstall leaves this repository's
+            # mcp_config.json listing us — measured: the summary said "the
+            # tortoise_* tools … are removed" while that file still carried
+            # `mcpServers.tortoise`, and the qualifier named only workspace
+            # HOOKS (#16054 review round 3, P2).
             if scope == "workspace":
-                _where = f"{_ws_hooks} (this repository only)"
+                _where = (f"{_ws_hooks} and {_ws_mcp} (this repository only; the "
+                          "global ~/.gemini/config/ seam was not touched)")
             elif scope == "global":
-                _where = ("~/.gemini/config/hooks.json (current OS user only; "
-                          "workspace hooks were not touched)")
+                _where = ("~/.gemini/config/hooks.json and mcp_config.json "
+                          "(current OS user only; this repository's "
+                          f"{_ws_hooks.parent.name}/ hooks and "
+                          f"{_ws_mcp} were not touched)")
             else:
-                _where = ("~/.gemini/config/hooks.json and "
-                          f"{_ws_hooks} (workspace hooks in any other "
-                          "repository were not touched)")
-            print(f"The tortoise_* tools and the capture hooks in {_where} are "
-                  "removed. Restart Antigravity (or open a new conversation) so "
-                  "it reloads hooks.json and mcp_config.json.")
+                _where = ("~/.gemini/config/ and "
+                          f"{_ws_hooks.parent}/ (hooks and MCP entries in any "
+                          "other repository were not touched)")
+            print(f"Removed the tortoise_* MCP entry and the capture hooks from "
+                  f"{_where}. Restart Antigravity (or open a new conversation) "
+                  "so it reloads hooks.json and mcp_config.json.")
         return rc
 
     # ── the MCP entry FIRST ───────────────────────────────────────────────
@@ -20715,8 +20725,9 @@ def main(argv: list[str] | None = None) -> int:
         "--dir", default=None,
         help="Install root to verify (claude: project dir; codex: $CODEX_HOME; "
              "cursor: ~/.cursor; pi: ~/.pi/agent/extensions or, when "
-             "PI_CODING_AGENT_DIR is set, <that>/extensions) — default: the "
-             "harness's own root")
+             "PI_CODING_AGENT_DIR is set, <that>/extensions; antigravity: the "
+             "WORKSPACE root — its .agents subdirectory is resolved "
+             "automatically) — default: the harness's own root")
     session_verify.add_argument(
         "--timeout", type=float, default=90.0,
         help="Seconds to wait for the fired seam's capture (default: 90)")
