@@ -285,18 +285,24 @@ def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
 
     An unarmed deployment (and every deployment before the record existed) keeps
     reading the graph, so this must stay byte-identical: no record connect, the
-    turn node removed, its delete journaled. A `open_record` that raises is the
-    assertion — an unconditional record read on this lane would fail the delete.
+    turn node removed, its delete journaled. ⛔ The assertion RECORDS the call
+    and checks it after the request rather than only raising: `open_record` is
+    reached from inside `_record_session_turn_ids`'s fail-soft `except
+    Exception` (hosted_api: "it never raises" — a record outage must not 500 a
+    delete whose graph half already happened), so a raising stub is SWALLOWED
+    and the test passes over the exact regression it names (#10297 review P2,
+    measured: forcing the capability gate open left the raising form green).
     """
     tc, sdk = hosted
     proj = sdk._get_proj()
     _seed_session(proj, graph_turn=LEGACY_TURN)
 
-    def _must_not_be_asked():
-        raise AssertionError(
-            "the delete opened the record on a lane whose turns are in the "
-            "graph — `_record_tenant_for_read` was not asked, or its `None` "
-            "answer was ignored")
+    answered: list[str] = []
+
+    def _must_not_be_asked(*args, **kwargs):
+        # No raise: see the docstring — it would be caught upstream.
+        answered.append("open_record")
+        return None
 
     from tortoise import record_serve
     # `record_serve.open_record` is the module's own door — patched here rather
@@ -308,6 +314,10 @@ def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
     finally:
         record_serve.open_record = original
 
+    assert answered == [], (
+        "the delete opened the record on a lane whose turns are in the graph — "
+        "`_record_tenant_for_read` was not asked, or its `None` answer was "
+        "ignored")
     assert _absent(proj, "MATCH (p:Point {id:$tid}) RETURN p.id",
                    tid=LEGACY_TURN), "the graph turn survived"
     assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]

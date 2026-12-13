@@ -30897,10 +30897,10 @@ def _record_session_turn_ids(session_id: str,
     ``None`` — not ``[]`` — when the record cannot be asked, on the same
     distinction every other record read in this module keeps: ``[]`` is the
     clean answer "this session holds no turn row", ``None`` means the delete
-    could not look, and the caller must report the residue rather than read a
-    failed read as an empty session. It never raises: the graph destruction the
-    caller has already performed is not reversible, so a record outage must not
-    turn a served delete into a 500.
+    could not look, and the residue is reported HERE (the one WARNING below) —
+    not by any caller, which treats ``None`` and ``[]`` alike. It never raises:
+    the graph destruction the caller has already performed is not reversible, so
+    a record outage must not turn a served delete into a 500.
     """
     if not session_id:
         return None
