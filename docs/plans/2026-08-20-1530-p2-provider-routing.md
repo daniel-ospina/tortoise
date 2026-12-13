@@ -79,8 +79,9 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > key-limit 403, #4960's carve-out preserved). `FATAL_STATUS_CODES` /
 > `is_fatal(402)` are untouched — M2/M3 still classifies 402 FATAL, and a
 > single-lane pre-flight probe still aborts on it. Live pins:
-> `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402
-> test beside it.
+> `tests/test_model_adapters_routing.py::test_failover_policy_pin` (its first
+> block pins 402 + fallback → failover, 402 + `None` → re-raise, and key-limit
+> 403 → failover) and `::test_routing_402_fails_over_to_openrouter_16050`.
 >
 > ⚠️ This note also governs the **heading above** ("failover triggers only on
 > the TRANSIENT class"), the `is_fatal` one-liner in the **Error-class taxonomy
