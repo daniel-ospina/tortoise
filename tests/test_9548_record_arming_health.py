@@ -542,9 +542,18 @@ def test_a_failing_counter_snapshot_does_not_fail_open(monkeypatch):
         "record_write_failures",
         "record_non_journal_skips",
         "record_position_unproven",
+        # #12822 review: the cause map and its window sibling are read in the
+        # SAME all-or-nothing snapshot, so an unread snapshot must publish them
+        # present-and-null here too — a `.get(..., 0)` on an absent key reads
+        # "no class of failure has happened" from a read that never answered.
+        "record_write_failure_causes",
     ):
         assert key in record, f"`{key}` vanished, so a `.get(..., 0)` reads zero"
         assert record[key] is None, f"`{key}` is not null on an unread snapshot"
+    assert record["degraded_cause"] is None, (
+        "the newest refusal's cause is published on this arm as null, never "
+        "absent — absence and 'not evaluated' are one fact (#10648)"
+    )
     assert record["armed"] is True, (
         "the arming fact was correct and must survive a counter failure"
     )
