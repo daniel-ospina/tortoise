@@ -612,9 +612,10 @@ test('#14907 w3: the done step is the success screen and holds NO navigation', (
     'the way back to the sources belongs to the connection report, which is gone')
   assert.doesNotMatch(branch, /!githubConnected/,
     'the incomplete-setup variant is gone with its sentence')
-  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the 3-chip
-  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`)
-  // plus the 1-line persistent-memory payoff note (`DECIDE_PAYOFF_NOTE`).
+  // #15763 (OVERRIDES #14907 DECISION 12): the end page hands over the
+  // starter prompt switcher (`DECIDE_PROMPT_OPTIONS`, defaulting to `DECIDE_PROMPT`;
+  // 4 chips since #16018) plus the 1-line persistent-memory payoff note
+  // (`DECIDE_PAYOFF_NOTE`).
   assert.match(branch, /DECIDE_PROMPT_OPTIONS/,
     'the end page renders the starter prompt switcher options')
   assert.match(branch, /<WizardPromptCard\s*\n?\s*text=\{activeDecide\.text\}/,

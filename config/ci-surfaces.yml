@@ -4278,6 +4278,16 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  # #16025: the hosted provider credit-balance monitor. `core` because EVERY
+  # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
+  # ratchet, the balance parser, the stdlib R2/SigV4 driver), plus the two
+  # in-process legs it shares code with (`tortoise/operator_alert.py`'s billing
+  # email leg, `tortoise/model_adapters.py`'s `RoutingModel` alert parity) and
+  # `tortoise/telegram_push.py`'s stdlib transport. Without this row a diff that
+  # touches only `tortoise/provider_balance.py` still resolves `core` (any
+  # `tortoise/` path does), but the suite would sit in whatever bucket
+  # `--integrity` could not see it in — the #15768 silent-drop shape.
+  - test_provider_balance.py
   # #11935 (epic #11934) — the reasoning-loop capstone, in the DB-free split the
   # #1647 tier contract requires. `test_11935_capstone_prereg_contract.py` is
   # HERMETIC (the pre-registration hash pin, `REQUIRED_CRITERIA`, the

@@ -784,14 +784,14 @@ function SettingsTab(props) {
       <section className="settings-home" aria-labelledby="settings-capture-heading">
         <h3 id="settings-capture-heading">Captured sessions</h3>
         <p className="dim small">
-          When session recording is on, sessions from machines that opted in — Claude Code, Codex and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine with the extension installed — are filed to this Organization as memory sources; extraction of those captures into memory is controlled by the toggle in Data sources.
+          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
         </p>
         {/* #4258: the extraction-off state is honest on this home too — a row
             reading "0 extracted" must be distinguishable from a failure or a
             missing provider key. */}
         {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
           <p className="dim small">
-            Extraction into memory is off — new captures made through this service are stored but not extracted, and those captures stay unextracted until extraction is turned back on and they are captured again. Change it under Data sources above.
+            Extraction into memory is off. New captures are stored and searchable, but not extracted. They stay unextracted until extraction is turned back on under Data sources above and they are captured again.
           </p>
         )}
         {/* #2000 (W4) review P2-3: honest states — never a fabricated
@@ -800,10 +800,10 @@ function SettingsTab(props) {
         {sessionsLoading ? (
           <p className="dim">Loading capture status…</p>
         ) : !state ? (
-          <p className="dim">Couldn't load capture status — refresh to retry.</p>
+          <p className="dim">Couldn't load capture status. Refresh to retry.</p>
         ) : !sessionsOn ? (
           <p className="dim">
-            Session recording is off — new sessions are not captured. Turn it on under Data sources above.
+            Session recording is off, so new sessions are not captured. Turn it on under Data sources above.
           </p>
         ) : !sessionsLoaded ? (
           /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
@@ -1489,7 +1489,7 @@ function WizardPromptCard({ text, label, region, onCopied }) {
 // connect step (a Back/Continue round trip keeps it), is never persisted to
 // localStorage, and is dropped by wizardComplete, any wizard exit, or the key
 // row's revoke/rotate.
-const KEY_VISIBILITY_NOTE = `Visible while you're on this step — we can't show it again after you leave setup. Need another? Create one from the API Keys page; rotating replaces this key, so your agent would need the new one.`
+const KEY_VISIBILITY_NOTE = `Visible only while you're on this step. Save it in your password manager (like 1Password) now, because we can't show it again after you leave setup. You can create another key from the API Keys page; rotating replaces this key, so your agent would need the new one.`
 
 // #2912: one numbered block of the connect step ("1 Get your API key" →
 // "2 Set up Claude Code"). Before this the step was a flat run of captions,
@@ -9890,9 +9890,9 @@ function claimIntentInFlight() {
                         && (onboarding.capture_extract !== false)
                       // #14907: the prompt MODE for `wizardPromptText`. Until a key
                       // is in hand the prompt must carry the existing KEYLESS
-                      // variant ("I'll give you the API key when you need it") —
-                      // passing 'included' with an empty key rendered a bare
-                      // `Key: ` line.
+                      // variant (`SEPARATE_KEY_GUIDANCE`, #16016: keep the key out
+                      // of chat, store it in a password manager) — passing
+                      // 'included' with an empty key rendered a bare `Key: ` line.
                       const promptKeyMode = harnessKey ? wizardKeyMode : 'separate'
                       // #14907: block numbering is DERIVED from the blocks
                       // actually rendered, never hand-assembled per branch (the
@@ -9975,7 +9975,7 @@ function claimIntentInFlight() {
                         )
                       } else if (leaf === 'codexDesktop') {
                         // #2827: the Codex Desktop surface configures a TOML file
-                        // the HUMAN pastes, so the "give your agent this prompt"
+                        // the HUMAN pastes, so the "Paste this into your agent"
                         // caption would lie there — and there is no agent-facing
                         // verify to order against a restart. #3232: it is the ONE
                         // config-writing leaf that stays single-block.
@@ -10182,13 +10182,13 @@ function claimIntentInFlight() {
                                           aria-pressed={wizardKeyMode === 'included'}
                                           onClick={() => setWizardKeyMode('included')}>
                                           <strong>Key included in prompt</strong>
-                                          <span>Simple — easiest</span>
+                                          <span>Fastest, puts the key in the prompt</span>
                                         </button>
                                         <button type="button" className={wizardKeyMode === 'separate' ? 'active' : ''}
                                           aria-pressed={wizardKeyMode === 'separate'}
                                           onClick={() => setWizardKeyMode('separate')}>
                                           <strong>Key separate from prompt</strong>
-                                          <span>Manual — more secure</span>
+                                          <span>More secure, store in your password manager</span>
                                         </button>
                                       </div>
                                     )}
@@ -10231,8 +10231,9 @@ function claimIntentInFlight() {
                                   rendered unless a key was in the browser's
                                   memory — the only user who ever saw them was a
                                   first-run org creator. The keyless prompt
-                                  variant already exists ("I'll give you the API
-                                  key when you need it"), and the prompt mode is
+                                  variant already exists (SEPARATE_KEY_GUIDANCE,
+                                  #16016: keep the key out of chat and store it
+                                  in a password manager), and the prompt mode is
                                   derived from the key actually being in hand. */}
                               <WizardBlock step={nextBlockStep()} title={procedureTitle}>
                                 {procedure}
@@ -10319,18 +10320,19 @@ function claimIntentInFlight() {
                                       that need it — a claim the page can support. */}
                                   <p>
                                     When on, sessions this machine records are filed to your
-                                    Organization&apos;s graph and extracted into memory.
+                                    Organization and extracted into memory. Hooks record future
+                                    sessions only; past chats are not imported automatically.
                                     {HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[leaf]] && (
                                       <> For {displayName} that also requires{' '}
                                         <code>export TORTOISE_CAPTURE=1</code> on this machine.</>
                                     )}
                                   </p>
                                   <p>
-                                    This is the Organization-wide setting, not a per-machine one: off
-                                    stops session recording for every machine and member — not only this
-                                    one — and turns extraction off with it. It reads off whenever either
-                                    half is off, so an Organization that stores sessions without
-                                    extracting them shows off here too.
+                                    This is the Organization-wide setting, not a per-machine switch.
+                                    Turning it off stops session recording and extraction for every
+                                    machine and member in this Organization. It also reads off whenever
+                                    either half is off, so an Organization that stores sessions
+                                    without extracting them shows off here too.
                                   </p>
                                   {/* GAP-7 (moved here by #14907): the
                                       disclosure is product transparency, not
@@ -10340,7 +10342,7 @@ function claimIntentInFlight() {
                                       page, above sources this switch has
                                       nothing to do with. */}
                                   <p className="dim small integration-disclosure">
-                                    Captured sessions are filed to your Organization's graph. View or delete them any time in
+                                    Captured sessions are filed to your Organization&apos;s graph. View or delete them anytime in
                                     Settings → Captured sessions.
                                   </p>
                                   {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
@@ -10402,7 +10404,7 @@ function claimIntentInFlight() {
 
   // #2710: the wizard's paste escape (shared verbatim with the member/capped
   // branch below — same markup, same validation, no copy or IA change). The
-  // connect step exposes it behind "I already have a key — paste it instead"
+  // connect step exposes it behind "Paste a saved key" (#16016)
   // for owner/admins who hold a durable key whose plaintext they still have;
   // wizardMintDurableKey's 402 cap remedy also opens it.
   //
@@ -10503,7 +10505,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
       </div>
       {wizardShowPaste && wizardPasteRow}
@@ -10536,8 +10538,7 @@ function claimIntentInFlight() {
         Your organization already has an API key
         {connectGate.existing && connectGate.existing.key_prefix
           ? <> (<code>{connectGate.existing.key_prefix}</code>, created {fmtDateShort(connectGate.existing.created_at)})</>
-          : null}{' '}
-        — its value can&apos;t be shown here: keys are displayed once, when they are created.
+          : null}. Keys are only displayed when created, so paste your saved key from your password manager or manage keys in API Keys.
       </p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
         {/* Every connect-step exit clears the in-memory plaintext + cap state
@@ -10550,7 +10551,7 @@ function claimIntentInFlight() {
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
           aria-controls={wizardShowPaste ? 'wizard-paste-row' : undefined}
           onClick={() => setWizardShowPaste((v) => !v)}>
-          I already have a key — paste it instead
+          Paste a saved key
         </button>
         <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
           {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}
@@ -11604,8 +11605,12 @@ function claimIntentInFlight() {
                         // again here would say one thing twice in one viewport.
                         // ── #15763 (owner ruling 2026-12-10, OVERRIDES #14907 DECISION 12):
                         // Step 5 keeps the clean success screen and adds a lightweight
-                        // 3-chip starter prompt switcher (Product / Engineering / Founder)
+                        // starter prompt switcher (Product / Engineering / Founder)
                         // plus a 1-line persistent-memory payoff note (no em dashes).
+                        // ⛔ #16018 (owner-authored, 2026-12-12) adds a 4th Day-1 seeding
+                        // chip, so the switcher is no longer 3 chips.
+                        // OVERRIDES: #15763 DECISION 3's 3-chip count. The owner asked for a
+                        // starter onboarding/seeding prompt covering distilled repo docs.
                         (() => {
                           const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
                           return (
@@ -15113,10 +15118,8 @@ function MemorySources(props) {
         <div className="toggle-body">
           <h4>Agent session recording</h4>
           <p>
-            When on, sessions from machines that opted in — Claude Code, Codex
-            and Cursor via <code>{CAPTURE_OPT_IN_LINE}</code>, or a Pi machine
-            with the extension installed — are filed to your Organization's
-            graph as memory sources{onToggleCaptureExtract
+            When on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to your Organization's
+            graph as memory sources. Past chats are not imported automatically{onToggleCaptureExtract
               ? '; whether they are also extracted into memory is controlled below.'
               : '.'}
           </p>
