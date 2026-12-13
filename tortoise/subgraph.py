@@ -341,11 +341,12 @@ _CYPHER_SIBLINGS = (
     f"{_prop_projection('sib', 'sib_')}"
 )
 
-# Whole-graph incident-edge count of a hub entity (not subgraph degree).
+# Whole-graph hub degree excludes taxonomy metadata from ranking.
 _CYPHER_HUB_DEGREE = (
     "MATCH (o:Object) WHERE o.id IN $ids "
     "WITH o "
     "MATCH (o)-[r]-() "
+    "WHERE type(r) <> 'HAS_KIND' AND type(r) <> 'HAS_GENRE' "
     "RETURN o.id AS hub_id, count(r) AS hub_degree"
 )
 

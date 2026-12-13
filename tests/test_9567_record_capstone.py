@@ -1298,6 +1298,16 @@ def test_D5_D6_the_restore_reproduces_the_record_per_label_and_per_predicate(res
         "measuring the edge axis (D4's `coverage == complete` does not imply "
         "otherwise: it is derived from node keys alone)"
     )
+    # The record reader partitions Concept endpoints out of ordinary relations.
+    # Compare both partitions against the same restored graph, including the
+    # shipped hierarchy and the captured entities' links into it.
+    written_nodes.update(("Concept", row["node_key"]) for row in view.skos_concepts)
+    expected_rels.update(
+        row["rel_type"]
+        for row in view.skos_relations
+        if _admissible((row["src_label"], row["src_key"]))
+        and _admissible((row["tgt_label"], row["tgt_key"]))
+    )
     assert dict(got_rels) == dict(expected_rels), (
         "per-predicate relation counts disagree — the record carries "
         f"{dict(expected_rels)} and the restored cache holds {dict(got_rels)}"

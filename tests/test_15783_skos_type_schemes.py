@@ -1260,6 +1260,10 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
             params={"id": ent["id"]},
         )(sdk._get_proj().g).result_set
         assert edge_rows == [[_cid("core:objectTypes", "dev:bug"), _cid("core:objectTypes", "dev:bug")]]
+        # A type assignment alone must not make a new Object a retrieval hub.
+        from tortoise.subgraph import _hub_degrees
+
+        assert _hub_degrees(sdk._get_proj().g, {ent["id"]}).get(ent["id"], 0) == 0
         # Journal stayed free of ConceptSchemeUpserted bloat
         assert sdk._type_schemes_seeded is True
 

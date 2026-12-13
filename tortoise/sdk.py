@@ -70160,7 +70160,7 @@ class TortoiseSDK:
         ).result_set
         cached = None
         if rows and rows[0][2]:
-            cached_rel, cached_comp_raw, cached_at, c_tier, c_kind, c_sdate, c_ingested, c_kcid = rows[0]  # noqa: RUF059
+            cached_rel, cached_comp_raw, cached_at, c_tier, c_kind, c_sdate, c_ingested, c_kcid = rows[0]
             fresh = False
             try:
                 derived = datetime.fromisoformat(str(cached_at).replace("Z", "+00:00"))
@@ -70182,7 +70182,7 @@ class TortoiseSDK:
                             kind_concept_id=c_kcid,
                         )
                             and cached_comp.get("sourceDate") == c_sdate
-                            and cached_comp.get("ingestedAt") == rows[0][5]):
+                            and cached_comp.get("ingestedAt") == c_ingested):
                         cached = (cached_rel, cached_comp)
                 except (TypeError, ValueError, KeyError):
                     cached = None
