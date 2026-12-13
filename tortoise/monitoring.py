@@ -5555,13 +5555,13 @@ async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
 
     ⛔ WHAT IS **NOT** IN THAT COPY: the #9192 RECORD tenant scope. For the
     `/mcp` caller (``mcp_auth.OrgResolutionMiddleware.dispatch``) that scope's
-    ``tenant_scope``/``recording_scope`` are entered ~45 lines BELOW the hook,
-    wrapping only ``call_next``, so no record-layer scope is active inside a
-    hook submitted from there. Stated here, at the seam both surfaces share,
-    because it is load-bearing: a RECORD write added inside one of these hooks
-    would be written UNATTRIBUTED. (Review round 4 surfaced that this docstring
-    still carried the old, wrong example after both callers had been
-    corrected.)
+    ``tenant_scope``/``recording_scope`` are entered BELOW the hook (around
+    ``call_next``; no line count here — it has already rotted once), so no
+    record-layer scope is active inside a hook submitted from there. Stated
+    here, at the seam both surfaces share, because it is load-bearing: a RECORD
+    write added inside one of these hooks would be written UNATTRIBUTED.
+    (Review round 4 surfaced that this docstring still carried the old, wrong
+    example after both callers had been corrected.)
 
     A raise from the callable ITSELF still propagates to the caller's own guard
     — same as the direct ``to_thread``/``await`` it replaces.

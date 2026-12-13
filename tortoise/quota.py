@@ -2245,11 +2245,25 @@ def org_quota_state(limits: dict | None, resource: str = "points", sdk=None,
                 "unit": _dimension_unit(exc.resource),
                 "estimated": exc.estimated,
             }
-        return quota_state_refused(
+        payload = quota_state_refused(
             resource,
             f"the ruled-dimension allowance gate raises for this write "
             f"({type(exc).__name__}: {bounded_reason(str(exc))})",
             **facts)
+        # ⛔ ATTRIBUTION TRAVELS WITH THE REFUSAL (#16104). `_finish()` is the
+        # ONLY place `dimension_breakdown` is attached, and it runs only on the
+        # arms that return NORMALLY — so a refused report dropped the per-graph
+        # attribution EXACTLY when the org is over its cap, which is the one
+        # state where "which graph holds the bytes" decides an eviction
+        # (#13989). The reading above is the SAME object the gate refused on
+        # ("measured at most once and reused"), so this adds no measurement and
+        # no second figure. ⛔ Only where the refusal carried the dimension's own
+        # figures: a `QuotaCheckError` is a FAULT, not a measured refusal, and
+        # its payload's numbers are `None` — attributing bytes beside them would
+        # read as "this is why" when nothing was measured.
+        if facts:
+            payload = _with_dimension_breakdown(payload, breakdown)
+        return payload
     except Exception as exc:  # noqa: BLE001, RUF100 — never escape the contract
         # ⛔ `closed`, not `unknown` (fresh review of #12426, round 5). An
         # UNEXPECTED raise here is not this report's own machinery failing in

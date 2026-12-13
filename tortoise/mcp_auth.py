@@ -1945,9 +1945,11 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # the hook sets can leak into the next request the worker serves.
         #
         # ⛔ CORRECTION (review round 2): this is NOT the #9192 record tenant
-        # scope. ``tenant_scope``/``recording_scope`` are entered ~45 lines
-        # BELOW, wrapping only ``call_next``, so no record-layer scope is active
-        # in this hook. That is fine — ``check_new_country`` reads a seen-countries
+        # scope. ``tenant_scope``/``recording_scope`` are entered BELOW, wrapping
+        # only ``call_next``, so no record-layer scope is active in this hook.
+        # (No line count here, deliberately — the one this comment used to carry
+        # had already rotted, and its sibling at ``monitoring``'s seam docstring
+        # dropped the same number for the same reason.) That is fine — ``check_new_country`` reads a seen-countries
         # set and writes no record — but the distinction is load-bearing: a later
         # change that adds a RECORD write inside this hook would write
         # UNATTRIBUTED, and this paragraph must not be read as permission.
