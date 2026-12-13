@@ -670,8 +670,10 @@ class TestTheReceiptCountsEachDecisionOnce:
         }
 
     def test_the_contradiction_family_counts_each_decision_once(self) -> None:
-        out = dispatch_connections(self._contradiction_batch(),
-                                   decider=_Decider("contradiction"))
+        out = dispatch_connections(
+            self._contradiction_batch(),
+            decider=_Decider("contradiction"),
+            confirm=lambda _iid, _txt, _off, proposed: proposed)
         assert [v.get("verdict") for v in out["nand"]] == ["contradiction"]
         # ⛔ The measured double count: the writer loop counted the BAND (`choice`)
         # AND the rung fold counted the same decision again, so one NAND landed as
