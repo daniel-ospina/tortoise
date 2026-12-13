@@ -1,6 +1,6 @@
-# provider-balance-watch (#16025) — OUT-OF-BAND monitor for the hosted provider's
-# credit balance, paging the operator over BOTH Telegram and email as the balance
-# crosses its tiers.
+# provider-balance-watch (#16025, #16060) — OUT-OF-BAND monitor for the hosted
+# providers' remaining credit/allowance, paging the operator over BOTH Telegram and
+# email as the figure crosses its tiers.
 #
 # WHY THIS EXISTS
 # ---------------
@@ -9,6 +9,20 @@
 # aggregate spend was the cliff itself. The post-hoc `PROVIDER_BILLING_EXHAUSTED`
 # incident (#3873) fires only AFTER a request has already been refused, and it
 # never carried a threshold.
+#
+# TWO PROVIDERS, TWO JOBS (#16060)
+# --------------------------------
+# OpenRouter is the automatic backup when DeepSeek refuses on billing exhaustion
+# (#16050), and its own key carries a monthly allowance — so a healthy DeepSeek
+# account does not mean the safety net is funded. The owner decision (2026-12-13)
+# monitors the EXISTING inference key's remaining allowance at $100 (warning) and
+# $50 (urgent); account credits and a management credential are out of scope.
+#
+# They are separate JOBS, not steps in one job, on purpose: GitHub Actions steps
+# are fail-fast, so a revoked DeepSeek credential in step 1 would skip the
+# OpenRouter step — the backup would run dry silently while the monitor looked
+# healthy. Separate jobs give each poll its own outcome, its own private state
+# object (`ops/provider-balance/<provider>.json`) and its own delivery identifiers.
 #
 # WHY GITHUB ACTIONS AND NOT THE APP
 # ----------------------------------
@@ -37,17 +51,20 @@
 #
 # STATE (private, and deliberately NOT a GitHub issue)
 # ---------------------------------------------------
-# `ops/provider-balance/deepseek.json` in the same R2 bucket the backups use,
-# OUTSIDE the `backups/` prefix the backup lock/retention machinery owns (#2319).
+# `ops/provider-balance/deepseek.json` and `ops/provider-balance/openrouter.json`
+# in the same R2 bucket the backups use, OUTSIDE the `backups/` prefix the backup
+# lock/retention machinery owns (#2319). One object per provider: a shared object
+# would let one poll's tier latch satisfy — or re-arm — the other's.
 # A GitHub issue would be the alternative, and on this PUBLIC repository it would
 # publish our balance history and give anyone an issue to hijack.
 #
-# SECRETS: the 11 that already exist on Fly/GitHub (`deploy-hosted.yml` syncs
-# DEEPSEEK_API_KEY from the same secret). No new secret is introduced. They are
-# bound at STEP level, never job level: a job-level env is exported to
-# `actions/checkout` and to every third-party action in the job, and these are
-# durable credentials (the same containment rationale as
-# `availability-watchdog.yml`'s Telegram block).
+# SECRETS: the credentials that already exist on Fly/GitHub (`deploy-hosted.yml`
+# syncs DEEPSEEK_API_KEY from the same secret; OPENROUTER_API_KEY is the existing
+# inference key). No NEW secret is introduced by #16060. They are bound at STEP
+# level, never job level: a job-level env is exported to `actions/checkout` and to
+# every third-party action in the job, and these are durable credentials (the same
+# containment rationale as `availability-watchdog.yml`'s Telegram block). Each
+# job binds ONLY its own provider key.
 #
 # R2_* is required for dedup/re-arm. Absent or broken, the monitor does NOT go
 # quiet — `tortoise/provider_balance.py` polls anyway, pages a CRITICAL balance on
@@ -60,7 +77,7 @@
 #
 # Manual drill: dispatch with `dry_run: true` — it polls, reads state, evaluates
 # the tiers and prints a metadata-only summary, but sends nothing and writes
-# nothing. Never a production page, never a state mutation.
+# nothing (BOTH jobs honour it). Never a production page, never a state mutation.
 name: provider-balance-watch
 
 on:
@@ -77,7 +94,8 @@ on:
         type: boolean
 
 # Never overlap: two concurrent runs could both decide to page the same tier,
-# and the loser of the R2 write would re-alert from its stale copy.
+# and the loser of the R2 write would re-alert from its stale copy. The two JOBS
+# inside one run may overlap freely — they own different state objects.
 concurrency:
   group: provider-balance-watch
   cancel-in-progress: false
@@ -89,7 +107,7 @@ permissions:
   contents: read
 
 jobs:
-  watch:
+  deepseek:
     # HOSTED-ONLY, on a fork the job is skipped before a runner is allocated: the
     # secrets do not exist there, and a red X on a fork PR would be noise. This
     # workflow has no `pull_request` trigger, so the fork-PR guard (#15267) does
@@ -115,7 +133,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Poll the hosted provider balance and page the operator
+      - name: Poll the hosted DeepSeek credit balance and page the operator
         env:
           # The balance credential — the same secret `deploy-hosted.yml` syncs to
           # Fly, so the monitor reads the balance of the account that actually
@@ -150,4 +168,44 @@ jobs:
         # metadata-only JSON to stdout (status, tier name, per-channel state,
         # dry_run) and never the balance or a recipient — this repository is
         # public and its Actions log is a publication.
-        run: python3 -m tortoise.provider_balance
+        run: python3 -m tortoise.provider_balance --provider deepseek
+
+  openrouter:
+    # Same hosted-only pin, runner, timeout and stdlib-only rationale as above.
+    if: github.repository == 'daniel-ospina/tortoise'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Poll the OpenRouter backup key allowance and page the operator
+        env:
+          # The EXISTING inference key (#16060): its key-level monthly allowance
+          # is what this poll reads. Account credits would need a Management API
+          # key, which is deliberately out of scope — no new credential.
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # Same two channels and the same private ratchet store as DeepSeek.
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          BILLING_NOTIFY_TO: ${{ secrets.BILLING_NOTIFY_TO }}
+          RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
+          BILLING_FROM_EMAIL: ${{ secrets.BILLING_FROM_EMAIL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          # Provider-scoped knobs: tuning the backup key's line cannot move the
+          # DeepSeek tiers (or vice versa). Blank still means the $100/$50/$0
+          # defaults, per the owner decision.
+          OPENROUTER_THRESHOLD_WARN_USD: ${{ vars.OPENROUTER_THRESHOLD_WARN_USD }}
+          OPENROUTER_THRESHOLD_URGENT_USD: ${{ vars.OPENROUTER_THRESHOLD_URGENT_USD }}
+          OPENROUTER_THRESHOLD_CRITICAL_USD: ${{ vars.OPENROUTER_THRESHOLD_CRITICAL_USD }}
+          OPENROUTER_REARM_HYSTERESIS_USD: ${{ vars.OPENROUTER_REARM_HYSTERESIS_USD }}
+          OPENROUTER_BALANCE_CURRENCY: ${{ vars.OPENROUTER_BALANCE_CURRENCY }}
+          PROVIDER_BALANCE_DRY_RUN: ${{ inputs.dry_run }}
+        run: python3 -m tortoise.provider_balance --provider openrouter

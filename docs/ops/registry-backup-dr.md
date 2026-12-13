@@ -1286,6 +1286,44 @@ balance, so it re-reads it for you after a top-up. What it cannot do is change
 `TORTOISE_COHORT_COST_CAP_USD` — the STRICTLY BELOW relationship is still an
 operator step at every top-up and every billing-period rollover.
 
+### The OpenRouter backup key allowance (#16060)
+
+OpenRouter is the automatic backup when DeepSeek refuses on billing exhaustion
+(#16050), so a healthy DeepSeek balance does not mean the safety net is funded.
+The same workflow polls the EXISTING inference key's own metadata and pages the
+same two channels when its remaining allowance crosses the owner-decided line.
+`.github/workflows/provider-balance-watch.yml` runs the monitor as two
+**independent jobs** — one per provider — because Actions steps are fail-fast: a
+revoked DeepSeek credential must not skip the OpenRouter poll.
+
+- **Reading:** `GET https://openrouter.ai/api/v1/key` → `data.limit_remaining`
+  (USD), with `OPENROUTER_API_KEY`; `data.limit` and `data.limit_reset` describe
+  the key's cap and window. This is the **key allowance**, not the account's
+  prepaid balance — an empty key limit does not mean an empty account, and the
+  alerts say "remaining key allowance" for exactly that reason.
+- **Out of scope, deliberately:** account-wide credits
+  (`GET /api/v1/credits`, which needs a Management API key — a NEW credential), and
+  any change to the spend cap or to the `PROVIDER_BILLING_EXHAUSTED` runtime
+  incident. #16060 monitors the key we already have.
+- **Tiers:** `OPENROUTER_THRESHOLD_WARN_USD` = 100,
+  `OPENROUTER_THRESHOLD_URGENT_USD` = 50, `OPENROUTER_THRESHOLD_CRITICAL_USD` = 0,
+  `OPENROUTER_REARM_HYSTERESIS_USD` = 5. Provider-scoped repository variables, so
+  tuning the backup's line cannot move DeepSeek's.
+- **Unlimited keys:** `limit` and `limit_remaining` are BOTH null on a key with no
+  cap. That is healthy and reported as `"unlimited": true`; it never pages a
+  low-allowance tier. A finite `limit` with a null `limit_remaining` is NOT read as
+  unlimited — it is an inconsistent body and fails loudly, because a missing cap
+  must not silently disarm the monitor.
+- **Monthly recovery:** a key-level limit resets on its own window (`limit_reset`;
+  monthly for the hosted key). The ratchet re-arms when the new allowance is back
+  above `threshold + hysteresis`, with no manual state edit — the first poll of the
+  new window clears the latches, and the next descent pages again under a NEW
+  delivery identifier.
+- **State:** `ops/provider-balance/openrouter.json`, private and separate from
+  `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
+- **Dedup, channels, blindness and the drill** behave exactly as documented above;
+  `dry_run: true` disarms BOTH jobs.
+
 ## Alert taxonomy + triage
 
 | Kind | Meaning | Triage |
