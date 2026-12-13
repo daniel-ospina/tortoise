@@ -1209,7 +1209,7 @@ def test_document_entity_tagging_and_mode_tag_entity_type_guard(tmp_path):
         )
         doc_id = doc_res["node"]["id"]
         doc2 = sdk._create_document(
-            "Runbook", "spec", tags=["doc-topic-2"], session_id="sess-doc",
+            "Runbook", "spec", tags=["runbook-ops"], session_id="sess-doc",
         )
         doc2_id = doc2["id"]
         proj = sdk._get_proj()
@@ -1218,7 +1218,7 @@ def test_document_entity_tagging_and_mode_tag_entity_type_guard(tmp_path):
             params={"id": doc_id},
         ).result_set[0][0] == 1
         assert proj.g.ro_query(
-            "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept {prefLabel:'doc-topic-2'}) RETURN count(c)",
+            "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept {prefLabel:'runbook-ops'}) RETURN count(c)",
             params={"id": doc2_id},
         ).result_set[0][0] == 1
 
@@ -1229,15 +1229,15 @@ def test_document_entity_tagging_and_mode_tag_entity_type_guard(tmp_path):
         assert types_order.index("ConceptCreated") < types_order.index("DocumentCreated")
 
         # update_knowledge on Source/Document updates TAGGED edges cleanly.
-        sdk.update_knowledge(doc_id, tags=["doc-topic-3"])
+        sdk.update_knowledge(doc_id, tags=["deployment-guide"])
         assert [r[0] for r in proj.g.ro_query(
             "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel ORDER BY c.prefLabel",
             params={"id": doc_id},
-        ).result_set] == ["doc-topic-3"]
+        ).result_set] == ["deployment-guide"]
 
         # [P3] Non-string entity_type on mode='tag' returns structured ValueError (not AttributeError).
         with pytest.raises(ValueError, match="unsupported entity_type"):
-            sdk.search_knowledge(mode="tag", tag="doc-topic-3", entity_type=123)
+            sdk.search_knowledge(mode="tag", tag="deployment-guide", entity_type=123)
         with pytest.raises(ValueError, match="unsupported entity_type"):
             sdk._query_points_by_tag("doc-topic-3", entity_type=["source"])
     finally:
@@ -1580,5 +1580,99 @@ def test_legacy_tag_visibility_and_live_narrower_arbiter_and_untag_rebuild(tmp_p
             ).result_set[0][0] == 0
         finally:
             p_reb.close()
+    finally:
+        sdk.close()
+
+
+def test_journal_first_append_failure_and_document_tag_search(tmp_path, monkeypatch):
+    """Verify SKOS journal-first ordering on failed appends, document tag read, and stub _list_tags."""
+    from tortoise.dream import Dreamer
+    from tortoise.projection import FalkorProjection
+    from tortoise.sdk import TortoiseSDK
+
+    db_dir = tmp_path / "db_jfirst"
+    log_path = tmp_path / "events_jfirst.jsonl"
+    sdk = TortoiseSDK(db_path=str(db_dir), event_log_path=str(log_path))
+    try:
+        proj = sdk._get_proj()
+
+        # 1. Failed ConceptCreated append must NOT fold a graph-only :Concept or TAGGED edge.
+        orig_emit = sdk._emit_event
+
+        def _fail_concept_created(event_type, *args, **kwargs):
+            if event_type == "ConceptCreated":
+                return False
+            return orig_emit(event_type, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_emit_event", _fail_concept_created)
+        p_fail = sdk._create_point("statement", "Failed concept append", tags=["NeverFoldedConcept"])
+        assert proj.g.ro_query(
+            "MATCH (c:Concept {prefLabel: 'NeverFoldedConcept'}) RETURN count(c)"
+        ).result_set[0][0] == 0
+        assert proj.g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN count(c)",
+            params={"pid": p_fail["id"]},
+        ).result_set[0][0] == 0
+
+        # Restore normal emit for remaining checks.
+        monkeypatch.setattr(sdk, "_emit_event", orig_emit)
+
+        # 2. Failed ConceptSuperseded append in Dreamer.consolidate_topics leaves both live.
+        p_a = sdk._create_point("statement", "Claim A", tags=["Alpha Telemetry"])
+        p_b = sdk._create_point("statement", "Claim B", tags=["Zebra Horticulture"])
+        cids = sorted(
+            r[0]
+            for r in proj.g.ro_query(
+                "MATCH (c:Concept) WHERE c.prefLabel IN ['Alpha Telemetry', 'Zebra Horticulture'] "
+                "RETURN c.id"
+            ).result_set
+        )
+        assert len(cids) == 2
+
+        monkeypatch.setattr(
+            sdk,
+            "_emit_event",
+            lambda etype, *a, **kw: False if etype == "ConceptSuperseded" else orig_emit(etype, *a, **kw),
+        )
+        dreamer = Dreamer(sdk)
+        dream_res = dreamer.consolidate_topics(
+            vectors={cids[0]: [1.0, 0.0, 0.0], cids[1]: [1.0, 0.0, 0.0]},
+            allow_llm=False,
+        )
+        monkeypatch.setattr(sdk, "_emit_event", orig_emit)
+        assert dream_res["merged"] == []
+        statuses = {
+            r[0]: r[1]
+            for r in proj.g.ro_query(
+                "MATCH (c:Concept) WHERE c.id IN $cids RETURN c.id, c.status",
+                params={"cids": cids},
+            ).result_set
+        }
+        assert statuses == {cids[0]: "live", cids[1]: "live"}
+        assert p_a["id"] != p_b["id"]
+
+        # 3. search_knowledge(mode="tag", entity_type="document") finds tagged Documents and excludes Sources.
+        doc = sdk._create_document("doc-tag-read", "note", tags=["doc-topic"])
+        src = sdk.register_source("https://example.org/plain-src", "web", tags=["doc-topic"])
+        doc_hits = sdk.search_knowledge(mode="tag", tag="doc-topic", entity_type="document")
+        assert {r["id"] for r in doc_hits["results"]} == {doc["id"]}
+        src_hits = sdk.search_knowledge(mode="tag", tag="doc-topic", entity_type="source")
+        assert {r["id"] for r in src_hits["results"]} == {doc["id"], src["id"]}
+
+        # 4. _list_tags works when graph handle exposes only .query (no .ro_query).
+        class _QueryOnlyGraph:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def query(self, cypher, params=None):
+                return self._inner.query(cypher, params=params)
+
+        orig_get_proj = sdk._get_proj
+        q_proj = FalkorProjection.__new__(FalkorProjection)
+        q_proj.g = _QueryOnlyGraph(proj.g)
+        monkeypatch.setattr(sdk, "_get_proj", lambda: q_proj)
+        listed = sdk._list_tags()
+        assert any(item["name"] == "doc-topic" for item in listed)
+        monkeypatch.setattr(sdk, "_get_proj", orig_get_proj)
     finally:
         sdk.close()

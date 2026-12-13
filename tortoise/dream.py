@@ -1166,6 +1166,26 @@ class Dreamer:
                         })
                         continue
 
+                    absorbed_alts = list(
+                        cache.preview_merge_alt_labels(victim.id, survivor.id)
+                    )
+                    if emit is not None:
+                        emitted = emit(
+                            "ConceptSuperseded",
+                            id=victim.id,
+                            superseded_by=survivor.id,
+                            merged_into=survivor.id,
+                            absorbed_alt_labels=absorbed_alts,
+                        )
+                        if emitted is False:
+                            _log.warning(
+                                "consolidate_topics: ConceptSuperseded append failed for %s -> %s; "
+                                "skipping cache merge and graph fold",
+                                victim.id,
+                                survivor.id,
+                            )
+                            continue
+
                     updated_survivor = cache.merge_concept(victim.id, survivor.id)
                     superseded_in_pass.add(victim.id)
                     if isinstance(sdk_vecs, dict):
@@ -1184,14 +1204,6 @@ class Dreamer:
                     }
                     with _live_write_scope("dream_consolidate_topics"):
                         proj._fold_concept_superseded(ev, repoint_edges=True)
-                    if emit is not None:
-                        emit(
-                            "ConceptSuperseded",
-                            id=victim.id,
-                            superseded_by=survivor.id,
-                            merged_into=survivor.id,
-                            absorbed_alt_labels=list(updated_survivor.alt_labels),
-                        )
                     merged.append({
                         "source_id": victim.id,
                         "target_id": survivor.id,

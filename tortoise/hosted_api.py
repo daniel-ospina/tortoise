@@ -21368,7 +21368,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        proj._sync_tags(pid, tags)
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21487,7 +21489,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        proj._sync_tags(pid, tags)
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21500,7 +21504,9 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        proj._sync_tags(pid, tags)
+        _sync_tags = getattr(proj, "_sync_tags", None)
+        if callable(_sync_tags):
+            _sync_tags(pid, tags)
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact

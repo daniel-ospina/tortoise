@@ -337,15 +337,15 @@ class ConceptCache:
         self.invalidate()
         return updated
 
-    def merge_concept(
+    def preview_merge_alt_labels(
         self,
         source_id: str,
         target_id: str,
         *,
         allow_core_pack: bool = False,
         extra_alt_labels: Iterable[str] = (),
-    ) -> ConceptRecord:
-        """Merge *source_id* into *target_id*, absorbing aliases & moving SKOS links."""
+    ) -> tuple[str, ...]:
+        """Validate merge preconditions and return normalized merged ``alt_labels`` without mutating cache."""
         if not source_id or not target_id or source_id == target_id:
             raise SkosError(f"merge_concept requires two distinct concept ids, got {source_id!r}, {target_id!r}")
         src = self._concepts.get(source_id)
@@ -369,6 +369,25 @@ class ConceptCache:
                 continue
             seen_norms.add(norm)
             merged_alts.append(s)
+        return tuple(merged_alts)
+
+    def merge_concept(
+        self,
+        source_id: str,
+        target_id: str,
+        *,
+        allow_core_pack: bool = False,
+        extra_alt_labels: Iterable[str] = (),
+    ) -> ConceptRecord:
+        """Merge *source_id* into *target_id*, absorbing aliases & moving SKOS links."""
+        merged_alts = self.preview_merge_alt_labels(
+            source_id,
+            target_id,
+            allow_core_pack=allow_core_pack,
+            extra_alt_labels=extra_alt_labels,
+        )
+        src = self._concepts[source_id]
+        tgt = self._concepts[target_id]
 
         # Re-point SKOS edges without creating self-loops or BROADER cycles.
         for parent in list(self._broader.get(source_id, ())):
