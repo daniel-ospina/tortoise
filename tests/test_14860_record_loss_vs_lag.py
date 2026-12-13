@@ -480,3 +480,140 @@ def test_health_seeds_the_new_keys_NULL_on_a_failed_snapshot(monkeypatch):
         "record_write_failures_durability"]
     assert block["record_write_retries"] is None, block["record_write_retries"]
     assert block["record_write_failures"] is None
+
+
+# ── 4. WHY the write failed — the cause the counter could not be asked (#12822)
+#
+# `write_failed` is ONE token over a connect fault, a statement fault and a failed
+# `commit()`, whose remedies are three different things. Until this channel the
+# class existed only in the WARNING line, i.e. in the platform's log: #12822 spent
+# six turns blocked on one `flyctl logs` grep, and #15094's own suggested scope is
+# this field. These legs pin the channel, not the diagnosis.
+
+class OperationalError(Exception):
+    """The DRIVER's class, by name — the token the cause map must carry.
+
+    Named as the driver names it (``psycopg2``'s class is exactly this), because
+    the whole point of the channel is that an operator reads the name they would
+    grep for in the platform's log.
+    """
+
+    def __init__(self, message: str, pgcode: str) -> None:
+        super().__init__(message)
+        self.pgcode = pgcode
+
+
+def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts):
+    """The whole point: the counter can now be ASKED, on the REAL wrap depth.
+
+    Production's class is 2-3 frames down (driver → ``RecordStatementError`` →
+    ``RecordWriteError``), so the cause must come from the INNERMOST frame that
+    carries a SQLSTATE: the outer name describes the wrap, and a leg that raises
+    a bare driver error would not see the difference.
+    """
+    from tortoise import record_projection as rp
+
+    def _seam(*_a, **_kw):
+        try:
+            raise OperationalError("server closed the connection unexpectedly",
+                                   "57P01")
+        except OperationalError as driver_exc:
+            try:
+                raise rp.RecordStatementError("statement 1/3 failed") from driver_exc
+            except rp.RecordStatementError as statement_exc:
+                raise rw.RecordWriteError(
+                    "the record write failed after 1 journal record(s)") \
+                    from statement_exc
+
+    armed.setattr(rw, "write_records", _seam)
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=True)
+
+    assert result is not None and result.refusal == "write_failed", result
+    assert monitoring.record_refusing()["cause"] == "OperationalError/57P01", (
+        "the refusal does not name the failing class + SQLSTATE, so the counter "
+        f"still cannot be asked: {monitoring.record_refusing()}")
+    assert counts()["failures"] == {"write_failed": 1}
+    causes = monitoring.record_write_failure_cause_counts()
+    assert causes.get("OperationalError/57P01"), (
+        f"the cause map did not record the class: {causes}")
+
+
+def test_a_TEXT_that_looks_like_a_code_is_not_a_code(armed):
+    """Read from the driver's attribute, never parsed out of the message.
+
+    ``_retryable_cause`` states the rule one function over, and the cost of
+    breaking it here is a diagnosis built from a record's PAYLOAD: a point whose
+    content happens to contain ``57014`` would otherwise be classified as a
+    cancelled statement.
+    """
+    def _seam(*_a, **_kw):
+        raise _Boom("violates check constraint: see 57014 and 55P03 in the row")
+
+    armed.setattr(rw, "write_records", _seam)
+    rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                         allocate=True, journal_skipped=True)
+
+    assert monitoring.record_refusing()["cause"] == "_Boom", (
+        "a SQLSTATE was taken from the exception's TEXT, not its attribute")
+
+
+def test_an_arm_holding_no_exception_names_NO_cause(armed):
+    """``None`` is a measurement, not a gap — a position refusal has no driver class.
+
+    Inventing one would publish a guess on the surface an operator diagnoses
+    from, which is the failure ``_failure_cause``'s ``None`` return exists to
+    avoid.
+    """
+    result = rw.write_live_record(_record(), tenant=TENANT, seq=None,
+                                  allocate=True, journal_skipped=False)
+
+    assert result is not None and result.refusal == "write_failed", result
+    assert monitoring.record_refusing()["cause"] is None, (
+        "a refusal with no exception in scope published an invented cause")
+
+
+def test_the_cause_map_is_BOUNDED_and_never_drops_a_refusal(armed):
+    """The cap folds into ``other``; the counts still sum to the refusals.
+
+    A cause set is open-ended (it is a driver's class names), so the map is
+    bounded — but a bounded map that DROPS the overflow would under-report the
+    very thing it exists to expose, one bucket at a time.
+    """
+    monitoring.clear_record_write_failure_counters()
+    try:
+        total = monitoring.RECORD_FAILURE_CAUSE_CAP + 4
+        for index in range(total):
+            monitoring.record_record_write_failure(
+                "write_failed", lost=True, cause=f"_Class{index}")
+        causes = monitoring.record_write_failure_cause_counts()
+
+        assert len(causes) == monitoring.RECORD_FAILURE_CAUSE_CAP + 1, (
+            f"the map is unbounded at {len(causes)} causes: {causes}")
+        assert sum(causes.values()) == total, (
+            f"a refusal was DROPPED to stay in bounds: {causes} sums to "
+            f"{sum(causes.values())} of {total}")
+        assert causes[monitoring.RECORD_FAILURE_CAUSE_OTHER] == (
+            total - monitoring.RECORD_FAILURE_CAUSE_CAP), causes
+    finally:
+        monitoring.clear_record_write_failure_counters()
+
+
+def test_health_publishes_the_cause_and_the_newest_one(armed, monkeypatch):
+    """On the surface an operator curls — beside the reason, never instead of it."""
+    from tortoise import hosted_api
+
+    monitoring.clear_record_write_failure_counters()
+    monitoring.clear_record_last_refusal()
+    monitoring.record_record_write_failure("write_failed", lost=True,
+                                           cause="QueryCanceled/57014")
+    monkeypatch.delenv(rw.RECORD_DSN_ENV, raising=False)
+
+    block = hosted_api._record_health()
+
+    assert block["record_write_failure_causes"] == {"QueryCanceled/57014": 1}, (
+        block["record_write_failure_causes"])
+    assert block["degraded_cause"] == "QueryCanceled/57014", block["degraded_cause"]
+    # The keys it rides beside are untouched: this is an addition, not a rename.
+    assert block["degraded_durability"] == "lost"
+    assert block["record_write_failures"]["write_failed"] == 1

@@ -2681,7 +2681,8 @@ def _bounded_text(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[:limit]}…({len(text)} chars)"
 
 
-def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
+def _count_write_failure(reason: str, *, lost: bool | None = None,
+                         cause: str | None = None) -> None:
     """Count one lost record write. **Never raises** (#5148's rule, one frame on).
 
     An append may or may not exist — that is exactly what ``lost`` states — so
@@ -2699,10 +2700,16 @@ def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
     The mapping onto the closed label set lives in
     :func:`monitoring.record_write_durability`, ONE home, so a caller here states
     what it knows and never spells a label.
+
+    ``cause`` is the OTHER fact only this place can see (#12822): the failing
+    driver class and SQLSTATE, built by :func:`_failure_cause` from the exception
+    the caller already caught. ``None`` for an arm that holds no exception (a
+    position refusal, a refused tenant): those reasons ARE their own class, and
+    inventing a cause for them would publish a guess as a measurement.
     """
     with contextlib.suppress(Exception):
         from . import monitoring
-        monitoring.record_record_write_failure(reason, lost=lost)
+        monitoring.record_record_write_failure(reason, lost=lost, cause=cause)
 
 
 def _count_non_journal_skip(reason: str = NON_DURABLE_JOURNAL_REFUSAL) -> None:
@@ -4080,6 +4087,52 @@ LIVE_WRITE_MAX_ATTEMPTS = 3
 LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
 
 
+def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
+    """``ClassName[/SQLSTATE]`` for the failure COUNTER to keep (#12822).
+
+    ``write_failed`` is ONE token over a connect fault, a statement fault and a
+    failed ``commit()``, and its three remedies are different things (reconnect;
+    fix the statement's cause; retry the commit window). The class therefore had
+    to be read out of the WARNING line — which lives in the platform's log, so
+    six turns of #12822 were blocked on one ``flyctl logs`` grep while the
+    counter itself could not be asked.
+
+    ⛔ READ FROM THE DRIVER, NOT FROM THE MESSAGE. The SQLSTATE is taken from an
+    attribute the driver sets (``pgcode``, or ``sqlstate``), never parsed out of
+    the text: `_retryable_cause` states the rule one function over, and the
+    reason is the same — a record whose PAYLOAD happens to contain a code must
+    not be classified by it. ⛔ And the INNERMOST frame carrying a SQLSTATE is
+    the one that names the fault: the door wraps a driver error in
+    ``RecordStatementError`` → ``RecordWriteError``, so the outer name describes
+    the wrap ('the record write failed') and the driver's class describes the
+    cause.
+
+    Bounded and never raising: this runs on a path that has ALREADY failed, so a
+    second failure here would replace the refusal with a traceback.
+    """
+    if exc is None:
+        return None
+    try:
+        from . import monitoring
+        limit = monitoring.RECORD_FAILURE_CAUSE_LIMIT
+        chain: list[BaseException] = []
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while (current is not None and id(current) not in seen
+               and len(chain) <= depth):
+            seen.add(id(current))
+            chain.append(current)
+            current = current.__cause__ or current.__context__
+        for frame in reversed(chain):
+            code = (getattr(frame, "pgcode", None)
+                    or getattr(frame, "sqlstate", None))
+            if isinstance(code, str) and code:
+                return _bounded_text(f"{type(frame).__name__}/{code}", limit)
+        return _bounded_text(type(chain[-1]).__name__, limit)
+    except Exception:  # noqa: BLE001, RUF100 — a failing message must not mask the failure
+        return None
+
+
 def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
     """The RETRYABLE abort buried in this failure, or ``None`` (#14860).
 
@@ -4887,7 +4940,13 @@ def write_live_record(record: Mapping[str, Any], *,
             # over — a replay neither arms a cursor nor gets past #9318's
             # collision refusal. Named and counted the same way (one counter, the
             # closed `write_failed` token), but with the READING that applies.
-            _count_write_failure("write_failed", lost=journal_skipped)
+            # ⛔ AND THE DRIVER CLASS RIDES WITH IT (#12822): the allocator STATE
+            # above is derived from the SQLSTATE, so publishing the class beside
+            # the token is what lets an operator confirm that derivation instead
+            # of trusting it — the datum the counter could not previously be
+            # asked for.
+            _count_write_failure("write_failed", lost=journal_skipped,
+                                 cause=_failure_cause(exc))
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
             # F3). On a cut-over graph `journal_skipped` is set and the caller
             # did NOT append, so "the journal holds the record" is false here
@@ -4929,7 +4988,12 @@ def write_live_record(record: Mapping[str, Any], *,
             # `write_failed` is a store fact. Same counter, own label, own
             # remedy; the specific column/statement attribution rides the
             # exception text below, never this token.
-            _count_write_failure("plan_refused", lost=journal_skipped)
+            # ⛔ The cause rides BESIDE the token here too (#12822): a plan refusal
+            # is deterministic per SHAPE, and the class is what names the shape
+            # (a `DatatypeMismatch` and a `ProgrammingError` for a missing schema
+            # are two different repairs, and the token alone cannot separate them).
+            _count_write_failure("plan_refused", lost=journal_skipped,
+                                 cause=_failure_cause(exc))
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
             # rule the sibling module states at `live_write.py:709`).
             # `journal_skipped` means the CALLER did not append — a cut-over
@@ -4994,7 +5058,14 @@ def write_live_record(record: Mapping[str, Any], *,
                 projection_cause,
             )
             return _refused("plan_refused", seq)
-        _count_write_failure("write_failed", lost=journal_skipped)
+        # ⛔ #12822: THE CLASS THIS COUNTER COULD NOT BE ASKED FOR. `write_failed`
+        # covers a connect fault, a statement fault and a failed `commit()`, whose
+        # remedies are three different things; the class was only ever in the
+        # WARNING line below (the platform's log), which is where six turns of
+        # this issue stalled. The `(TypeName: …)` tail of that line is unchanged
+        # — this publishes the SAME fact on the surface an operator can curl.
+        _count_write_failure("write_failed", lost=journal_skipped,
+                             cause=_failure_cause(exc))
         # ⛔ THE REMEDY MUST MATCH THE ARM (#12894 review). On the ALLOCATED arm
         # (`TORTOISE_RECORD_ALLOCATE=1`, which this change makes reachable in
         # production) a plain enumerated replay is REFUSED by
