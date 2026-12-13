@@ -19,6 +19,16 @@ Three precedents this module composes rather than re-invents:
 * ``#2335 WI-2`` — ``sdk._capture_error_to_known_headline``: the curated
   capture-error vocabulary. Hosted reuses it instead of restating the headlines.
 
+⛔ ONE NAMED DEPARTURE from "no server facts reach a tenant": the THREE curated
+capture disclosures `sanitize_hosted_capture_warnings` preserves verbatim
+(`sdk._CAPTURE_NO_PROVIDER_WARNING` and the two refused-retry notices). They are
+owner-decided wording (#3892, #4258) whose job is to state the session's STATE out
+loud — stored-not-extracted, replayed-not-retried — and two of them do that by
+naming `TORTOISE_SESSION_EXTRACTOR=m2`, a switch the tenant cannot set. That is a
+known, recorded exception, not an oversight: do not "tidy it away", and do not
+apply "does it name a setting?" as the criterion for the next disclosure — the
+criterion is whether a recorded ruling requires the receipt to say it.
+
 ⛔ SCOPE — hosted multi-tenant ONLY. Self-hosted, the local SDK, the eval lane,
 stdio MCP and every ``SELFHOST_ORG_ID`` request keep the raw ``diagnostics`` and
 unmapped passthrough the SDK contract promises (``#2335 WI-2``). This module is
@@ -167,8 +177,10 @@ _INFRA_URL_PATH_MARKERS: tuple[str, ...] = (
 #: and deployment switches are here because a misconfigured server must not
 #: explain itself to a tenant; `Payment Required` / `Key limit exceeded` are the
 #: provider's words for OUR credit, which is the exact class the customer must
-#: never see. ⚠️ The keyless-capture notice is the ONE deliberate exception —
-#: see `sanitize_hosted_capture_warnings` (recorded decision, #3892).
+#: never see. ⚠️ THREE curated capture disclosures are the named exception
+#: (`_CAPTURE_NO_PROVIDER_WARNING`, `_CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING`,
+#: `_CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING`) — see
+#: `sanitize_hosted_capture_warnings` and the module header.
 _SERVER_FACT_MARKERS: tuple[str, ...] = (
     "DEEPSEEK_API_KEY",
     "OPENROUTER_API_KEY",
@@ -315,11 +327,16 @@ def sanitize_hosted_capture_warnings(
     tail appends) and one that names our infrastructure — those are logged with a
     ref and replaced by one sentence that says the capture itself succeeded.
 
-    ⛔ The keyless-capture notice is checked FIRST and preserved verbatim
-    (``#3892``): it deliberately names the provider keys a customer may set, so
-    the marker scan below would otherwise eat the one warning whose whole job is
-    to tell them what to configure. The marker scan runs on curated warnings too,
-    which is why that exact check must be an equality test — not a "contains".
+    ⛔ The THREE curated disclosures are checked FIRST and preserved verbatim
+    (``#3892`` for the keyless notice and its refused-retry sibling, ``#4258`` for
+    the extraction-disabled one). They deliberately name a lever — the provider
+    keys the deployment should set, and (for the two refused-retry notices) the
+    ``TORTOISE_SESSION_EXTRACTOR=m2`` lane — so the switch-shape marker below would
+    otherwise eat the one warning whose whole job is to say what state the session
+    is in. The marker scan runs on curated warnings too, which is why that check
+    must be an EQUALITY test: a sentence that merely EMBEDS one of these plus our
+    internals must not ride through (the mirror of the "never a contains" rule that
+    keeps a paraphrase from smuggling text past the marker).
 
     Returns the (possibly empty) ref of a warning fault as its second element, so
     the receipt can publish it beside its errors.
@@ -332,14 +349,24 @@ def sanitize_hosted_capture_warnings(
         _CAPTURE_NO_PROVIDER_WARNING,
     )
 
-    #: The curated disclosures whose JOB is to name the setting the customer must
-    #: change — preserved verbatim by an EQUALITY test (never a "contains", so a
-    #: paraphrase cannot smuggle text through). Recorded decisions: #3892 (the
-    #: keyless notice names the provider keys to set), #4007 / #4258 (the two
-    #: refused-retry disclosures name `TORTOISE_SESSION_EXTRACTOR=m2`, which IS the
-    #: remedy). They are also why the switch-shape marker alone cannot decide this
-    #: surface: the `TORTOISE_*` shape exists to catch an UNWORDED leak, and these
-    #: three are worded for the customer.
+    #: The curated disclosures preserved verbatim by an EQUALITY test.
+    #:
+    #: ⛔ NOT because "the setting is one the customer can change" — on a hosted
+    #: surface none of the three levers is the tenant's to pull. They are preserved
+    #: because a RECORDED RULING requires the receipt to state the session's state
+    #: out loud: "#3892" — the keyless capture is stored and not extracted, and the
+    #: keys to configure are named so the state is actionable at all; the same
+    #: decision's refused-retry sibling (cited as #3892/#4007 in
+    #: `hosted_api._store_only_lane`) says it was NOT re-attempted and why; and
+    #: "#4258" says extraction was turned OFF by the team.
+    #: Two of them therefore name `TORTOISE_SESSION_EXTRACTOR=m2`, a deployment
+    #: switch — the module header records that as the one named departure, and a
+    #: hosted-specific remedy sentence for them is tracked separately (the wording
+    #: here is owner-decided and not this module's to rewrite).
+    #:
+    #: The `TORTOISE_*` SHAPE exists to catch an UNWORDED leak; these three are
+    #: worded, and equality-matching them is what keeps a sentence that merely
+    #: EMBEDS one of them (plus our internals) from being preserved too.
     _preserved = (
         _CAPTURE_NO_PROVIDER_WARNING,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,

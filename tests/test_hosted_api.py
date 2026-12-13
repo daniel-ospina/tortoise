@@ -16004,11 +16004,11 @@ class TestHostedErrorBoundary16026:
         for leak in ("db.internal", "postgres://", "RuntimeError", "pw"):
             assert leak not in (sub or ""), (leak, sub)
 
-    def test_the_curated_switch_naming_disclosures_are_preserved(self):
-        """#16026: three SDK warnings exist to NAME the setting the customer must
-        change (#3892 keyless, #4007/#4258 refused retry). They are preserved by
-        an EQUALITY test, so the switch-shape marker cannot eat the remedy — and
-        cannot be smuggled past by a paraphrase either.
+    def test_the_curated_disclosures_are_preserved_and_nothing_rides_along(
+            self):
+        """#16026: the three curated capture disclosures — a RECORDED RULING, not
+        "a setting the customer can change" — survive the boundary verbatim, and a
+        sentence that merely EMBEDS one of them does not.
         """
         from tortoise.hosted_errors import sanitize_hosted_capture_warnings
         from tortoise.sdk import (
@@ -16025,13 +16025,16 @@ class TestHostedErrorBoundary16026:
         assert out == kept, out
         assert ref is None, ref
 
-        # Control: the same sentences with one word changed are NOT the curated
-        # text, so the switch shape catches them.
-        mutated = _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING.replace(
-            "non-convergent", "funky")
+        # ⛔ THE DISCRIMINATING CASE: the curated sentence PLUS our internals. An
+        # equality test replaces it; a `contains`/prefix test would preserve the
+        # whole thing and leak the path — so this is what pins "equality, never a
+        # contains" (review cycle 1 on this follow-up).
+        smuggled = (_CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING
+                    + " — TORTOISE_INGEST_BASE_DIR=/var/lib/tortoise/ingest")
         out, ref = sanitize_hosted_capture_warnings(
-            [mutated], org_id=TEST_ORG_ID, session_id="s")
-        assert mutated not in out, out
+            [smuggled], org_id=TEST_ORG_ID, session_id="s")
+        assert out and smuggled not in out, out
+        assert "/var/lib" not in " ".join(out), out
         _assert_hosted_ref(ref)
 
     def test_a_fault_is_scrubbed_before_it_reaches_sentry(self, monkeypatch):
