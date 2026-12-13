@@ -6104,14 +6104,29 @@ class TestIssueInsightAPI:
 
     def test_cross_team_isolation(self, client):
         """Team B cannot see Team A's repo stats via the REST mirror."""
+        from tortoise import github_map
         from tortoise.hosted_api import _make_sdk
+
+        def _seed_issue(sdk, repo: str, number: int, *, state: str = "open",
+                        closed_at: str | None = None) -> None:
+            """The shape the GitHub indexer writes (#16155): an Object + its
+            lifecycle Event, state folded onto the position axis. Legacy
+            `observation` Points are NOT counted as imported issues."""
+            issue = {
+                "number": number, "title": f"{repo} #{number} bug",
+                "state": state, "created_at": "2026-07-10T10:00:00Z",
+                "closed_at": closed_at,
+                "html_url": f"https://github.com/{repo}/issues/{number}",
+                "labels": [], "assignees": [], "user": {"login": "reporter"},
+                "body": "",
+            }
+            proj = sdk._get_proj()
+            proj.apply(github_map.issue_to_object(issue, repo))
+            proj.apply(github_map.issue_to_event(issue, repo))
 
         # Team A indexes repo acme/app in ITS namespace.
         sdk_a = _make_sdk(namespace=TEST_ORG_ID)
-        sdk_a._create_point(
-            kind="observation", content="acme/app #1: login bug on iOS",
-            source="github", github_repo="acme/app", github_number=1, github_state="open",
-        )
+        _seed_issue(sdk_a, "acme/app", 1)
 
         r_a = client.get("/v1/issue-insight",
                          params={"title": "login bug", "repo": "acme/app"})
@@ -6124,10 +6139,8 @@ class TestIssueInsightAPI:
         app.dependency_overrides[get_current_org] = lambda: dict(
             TEST_TEAM, org_id="team-002")
         sdk_b = _make_sdk(namespace="team-002")
-        sdk_b._create_point(
-            kind="observation", content="b-corp/web #3: unrelated styling tweak",
-            source="github", github_repo="b-corp/web", github_number=3, github_state="closed",
-        )
+        _seed_issue(sdk_b, "b-corp/web", 3, state="closed",
+                    closed_at="2026-07-11T00:00:00Z")
 
         r_b = client.get("/v1/issue-insight",
                          params={"title": "login bug", "repo": "acme/app"})
