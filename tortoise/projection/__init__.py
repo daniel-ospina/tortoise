@@ -14869,6 +14869,7 @@ class FalkorProjection(
         implementation stays extracted.
         """
         with _replay_write_scope():
+            self._invalidate_graph_concept_cache()
             self._replay_log(log, confirm_destructive=confirm_destructive)
 
     def _replay_log(self, log, *, confirm_destructive: bool = False) -> None:
@@ -15484,6 +15485,7 @@ class FalkorProjection(
         forbids.
         """
         with _replay_write_scope():
+            self._invalidate_graph_concept_cache()
             return self._rebuild_all_replay(
                 log_dir,
                 confirm_destructive=confirm_destructive,
@@ -25170,9 +25172,12 @@ class FalkorProjection(
             if isinstance(_rev_pk, str) and _rev_pk.strip():
                 set_clauses.append("n.pointKind = $pointKind")
                 params["pointKind"] = _rev_pk
-                if not (isinstance(_rev_kcid, str) and _rev_kcid.strip()):
-                    from ..skos_kind_resolver import resolve_kind_concept_id
-                    _rev_kcid = resolve_kind_concept_id(_rev_pk, table="point")
+                _rev_kcid = self._resolve_live_kind_concept_id(
+                    _rev_pk,
+                    table="point",
+                    explicit_id=_rev_kcid if isinstance(_rev_kcid, str) else None,
+                    fallback_to_other=False,
+                )
             if isinstance(_rev_kcid, str) and _rev_kcid.strip():
                 set_clauses.append("n.kindConceptId = $kindConceptId")
                 params["kindConceptId"] = _rev_kcid
@@ -25431,10 +25436,8 @@ class FalkorProjection(
                     for k in _sm:
                         state.pop(k)
                     _denied = sorted(_denied + _sm)
-            # #15783: when a patch sets a legacy *kind property, also derive
-            # kindConceptId / genreConceptId deterministically if omitted.
-            from ..skos_kind_resolver import resolve_kind_concept_id
-
+            # #15783: when a patch sets a legacy *kind property, resolve via
+            # live ConceptCache / shipped maps (without falling back to core:other).
             _lk_prop, _lk_snake = {
                 "Object": ("objectKind", "object_kind"),
                 "Subject": ("subjectKind", "subject_kind"),
@@ -25449,7 +25452,9 @@ class FalkorProjection(
             )
             _existing_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
             if isinstance(_rk, str) and not (isinstance(_existing_kcid, str) and _existing_kcid.strip()):
-                _rk_cid = resolve_kind_concept_id(_rk, entity_label=label)
+                _rk_cid = self._resolve_live_kind_concept_id(
+                    _rk, entity_label=label, fallback_to_other=False,
+                )
                 if _rk_cid:
                     state["kindConceptId"] = _rk_cid
             _existing_gcid = state.get("genreConceptId") or state.get("genre_concept_id")
@@ -25457,7 +25462,13 @@ class FalkorProjection(
                 isinstance(_existing_gcid, str) and _existing_gcid.strip()
             ):
                 _dg = state.get("documentKind") or state.get("document_kind")
-                _dg_cid = resolve_kind_concept_id(_dg, entity_label="Document") if isinstance(_dg, str) else None
+                _dg_cid = (
+                    self._resolve_live_kind_concept_id(
+                        _dg, entity_label="Document", fallback_to_other=False,
+                    )
+                    if isinstance(_dg, str)
+                    else None
+                )
                 if _dg_cid:
                     state["genreConceptId"] = _dg_cid
             if _denied:

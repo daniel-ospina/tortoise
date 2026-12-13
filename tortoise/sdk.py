@@ -4098,7 +4098,7 @@ def _write_capture_turns(
         enrich_on = False
     from .skos_kind_resolver import resolve_kind_concept_id as _resolve_turn_kcid
 
-    _turn_kcid = _resolve_turn_kcid("event", table="point")
+    _turn_kcid = _resolve_turn_kcid("event", table="point", fallback_to_other=False)
     turn_rows: list[dict] = []
     turn_hashes: list[str] = []
     for i, _turn in enumerate(windowed):
@@ -17142,6 +17142,46 @@ class TortoiseSDK:
         self._proj._record_tenant = getattr(self, "_record_tenant", None)
         return self._proj
 
+    def _resolve_sdk_kind_concept_id(
+        self,
+        raw_kind: str | None,
+        *,
+        table: str | None = None,
+        entity_label: str | None = None,
+    ) -> str | None:
+        """Resolve *raw_kind* against live graph/pack ConceptCaches without core:other fallback."""
+        if not isinstance(raw_kind, str) or not raw_kind.strip():
+            return None
+        from .skos_kind_resolver import resolve_kind_concept_id
+
+        reg_cc = None
+        try:
+            from .domain_loader import _get_registry
+
+            reg = _get_registry()
+            if reg is not None:
+                reg_cc = reg.concept_cache
+        except Exception:
+            reg_cc = None
+        fast = resolve_kind_concept_id(
+            raw_kind, table=table, entity_label=entity_label,
+            concept_cache=reg_cc, fallback_to_other=False,
+        )
+        if fast is not None:
+            return fast
+        proj = getattr(self, "_proj", None)
+        if proj is None:
+            try:
+                proj = self._get_proj()
+            except Exception:
+                proj = None
+        resolver = getattr(proj, "_resolve_live_kind_concept_id", None) if proj is not None else None
+        if resolver is not None:
+            return resolver(
+                raw_kind, table=table, entity_label=entity_label, fallback_to_other=False,
+            )
+        return None
+
     def _ensure_type_schemes_seeded(self) -> None:
         """Seed SKOS Type Schemes & Concepts into this store's graph once per SDK."""
         if getattr(self, "_type_schemes_seeded", False):
@@ -20559,9 +20599,9 @@ class TortoiseSDK:
             "is_operator": "false", "status": "$st",
             "createdAt": "$now", "updatedAt": "$now",
         }
-        from .skos_kind_resolver import resolve_kind_concept_id as _resolve_pt_kcid
-
-        _pt_kcid = _resolve_pt_kcid(props.get("pointKind") or kind, table="point")
+        _pt_kcid = self._resolve_sdk_kind_concept_id(
+            props.get("pointKind") or kind, table="point",
+        )
         if _pt_kcid and "kindConceptId" not in props:
             _create_params["_pk_kcid"] = _pt_kcid
             _create_map["kindConceptId"] = "$_pk_kcid"
@@ -24694,9 +24734,9 @@ class TortoiseSDK:
         # yields no text, mirroring the merge semantics `_upsert_source` applies
         # on the indexer side.
         search_text = _source_search_text(topics=topics)
-        from .skos_kind_resolver import resolve_kind_concept_id as _resolve_src_kcid
-
-        _session_src_kcid = _resolve_src_kcid("agentSession", table="source")
+        _session_src_kcid = self._resolve_sdk_kind_concept_id(
+            "agentSession", table="source",
+        )
         params = {
             "url": url,
             "sk": "agentSession",
@@ -26155,9 +26195,9 @@ class TortoiseSDK:
                 and "kindConceptId" not in props
                 and isinstance(props["pointKind"], str)
                 and props["pointKind"].strip()):
-            from .skos_kind_resolver import resolve_kind_concept_id as _resolve_upd_pk
-
-            _upd_kcid = _resolve_upd_pk(props["pointKind"], table="point")
+            _upd_kcid = self._resolve_sdk_kind_concept_id(
+                props["pointKind"], table="point",
+            )
             if _upd_kcid:
                 props["kindConceptId"] = _upd_kcid
         if "content" in props:
@@ -59706,18 +59746,20 @@ class TortoiseSDK:
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
         # Normalize field names for projection compatibility
-        from tortoise.skos_kind_resolver import resolve_kind_concept_id
-
         if label == "Subject" and "subjectKind" in props:
             event["subject_kind"] = props["subjectKind"]
             if "kindConceptId" not in event:
-                _kcid = resolve_kind_concept_id(props["subjectKind"], table="subject")
+                _kcid = self._resolve_sdk_kind_concept_id(
+                    props["subjectKind"], table="subject",
+                )
                 if _kcid:
                     event["kindConceptId"] = _kcid
         if label == "Object" and "objectKind" in props:
             event["object_kind"] = props["objectKind"]
             if "kindConceptId" not in event:
-                _kcid = resolve_kind_concept_id(props["objectKind"], table="object")
+                _kcid = self._resolve_sdk_kind_concept_id(
+                    props["objectKind"], table="object",
+                )
                 if _kcid:
                     event["kindConceptId"] = _kcid
         if label == "Document":
@@ -59729,21 +59771,27 @@ class TortoiseSDK:
             if "documentKind" in props:
                 event["document_kind"] = props["documentKind"]
                 if "genreConceptId" not in event:
-                    _gcid = resolve_kind_concept_id(props["documentKind"], table="document")
+                    _gcid = self._resolve_sdk_kind_concept_id(
+                        props["documentKind"], table="document",
+                    )
                     if _gcid:
                         event["genreConceptId"] = _gcid
             label = "Source"
         if label == "Event" and "eventKind" in props:
             event["eventKind"] = event.get("eventKind", props.get("eventKind"))
             if "kindConceptId" not in event:
-                _kcid = resolve_kind_concept_id(event["eventKind"], table="event")
+                _kcid = self._resolve_sdk_kind_concept_id(
+                    event["eventKind"], table="event",
+                )
                 if _kcid:
                     event["kindConceptId"] = _kcid
             if "eventId" not in event:
                 event["eventId"] = id_val
         if label == "Source":
             if "sourceKind" in props and "kindConceptId" not in event:
-                _kcid = resolve_kind_concept_id(props["sourceKind"], table="source")
+                _kcid = self._resolve_sdk_kind_concept_id(
+                    props["sourceKind"], table="source",
+                )
                 if _kcid:
                     event["kindConceptId"] = _kcid
             # #15702 slice 2 — `url` is a LOOKUP PROPERTY, not the identity.
@@ -63477,12 +63525,11 @@ class TortoiseSDK:
                         )
                         and (point_props.get("kindConceptId") or point_props.get("kind_concept_id")).strip()
                     ):
-                        from .skos_kind_resolver import (
-                            resolve_kind_concept_id as _resolve_pt_mut_kcid,
-                        )
                         _rk_pt = point_props.get("pointKind") or point_props.get("point_kind")
                         if isinstance(_rk_pt, str) and _rk_pt.strip():
-                            _rk_pt_cid = _resolve_pt_mut_kcid(_rk_pt, entity_label="Point")
+                            _rk_pt_cid = self._resolve_sdk_kind_concept_id(
+                                _rk_pt, entity_label="Point",
+                            )
                             if _rk_pt_cid:
                                 if point_props is props:
                                     point_props = dict(props)
@@ -63587,8 +63634,6 @@ class TortoiseSDK:
                     #     re-applying it would demote it and break the vector leg).
                     keys = list(props)
                     label_props = props
-                    from .skos_kind_resolver import resolve_kind_concept_id as _resolve_mut_kcid
-
                     _mut_kind_keys = {
                         "Object": ("objectKind", "object_kind"),
                         "Subject": ("subjectKind", "subject_kind"),
@@ -63599,7 +63644,9 @@ class TortoiseSDK:
                         if _mk in label_props and "kindConceptId" not in label_props:
                             _rk = label_props.get(_mk)
                             if isinstance(_rk, str) and _rk.strip():
-                                _rk_cid = _resolve_mut_kcid(_rk, entity_label=label)
+                                _rk_cid = self._resolve_sdk_kind_concept_id(
+                                    _rk, entity_label=label,
+                                )
                                 if _rk_cid:
                                     if label_props is props:
                                         label_props = dict(props)
@@ -63610,7 +63657,9 @@ class TortoiseSDK:
                             and "genreConceptId" not in label_props):
                         _dg = label_props.get("documentKind") or label_props.get("document_kind")
                         if isinstance(_dg, str) and _dg.strip():
-                            _dg_cid = _resolve_mut_kcid(_dg, entity_label="Document")
+                            _dg_cid = self._resolve_sdk_kind_concept_id(
+                                _dg, entity_label="Document",
+                            )
                             if _dg_cid:
                                 if label_props is props:
                                     label_props = dict(props)

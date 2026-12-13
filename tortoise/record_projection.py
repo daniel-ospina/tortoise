@@ -7656,6 +7656,7 @@ def _skos_mutation_statements(
         table = _entity_tables[entity_label]
         from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
+        _reg_cc = _record_concept_cache()
         kcid = record.get("kind_concept_id") or record.get("kindConceptId")
         if not (isinstance(kcid, str) and kcid.strip()):
             raw_kind = (
@@ -7666,7 +7667,11 @@ def _skos_mutation_statements(
                 or record.get("eventKind")
                 or record.get("sourceKind")
             )
-            kcid = resolve_kind_concept_id(raw_kind, table=table) if isinstance(raw_kind, str) else None
+            kcid = (
+                resolve_kind_concept_id(raw_kind, table=table, concept_cache=_reg_cc)
+                if isinstance(raw_kind, str)
+                else None
+            )
         gcid = record.get("genre_concept_id") or record.get("genreConceptId")
         if table == "source" and not (isinstance(gcid, str) and gcid.strip()):
             raw_genre = (
@@ -7674,7 +7679,11 @@ def _skos_mutation_statements(
                 or record.get("documentKind")
                 or record.get("document_kind")
             )
-            gcid = resolve_kind_concept_id(raw_genre, table="document") if isinstance(raw_genre, str) else None
+            gcid = (
+                resolve_kind_concept_id(raw_genre, table="document", concept_cache=_reg_cc)
+                if isinstance(raw_genre, str)
+                else None
+            )
         if not kcid and not (table == "source" and gcid):
             raise RecordProjectionError(
                 "EntityKindSet requires kindConceptId/kind_concept_id or genreConceptId/genre_concept_id"
@@ -7756,6 +7765,17 @@ _LEGACY_KIND_COLUMN_BY_TABLE: dict[str, str] = {
 }
 
 
+def _record_concept_cache() -> Any:
+    """Return loaded PackRegistry ConceptCache for custom-pack resolution, or None."""
+    try:
+        from tortoise.domain_loader import _get_registry
+
+        reg = _get_registry()
+        return getattr(reg, "concept_cache", None) if reg is not None else None
+    except Exception:
+        return None
+
+
 def _inject_kind_concept_columns(
     table: str,
     col_values: dict[str, Any],
@@ -7767,17 +7787,21 @@ def _inject_kind_concept_columns(
 
     Populates the FK/column from legacy ``*kind`` strings when the journal
     payload does not already carry ``kindConceptId`` / ``genreConceptId``.
-    Unrecognized non-empty legacy kind strings fall back to ``core:other``.
+    Consults loaded ``PackRegistry.concept_cache`` first for custom-pack kinds;
+    unrecognized non-empty legacy kind strings fall back to ``core:other``.
     """
     tbl_cols = columns.get(table, frozenset())
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
+    reg_cc = _record_concept_cache()
     if "kind_concept_id" in tbl_cols and not col_values.get("kind_concept_id"):
         legacy_col = _LEGACY_KIND_COLUMN_BY_TABLE.get(table)
         if legacy_col and (not only_if_legacy_present or legacy_col in col_values):
             raw_kind = col_values.get(legacy_col)
             if isinstance(raw_kind, str) and raw_kind.strip():
-                resolved = resolve_kind_concept_id(raw_kind, table=table)
+                resolved = resolve_kind_concept_id(
+                    raw_kind, table=table, concept_cache=reg_cc,
+                )
                 if resolved is not None:
                     col_values["kind_concept_id"] = resolved
     if (
@@ -7788,7 +7812,9 @@ def _inject_kind_concept_columns(
     ):
             raw_genre = col_values.get("document_kind")
             if isinstance(raw_genre, str) and raw_genre.strip():
-                resolved_genre = resolve_kind_concept_id(raw_genre, table="document")
+                resolved_genre = resolve_kind_concept_id(
+                    raw_genre, table="document", concept_cache=reg_cc,
+                )
                 if resolved_genre is not None:
                     col_values["genre_concept_id"] = resolved_genre
 

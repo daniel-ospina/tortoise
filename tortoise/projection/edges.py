@@ -468,7 +468,7 @@ def _mint_source_stub(
     # is not a spelling; see `source_identity.SourceKey.alias`).
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
-    _sk_cid = resolve_kind_concept_id(source_kind, table="source")
+    _sk_cid = resolve_kind_concept_id(source_kind, table="source", fallback_to_other=False)
     params = {"id": sid, "url": key, "raw_url": resolved.alias, "cu": canonical,
               "sk": source_kind, "kcid": _sk_cid, "now": now or _now_iso()}
     ep_clause = ""
@@ -3217,7 +3217,9 @@ class _EdgeHandlers:
         canonical = normalize_source_url(key)
         from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
-        _sk_cid = resolve_kind_concept_id(source_kind or "document", table="source")
+        _sk_cid = resolve_kind_concept_id(
+            source_kind or "document", table="source", fallback_to_other=False,
+        )
         self.g.query(
             "MERGE (s:Source {id:$id}) "
             "ON CREATE SET s.url=$url, s.sourceKind=$sk, s.kindConceptId=$kcid, s.title=$url, "
@@ -3552,4 +3554,9 @@ class _EdgeHandlers:
             )
         r = self._exec_skos_cypher(self.g, cypher, {"sid": src_id, "tid": tgt_id})
         matched = int(r.result_set[0][0]) if r.result_set else 0
-        return (1, "ok") if matched > 0 else (0, "absent")
+        if matched > 0:
+            inv = getattr(self, "_invalidate_graph_concept_cache", None)
+            if inv is not None:
+                inv()
+            return (1, "ok")
+        return (0, "absent")

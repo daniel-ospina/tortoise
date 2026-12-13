@@ -1584,28 +1584,30 @@ def shipped() -> PackRegistry:
     return registry
 
 
-# Phase 3 (#15783 Owner Rulings 1-2): shipped manifest pairs intentionally
-# detached from Problem/WorkItem and routed to core:Object in SKOS Type Schemes.
+def _phase3_effective_shipped_pairs(shipped: PackRegistry) -> list[tuple[str, str]]:
+    """Derive active `(child, parent)` pairs from manifests + Phase 3 SKOS overrides."""
+    from tortoise.skos_type_seeder import _SHIPPED_PARENT_OVERRIDES
+
+    out: list[tuple[str, str]] = []
+    for p in shipped.packs.values():
+        ns = p.namespace
+        for child, parent in p.kind_subclasses.items():
+            full = f"{ns}:{child}"
+            override = _SHIPPED_PARENT_OVERRIDES.get(full)
+            if override is not None:
+                ov_parent = override[1].split(":", 1)[1] if override[1].startswith("core:") else override[1]
+                out.append((full, ov_parent))
+            else:
+                out.append((full, parent))
+    return out
+
+
 _PHASE3_DETACHED_FROM_RAW = {
     ("dev:incident", "Problem"),
     ("dev:risk", "Problem"),
     ("product-strategy:feature", "WorkItem"),
     ("product-strategy:requirement", "WorkItem"),
 }
-
-
-def _phase3_effective_shipped_pairs(shipped: PackRegistry) -> list[tuple[str, str]]:
-    """Manifest ``subclassOf`` pairs aligned with #15783 Owner Rulings 1-2."""
-    out: list[tuple[str, str]] = []
-    for p in shipped.packs.values():
-        ns = p.namespace
-        for child, parent in p.kind_subclasses.items():
-            full = f"{ns}:{child}"
-            if (full, parent) in _PHASE3_DETACHED_FROM_RAW:
-                out.append((full, "Object"))
-            else:
-                out.append((full, parent))
-    return out
 
 
 class TestCoreHierarchy:
@@ -2114,11 +2116,59 @@ class TestCoreHierarchy:
                 "is now the sole pin")
 
     def test_a_kind_without_a_subclassof_declaration_is_unchanged(self, shipped):
-        """Phase 3 (#15783): every pack kind roots into its SKOS Type Scheme without leaking siblings."""
-        assert set(shipped.expand_kind("dev:code")) == {"dev:code", "Object", "core:Object"}
-        assert set(shipped.expand_kind("marketing:keyword")) == {
-            "marketing:keyword", "Object", "core:Object"
+        """Phase 3 (#15783): every undeclared pack kind gains at most its own scheme root."""
+        from tortoise.pack_registry import LEGACY_KIND_ALIASES
+        from tortoise.skos_type_seeder import (
+            _SHIPPED_EXACT_MATCH_LINKS,
+            _SHIPPED_PARENT_OVERRIDES,
+        )
+
+        by_cat = shipped.list_all_kinds()
+        universe = {k for packs in by_cat.values() for k in packs}
+        touched = {
+            f"{p.namespace}:{c}"
+            for p in shipped.packs.values()
+            for c in p.kind_subclasses
         }
+        touched |= set(_SHIPPED_PARENT_OVERRIDES)
+        touched |= {tgt for _, tgt in _SHIPPED_PARENT_OVERRIDES.values() if not tgt.startswith("core:")}
+        for p in shipped.packs.values():
+            for kind, targets in p.kind_equivalences.items():
+                touched.add(f"{p.namespace}:{kind}")
+                touched.update(targets)
+        for _sch, src, tgt in _SHIPPED_EXACT_MATCH_LINKS:
+            touched.add(src)
+            touched.add(tgt)
+        for new_kind, legacy in LEGACY_KIND_ALIASES.items():
+            touched.add(new_kind)
+            touched.update(legacy)
+        touched |= {k.split(":", 1)[1] for k in touched if ":" in k}
+        untouched = universe - touched
+        assert untouched, "no untouched pack kind exists — the control is vacuous"
+
+        root_by_cat = {
+            "objectKinds": {"Object", "core:Object"},
+            "pointKinds": {"Point", "core:Point"},
+            "eventKinds": {"Event", "core:Event"},
+            "documentKinds": set(),
+            "actionKinds": set(),
+        }
+        cat_of: dict[str, str] = {}
+        for cat, kinds in by_cat.items():
+            for k in kinds:
+                cat_of[k] = cat
+
+        widened = []
+        for k in sorted(untouched):
+            allowed = {k} | root_by_cat.get(cat_of.get(k, ""), set())
+            actual = set(shipped.expand_kind(k))
+            if actual != allowed:
+                widened.append((k, sorted(actual), sorted(allowed)))
+        assert not widened, (
+            "a kind with no `subclassOf`/`equivalentTo`/Phase-3 edge gained "
+            f"unexpected siblings or non-root kinds: {widened}"
+        )
+        assert set(shipped.expand_kind("dev:code")) == {"dev:code", "Object", "core:Object"}
         assert shipped.expand_kind("nonexistent:kind") == ["nonexistent:kind"]
 
     # ── the closure: depth 2, and DIRECTIONAL ─────────────────────────

@@ -314,6 +314,15 @@ _ONE_SIDED_REASONS: dict[str, str] = {
         "leaves the node ABSENT while the journal may carry an explicit `false`; "
         "`update_entity(embedding=…)` sets it live-only by design (#5004)"
     ),
+    "kindConceptId": (
+        "#15783 — derived deterministically from `pointKind` on the journal "
+        "fold while pre-#15783 graph `:Point` nodes written before SKOS Type "
+        "Schemes carry no stored property (both-present values are still compared)"
+    ),
+    "genreConceptId": (
+        "#15783 — derived deterministically from `documentKind` while pre-#15783 "
+        "nodes carry no stored property (both-present values are still compared)"
+    ),
 }
 
 # Statically excluded + separately handled.
@@ -1938,12 +1947,24 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None) -> dict
                         retracted_out.setdefault(_pid0, set()).update(stale)
     from .skos_kind_resolver import resolve_kind_concept_id
 
+    _cc = None
+    try:
+        from .domain_loader import _get_registry
+
+        _reg = _get_registry()
+        if _reg is not None:
+            _cc = _reg.concept_cache
+    except Exception:
+        _cc = None
+
     for _entry in by_id.values():
         if not isinstance(_entry, dict) or "kindConceptId" in _entry:
             continue
         _pk = _entry.get("pointKind")
         if isinstance(_pk, str) and _pk.strip():
-            _kcid = resolve_kind_concept_id(_pk, table="point")
+            _kcid = resolve_kind_concept_id(
+                _pk, table="point", concept_cache=_cc, fallback_to_other=False,
+            )
             if _kcid:
                 _entry["kindConceptId"] = _kcid
     return by_id

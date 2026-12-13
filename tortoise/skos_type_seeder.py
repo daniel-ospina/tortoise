@@ -543,6 +543,32 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     return specs
 
 
+def _scheme_for_known_slug(
+    slug: str,
+    *,
+    default_scheme: str,
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> str | None:
+    if slug in known_slugs_by_scheme.get(default_scheme, ()):
+        return default_scheme
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if slug in slug_set:
+            return sch
+    from tortoise.skos_kind_resolver import _TABLE_DEFAULT_SCHEME, TABLE_KIND_MAPS
+
+    lowered = slug.lower()
+    for tbl, mapping in TABLE_KIND_MAPS.items():
+        cid = mapping.get(slug) or next(
+            (v for k, v in mapping.items() if k.lower() == lowered), None,
+        )
+        if cid is not None:
+            for sch in ALL_TYPE_SCHEME_SLUGS:
+                if deterministic_concept_id(sch, slug) == cid:
+                    return sch
+            return _TABLE_DEFAULT_SCHEME.get(tbl, default_scheme)
+    return None
+
+
 def _resolve_parent_ref(
     raw_parent: str,
     *,
@@ -557,15 +583,56 @@ def _resolve_parent_ref(
         return scheme, f"core:{cleaned}"
     if cleaned.startswith("core:"):
         bare = cleaned.split(":", 1)[1]
-        scheme = _SCHEME_FOR_CORE_PARENT_NAME.get(bare, default_scheme)
-        return scheme, cleaned
+        scheme = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
+        if scheme:
+            return scheme, cleaned
+        found_sch = _scheme_for_known_slug(
+            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+        )
+        return (found_sch or default_scheme), cleaned
     if ":" in cleaned:
-        return default_scheme, cleaned
+        found_sch = _scheme_for_known_slug(
+            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+        )
+        return (found_sch or default_scheme), cleaned
     prefixed = f"{ns}:{cleaned}"
     if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
         return default_scheme, prefixed
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if prefixed in slug_set:
+            return sch, prefixed
     root = _CORE_ENTITY_ROOT_BY_SCHEME.get(default_scheme)
-    return default_scheme, (root if root else f"{ns}:{cleaned}")
+    return default_scheme, (root if root else prefixed)
+
+
+def _resolve_concept_link_target(
+    raw_target: str,
+    *,
+    default_scheme: str,
+    ns: str,
+    known_slugs_by_scheme: Mapping[str, set[str]],
+) -> tuple[str, str]:
+    """Resolve a native YAML ``related`` / ``exactMatch`` target to ``(scheme_slug, slug)``."""
+    cleaned = raw_target.strip()
+    if ":" in cleaned:
+        if cleaned.startswith("core:"):
+            bare = cleaned.split(":", 1)[1]
+            core_sch = _SCHEME_FOR_CORE_PARENT_NAME.get(bare)
+            if core_sch:
+                return core_sch, cleaned
+        found_sch = _scheme_for_known_slug(
+            cleaned, default_scheme=default_scheme, known_slugs_by_scheme=known_slugs_by_scheme,
+        )
+        return (found_sch or default_scheme), cleaned
+    prefixed = f"{ns}:{cleaned}"
+    if prefixed in known_slugs_by_scheme.get(default_scheme, ()):
+        return default_scheme, prefixed
+    for sch, slug_set in known_slugs_by_scheme.items():
+        if prefixed in slug_set:
+            return sch, prefixed
+    if cleaned in _SCHEME_FOR_CORE_PARENT_NAME:
+        return _SCHEME_FOR_CORE_PARENT_NAME[cleaned], f"core:{cleaned}"
+    return default_scheme, prefixed
 
 
 def _compile_native_concepts(
@@ -573,6 +640,7 @@ def _compile_native_concepts(
     raw_concepts: Any,
     *,
     specs: dict[tuple[str, str], ConceptSeedSpec],
+    extra_known_slugs: Mapping[str, set[str]] | None = None,
 ) -> None:
     """Compile native ``ontology.concepts:`` YAML declarations into *specs*."""
     entries: list[tuple[str | None, Mapping[str, Any]]] = []
@@ -594,6 +662,18 @@ def _compile_native_concepts(
                         if not any(sk in enriched for sk in ("scheme", "scheme_slug", "schemeSlug")):
                             enriched["scheme"] = scheme_hint
                         entries.append((None, enriched))
+
+    # Pre-scan all declared native slugs into known_slugs_by_scheme so bare
+    # sibling references (e.g. `broader: [feature]`) resolve to `ns:feature`.
+    known_slugs_by_scheme: dict[str, set[str]] = {}
+    for sch, s in specs:
+        known_slugs_by_scheme.setdefault(sch, set()).add(s)
+    if extra_known_slugs:
+        for sch, slug_set in extra_known_slugs.items():
+            for slug_item in slug_set:
+                known_slugs_by_scheme.setdefault(sch, set()).add(slug_item)
+
+    parsed_entries: list[tuple[str, str, Mapping[str, Any]]] = []
     for key_slug, item in entries:
         raw_slug = str(item.get("slug") or key_slug or "").strip()
         if not raw_slug:
@@ -607,6 +687,10 @@ def _compile_native_concepts(
         ).strip()
         if scheme_slug not in ALL_TYPE_SCHEME_SLUGS:
             scheme_slug = CORE_OBJECT_TYPES_SCHEME
+        known_slugs_by_scheme.setdefault(scheme_slug, set()).add(slug)
+        parsed_entries.append((slug, scheme_slug, item))
+
+    for slug, scheme_slug, item in parsed_entries:
         bare_tail = slug.split(":", 1)[-1]
         pref_label = str(
             item.get("prefLabel") or item.get("pref_label") or _human_label(bare_tail)
@@ -643,8 +727,10 @@ def _compile_native_concepts(
             for parent_ref in raw_broader:
                 if isinstance(parent_ref, str) and parent_ref.strip():
                     p_scheme, p_slug = _resolve_parent_ref(
-                        parent_ref, default_scheme=scheme_slug, ns=ns,
-                        known_slugs_by_scheme={},
+                        parent_ref,
+                        default_scheme=scheme_slug,
+                        ns=ns,
+                        known_slugs_by_scheme=known_slugs_by_scheme,
                     )
                     spec.broader.append((p_scheme, p_slug))
         else:
@@ -657,8 +743,13 @@ def _compile_native_concepts(
                 raw_targets = [raw_targets]
             for tgt in raw_targets:
                 if isinstance(tgt, str) and tgt.strip():
-                    t_slug = tgt.strip() if ":" in tgt else f"{ns}:{tgt.strip()}"
-                    getattr(spec, attr).append((scheme_slug, t_slug))
+                    t_scheme, t_slug = _resolve_concept_link_target(
+                        tgt,
+                        default_scheme=scheme_slug,
+                        ns=ns,
+                        known_slugs_by_scheme=known_slugs_by_scheme,
+                    )
+                    getattr(spec, attr).append((t_scheme, t_slug))
         _add_or_merge_spec(specs, spec)
 
 
@@ -803,7 +894,22 @@ def compile_manifest_ontology(
     if not ns or not isinstance(ont, Mapping):
         return specs
     if "concepts" in ont and ont["concepts"] is not None:
-        _compile_native_concepts(ns, ont["concepts"], specs=specs)
+        legacy_known: dict[str, set[str]] = {}
+        for yk, sch in (
+            ("objectKinds", CORE_OBJECT_TYPES_SCHEME),
+            ("subjectKinds", CORE_SUBJECT_TYPES_SCHEME),
+            ("pointKinds", CORE_POINT_TYPES_SCHEME),
+            ("eventKinds", CORE_EVENT_TYPES_SCHEME),
+            ("sourceKinds", CORE_SOURCE_TYPES_SCHEME),
+            ("documentKinds", CORE_DOCUMENT_GENRES_SCHEME),
+        ):
+            for rk in ont.get(yk) or ():
+                if isinstance(rk, str) and rk.strip():
+                    s_val = rk.strip() if ":" in rk else f"{ns}:{rk.strip()}"
+                    legacy_known.setdefault(sch, set()).add(s_val)
+        _compile_native_concepts(
+            ns, ont["concepts"], specs=specs, extra_known_slugs=legacy_known,
+        )
     _compile_legacy_pack(
         ns, ont, specs=specs, apply_shipped_rulings=apply_shipped_rulings,
     )

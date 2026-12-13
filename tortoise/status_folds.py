@@ -838,6 +838,7 @@ class StatusFoldIndex:
     """
 
     __slots__ = (
+        "_concept_cache",
         "by_concept_event",
         "by_event",
         "concept_ids_by_kind",
@@ -851,6 +852,7 @@ class StatusFoldIndex:
     )
 
     def __init__(self) -> None:
+        self._concept_cache = None
         #: case-folded event kind (``ns:local`` OR bare ``local``) →
         #: [FoldTarget, ...]  (a bare ``(kind, status)`` pair is accepted too —
         #: :meth:`folds_for_event` normalises it)
@@ -884,11 +886,36 @@ class StatusFoldIndex:
         #: exactly like its namespaced twin.
         self.kind_forms: frozenset[str] = frozenset()
 
+    def _ancestor_concept_ids(
+        self, concept_id: str, *, concept_cache=None,
+    ) -> list[str]:
+        """Return *[concept_id]* followed by its ``BROADER`` / ``EXACT_MATCH`` ancestors."""
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
+        if cc is None or not concept_id:
+            return [concept_id] if concept_id else []
+        seen: list[str] = [concept_id]
+        visited = {concept_id}
+        queue = [concept_id]
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for nxt in (
+                *cc._broader.get(cur, ()),
+                *cc._exact_match.get(cur, ()),
+            ):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    seen.append(nxt)
+                    queue.append(nxt)
+        return seen
+
     def folds_for_event(
         self,
         event_kind: str,
         *,
         kind_concept_id: str | None = None,
+        concept_cache=None,
     ) -> list[FoldTarget]:
         """The declared fold TARGETS for one event kind.
 
@@ -897,9 +924,9 @@ class StatusFoldIndex:
         built-in-only or unknown event — the caller then applies the
         compatibility fold, which knows nothing about kinds.
 
-        When *kind_concept_id* is provided (#15783), targets matching a
-        different Concept ID are excluded so two packs sharing a bare kind name
-        never collide.
+        When *kind_concept_id* is provided (#15783), targets matching that
+        Concept ID (or an ancestor it inherits state from) are selected and
+        unrelated concepts sharing a bare kind name are excluded.
 
         A raw ``(kind, status)`` pair is normalised into a status-axis
         :class:`FoldTarget`. That pair was the whole contract before #11824 S0
@@ -908,13 +935,14 @@ class StatusFoldIndex:
         """
         key = (event_kind or "").lower()
         if kind_concept_id and hasattr(self, "by_concept_event"):
-            concept_entries = [
-                ft for cid, ft in self.by_concept_event.get(key, ())
-                if cid == kind_concept_id
-            ]
+            ancestors = set(self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache))
+            concept_entries: list[FoldTarget] = []
+            for cid, ft in self.by_concept_event.get(key, ()):
+                if cid in ancestors and ft not in concept_entries:
+                    concept_entries.append(ft)
             if concept_entries:
                 return concept_entries
-            if kind_concept_id in getattr(self, "owns_concept_ids", ()):
+            if ancestors & set(getattr(self, "owns_concept_ids", ())):
                 return []
         out: list[FoldTarget] = []
         for entry in self.by_event.get(key, ()):
@@ -930,12 +958,14 @@ class StatusFoldIndex:
         namespaced_kind: str,
         *,
         kind_concept_id: str | None = None,
+        concept_cache=None,
     ) -> dict | None:
         """The kind's declared ``pipeline``, or ``None`` when it declares none."""
         if kind_concept_id and hasattr(self, "pipelines_by_concept"):
-            found = self.pipelines_by_concept.get(kind_concept_id)
-            if found is not None:
-                return found
+            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache):
+                found = self.pipelines_by_concept.get(cid)
+                if found is not None:
+                    return found
         return self.pipelines_by_kind.get(namespaced_kind)
 
     def statuses_for(
@@ -943,11 +973,13 @@ class StatusFoldIndex:
         namespaced_kind: str,
         *,
         kind_concept_id: str | None = None,
+        concept_cache=None,
     ) -> tuple[str, ...]:
         if kind_concept_id and hasattr(self, "statuses_by_concept"):
-            found = self.statuses_by_concept.get(kind_concept_id)
-            if found is not None:
-                return found
+            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache):
+                found = self.statuses_by_concept.get(cid)
+                if found is not None:
+                    return found
         return self.statuses_by_kind.get(namespaced_kind, ())
 
     def owns_state(
@@ -955,27 +987,79 @@ class StatusFoldIndex:
         namespaced_kind: str | None,
         *,
         kind_concept_id: str | None = None,
+        concept_cache=None,
     ) -> bool:
-        if (
-            kind_concept_id
-            and hasattr(self, "owns_concept_ids")
-            and kind_concept_id in self.owns_concept_ids
-        ):
+        owns_ids = getattr(self, "owns_concept_ids", ())
+        if kind_concept_id and owns_ids:
+            ancestors = self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache)
+            if any(cid in owns_ids for cid in ancestors):
+                return True
+        if bool(namespaced_kind) and namespaced_kind.lower() in self.kind_forms:
             return True
-        return bool(namespaced_kind) and namespaced_kind.lower() in self.kind_forms
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
+        if cc is not None and namespaced_kind and owns_ids:
+            hits = cc.resolve_by_label(namespaced_kind, include_deprecated=True)
+            for rec in hits:
+                ancestors = self._ancestor_concept_ids(rec.id, concept_cache=cc)
+                if any(cid in owns_ids for cid in ancestors):
+                    return True
+        return False
 
-    def kind_forms_for(self, namespaced_kind: str) -> list[str]:
+    def concept_ids_for(
+        self,
+        namespaced_kind: str,
+        *,
+        concept_cache=None,
+    ) -> list[str]:
+        """Return *namespaced_kind*'s Concept ID plus narrower inheriting Concept IDs."""
+        root_cid = getattr(self, "concept_ids_by_kind", {}).get(namespaced_kind)
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
+        if root_cid is None and cc is not None:
+            hits = cc.resolve_by_label(namespaced_kind, include_deprecated=True)
+            if hits:
+                root_cid = hits[0].id
+        if not root_cid:
+            return []
+        if cc is not None and cc.get_concept(root_cid) is not None:
+            descendants = cc.read_filter_concepts(root_cid, include_deprecated=True)
+            ordered = [root_cid, *sorted(c for c in descendants if c != root_cid)]
+            return ordered
+        return [root_cid]
+
+    def kind_forms_for(
+        self,
+        namespaced_kind: str,
+        *,
+        concept_cache=None,
+        include_descendants: bool = False,
+    ) -> list[str]:
         """Every case-folded spelling a target kind may be stored under.
 
         ``venture:tranche`` → ``["venture:tranche", "tranche"]``; a bare
-        declaration is returned as-is. The caller binds these as one
-        ``IN $kinds`` parameter, so a bare-spelled Object is folded by the
-        same rule as its namespaced twin.
+        declaration is returned as-is. When *include_descendants* is True (e.g.,
+        fold dispatch), also includes narrower inheriting subtype spellings from
+        *concept_cache* via downward ``read_filter_concepts``.
         """
         forms = [namespaced_kind.lower()]
         local = namespaced_kind.partition(":")[2]
         if local and local.lower() not in forms:
             forms.append(local.lower())
+        if include_descendants:
+            cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
+            if cc is not None:
+                for cid in self.concept_ids_for(namespaced_kind, concept_cache=cc):
+                    rec = cc.get_concept(cid)
+                    if rec is None:
+                        continue
+                    for raw_label in (
+                        rec.slug,
+                        rec.slug.partition(":")[2],
+                        rec.pref_label,
+                        *rec.alt_labels,
+                    ):
+                        cleaned = (raw_label or "").strip().lower()
+                        if cleaned and cleaned not in forms:
+                            forms.append(cleaned)
         return forms
 
 
@@ -1244,6 +1328,7 @@ def build_status_fold_index(
                 pipelines_by_concept=pipelines_by_concept,
                 concept_ids_by_kind=concept_ids_by_kind,
                 owns_concept_ids=owns_concept_ids)
+    index._concept_cache = concept_cache
     index.statuses_by_kind = statuses_by_kind
     index.pipelines_by_kind = pipelines_by_kind
     index.lifecycle_kinds = frozenset(statuses_by_kind) | frozenset(

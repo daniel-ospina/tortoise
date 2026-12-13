@@ -3815,10 +3815,21 @@ def apply_event_stream_folds(
                 for fold_target in index.folds_for_event(
                     event.event_kind, kind_concept_id=kind_concept_id,
                 ):
-                    if kind_key not in index.kind_forms_for(fold_target.kind):
-                        continue
-                    target_cid = getattr(index, "concept_ids_by_kind", {}).get(fold_target.kind)
-                    if kind_concept_id and target_cid and kind_concept_id != target_cid:
+                    target_cids = (
+                        set(index.concept_ids_for(fold_target.kind))
+                        if hasattr(index, "concept_ids_for")
+                        else (
+                            {index.concept_ids_by_kind[fold_target.kind]}
+                            if fold_target.kind in getattr(index, "concept_ids_by_kind", {})
+                            else set()
+                        )
+                    )
+                    if kind_concept_id and target_cids:
+                        if kind_concept_id not in target_cids:
+                            continue
+                    elif kind_key not in index.kind_forms_for(
+                        fold_target.kind, include_descendants=True,
+                    ):
                         continue
                     if fold_target.axis == FOLD_AXIS_STAGE:
                         if not _is_terminal_object_word(status):

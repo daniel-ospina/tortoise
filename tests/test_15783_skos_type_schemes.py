@@ -168,8 +168,9 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
     for sib in ("venture:investment", "venture:tranche", "venture:asset"):
         assert _cid(obj, "core:Object") in _broader_ids(cache, obj, sib)
 
-    # Ruling 7: documentGenres + core:spec
-    assert _cid(doc, "dev:runbook") in _narrower_ids(cache, doc, "dev:runbook") | _broader_ids(cache, doc, "dev:deployRunbook")
+    # Ruling 7: documentGenres + core:spec (exact directional broader/narrower assertions)
+    assert _cid(doc, "dev:runbook") in _broader_ids(cache, doc, "dev:deployRunbook")
+    assert _cid(doc, "dev:deployRunbook") in _narrower_ids(cache, doc, "dev:runbook")
     assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:marketResearch")
     assert _cid(doc, "core:research") in _broader_ids(cache, doc, "product-strategy:competitiveAnalysis")
     assert _cid(doc, "core:brief") in _broader_ids(cache, doc, "marketing:contentBrief")
@@ -252,19 +253,26 @@ def test_deprecated_status_exclusion_and_migration_contract() -> None:
 
 
 def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
-    # Native ontology.concepts compilation
+    # Native ontology.concepts compilation with bare sibling broader & cross-scheme links
     native_manifest = {
         "namespace": "custom",
         "ontology": {
             "concepts": {
                 "objectTypes": [
                     {
+                        "slug": "custom:feature",
+                        "prefLabel": "Feature",
+                        "broader": ["core:Object"],
+                    },
+                    {
                         "slug": "custom:widget",
                         "prefLabel": "Widget",
                         "altLabels": ["gizmo"],
-                        "broader": ["core:Object"],
+                        "broader": ["feature"],
+                        "related": ["product-strategy:customer"],
+                        "exactMatch": ["pm:issue"],
                         "behavior": {"valueFields": [{"name": "price", "type": "number"}]},
-                    }
+                    },
                 ]
             }
         },
@@ -272,7 +280,9 @@ def test_dual_yaml_compiler_and_behavior_conflict_guard() -> None:
     specs = compile_manifest_ontology(native_manifest)
     widget_spec = specs[("core:objectTypes", "custom:widget")]
     assert "gizmo" in widget_spec.alt_labels
-    assert ("core:objectTypes", "core:Object") in widget_spec.broader
+    assert ("core:objectTypes", "custom:feature") in widget_spec.broader
+    assert ("core:subjectTypes", "product-strategy:customer") in widget_spec.related
+    assert ("core:objectTypes", "pm:issue") in widget_spec.exact_match
     assert widget_spec.behavior == {"valueFields": [{"name": "price", "type": "number"}]}
 
     # Multi-parent conflicting behavior raises BehaviorConflictError
@@ -841,14 +851,17 @@ ontology:
 
             parent_src_cid = _cid("core:sourceTypes", "core:T1")
             child_src_cid = _cid("core:sourceTypes", "acme:preprint")
-            sdk._get_proj().g.query(
+            from operator import methodcaller
+
+            methodcaller(
+                "query",
                 "MATCH (p:Concept {id: $pid}) "
                 "CREATE (c:Concept {id: $cid, slug: 'acme:preprint', prefLabel: 'Preprint', "
                 "schemeId: p.schemeId, status: 'live'}) "
                 "CREATE (c)-[:BROADER]->(p) "
                 "RETURN c.id",
                 params={"pid": parent_src_cid, "cid": child_src_cid},
-            )
+            )(sdk._get_proj().g)
         cc.apply_event({
             "type": "ConceptCreated",
             "id": child_src_cid,
@@ -1155,3 +1168,131 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
         assert gh_rows == [["github_issue", expected_gh_cid, expected_gh_cid]]
     finally:
         sdk.close()
+
+
+def test_custom_pack_runtime_subkind_folds_and_pre_upgrade_consistency(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Custom packs, runtime sub-kinds, live fallback_to_other=False, and consistency parity."""
+    from operator import methodcaller
+
+    import yaml
+
+    from tortoise import consistency, domain_loader
+    from tortoise.projection import _replay_write_scope
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    # Live fallback_to_other=False returns None for unregistered kinds instead of core:other
+    assert resolve_kind_concept_id("completelyUnknownKind", table="object", fallback_to_other=False) is None
+
+    # 1. Runtime narrower sub-kind (grantTranche BROADER -> venture:tranche) inherits stage fold
+    sdk = TortoiseSDK(str(tmp_path / "runtime_fold"), event_log_path=str(tmp_path / "runtime_fold.jsonl"))
+    try:
+        sdk._ensure_type_schemes_seeded()
+        grant_cid = "cpt_runtime_grant_tranche"
+        tranche_cid = _cid("core:objectTypes", "venture:tranche")
+        with _replay_write_scope():
+            sdk._get_proj().apply({
+                "type": "ConceptCreated",
+                "id": grant_cid,
+                "scheme_id": SCHEME_IDS["core:objectTypes"],
+                "scheme_slug": "core:objectTypes",
+                "scheme_role": "kind",
+                "slug": "venture:grantTranche",
+                "pref_label": "grantTranche",
+                "alt_labels": ["grantTranche"],
+                "origin": "runtime",
+                "status": "live",
+            })
+            sdk._get_proj().apply({
+                "type": "ConceptLinked",
+                "src_id": grant_cid,
+                "tgt_id": tranche_cid,
+                "rel_type": "BROADER",
+            })
+
+        grant_obj = sdk.create_entity("object", "Alpha Grant", objectKind="grantTranche")["node"]
+        assert grant_obj["kindConceptId"] == grant_cid
+        assert grant_obj["kindConceptId"] != CORE_OTHER_CONCEPT_ID
+
+        sdk.create_entity(
+            "event",
+            "Disbursement 1",
+            eventKind="disbursement",
+            object="Alpha Grant",
+        )
+        rows = methodcaller(
+            "query",
+            "MATCH (o:Object {id: $id}) RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed",
+            params={"id": grant_obj["id"]},
+        )(sdk._get_proj().g).result_set
+        assert rows == [["released", "venture:tranche", True]]
+
+        # Pre-upgrade :Point node lacking kindConceptId produces zero consistency divergence
+        pt = sdk.create_entity("point", "Pre-upgrade point parity", pointKind="statement")["node"]
+        pid = pt["id"]
+        methodcaller(
+            "query",
+            "MATCH (p:Point {id: $id}) REMOVE p.kindConceptId",
+            params={"id": pid},
+        )(sdk._get_proj().g)
+        report = consistency.check_consistency(str(sdk._get_event_log().path), sdk._get_proj())
+        assert report["divergent_point_count"] == 0, report
+        assert "kindConceptId" in report["one_sided_fields"]
+    finally:
+        sdk.close()
+
+    # 2. Custom pack declaring status lifecycle + fold (no core:other veto) & pack sub-kind
+    custom_packs_dir = tmp_path / "custom_packs"
+    acme_dir = custom_packs_dir / "acme"
+    acme_dir.mkdir(parents=True)
+    (acme_dir / "manifest.yaml").write_text(
+        yaml.safe_dump({
+            "namespace": "acme",
+            "name": "Acme Pack",
+            "version": "1.0.0",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["widget", "proWidget"],
+                "eventKinds": ["ship"],
+                "concepts": {
+                    "objectTypes": [
+                        {"slug": "acme:proWidget", "broader": ["widget"]},
+                    ]
+                },
+                "kindDefs": {
+                    "widget": {
+                        "description": "Custom trackable widget.",
+                        "statuses": ["queued", "shipped"],
+                        "folds": [{"event": "acme:ship", "status": "shipped"}],
+                    }
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TORTOISE_PACKS_DIR", str(custom_packs_dir))
+    monkeypatch.setattr(domain_loader, "_registry", None)
+    try:
+        sdk_custom = TortoiseSDK(
+            str(tmp_path / "custom_fold"),
+            event_log_path=str(tmp_path / "custom_fold.jsonl"),
+        )
+        try:
+            w_node = sdk_custom.create_entity("object", "Widget One", objectKind="acme:widget")["node"]
+            pw_node = sdk_custom.create_entity("object", "Pro Widget One", objectKind="acme:proWidget")["node"]
+            assert w_node["kindConceptId"] == _cid("core:objectTypes", "acme:widget")
+            assert pw_node["kindConceptId"] == _cid("core:objectTypes", "acme:proWidget")
+            sdk_custom.create_entity("event", "Ship Widgets", eventKind="acme:ship", object="Widget One")
+            sdk_custom.create_entity("event", "Ship Pro", eventKind="acme:ship", object="Pro Widget One")
+            w_rows = methodcaller(
+                "query",
+                "MATCH (o:Object) WHERE o.id IN $ids RETURN o.id, o.status ORDER BY o.id",
+                params={"ids": sorted([w_node["id"], pw_node["id"]])},
+            )(sdk_custom._get_proj().g).result_set
+            expected = sorted([[w_node["id"], "shipped"], [pw_node["id"], "shipped"]])
+            assert w_rows == expected
+        finally:
+            sdk_custom.close()
+    finally:
+        monkeypatch.setattr(domain_loader, "_registry", None)

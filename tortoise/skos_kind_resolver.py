@@ -7,6 +7,8 @@ virtualenv), :mod:`tortoise.skos_type_seeder`, and :mod:`tortoise.concept_cache`
 
 from __future__ import annotations
 
+from typing import Any
+
 from tortoise.ids import deterministic_concept_id, deterministic_scheme_id
 
 CORE_OBJECT_TYPES_SCHEME = "core:objectTypes"
@@ -283,12 +285,17 @@ def resolve_kind_concept_id(
     *,
     table: str | None = None,
     entity_label: str | None = None,
+    concept_cache: Any = None,
+    fallback_to_other: bool = True,
 ) -> str | None:
     """Resolve a legacy *raw_kind* string to its deterministic Concept ID.
 
-    Returns ``None`` if *raw_kind* is empty/absent. Unrecognized non-empty
-    strings deterministically resolve to :data:`CORE_OTHER_CONCEPT_ID`
-    (``core:other``).
+    When *concept_cache* is provided, custom-pack and runtime SKOS Concepts
+    (slug, ``prefLabel``, or ``altLabels``) resolve to their real Concept ID
+    before falling back. Unrecognized non-empty strings return
+    :data:`CORE_OTHER_CONCEPT_ID` when *fallback_to_other* is ``True``, or
+    ``None`` when ``False`` (so live writes never stamp ``core:other`` onto
+    valid custom/runtime sub-kinds or unmapped strings).
     """
     if not isinstance(raw_kind, str):
         return None
@@ -297,13 +304,39 @@ def resolve_kind_concept_id(
         return None
     lowered = cleaned.lower()
     tbl = table or (_LABEL_TO_TABLE.get(entity_label or "") if entity_label else None)
+    cache_hits: tuple[Any, ...] = ()
+    target_scheme_id: str | None = None
+    if concept_cache is not None:
+        target_scheme = _TABLE_DEFAULT_SCHEME.get(tbl) if tbl else None
+        target_scheme_id = SCHEME_IDS.get(target_scheme) if target_scheme else None
+        cache_hits = concept_cache.resolve_by_label(
+            cleaned, scheme_id=target_scheme_id, include_deprecated=True,
+        )
+        if cache_hits and str(getattr(cache_hits[0], "slug", "")).strip().lower() == lowered:
+            return cache_hits[0].id
     if tbl and tbl in TABLE_KIND_MAPS:
         hit = TABLE_KIND_MAPS[tbl].get(cleaned) or _LOWER_TABLE_KIND_MAPS[tbl].get(lowered)
         if hit is not None:
             return hit
-        return CORE_OTHER_CONCEPT_ID
-    for tbl_key in ("object", "subject", "point", "event", "source", "document"):
-        hit = TABLE_KIND_MAPS[tbl_key].get(cleaned) or _LOWER_TABLE_KIND_MAPS[tbl_key].get(lowered)
-        if hit is not None:
-            return hit
-    return CORE_OTHER_CONCEPT_ID
+    else:
+        for tbl_key in ("object", "subject", "point", "event", "source", "document"):
+            hit = (
+                TABLE_KIND_MAPS[tbl_key].get(cleaned)
+                or _LOWER_TABLE_KIND_MAPS[tbl_key].get(lowered)
+            )
+            if hit is not None:
+                return hit
+    if concept_cache is not None:
+        if cache_hits:
+            return cache_hits[0].id
+        if ":" not in cleaned:
+            pref_hits = concept_cache.resolve_by_label(
+                f"core:{cleaned}", scheme_id=target_scheme_id, include_deprecated=True,
+            )
+            if pref_hits:
+                return pref_hits[0].id
+        elif target_scheme_id is not None:
+            any_hits = concept_cache.resolve_by_label(cleaned, include_deprecated=True)
+            if any_hits:
+                return any_hits[0].id
+    return CORE_OTHER_CONCEPT_ID if fallback_to_other else None
