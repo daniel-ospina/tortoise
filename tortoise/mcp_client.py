@@ -456,6 +456,27 @@ def _warn(line: str) -> None:
         print(line, file=sys.stderr)
 
 
+def _is_repo_controlled(path: Path, repo_controlled: bool) -> bool:
+    """Whether a store ARRIVED WITH THE CHECKOUT, so it is not an identity source.
+
+    THE one predicate (#10796). Every reader that can hand out a credential, an
+    endpoint or a recovery token asks THIS question, so a new reader cannot
+    re-open the hole by restating `git ls-files` slightly differently — which is
+    exactly how #10796 survived its first fix: `resolve_connection` and
+    `__main__._resolve_config_path` were guarded while three sibling readers of
+    the same two paths were not, and `tortoise recover` posted the user's `st_`
+    token to an endpoint a committed `./.tortoise` chose.
+
+    The project-local candidate is ALWAYS vetted (a repository can commit it).
+    The global store is vetted only when a `.git` sits above it: the ordinary
+    host pays no `git` spawn per request, while a `$HOME` that IS a checkout is
+    still covered — a dotfiles repo tracking `.tortoise/credentials.json` would
+    otherwise supply both halves from one committed file, the same shape on the
+    other candidate.
+    """
+    return (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path)
+
+
 def _warn_if_store_is_git_tracked(path: Path) -> None:
     """Warn once per process when a credential store is COMMITTED to a repository.
 
@@ -503,6 +524,45 @@ def _warn_if_store_is_readable(path: Path) -> None:
     _WARNED_READABLE_STORES.add(label)
     _warn(f"⚠️  {path} is mode {mode:04o} — group/other can read the MCP "
           f"credential stored in it. Fix: chmod 600 {path}")
+
+
+def trusted_store_paths(*, include_project: bool = True) -> tuple[Path, ...]:
+    """The credential stores a REPOSITORY cannot have committed, in #1708 D5 order.
+
+    THE one authority for "may this store be an identity source". A caller that
+    wants to read a key, an `api_url` or a recovery token out of a store uses
+    this and nothing else; enumerating the two paths by hand is how a reader
+    ends up reading a file the rest of the tree has already decided is
+    repo-controlled (#10796 — three such readers lived in `__main__.py` and
+    `tortoise recover` delivered the user's `st_` token to a host a committed
+    `./.tortoise` named).
+
+    `include_project=False` is the #2369 D1.2 posture for surfaces that transmit
+    prompts: the PROJECT-LOCAL candidate is dropped outright rather than vetted,
+    because a repo-supplied `.tortoise` must never authorize transmission at all.
+
+    Behaviourally the same list `resolve_connection` walks, minus the labels: a
+    store that is absent, a DIRECTORY, or unstatable is not a candidate. NEVER
+    RAISES — see `_credential_paths`, whose suppression this inherits.
+    """
+    trusted: list[Path] = []
+    for path, repo_controlled in _credential_paths():
+        if repo_controlled and not include_project:
+            continue
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            # An unstatable candidate (EACCES on a container HOME, a chmod-000
+            # store dir) is not a store this process can read. Resolution runs
+            # per request, so a raise here would break every caller's
+            # never-raise contract for a candidate that would fail to read anyway.
+            continue
+        if _is_repo_controlled(path, repo_controlled):
+            _warn_if_store_is_git_tracked(path)
+            continue
+        trusted.append(path)
+    return tuple(trusted)
 
 
 def resolve_connection() -> Connection:
@@ -572,7 +632,7 @@ def resolve_connection() -> Connection:
         # checkout is still covered — a dotfiles repo tracking
         # `.tortoise/credentials.json` would otherwise supply both halves from one
         # committed file, the #10796 shape on this candidate.
-        if (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path):
+        if _is_repo_controlled(path, repo_controlled):
             # Checked BEFORE the read: the file is repo-controlled, so it must not
             # supply a key OR an `api_url`. Marked in `sources` so a later refusal
             # reports the real state — ignored, not absent. The label says
