@@ -1479,9 +1479,16 @@ def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
         assert rc == 0
     assert calls == [], f"workspace-scoped toggles sent {calls}"
 
-    # The GLOBAL toggle is the machine-wide fact the probe exists for.
+    # A GLOBAL `on` IS the machine-wide fact the probe exists for (a global
+    # hook fires in every workspace of this user).
     assert cli.main(["record", "on", "--harness", "antigravity",
                      "--scope", "global"]) == 0
+    assert calls == [("antigravity", True)], calls
+
+    # …but NO run of this verb can assert the machine STOPPED: `off` removes
+    # one root, and neither scope proves no repository still carries a
+    # `.agents/hooks.json` seam (#16054 review round 4, P1).
+    assert cli.main(["record", "off", "--harness", "antigravity"]) == 0
     assert calls == [("antigravity", True)], calls
 
 

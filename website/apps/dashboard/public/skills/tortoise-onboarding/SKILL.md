@@ -157,7 +157,10 @@ mode → teach-human fallback).
 > other/admin users), while `<project>/.agents/hooks.json` scopes hooks to that
 > single repository only. `tortoise install antigravity` (or
 > `tortoise record on --harness antigravity`) supports `--scope workspace --dir <repo>`
-> for repo-only hooks, `tortoise install antigravity --uninstall` removes both
+> for repo-only hooks — which writes that pair INSTEAD of the global one, so
+> remove an already-installed global pair first (`tortoise record off --harness
+> antigravity`) if hooks must stop firing in every workspace;
+> `tortoise install antigravity --uninstall` removes both
 > halves, and `tortoise record off --harness antigravity` stops only the recorder. Two
 > client facts that change what you WRITE: Antigravity's `hooks.json` is keyed
 > by **hook name**, so ours is a hook named `tortoise` (not an event at the top

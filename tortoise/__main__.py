@@ -7293,6 +7293,11 @@ def _cmd_install_antigravity(args) -> int:
             ("global",) if scope == "global" else ("global", "workspace")
         )
         capture_changed = False
+        #: Which roots the HOOK half actually changed — the summary below names
+        #: these, never the scope's roots: `--scope workspace` after a `both`
+        #: install cleaned a `.agents/hooks.json` that never existed and said it
+        #: removed it (#16054 review round 4, P2).
+        changed_hook_scopes: list[str] = []
         for h_scope in hook_scopes:
             result = remove_capture(
                 harness, root=Path(workspace), home=Path.home(),
@@ -7305,6 +7310,7 @@ def _cmd_install_antigravity(args) -> int:
                 rc = 1
             elif result.changed:
                 capture_changed = True
+                changed_hook_scopes.append(h_scope)
         entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
                                     scope=scope, dry_run=dry_run)
         for action in entry.actions:
@@ -7328,33 +7334,45 @@ def _cmd_install_antigravity(args) -> int:
             print("Nothing to uninstall — no Antigravity recorder or MCP entry "
                   "was found in this scope.")
         elif rc == 0:
-            # The summary names the ROOTS this run cleaned: under `both` only
-            # the `--dir` given is touched, so an unscoped "the capture hooks are
-            # removed" was false for every other repository a workspace install
-            # had written (#16054 review, P2).
-            _ws_hooks = antigravity_workspace_root(Path(workspace)) / "hooks.json"
-            _ws_mcp = antigravity_workspace_root(Path(workspace)) / "mcp_config.json"
-            # ⛔ EACH ARM NAMES WHAT IT DID NOT TOUCH. The default install is
-            # `both`, so a `--scope global` uninstall leaves this repository's
-            # mcp_config.json listing us — measured: the summary said "the
-            # tortoise_* tools … are removed" while that file still carried
-            # `mcpServers.tortoise`, and the qualifier named only workspace
-            # HOOKS (#16054 review round 3, P2).
-            if scope == "workspace":
-                _where = (f"{_ws_hooks} and {_ws_mcp} (this repository only; the "
-                          "global ~/.gemini/config/ seam was not touched)")
-            elif scope == "global":
-                _where = ("~/.gemini/config/hooks.json and mcp_config.json "
-                          "(current OS user only; this repository's "
-                          f"{_ws_hooks.parent.name}/ hooks and "
-                          f"{_ws_mcp} were not touched)")
-            else:
-                _where = ("~/.gemini/config/ and "
-                          f"{_ws_hooks.parent}/ (hooks and MCP entries in any "
-                          "other repository were not touched)")
-            print(f"Removed the tortoise_* MCP entry and the capture hooks from "
-                  f"{_where}. Restart Antigravity (or open a new conversation) "
-                  "so it reloads hooks.json and mcp_config.json.")
+            # ⛔ THE SUMMARY IS BUILT FROM WHAT CHANGED, NEVER FROM `scope`
+            # (#16054 review rounds 3-4, P2). A scope names the roots a run
+            # ASKED about; claiming all of them were removed contradicted the
+            # run's own action lines twice, measured: `--scope workspace` after
+            # a `both` install reported removing a `.agents/hooks.json` that
+            # never existed, and `--scope global` reported the tortoise_* tools
+            # gone while this repository's `<dir>/.agents/mcp_config.json` still
+            # listed them. Each half is named only when it reports `changed`,
+            # and each half says what it left alone.
+            _ws_root = antigravity_workspace_root(Path(workspace))
+            _hook_where = {
+                "global": "~/.gemini/config/hooks.json",
+                "workspace": f"{_ws_root / 'hooks.json'}",
+            }
+            _removed: list[str] = []
+            if changed_hook_scopes:
+                where = " and ".join(_hook_where[s_] for s_ in changed_hook_scopes)
+                _removed.append(f"the capture hooks in {where}")
+            if entry.changed:
+                if scope == "workspace":
+                    _removed.append(f"the tortoise_* MCP entry in "
+                                    f"{_ws_root / 'mcp_config.json'}")
+                elif scope == "global":
+                    _removed.append("the tortoise_* MCP entry in "
+                                    "~/.gemini/config/mcp_config.json")
+                else:
+                    _removed.append("the tortoise_* MCP entry in the global and "
+                                    "this repository's mcp_config.json (where "
+                                    "present)")
+            _left = {
+                "workspace": "the global ~/.gemini/config/ seam was not touched",
+                "global": (f"this repository's {_ws_root}/ seam was not "
+                           "touched"),
+                "both": ("hooks and MCP entries in any OTHER repository were "
+                         "not touched"),
+            }[scope]
+            print("Removed " + " and ".join(_removed) + f" ({_left}). Restart "
+                  "Antigravity (or open a new conversation) so it reloads "
+                  "hooks.json and mcp_config.json.")
         return rc
 
     # ── the MCP entry FIRST ───────────────────────────────────────────────
@@ -7400,9 +7418,12 @@ def _cmd_install_antigravity(args) -> int:
                     f"--dir {Path(workspace).resolve()}")
     else:
         scope_note = (
-            "Hook scope: global for your current OS user only (~/.gemini/config/hooks.json; "
-            "does not affect other or admin OS users). Pass --scope workspace --dir <repo> "
-            "to limit hooks to a single repository."
+            "Hook scope: global for your current OS user only "
+            "(~/.gemini/config/hooks.json; does not affect other or admin OS "
+            "users). --scope workspace --dir <repo> writes a repo-only pair "
+            "INSTEAD of the global one — it does not limit a global pair that "
+            "is already installed: remove that first with `tortoise record off "
+            "--harness antigravity`."
         )
         stop_cmd = "tortoise record off --harness antigravity"
     print(scope_note)
@@ -8233,14 +8254,22 @@ def _cmd_record(args) -> int:
     # ⛔ The install-probe is a MACHINE-WIDE signal (#14958/#15764): it carries
     # `{harness, active}` and nothing else, and the server keys Settings → Memory
     # sources off it (a `record_off_` row is what stops Settings offering STOP
-    # permanently). A WORKSPACE-scoped toggle is not that fact: `record off
-    # --scope workspace --dir <repo>` leaves a global recorder installed and
-    # still filing, so posting `active: false` would tell the account this
-    # machine stopped while it did not — and the mirror case (`on` for one repo)
-    # would claim a machine-wide start from a single checkout. Say nothing
-    # machine-wide when the toggle was scoped to one repository (#16054 review,
-    # P1).
-    machine_wide_probe = not (harness == "antigravity" and scope == "workspace")
+    # permanently). Antigravity has TWO roots, and neither direction of a
+    # one-root toggle is that fact (#16054 review rounds 1 and 4, P1):
+    #
+    # * `on --scope workspace` claims a machine-wide start from ONE checkout;
+    # * `on --scope global` (and `on` with no scope) IS machine-wide for this
+    #   user, because a global hook fires in every workspace;
+    # * `off` cannot be machine-wide AT ALL. Both scopes remove one root, and
+    #   NEITHER proves no repository still carries a `.agents/hooks.json` seam
+    #   (measured: `on --scope workspace` in repoA, then `on` global, then
+    #   `off` global, and repoA's pair is still installed and firing while the
+    #   probe says `active: false`). The roots are not enumerable — every
+    #   checkout on the disk is one — so this verb has no run that can assert
+    #   the machine stopped; it says nothing rather than something false.
+    machine_wide_probe = not (
+        harness == "antigravity"
+        and (scope == "workspace" or args.state == "off"))
 
     if args.state == "on":
         from tortoise.capture_install import install_capture
@@ -8327,8 +8356,10 @@ def _cmd_record(args) -> int:
         else:
             scope_phrase = (
                 " in ~/.gemini/config/hooks.json (current OS user only, not "
-                "admin or other users; pass --scope workspace --dir <repo> to "
-                "limit to one repository)"
+                "admin or other users; --scope workspace --dir <repo> writes a "
+                "repo-only pair INSTEAD — an already-installed global pair "
+                "keeps firing until `tortoise record off --harness "
+                "antigravity`)"
             )
     else:
         scope_phrase = " on this machine"
@@ -20869,8 +20900,11 @@ def main(argv: list[str] | None = None) -> int:
              "entry to ~/.gemini/config/mcp_config.json AND "
              "<dir>/.agents/mcp_config.json, and installs the hook pair in the "
              "GLOBAL hooks.json (a global hook already fires in every "
-             "workspace, so nothing is lost; pass `--scope workspace --dir "
-             "<repo>` to keep hooks out of it). `global` writes only the global "
+             "workspace, so nothing is lost). `--scope workspace --dir <repo>` "
+             "writes the repo-only pair INSTEAD of the global one; it does not "
+             "neutralise a global pair that is already installed — remove that "
+             "with `tortoise record off --harness antigravity` first. `global` "
+             "writes only the global "
              "files. The global hooks apply to the CURRENT OS user only, never "
              "admin or other OS users. The workspace files are PROJECT files and "
              "never carry an API key, so `--api-key` requires `--scope global`")
