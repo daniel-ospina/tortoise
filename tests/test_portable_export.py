@@ -1,0 +1,924 @@
+"""Tests for open, portable knowledge graph export (#15704).
+
+Covers:
+1. JSON-LD 1.1 & Turtle serialization, canonical namespace IRI
+   (``https://premiselabs.ai/ns/tortoise/v3#``), full offline ``@context``,
+   ``rdflib>=7.6`` parsing, JSON-LD <-> Turtle graph isomorphism, and SPARQL
+   fidelity across all 7 entity types, bi-temporal axes, operators/EP
+   posteriors/mitigations, D10 two-Source topology, SKOS hooks, and packs.
+2. Deterministic serialization, internal-cache stripping (``embedding``,
+   ``_searchText``, ``msg_alpha``/``msg_beta``, ``GraphEvent``, raw bytes,
+   ``_``/``__`` keys), secret redaction (``tortoise.security.redact_secrets``),
+   and ``live_only`` / ``exclude_episodic`` filters.
+3. Authoritative keyset-paged Postgres System-of-Record reader
+   (``export_snapshot_from_record``) with strict ``(org_id, graph_id)``
+   isolation, ``cache_tier='record_only'`` exclusion, and SKOS tables.
+4. CLI ``tortoise export`` (``--format``, ``--live-only``, ``--exclude-episodic``,
+   ``--no-redact``, ``--no-encrypt``, ``0o600`` mode) and ``tortoise export decrypt``.
+5. Hosted API ``GET /v1/organizations/{org_id}/export`` and
+   ``GET /v1/graphs/{graph_id}/export`` (authZ-first, headers, rate limit,
+   tenant/graph isolation, always-on redaction, audit log, Postgres SOR path).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sqlite3
+import stat
+
+import pytest
+import rdflib
+from rdflib.plugins.sparql.algebra import translateQuery
+from rdflib.plugins.sparql.evaluate import evalQuery
+from rdflib.plugins.sparql.parser import parseQuery
+from rdflib.plugins.sparql.processor import SPARQLResult
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import tortoise.hosted_api as ha_mod  # noqa: I001
+import tortoise.record_projection as rp_mod
+from tortoise.__main__ import main as cli_main
+from tortoise.export import (
+    HEADER_KEYS,
+    ExportError,
+    artifact_bytes,
+    build_portable_artifact,
+    export_snapshot_from_record,
+    open_portable_or_dump_payload,
+    parse_artifact,
+)
+from tortoise.export_formats import (
+    TORTOISE_NS,
+    serialize_jsonld,
+    serialize_turtle_star,
+)
+from tortoise.hosted_api import app, get_current_user
+from tortoise.sdk import TortoiseSDK
+from tests._http_fixtures import (
+    patched_tortoise_sdk,
+    quiesce_testclient_background_work,
+)
+from tests._verdict import verdict_client
+from tests.fake_control_plane import FakeControlPlane
+from tests.test_supabase_control import FREE_TEAM, _membership_row
+
+ORG_ID = "org-export-001"
+OWNER_UID = "00000000-0000-4000-8000-000000000001"
+MEMBER_UID = "00000000-0000-4000-8000-000000000002"
+OTHER_UID = "00000000-0000-4000-8000-000000000099"
+
+
+def _rich_snapshot() -> dict:
+    """Build a representative logical dump spanning all layers and edge types."""
+    return {
+        "format": "tortoise-logical-dump-v1",
+        "dump_revision": 2,
+        "dumped_at": "2026-12-13T12:00:00+00:00",
+        "graph_name": "org_test",
+        "node_count": 12,
+        "edge_count": 11,
+        "nodes": [
+            {
+                "dump_id": 1,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-live",
+                    "content": "Service uses postgres://admin:supersecretpw@db.internal:5432/prod and sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "confidence": 0.91,
+                    "validFrom": "2026-12-01T00:00:00Z",
+                    "validFromPrecision": "day",
+                    "createdAt": "2026-12-01T00:00:05Z",
+                    "embedding": [0.1, 0.2, 0.3],
+                    "embedding_vec": [0.1, 0.2, 0.3],
+                    "_searchText": "internal search text",
+                    "__internal": "must_strip",
+                    "raw_bytes": b"secret-binary",
+                },
+            },
+            {
+                "dump_id": 2,
+                "labels": ["Point"],
+                "props": {
+                    "id": "pt-superseded",
+                    "content": "Old claim with open start and unknown end",
+                    "pointKind": "statement",
+                    "status": "superseded",
+                    "outdated": True,
+                    "validToPrecision": "unknown",
+                    "createdAt": "2026-11-01T00:00:00Z",
+                    "expiredAt": "2026-12-01T00:00:00Z",
+                },
+            },
+            {
+                "dump_id": 3,
+                "labels": ["Point"],
+                "props": {
+                    "id": "op-impl-1",
+                    "is_operator": True,
+                    "op_type": "IMPL",
+                    "direction": "->",
+                    "label": "supports",
+                    "confidence": 0.87,
+                    "ep_alpha": 6.5,
+                    "ep_beta": 1.5,
+                    "c_cal": 0.94,
+                    "status": "live",
+                },
+            },
+            {
+                "dump_id": 4,
+                "labels": ["Subject"],
+                "props": {
+                    "id": "sub-alice",
+                    "name": "Alice",
+                    "subjectKind": "naturalPerson",
+                    "createdAt": "2026-11-15T00:00:00Z",
+                },
+            },
+            {
+                "dump_id": 5,
+                "labels": ["Object"],
+                "props": {
+                    "id": "obj-api",
+                    "name": "AuthAPI",
+                    "objectKind": "dev:api",
+                    "createdAt": "2026-11-16T00:00:00Z",
+                    "supersededAt": "2026-12-10T00:00:00Z",
+                    "status": "superseded",
+                    "kindConceptId": "cpt_api",
+                },
+            },
+            {
+                "dump_id": 6,
+                "labels": ["Event"],
+                "props": {
+                    "id": "evt-decision",
+                    "eventId": "evt-decision",
+                    "eventKind": "decision",
+                    "name": "Choose Auth Architecture",
+                    "startedAt": "2026-12-02T09:00:00Z",
+                    "endedAt": "2026-12-02T10:30:00Z",
+                    "capturedAt": "2026-12-02T10:31:00Z",
+                    "status": "live",
+                },
+            },
+            {
+                "dump_id": 7,
+                "labels": ["Source"],
+                "props": {
+                    "id": "doc-arch",
+                    "url": "doc-architecture-v1",
+                    "sourceKind": "document",
+                    "documentKind": "architectureDoc",
+                    "title": "Auth Architecture Doc",
+                    "contentHash": "sha256-arch-1",
+                    "version": 1,
+                    "ingestedAt": "2026-12-01T00:00:00Z",
+                },
+            },
+            {
+                "dump_id": 8,
+                "labels": ["Source"],
+                "props": {
+                    "id": "src-gh-1",
+                    "url": "https://github.com/premise-labs/tortoise/issues/15704",
+                    "sourceKind": "github_issue",
+                    "title": "Issue 15704",
+                    "contentHash": "sha256-gh-1",
+                    "version": 2,
+                    "ingestedAt": "2026-12-01T00:00:00Z",
+                },
+            },
+            {
+                "dump_id": 9,
+                "labels": ["Session"],
+                "props": {
+                    "id": "sess-1",
+                    "is_episodic": True,
+                    "harness": "claude",
+                    "turn_count": 4,
+                    "createdAt": "2026-12-02T08:00:00Z",
+                },
+            },
+            {
+                "dump_id": 10,
+                "labels": ["Concept"],
+                "props": {
+                    "id": "cpt_api",
+                    "schemeId": "sch_obj",
+                    "slug": "dev:api",
+                    "prefLabel": "API",
+                    "altLabels": ["Web API", "Service API"],
+                    "definition": "Programmatic interface",
+                    "status": "live",
+                    "origin": "pack",
+                    "packId": "dev",
+                },
+            },
+            {
+                "dump_id": 11,
+                "labels": ["GraphEvent"],
+                "props": {"seq": 1, "type": "PointCreated", "payload": "{}"},
+            },
+            {
+                "dump_id": 12,
+                "labels": ["GraphEventMeta"],
+                "props": {"last_seq": 1},
+            },
+        ],
+        "edges": [
+            {"src": 3, "dst": 1, "type": "INPUT", "props": {"idx": 0, "label": "premise"}},
+            {"src": 3, "dst": 5, "type": "IMPL", "props": {"confidence": 0.87, "msg_alpha": 3.2, "msg_beta": 0.8}},
+            {"src": 3, "dst": 6, "type": "mitigated_by", "props": {"weight": 0.4}},
+            {"src": 1, "dst": 7, "type": "extractedFrom", "props": {"source_version": "sha256-arch-1"}},
+            {"src": 7, "dst": 8, "type": "wasDerivedFrom", "props": {}},
+            {"src": 4, "dst": 6, "type": "performs", "props": {}},
+            {"src": 4, "dst": 5, "type": "related", "props": {}},
+            {"src": 5, "dst": 10, "type": "HAS_KIND", "props": {}},
+            {"src": 9, "dst": 1, "type": "CONTAINS", "props": {}},
+            {"src": 1, "dst": 2, "type": "CORRECTS", "props": {}},
+        ],
+        "skos_schemes": [
+            {
+                "id": "sch_obj",
+                "slug": "core:objectTypes",
+                "role": "kind",
+                "governanceMode": "governed",
+                "title": "Object Types",
+                "description": "Core and pack object kind concepts",
+            }
+        ],
+        "pack_config": {
+            "schema_version": 1,
+            "packs": [
+                {
+                    "namespace": "dev",
+                    "version": "0.2.0",
+                    "activated": True,
+                    "status": "active",
+                    "yaml": (
+                        "namespace: dev\n"
+                        "name: Software Dev\n"
+                        "version: 0.2.0\n"
+                        "ontology:\n"
+                        "  objectKinds:\n"
+                        "  - api\n"
+                    ),
+                }
+            ],
+        },
+    }
+
+
+# ── 1. Standards parsing, isomorphism, SPARQL, determinism & anti-leakage ───
+
+
+def _sparql_select(graph: rdflib.Graph, sparql: str) -> list:
+    parsed = translateQuery(parseQuery(sparql), None, dict(graph.namespaces()))
+    return list(SPARQLResult(evalQuery(graph, parsed, {}, None)))
+
+
+def test_jsonld_and_turtle_parse_isomorphic_and_queryable():
+    snap = _rich_snapshot()
+    jld_a = serialize_jsonld(snap)
+    jld_b = serialize_jsonld(snap)
+    ttl_a = serialize_turtle_star(snap)
+    ttl_b = serialize_turtle_star(snap)
+
+    # Deterministic output
+    assert jld_a == jld_b
+    assert ttl_a == ttl_b
+
+    # Canonical namespace & offline @context
+    parsed_json = json.loads(jld_a)
+    assert parsed_json["@context"]["tortoise"] == TORTOISE_NS
+    assert parsed_json["@context"]["@version"] == 1.1
+
+    # Zero parser errors in rdflib>=7.6 and isomorphic RDF graph
+    g_jld: rdflib.Graph = rdflib.Graph()
+    g_jld.parse(data=jld_a, format="json-ld")
+    g_ttl: rdflib.Graph = rdflib.Graph()
+    g_ttl.parse(data=ttl_a, format="turtle")
+    assert len(g_jld) > 50
+    assert g_jld.isomorphic(g_ttl)
+
+    # SPARQL verifies all entity classes, operators, mitigations, bi-temporal,
+    # D10 two-Source topology, SKOS, and pack classes
+    q_ops = _sparql_select(g_jld, """
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+        SELECT ?op ?conf ?alpha ?mit WHERE {
+            ?op a tortoise:Operator ;
+                tortoise:confidence ?conf ;
+                tortoise:epAlpha ?alpha ;
+                tortoise:mitigatedBy ?mit .
+        }
+    """)
+    assert len(q_ops) == 1
+    assert float(q_ops[0][1]) == pytest.approx(0.87)
+    assert float(q_ops[0][2]) == pytest.approx(6.5)
+
+    # Ordered operator input reification
+    q_inputs = _sparql_select(g_ttl, """
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        SELECT ?idx ?target WHERE {
+            ?inp a tortoise:OperatorInput ;
+                 tortoise:inputIndex ?idx ;
+                 tortoise:targetNode ?target .
+        }
+    """)
+    assert len(q_inputs) == 1
+    assert int(q_inputs[0][0]) == 0
+
+    # D10 two-Source document topology: Document Source -> Provenance Source
+    q_d10 = _sparql_select(g_ttl, """
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        PREFIX bibo: <http://purl.org/ontology/bibo/>
+        PREFIX prov: <http://www.w3.org/ns/prov#>
+        PREFIX pav: <http://purl.org/pav/>
+        SELECT ?doc ?src ?url WHERE {
+            ?doc a bibo:Document ;
+                 prov:wasDerivedFrom ?src .
+            ?src a tortoise:Source ;
+                 pav:retrievedFrom ?url .
+        }
+    """)
+    assert len(q_d10) == 1
+    assert str(q_d10[0][2]) == "https://github.com/premise-labs/tortoise/issues/15704"
+
+    # SKOS ConceptScheme + Concept + HAS_KIND
+    q_skos = _sparql_select(g_jld, """
+        PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        SELECT ?obj ?pref ?schemeTitle WHERE {
+            ?obj a tortoise:Object ;
+                 tortoise:hasKind ?c .
+            ?c a skos:Concept ;
+               skos:prefLabel ?pref ;
+               skos:inScheme ?s .
+            ?s a skos:ConceptScheme .
+        }
+    """)
+    assert len(q_skos) == 1
+    assert str(q_skos[0][1]) == "API"
+
+    # Active pack kind class definition
+    q_pack = _sparql_select(g_ttl, """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX tortoise: <https://premiselabs.ai/ns/tortoise/v3#>
+        SELECT ?cls WHERE {
+            ?cls rdfs:subClassOf tortoise:Object ;
+                 rdfs:label "dev:api" .
+        }
+    """)
+    assert len(q_pack) == 1
+
+
+def test_internal_caches_stripped_and_secrets_redacted_by_default():
+    snap = _rich_snapshot()
+    jld = serialize_jsonld(snap)
+    ttl = serialize_turtle_star(snap)
+
+    for text in (jld, ttl):
+        # Secrets redacted by default
+        assert "sk-ant-api03-" not in text
+        assert "supersecretpw" not in text
+        assert "[REDACTED:anthropic_api_key]" in text
+        assert "[REDACTED:connection_url]" in text
+        # Internal caches & bookkeeping excluded
+        for leaked in (
+            "embedding_vec",
+            '"embedding"',
+            "_searchText",
+            "internal search text",
+            "msg_alpha",
+            "msg_beta",
+            "__internal",
+            "must_strip",
+            "secret-binary",
+            "GraphEventMeta",
+            "PointCreated",
+        ):
+            assert leaked not in text
+
+    # CLI opt-out (--no-redact) keeps literal text when explicitly requested
+    jld_raw = serialize_jsonld(snap, redact=False)
+    assert "sk-ant-api03-" in jld_raw
+    assert "supersecretpw" in jld_raw
+
+
+def test_live_only_and_exclude_episodic_filters():
+    snap = _rich_snapshot()
+    jld_live = serialize_jsonld(snap, live_only=True)
+    assert "pt-live" in jld_live
+    assert "pt-superseded" not in jld_live
+    assert "obj-api" not in jld_live
+
+    jld_no_ep = serialize_jsonld(snap, exclude_episodic=True)
+    assert "sess-1" not in jld_no_ep
+    assert "tortoise:contains" not in jld_no_ep
+    assert "pt-live" in jld_no_ep
+
+
+# ── 2. Authoritative Postgres System-of-Record reader ────────────────────────
+
+
+class _PgLikeCursor:
+    """Adapter translating %s placeholders to SQLite ? for local SOR tests."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+        self._cur = conn.cursor()
+        self.description = None
+
+    def execute(self, sql: str, params=()):
+        q = sql.replace("public.", "").replace("%s", "?")
+        self._cur.execute(q, tuple(params))
+        self.description = self._cur.description
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
+class _PgLikeConn:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def cursor(self):
+        return _PgLikeCursor(self._conn)
+
+
+def _init_record_sqlite() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE node_identity (
+            org_id TEXT, graph_id TEXT, node_label TEXT, node_key TEXT
+        );
+        CREATE TABLE point (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, content TEXT,
+            point_kind TEXT, status TEXT, cache_tier TEXT DEFAULT 'graph',
+            is_operator INTEGER DEFAULT 0, op_type TEXT, direction TEXT,
+            valid_from TEXT, valid_to TEXT, created_at TEXT, expired_at TEXT,
+            baseline_source TEXT, baseline_alpha REAL, baseline_beta REAL,
+            kind_concept_id TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE subject (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, name TEXT,
+            subject_kind TEXT, created_at TEXT, superseded_by TEXT, superseded_at TEXT,
+            kind_concept_id TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE object (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, name TEXT,
+            object_kind TEXT, created_at TEXT, superseded_by TEXT, superseded_at TEXT,
+            kind_concept_id TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE event (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, event_id TEXT,
+            event_kind TEXT, name TEXT, started_at TEXT, ended_at TEXT,
+            captured_at TEXT, kind_concept_id TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE source (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, url TEXT,
+            source_kind TEXT, document_kind TEXT, content_hash TEXT, version INTEGER,
+            ingested_at TEXT, title TEXT, kind_concept_id TEXT, genre_concept_id TEXT,
+            props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE session (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, created_at TEXT,
+            turn_count INTEGER, is_episodic INTEGER, harness TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE relation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            org_id TEXT, graph_id TEXT, rel_type TEXT,
+            src_label TEXT, src_key TEXT, tgt_label TEXT, tgt_key TEXT,
+            idx INTEGER DEFAULT 0, direction TEXT, confidence REAL, weight REAL,
+            label TEXT, source_version TEXT, props TEXT DEFAULT '{}'
+        );
+        CREATE TABLE concept_scheme (
+            org_id TEXT, graph_id TEXT, id TEXT, slug TEXT, role TEXT,
+            governance_mode TEXT, title TEXT, description TEXT,
+            created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE concept (
+            org_id TEXT, graph_id TEXT, node_key TEXT, id TEXT, scheme_id TEXT,
+            slug TEXT, pref_label TEXT, alt_labels TEXT, definition TEXT,
+            status TEXT, origin TEXT, pack_id TEXT, behavior TEXT,
+            superseded_by TEXT, superseded_at TEXT, created_at TEXT, updated_at TEXT,
+            props TEXT DEFAULT '{}'
+        );
+    """)
+    return conn
+
+
+def test_export_snapshot_from_record_keyset_paged_and_tenant_isolated(monkeypatch):
+    conn = _init_record_sqlite()
+    # Tenant A, graph g-a (5 points -> forces 3 pages at page_size=2 + 1 record_only turn)
+    for i in range(5):
+        pid = f"pt-a-{i}"
+        conn.execute(
+            "INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Point', ?)", (pid,)
+        )
+        conn.execute(
+            "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+            "VALUES ('org-a', 'g-a', ?, ?, ?, 'statement', 'live', 'graph')",
+            (pid, pid, f"Claim {i}"),
+        )
+    # Record-only raw turn in org-a/g-a: must be excluded with its CONTAINS edge
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Point', 'turn-1')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('org-a', 'g-a', 'turn-1', 'turn-1', 'raw turn', 'turn', 'live', 'record_only')"
+    )
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Session', 'sess-a')")
+    conn.execute(
+        "INSERT INTO session (org_id, graph_id, node_key, id, is_episodic) VALUES ('org-a', 'g-a', 'sess-a', 'sess-a', 1)"
+    )
+    conn.execute(
+        "INSERT INTO relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+        "VALUES ('org-a', 'g-a', 'CONTAINS', 'Session', 'sess-a', 'Point', 'turn-1', 0)"
+    )
+
+    # SKOS ConceptScheme + Concept + Object + HAS_KIND + TAGGED in org-a/g-a
+    conn.execute(
+        "INSERT INTO concept_scheme VALUES ('org-a', 'g-a', 'sch-1', 'core:objectTypes', 'kind', 'open', 'Object Types', 'Desc', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')"
+    )
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Concept', 'cpt-1')")
+    conn.execute(
+        "INSERT INTO concept (org_id, graph_id, node_key, id, scheme_id, slug, pref_label, alt_labels, status, origin) "
+        "VALUES ('org-a', 'g-a', 'cpt-1', 'cpt-1', 'sch-1', 'core:rule', 'Rule', '[\"Policy\"]', 'live', 'core')"
+    )
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-a', 'Object', 'obj-a')")
+    conn.execute(
+        "INSERT INTO object (org_id, graph_id, node_key, id, name, object_kind, kind_concept_id) "
+        "VALUES ('org-a', 'g-a', 'obj-a', 'obj-a', 'AuthRule', 'rule', 'cpt-1')"
+    )
+    conn.execute(
+        "INSERT INTO relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+        "VALUES ('org-a', 'g-a', 'HAS_KIND', 'Object', 'obj-a', 'Concept', 'cpt-1', 0)"
+    )
+    conn.execute(
+        "INSERT INTO relation (org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx) "
+        "VALUES ('org-a', 'g-a', 'TAGGED', 'Point', 'pt-a-0', 'Concept', 'cpt-1', 0)"
+    )
+
+    # Foreign tenant (org-b) & sibling graph (org-a/g-other) — must NEVER leak
+    conn.execute("INSERT INTO node_identity VALUES ('org-b', 'g-b', 'Point', 'pt-secret-b')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('org-b', 'g-b', 'pt-secret-b', 'pt-secret-b', 'FOREIGN TENANT SECRET', 'statement', 'live', 'graph')"
+    )
+    conn.execute("INSERT INTO node_identity VALUES ('org-a', 'g-other', 'Point', 'pt-other-graph')")
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES ('org-a', 'g-other', 'pt-other-graph', 'pt-other-graph', 'OTHER GRAPH SECRET', 'statement', 'live', 'graph')"
+    )
+    conn.commit()
+
+    seen_scopes: list[str] = []
+
+    def _scope(c, oid):
+        seen_scopes.append(oid)
+        return c.cursor()
+
+    monkeypatch.setattr(rp_mod, "scope_connection", _scope)
+
+    snap = export_snapshot_from_record(_PgLikeConn(conn), "org-a", "g-a", page_size=2)
+    assert seen_scopes == ["org-a"]
+    assert snap["source_store"] == "postgres_record"
+    assert snap["excluded_node_count"] == 1
+    assert snap["skipped_edge_count"] == 1
+    # 5 Points + 1 Session + 1 Object + 1 Concept = 8 nodes
+    assert snap["node_count"] == 8
+    # HAS_KIND + TAGGED = 2 edges (CONTAINS to record_only turn dropped)
+    assert snap["edge_count"] == 2
+    assert len(snap["skos_schemes"]) == 1
+
+    jld = serialize_jsonld(snap)
+    ttl = serialize_turtle_star(snap)
+    assert "FOREIGN TENANT SECRET" not in jld
+    assert "OTHER GRAPH SECRET" not in jld
+    assert "raw turn" not in jld
+    assert "Claim 4" in jld
+    g1 = rdflib.Graph().parse(data=jld, format="json-ld")
+    g2 = rdflib.Graph().parse(data=ttl, format="turtle")
+    assert g1.isomorphic(g2)
+
+    with pytest.raises(ExportError):
+        export_snapshot_from_record(_PgLikeConn(conn), "", "g-a")
+    with pytest.raises(ExportError):
+        export_snapshot_from_record(_PgLikeConn(conn), "org-a", "")
+
+
+# ── 3. CLI export + decrypt + 0o600 permissions ─────────────────────────────
+
+
+def _seed_sdk_graph(sdk: TortoiseSDK) -> tuple[str, str]:
+    live_pt = sdk._create_point(
+        "statement",
+        "Secret token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+        confidence=0.9,
+    )
+    old_pt = sdk._create_point("statement", "Old superseded claim")
+    new_pt = sdk._create_point("statement", "Replacement claim")
+    sdk.supersede_knowledge(old_pt["id"], new_pt["id"])
+    sdk._capture_session(
+        [{"role": "user", "content": "Episodic session turn"}],
+        session_id="sess-cli-1",
+    )
+    return live_pt["id"], old_pt["id"]
+
+
+def test_cli_export_jsonld_encrypted_0600_and_decrypt_roundtrip(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
+
+    db_path = str(tmp_path / "cli_enc.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        live_id, old_id = _seed_sdk_graph(sdk)
+    finally:
+        sdk.close()
+
+    enc_out = tmp_path / "export.jsonld.tortoise"
+    rc = cli_main([
+        "export",
+        "--db", db_path,
+        "--format", "jsonld",
+        "--live-only",
+        "--exclude-episodic",
+        "--output", str(enc_out),
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    summary = json.loads(captured.out.strip())
+    assert summary["encrypted"] is True
+    assert summary["content_format"] == "jsonld"
+    assert summary["live_only"] is True
+    assert summary["exclude_episodic"] is True
+    assert summary["redacted"] is True
+    assert summary["redaction_total"] >= 1
+    assert "key_b64" in summary
+
+    # Strict 0o600 permissions and clear header carries zero graph content
+    assert stat.S_IMODE(enc_out.stat().st_mode) == 0o600
+    raw_art = json.loads(enc_out.read_text(encoding="utf-8"))
+    header = {k: raw_art[k] for k in HEADER_KEYS}
+    assert live_id not in json.dumps(header)
+
+    # Wrong key fails closed
+    wrong_key = base64.b64encode(os.urandom(32)).decode()
+    bad_dec = tmp_path / "bad.jsonld"
+    rc_bad = cli_main([
+        "export", "decrypt", str(enc_out),
+        "--key", wrong_key,
+        "--output", str(bad_dec),
+    ])
+    assert rc_bad == 1
+    assert not bad_dec.exists()
+
+    # Correct key decrypts to valid JSON-LD 1.1 with 0o600 permissions
+    dec_out = tmp_path / "plain.jsonld"
+    rc_ok = cli_main([
+        "export", "decrypt", str(enc_out),
+        "--key", summary["key_b64"],
+        "--output", str(dec_out),
+    ])
+    assert rc_ok == 0
+    capsys.readouterr()
+    assert stat.S_IMODE(dec_out.stat().st_mode) == 0o600
+    text = dec_out.read_text(encoding="utf-8")
+    assert live_id in text
+    assert old_id not in text
+    assert "sess-cli-1" not in text
+    assert "sk-ant-api03-" not in text
+    assert "[REDACTED:anthropic_api_key]" in text
+    parsed_g = rdflib.Graph().parse(data=text, format="json-ld")
+    assert len(parsed_g) > 0
+
+    # Tampered blob fails closed
+    tampered = dict(raw_art)
+    tampered["blob_sha256"] = "0" * 64
+    tampered_path = tmp_path / "tampered.tortoise"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ExportError, match="blob_sha256 mismatch"):
+        open_portable_or_dump_payload(
+            parse_artifact(tampered_path.read_bytes()),
+            key=base64.b64decode(summary["key_b64"]),
+        )
+
+
+def test_cli_export_turtle_no_encrypt_and_no_redact(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db_path = str(tmp_path / "cli_plain.db")
+    sdk = TortoiseSDK(db_path=db_path)
+    try:
+        _seed_sdk_graph(sdk)
+    finally:
+        sdk.close()
+    ttl_out = tmp_path / "plain.ttl"
+    rc = cli_main([
+        "export",
+        "--db", db_path,
+        "--format", "turtle",
+        "--no-encrypt",
+        "--no-redact",
+        "--output", str(ttl_out),
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "WARNING" in captured.err
+    assert stat.S_IMODE(ttl_out.stat().st_mode) == 0o600
+    ttl_text = ttl_out.read_text(encoding="utf-8")
+    assert "sk-ant-api03-" in ttl_text
+    g = rdflib.Graph().parse(data=ttl_text, format="turtle")
+    assert len(g) > 0
+
+
+# ── 4. Hosted API (org + per-graph export, authZ, headers, isolation, audit) ─
+
+
+@pytest.fixture
+def hosted_export_client(tmp_path, monkeypatch):
+    import tortoise.supabase_control as sc
+
+    quiesce_testclient_background_work(monkeypatch)
+    fake = FakeControlPlane({"organizations": [], "api_keys": [],
+                             "org_memberships": [], "invitations": [], "graphs": []})
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc_role_key_test")
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "supabase")
+    monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+    db_path = str(tmp_path / "hosted.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_path)
+
+    fake.seed("organizations", [dict(FREE_TEAM, id=ORG_ID, graph_name=f"org_{ORG_ID}")])
+    fake.seed("org_memberships", [
+        _membership_row(org_id=ORG_ID, user_id=OWNER_UID, role="owner"),
+        _membership_row(org_id=ORG_ID, user_id=MEMBER_UID, role="member"),
+    ])
+    fake.seed("graphs", [
+        {
+            "id": "g-default-1",
+            "org_id": ORG_ID,
+            "name": "default",
+            "kind": "default",
+            "namespace": f"org_{ORG_ID}",
+            "status": "active",
+            "created_at": "2026-12-01T00:00:00Z",
+        },
+        {
+            "id": "g-custom-2",
+            "org_id": ORG_ID,
+            "name": "research",
+            "kind": "custom",
+            "namespace": f"org_{ORG_ID}_g-custom-2",
+            "status": "active",
+            "created_at": "2026-12-01T00:00:00Z",
+        },
+        {
+            "id": "g-other-org",
+            "org_id": "other-org",
+            "name": "other",
+            "kind": "default",
+            "namespace": "org_other-org",
+            "status": "active",
+            "created_at": "2026-12-01T00:00:00Z",
+        },
+    ])
+
+    audit_events: list[dict] = []
+
+    async def _cap_audit(request, org_id, operation, **kwargs):
+        audit_events.append({"org_id": org_id, "operation": operation, **kwargs})
+
+    monkeypatch.setattr(ha_mod, "_async_audit", _cap_audit)
+
+    with patched_tortoise_sdk(db_path), verdict_client(app) as tc:
+        yield tc, fake, db_path, audit_events
+    app.dependency_overrides.clear()
+
+
+def test_hosted_export_org_and_graph_formats_authz_headers_and_redaction(hosted_export_client):
+    tc, _fake, db_path, audit_events = hosted_export_client
+
+    # Seed default graph + custom graph via TortoiseSDK
+    sdk_def = TortoiseSDK(db_path=db_path, namespace=ORG_ID)
+    hosted_pt = sdk_def._create_point(
+        "statement",
+        "Token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+    )
+    sdk_def.close()
+
+    sdk_custom = TortoiseSDK(db_path=db_path, namespace=f"{ORG_ID}_g-custom-2")
+    custom_pt = sdk_custom._create_point("statement", "Custom graph knowledge")
+    sdk_custom.close()
+
+    pt_hosted_id = hosted_pt["id"]
+    pt_custom_id = custom_pt["id"]
+
+    # Non-owner / stranger -> 403 (authZ-first, no existence oracle)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+    assert tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld").status_code == 403
+    assert tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle").status_code == 403
+    assert tc.get("/v1/graphs/nonexistent/export?org_id=unknown-org&format=jsonld").status_code == 403
+
+    # Owner gets JSON-LD 1.1 + security headers + redacted secret
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r_jld = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_jld.status_code == 200, r_jld.text
+    assert r_jld.headers["cache-control"] == "no-store, private"
+    assert r_jld.headers["pragma"] == "no-cache"
+    assert r_jld.headers["x-content-type-options"] == "nosniff"
+    assert r_jld.headers["content-disposition"].startswith("attachment; filename=")
+    assert r_jld.headers["content-type"].startswith("application/ld+json")
+    assert "sk-ant-api03-" not in r_jld.text
+    assert "[REDACTED:anthropic_api_key]" in r_jld.text
+    assert pt_custom_id not in r_jld.text
+    assert pt_hosted_id in r_jld.text
+    g_jld = rdflib.Graph().parse(data=r_jld.text, format="json-ld")
+    assert len(g_jld) > 0
+
+    # Per-graph export (custom graph) in Turtle + tenant isolation (other org graph -> 404)
+    r_ttl = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_ttl.status_code == 200, r_ttl.text
+    assert r_ttl.headers["cache-control"] == "no-store, private"
+    assert r_ttl.headers["x-content-type-options"] == "nosniff"
+    assert pt_custom_id in r_ttl.text
+    assert pt_hosted_id not in r_ttl.text
+    g_ttl = rdflib.Graph().parse(data=r_ttl.text, format="turtle")
+    assert len(g_ttl) > 0
+
+    # Cross-org graph access refused (404 for owner of ORG_ID probing other-org's graph)
+    assert tc.get(f"/v1/graphs/g-other-org/export?org_id={ORG_ID}&format=jsonld").status_code == 404
+
+    # Enriched audit trail
+    assert any(
+        e["operation"] == "team_export" and e["detail"]["format"] == "jsonld"
+        and e["detail"]["redacted"] is True
+        for e in audit_events
+    )
+    assert any(
+        e["operation"] == "graph_export" and e["resource_id"] == "g-custom-2"
+        and e["detail"]["format"] == "turtle"
+        for e in audit_events
+    )
+
+
+def test_hosted_export_uses_postgres_sor_when_armed(hosted_export_client, monkeypatch):
+    tc, _, _, _ = hosted_export_client
+    conn = _init_record_sqlite()
+    conn.execute("INSERT INTO node_identity VALUES (?, 'g-custom-2', 'Point', 'pt-sor-1')", (ORG_ID,))
+    conn.execute(
+        "INSERT INTO point (org_id, graph_id, node_key, id, content, point_kind, status, cache_tier) "
+        "VALUES (?, 'g-custom-2', 'pt-sor-1', 'pt-sor-1', 'From authoritative Postgres SOR', 'statement', 'live', 'graph')",
+        (ORG_ID,),
+    )
+    conn.commit()
+
+    monkeypatch.setattr("tortoise.record_writer.record_dsn", lambda: "postgresql://app@localhost/tortoise")
+    monkeypatch.setattr("tortoise.event_record.open_record_for_read", lambda: _PgLikeConn(conn))
+    monkeypatch.setattr(rp_mod, "scope_connection", lambda c, oid: c.cursor())
+
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+    assert r.status_code == 200, r.text
+    assert "From authoritative Postgres SOR" in r.text
+    assert len(rdflib.Graph().parse(data=r.text, format="json-ld")) > 0
+
+
+def test_hosted_graph_export_rate_limited(hosted_export_client, monkeypatch):
+    tc, _, _, _ = hosted_export_client
+    monkeypatch.delenv("RATE_LIMIT_DISABLED", raising=False)
+    monkeypatch.setitem(ha_mod._SENSITIVE_OP_LIMITS, "export", 2)
+    ha_mod._SENSITIVE_BUCKETS.clear()
+    try:
+        app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+        assert tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld").status_code == 403
+        assert tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle").status_code == 403
+        r_429 = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=jsonld")
+        assert r_429.status_code == 429
+        assert "Retry-After" in r_429.headers
+    finally:
+        ha_mod._SENSITIVE_BUCKETS.clear()
+
+
+def test_build_portable_artifact_wrapper_compat():
+    raw = b'{"@context":{},"@graph":[]}\n'
+    key = os.urandom(32)
+    art = build_portable_artifact(raw, content_format="jsonld", key=key, source_surface="selfhost")
+    assert set(art) == set(HEADER_KEYS) | {"blob_b64"}
+    fmt, unwrapped = open_portable_or_dump_payload(parse_artifact(artifact_bytes(art)), key=key)
+    assert fmt == "jsonld"
+    assert unwrapped == raw

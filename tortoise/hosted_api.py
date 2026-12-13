@@ -6684,6 +6684,7 @@ _WAIT_BOUND_LONG_ROUTES = (
     re.compile(r"^/webhooks/stripe/?$"),
     # whole-graph operations (a full dump, or a whole-graph rebuild)
     re.compile(r"^/v1/organizations/[^/]+/export/?$"),
+    re.compile(r"^/v1/graphs/[^/]+/export/?$"),
     re.compile(r"^/(v1/)?backups(/restore)?/?$"),
     re.compile(r"^/v1/dream/?$"),
     re.compile(r"^/v1/graphs/[^/]+/promote/?$"),
@@ -39873,23 +39874,170 @@ def _export_graph_snapshot(graph_name: str, org_id: str | None = None):
     return summary, points, entities, events, edges
 
 
+def _safe_export_filename_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._-")
+    return cleaned or "graph"
+
+
+def _export_security_headers(*, filename: str | None = None) -> dict[str, str]:
+    headers = {
+        "Cache-Control": "no-store, private",
+        "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if filename is not None:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return headers
+
+
+def _redact_export_value(val):
+    from tortoise.security import redact_secrets
+
+    if isinstance(val, str):
+        redacted, _ = redact_secrets(val)
+        return redacted
+    if isinstance(val, list):
+        return [_redact_export_value(item) for item in val]
+    if isinstance(val, dict):
+        return {k: _redact_export_value(v) for k, v in val.items()}
+    return val
+
+
+def _filter_tortoise_export_snapshot(
+    points: list[dict],
+    entities: list[dict],
+    events: list[dict],
+    edges: list[dict],
+    *,
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], dict[str, int]]:
+    from tortoise.export_formats import _is_episodic_node, _is_non_live_node
+
+    def _keep_node(labels: list[str], props: dict) -> bool:
+        if live_only and _is_non_live_node(props):
+            return False
+        return not (exclude_episodic and _is_episodic_node(labels, props))
+
+    kept_points = [
+        _redact_export_value(p) for p in points
+        if _keep_node(["Point"], p)
+    ]
+    kept_entities = [
+        _redact_export_value(e) for e in entities
+        if _keep_node(list(e.get("labels") or []), e)
+    ]
+    kept_events = [] if exclude_episodic else [_redact_export_value(ev) for ev in events]
+
+    kept_ids: set[str] = set()
+    for p in kept_points:
+        for k in ("id", "name"):
+            if p.get(k):
+                kept_ids.add(str(p[k]))
+    for e in kept_entities:
+        for k in ("id", "eventId", "url", "name"):
+            if e.get(k):
+                kept_ids.add(str(e[k]))
+
+    if live_only or exclude_episodic:
+        kept_edges = [
+            _redact_export_value(edge) for edge in edges
+            if str(edge.get("source")) in kept_ids and str(edge.get("target")) in kept_ids
+        ]
+    else:
+        kept_edges = [_redact_export_value(edge) for edge in edges]
+
+    summary = {
+        "nodes": len(kept_points) + len(kept_entities) + len(kept_events),
+        "points": len(kept_points),
+        "entities": len(kept_entities),
+        "edges": len(kept_edges),
+        "events": len(kept_events),
+    }
+    return kept_points, kept_entities, kept_events, kept_edges, summary
+
+
+def _resolve_default_record_graph_id_sync(org_id: str) -> str | None:
+    try:
+        from tortoise.supabase_control import (
+            default_graph_id_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+        if not is_supabase_enabled():
+            return None
+        return default_graph_id_for(get_control_plane(), org_id)
+    except Exception:
+        return None
+
+
+def _export_portable_payload_sync(
+    graph_name: str,
+    *,
+    org_id: str,
+    record_graph_id: str | None,
+    fmt: str,
+    live_only: bool,
+    exclude_episodic: bool,
+) -> tuple[bytes, dict]:
+    """Read authoritative snapshot (Postgres SOR when armed, else FalkorDB) and serialize."""
+    from tortoise.export import export_snapshot, serialize_export
+    from tortoise.record_writer import record_dsn
+
+    dsn = record_dsn()
+    if dsn and record_graph_id:
+        from tortoise.event_record import open_record_for_read
+
+        conn = open_record_for_read()
+        try:
+            snapshot = export_snapshot(
+                conn=conn,
+                org_id=org_id,
+                graph_id=record_graph_id,
+                graph_name=graph_name,
+            )
+        finally:
+            with suppress(Exception):
+                conn.close()
+    else:
+        sdk = _make_sdk(graph_name=graph_name)
+        proj = sdk._get_proj()
+        snapshot = export_snapshot(
+            proj=proj,
+            org_id=org_id,
+            graph_id=record_graph_id or "default",
+            graph_name=graph_name,
+        )
+
+    return serialize_export(
+        snapshot,
+        fmt=fmt,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+        redact=True,
+    )
+
+
 @app.get("/v1/organizations/{org_id}/export")
 @_deferred_sensitive_op("export")
-async def export_org(org_id: str, request: Request,
-                      user: dict = Depends(get_current_user)):  # noqa: B008
-    """E2E-6-D — owner-only JSON export of the org graph + control plane.
+async def export_org(
+    org_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """E2E-6-D + #15704 — owner-only export of the org graph + control plane.
 
-    Full data surface: every Point (full properties incl. confidence
-    scores), every relationship, entity nodes, and the recent event log
-    (capped at _EXPORT_MAX_EVENTS, newest-by-seq kept — events are a
-    rolling 30d window), plus control-plane metadata (org row, members,
-    plan/tier limits).
+    Supports ``format=tortoise`` (JSON snapshot + control-plane metadata),
+    ``format=jsonld`` (JSON-LD 1.1 with offline ``@context``), and
+    ``format=turtle`` (RDF Turtle with reified operators/edges). Hosted exports
+    always redact secrets via ``tortoise.security.redact_secrets``.
 
     AuthZ-first (security review, PR #873): a non-owner gets 403 whether
     or not the org exists or is delete-pending — no existence oracle.
-    Owner-only; per-IP rate limited; audit logged (org_export,
-    actor_user_id); idempotent by nature (GET). The graph read runs on a
-    worker thread (never blocks the event loop).
+    Owner-only; per-IP rate limited; audit logged; idempotent by nature (GET).
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
@@ -39906,6 +40054,53 @@ async def export_org(org_id: str, request: Request,
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
     live = _org_graph_name(org_node, org_id)
+
+    if format in ("jsonld", "turtle"):
+        record_graph_id = await asyncio.to_thread(
+            _resolve_default_record_graph_id_sync, org_id
+        )
+        try:
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                live,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception:
+            logging.getLogger("tortoise.api").exception("team portable export failed")
+            raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+
+        await _async_audit(
+            request, org_id, "team_export",
+            resource_type="team", resource_id=org_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or org_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}"
+            ),
+        )
+
     try:
         summary, points, entities, events, edges = await asyncio.to_thread(
             _export_graph_snapshot, live, org_id
@@ -39929,6 +40124,22 @@ async def export_org(org_id: str, request: Request,
         summary["events_total"] = total_events
         summary["events_truncated"] = True
 
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    if live_only or exclude_episodic:
+        summary = filtered_summary
+    elif "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+        summary = filtered_summary
+
     from tortoise.pricing import tier_limits
     tier = org_node.get("tier", "free")
     plan = {"tier": tier, "limits": tier_limits(tier)}
@@ -39937,20 +40148,183 @@ async def export_org(org_id: str, request: Request,
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,
         actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+        },
     )
-    return {
-        "schema_version": 1,
-        "org_id": org_id,
-        "exported_at": datetime.now(UTC).isoformat(),
-        "summary": summary,
-        "points": points,
-        "entities": entities,
-        "edges": edges,
-        "events": events,
-        "team": org_node,
-        "members": members,
-        "plan": plan,
-    }
+    safe_org = _safe_export_filename_part(org_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+            "team": org_node,
+            "members": members,
+            "plan": plan,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_org}.json"
+        ),
+    )
+
+
+@app.get("/v1/graphs/{graph_id}/export")
+@_deferred_sensitive_op("export")
+async def export_graph(
+    graph_id: str,
+    request: Request,
+    org_id: str,
+    user: dict = Depends(get_current_user),  # noqa: B008
+    format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
+    live_only: bool = False,
+    exclude_episodic: bool = False,
+):
+    """#15704 — owner-only per-graph export (tortoise JSON, JSON-LD 1.1, or Turtle).
+
+    AuthZ-first (no existence oracle): non-owners get 403 before org/graph existence
+    checks. Enforces strict ``(org_id, graph_id)`` tenant isolation, secret
+    redaction, rate limiting, security headers, and audit logging.
+    """
+    org_node = await _org_node(org_id)
+    deleted_at = org_node.get("deleted_at") if org_node else None
+    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    if org_node is None:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if deleted_at:
+        raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+
+    namespace = await _resolve_graph_data_namespace(org_id, graph_id)
+    if namespace is None:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+
+    if graph_id == "default":
+        record_graph_id = await asyncio.to_thread(
+            _resolve_default_record_graph_id_sync, org_id
+        )
+    else:
+        record_graph_id = graph_id
+
+    if format in ("jsonld", "turtle"):
+        try:
+            payload_bytes, stats = await asyncio.to_thread(
+                _export_portable_payload_sync,
+                namespace,
+                org_id=org_id,
+                record_graph_id=record_graph_id,
+                fmt=format,
+                live_only=live_only,
+                exclude_episodic=exclude_episodic,
+            )
+        except HTTPException:
+            raise
+        except Exception:
+            logging.getLogger("tortoise.api").exception("graph portable export failed")
+            raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+
+        await _async_audit(
+            request, org_id, "graph_export",
+            resource_type="graph", resource_id=graph_id,
+            actor_user_id=user["user_id"],
+            detail={
+                "format": format,
+                "encrypted": False,
+                "redacted": stats["redacted"],
+                "redaction_total": stats["redaction_total"],
+                "live_only": live_only,
+                "exclude_episodic": exclude_episodic,
+                "node_count": stats["node_count"],
+                "edge_count": stats["edge_count"],
+                "graph_id": record_graph_id or graph_id,
+            },
+        )
+        ext = "jsonld" if format == "jsonld" else "ttl"
+        media = "application/ld+json" if format == "jsonld" else "text/turtle; charset=utf-8"
+        safe_id = _safe_export_filename_part(record_graph_id or graph_id)
+        return Response(
+            content=payload_bytes,
+            media_type=media,
+            headers=_export_security_headers(
+                filename=f"tortoise-export-{safe_id}.{ext}"
+            ),
+        )
+
+    try:
+        summary, points, entities, events, edges = await asyncio.to_thread(
+            _export_graph_snapshot, namespace, org_id
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logging.getLogger("tortoise.api").exception("graph export failed")
+        raise HTTPException(status_code=500, detail="Export failed")  # noqa: B904
+
+    total_events = int(summary.get("events_total") or len(events))
+    if total_events > _EXPORT_MAX_EVENTS:
+        events.sort(key=lambda e: e.get("seq") or 0, reverse=True)
+        events = events[:_EXPORT_MAX_EVENTS]
+        summary["events"] = len(events)
+        summary["events_total"] = total_events
+        summary["events_truncated"] = True
+
+    points, entities, events, edges, filtered_summary = _filter_tortoise_export_snapshot(
+        points,
+        entities,
+        events,
+        edges,
+        live_only=live_only,
+        exclude_episodic=exclude_episodic,
+    )
+    if live_only or exclude_episodic:
+        summary = filtered_summary
+    elif "events_total" in summary:
+        filtered_summary["events_total"] = summary["events_total"]
+        if summary.get("events_truncated"):
+            filtered_summary["events_truncated"] = True
+        summary = filtered_summary
+
+    await _async_audit(
+        request, org_id, "graph_export",
+        resource_type="graph", resource_id=graph_id,
+        actor_user_id=user["user_id"],
+        detail={
+            "format": "tortoise",
+            "encrypted": False,
+            "redacted": True,
+            "live_only": live_only,
+            "exclude_episodic": exclude_episodic,
+            "node_count": summary["nodes"],
+            "edge_count": summary["edges"],
+            "graph_id": record_graph_id or graph_id,
+        },
+    )
+    safe_gid = _safe_export_filename_part(record_graph_id or graph_id)
+    return JSONResponse(
+        content={
+            "schema_version": 1,
+            "org_id": org_id,
+            "graph_id": graph_id,
+            "exported_at": datetime.now(UTC).isoformat(),
+            "summary": summary,
+            "points": points,
+            "entities": entities,
+            "edges": edges,
+            "events": events,
+        },
+        headers=_export_security_headers(
+            filename=f"tortoise-export-{safe_gid}.json"
+        ),
+    )
 
 
 # ── Graph import endpoint (#1230 Task 2) ─────────────────────────────────
