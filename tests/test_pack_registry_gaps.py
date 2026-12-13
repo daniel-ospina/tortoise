@@ -3124,3 +3124,39 @@ class TestRuleIsACoreKind:
             f"one kind, two answers — rule={sorted(bare)} core:rule={sorted(core)}")
         assert "core:rule" in shipped.read_filter_kinds("agent-ops:rule")
         assert "rule" in shipped.read_filter_kinds("agent-ops:rule")
+
+    def test_the_retired_spelling_has_a_sanctioned_convergence_exit(self, tmp_path):
+        """The `migrate_kinds` row is the OPT-IN convergence — so it needs a witness.
+
+        Reads stay complete without it (the test above), so nothing is LOST by
+        omitting the row; what the row buys is an exit for a graph that wants one
+        spelling. That makes it a bare data row with no executable witness, and a
+        mutation pass (PR #16058) measured exactly that: deleting it reddened no
+        row anywhere. Asserted behaviourally instead of by membership — plant a
+        stored `agent-ops:rule` Object BELOW the doors (no writer mints the retired
+        spelling any more, which is why the row exists), run the migration, and
+        require the kind to read `core:rule`; a second run must converge nothing.
+        Delete the row and the node stays `agent-ops:rule` and this reds.
+        """
+        import os
+
+        from tortoise.migrate_kinds import migrate
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(str(tmp_path / "rule_migration.db"),
+                          namespace=f"rule_migration_{os.urandom(6).hex()}")
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "CREATE (:Object {id: $i, name: $n, objectKind: $k})",
+                params={"i": "legacy-rule-1", "n": "retired rule",
+                        "k": "agent-ops:rule"})
+
+            first = migrate(sdk)
+            rows = g.query(
+                "MATCH (o:Object {id: $i}) RETURN o.objectKind",
+                params={"i": "legacy-rule-1"}).result_set
+            assert rows and rows[0][0] == "core:rule", (rows, first)
+            assert not migrate(sdk), "a second run must find nothing to converge"
+        finally:
+            sdk.close()
