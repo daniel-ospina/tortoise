@@ -14341,10 +14341,11 @@ class FalkorProjection(
                 # the sweep re-wires the edge, so the only residue is a spurious
                 # ``failed`` count plus a warning that teaches readers to ignore
                 # the warning. It does NOT corrupt anything: the stub mint is
-                # ``MERGE (s:Subject {name:$name}) ON CREATE SET s.id=$name``,
-                # which cannot create a second same-name ``:Subject`` and lands
-                # on whatever node carries that name — the same node the live
-                # write addressed. So this is a structural fix (the sweep is the
+                # ``MERGE (s:Subject {id:$id}) ON CREATE SET s.name=$name``
+                # (with ``id := name``, #15736) preceded by
+                # ``_live_holders_same_entity``, which lands on any existing
+                # carrier for that name — the same node the live write
+                # addressed. So this is a structural fix (the sweep is the
                 # one faithful order), not a repair for an unreachable
                 # corrupting bug.
                 pass
@@ -23186,6 +23187,14 @@ class FalkorProjection(
     #: The `:Meta` watermark for the one-shot `:Event` identity heal (#15734).
     #: Versioned because the heal is a SHAPE repair: a future shape change ships
     #: a new key rather than editing this one, exactly as the FTS watermarks do.
+    # KNOWN ONE-SHOT WATERMARK RESIDUAL (#15734 / #15736 P3-5): when colliding
+    # canonical `id` values are skipped in `_heal_event_identity`, this flag is
+    # still set so non-colliding `:Event` nodes heal once and healthy graphs do
+    # not re-scan on every open (`tests/test_15734_event_canonical_id.py` pins
+    # this). Operator recovery after deduplicating the logged colliding `:Event`
+    # nodes: delete the `:Meta` watermark node (`MATCH (m:Meta {key:$k}) DELETE m`
+    # with `k = EVENT_ID_IDENTITY_HEAL_META_KEY`, or `proj._clear_fts_flag(...)`)
+    # and reopen the projection so `_heal_event_identity` re-runs.
     _EVENT_ID_HEAL_FLAG = EVENT_ID_IDENTITY_HEAL_META_KEY
 
     def _heal_event_identity(self) -> None:
@@ -23310,7 +23319,10 @@ class FalkorProjection(
             # write, so it rides `_graph_metadata_write_scope("schema-ddl")`
             # rather than `_replay_write_scope()`. Still minted ONLY on success:
             # a refused or failed heal returns/raises before here, so the pass
-            # simply retries on the next construction.
+            # simply retries on the next construction. Intentionally set even
+            # when `colliding_ids` is non-empty (see `_EVENT_ID_HEAL_FLAG` note:
+            # operators deduplicate collisions, delete the `:Meta` watermark
+            # node, and reopen to heal the previously skipped rows).
             with _graph_metadata_write_scope("schema-ddl"):
                 self._set_fts_flag(self._EVENT_ID_HEAL_FLAG)
         except Exception as exc:  # noqa: BLE001, RUF100

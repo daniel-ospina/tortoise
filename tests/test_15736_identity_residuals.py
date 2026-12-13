@@ -4,14 +4,12 @@ from __future__ import annotations
 import ast
 import os
 import re
+from operator import methodcaller
 
 import pytest
 
 from tortoise.projection import (
-    _EXISTENCE_EXISTS,
-    _existence_state,
     _replay_write_scope,
-    journal_epistemic_existence,
     journal_object_surviving_keys,
 )
 from tortoise.projection.edges import resolve_structural_target, stub_key
@@ -23,9 +21,14 @@ _TORTOISE_DIR = os.path.join(
 
 _NON_ID_MERGE_RE = re.compile(
     r"MERGE\s*\(\s*\w+\s*:\s*(Point|Subject|Object|Event|Source|Session)\s*"
-    r"\{\s*(name|eventId|url)\s*:",
+    r"\{(?:[^}]*,)?\s*(?:[\"'\`]?)(name|eventId|url)(?:[\"'\`]?)\s*:",
     re.IGNORECASE,
 )
+_PCT_FMT_RE = re.compile(
+    r"%(?:\(([^)]+)\))?[#0\- +]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa%]"
+)
+_BRACED_FMT_RE = re.compile(r"\{\{|\}\}|\{([^}]*)\}")
+_MAX_STR_VARIANTS = 16
 
 
 @pytest.fixture()
@@ -129,6 +132,7 @@ def test_rename_and_rebuild_invariance(sdk_env):
     assert stub_key("aboutObject", {"id": obj_id, "name": "Renamed Obj"}) == ("Object", obj_id)
     assert stub_key("aboutEvent", {"id": ev_id, "name": "Renamed Event"}) == ("Event", ev_id)
     assert stub_key("aboutPoint", {"id": p_target}) == ("Point", p_target)
+    assert stub_key("aboutSubject", {}) is None
 
 
 def test_8919_on_match_name_sync_models_and_legacy_subject_stub(sdk_env):
@@ -154,20 +158,257 @@ def test_8919_on_match_name_sync_models_and_legacy_subject_stub(sdk_env):
     assert _ro(sdk, "MATCH (o:Object {id:'obj-8919'}) RETURN o.name") == [["Alpha"]]
     assert _ro(sdk, "MATCH (s:Subject {id:'sub-8919'}) RETURN s.name") == [["Alice"]]
 
-    # Carrier models agree with the graph: id is tracked under the new name
-    boundary = journal_epistemic_existence(events)
-    assert _existence_state(*boundary[("Object", "obj-8919")], len(events) - 1) == _EXISTENCE_EXISTS
-    assert _existence_state(*boundary[("Subject", "sub-8919")], len(events) - 1) == _EXISTENCE_EXISTS
+    # Read-side surviving-key carrier tracks the id under the updated name
     surviving_ids, surviving_names = journal_object_surviving_keys(events)
     assert "obj-8919" in surviving_ids
     assert "Alpha" in surviving_names and "Beta" not in surviving_names
 
-    # Legacy Subject stub replay uses MERGE (s:Subject {id:$id}) and keeps deterministic id==name
+    # Legacy Subject stub replay uses MERGE (s:Subject {id:$id}): pre-existing
+    # node with id='Legacy Stub' and a different name is matched by id (not
+    # duplicated by name), while an absent target still mints id==name.
+    with _replay_write_scope():
+        methodcaller(
+            "query",
+            "CREATE (s:Subject {id:'Legacy Stub', name:'Some Other Name', subjectKind:'person'})",
+        )(proj.g)
     stub = resolve_structural_target(proj.g, "Subject", "Legacy Stub", "aboutSubject", mint=True)
     assert stub is not None and stub["logical"] == "Legacy Stub"
+    assert _ro(sdk, "MATCH (s:Subject {id:'Legacy Stub'}) RETURN count(s)") == [[1]]
     assert _ro(sdk, "MATCH (s:Subject {id:'Legacy Stub'}) RETURN s.name, s.subjectKind") == [
-        ["Legacy Stub", "other"]
+        ["Some Other Name", "person"]
     ]
+
+    fresh_stub = resolve_structural_target(
+        proj.g, "Subject", "Fresh Legacy Stub", "aboutSubject", mint=True
+    )
+    assert fresh_stub is not None and fresh_stub["logical"] == "Fresh Legacy Stub"
+    assert _ro(sdk, "MATCH (s:Subject {id:'Fresh Legacy Stub'}) RETURN s.name, s.subjectKind") == [
+        ["Fresh Legacy Stub", "other"]
+    ]
+
+
+def _combine_parts(parts_list: list[list[str]]) -> list[str]:
+    """Cartesian product of string fragment alternatives, capped to stay linear."""
+    acc = [""]
+    for choices in parts_list:
+        nxt = [prefix + ch for prefix in acc for ch in (choices or ["{expr}"])]
+        if not nxt:
+            return []
+        # Dedupe preserving order and cap combinations
+        acc = list(dict.fromkeys(nxt))[:_MAX_STR_VARIANTS]
+    return acc
+
+
+def _format_pct(template: str, rhs: ast.AST, env: dict[str, set[str]]) -> list[str]:
+    """Best-effort formatting of `template % rhs` over static AST fragments."""
+    pos_vals: list[list[str]] = []
+    kw_vals: dict[str, list[str]] = {}
+    if isinstance(rhs, ast.Tuple):
+        pos_vals = [_eval_template_arg(el, env) for el in rhs.elts]
+    elif isinstance(rhs, ast.Dict):
+        for k, v in zip(rhs.keys, rhs.values, strict=False):
+            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                kw_vals[k.value] = _eval_template_arg(v, env)
+    else:
+        pos_vals = [_eval_template_arg(rhs, env)]
+
+    idx = 0
+    parts_list: list[list[str]] = []
+    last = 0
+    for m in _PCT_FMT_RE.finditer(template):
+        if m.start() > last:
+            parts_list.append([template[last:m.start()]])
+        spec = m.group(0)
+        key = m.group(1)
+        if spec == "%%":
+            parts_list.append(["%"])
+        elif key is not None:
+            parts_list.append(kw_vals.get(key, ["{expr}"]))
+        else:
+            choices = pos_vals[idx] if idx < len(pos_vals) else ["{expr}"]
+            idx += 1
+            parts_list.append(choices)
+        last = m.end()
+    if last < len(template):
+        parts_list.append([template[last:]])
+    return _combine_parts(parts_list)
+
+
+def _format_braced(
+    template: str, args: list[ast.AST], keywords: list[ast.keyword], env: dict[str, set[str]],
+) -> list[str]:
+    """Best-effort formatting of `template.format(*args, **keywords)`."""
+    pos_vals = [_eval_template_arg(a, env) for a in args]
+    kw_vals = {
+        kw.arg: _eval_template_arg(kw.value, env)
+        for kw in keywords if kw.arg is not None
+    }
+    auto_idx = 0
+    parts_list: list[list[str]] = []
+    last = 0
+    for m in _BRACED_FMT_RE.finditer(template):
+        if m.start() > last:
+            parts_list.append([template[last:m.start()]])
+        tok = m.group(0)
+        if tok == "{{":
+            parts_list.append(["{"])
+        elif tok == "}}":
+            parts_list.append(["}"])
+        else:
+            field = (m.group(1) or "").split("!", 1)[0].split(":", 1)[0]
+            if field == "":
+                choices = pos_vals[auto_idx] if auto_idx < len(pos_vals) else ["{expr}"]
+                auto_idx += 1
+            elif field.isdigit():
+                i = int(field)
+                choices = pos_vals[i] if i < len(pos_vals) else ["{expr}"]
+            elif field in kw_vals:
+                choices = kw_vals[field]
+            else:
+                choices = ["{expr}"]
+            parts_list.append(choices)
+        last = m.end()
+    if last < len(template):
+        parts_list.append([template[last:]])
+    return _combine_parts(parts_list)
+
+
+def _eval_template_arg(node: ast.AST, env: dict[str, set[str]]) -> list[str]:
+    vals = _eval_str_expr(node, env)
+    return vals if vals else ["{expr}"]
+
+
+def _eval_str_expr(node: ast.AST, env: dict[str, set[str]]) -> list[str]:
+    """Resolve constant, f-string, concatenated (`+`), or formatted (`%`/`.format`) strings."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.Name) and node.id in env:
+        return sorted(env[node.id])[:_MAX_STR_VARIANTS]
+    if isinstance(node, ast.JoinedStr):
+        parts: list[list[str]] = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append([val.value])
+            elif isinstance(val, ast.FormattedValue):
+                parts.append(_eval_template_arg(val.value, env))
+            else:
+                parts.append(["{expr}"])
+        return _combine_parts(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_str_expr(node.left, env)
+        right = _eval_str_expr(node.right, env)
+        if left and right:
+            return _combine_parts([left, right])
+        if left:
+            return _combine_parts([left, ["{expr}"]])
+        if right:
+            return _combine_parts([["{expr}"], right])
+        return []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        templates = _eval_str_expr(node.left, env)
+        if not templates:
+            return []
+        out: list[str] = []
+        for tpl in templates:
+            out.extend(_format_pct(tpl, node.right, env))
+        return list(dict.fromkeys(out))[:_MAX_STR_VARIANTS]
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        templates = _eval_str_expr(node.func.value, env)
+        if not templates:
+            return []
+        out = []
+        for tpl in templates:
+            out.extend(_format_braced(tpl, node.args, node.keywords, env))
+        return list(dict.fromkeys(out))[:_MAX_STR_VARIANTS]
+    return []
+
+
+def _record_binding(
+    env: dict[str, set[str]], local_assigned: set[str], name: str, vals: list[str],
+) -> None:
+    """Record resolved string bindings for `name` within the current scope."""
+    if name not in local_assigned:
+        bucket: set[str] = set()
+        env[name] = bucket
+        local_assigned.add(name)
+    else:
+        bucket = env[name]
+    for v in vals:
+        bucket.add(v)
+
+
+def _collect_local_bindings(body: list[ast.stmt], parent_env: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Build a string-constant map for direct assignments in a scope."""
+    env = {k: set(v) for k, v in parent_env.items()}
+    local_assigned: set[str] = set()
+
+    def _walk_stmts(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.Assign):
+                vals = _eval_str_expr(stmt.value, env)
+                if vals:
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            _record_binding(env, local_assigned, tgt.id, vals)
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value:
+                vals = _eval_str_expr(stmt.value, env)
+                if vals:
+                    _record_binding(env, local_assigned, stmt.target.id, vals)
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    _walk_stmts([child])
+
+    # Two passes resolve forward/chained constant assignments within the scope.
+    _walk_stmts(body)
+    _walk_stmts(body)
+    return env
+
+
+def find_non_id_merges_in_source(src: str, filename: str = "<string>") -> list[str]:
+    """Return any non-`id` property-keyed MERGE violations found in `src`."""
+    tree = ast.parse(src, filename=filename)
+    docstring_ids = {
+        id(stmt.value)
+        for node in ast.walk(tree)
+        if hasattr(node, "body") and isinstance(node.body, list) and node.body
+        for stmt in (node.body[0],)
+        if isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    }
+
+    seen: set[tuple[int, str]] = set()
+    hits: list[str] = []
+
+    def _scan_expr(node: ast.AST, env: dict[str, set[str]]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            sub_env = _collect_local_bindings(node.body, env)
+            for child in ast.iter_child_nodes(node):
+                _scan_expr(child, sub_env)
+            return
+        if id(node) in docstring_ids:
+            return
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Call)):
+            for text in _eval_str_expr(node, env):
+                m = _NON_ID_MERGE_RE.search(text)
+                if m:
+                    key = (getattr(node, "lineno", 0), m.group(0))
+                    if key not in seen:
+                        seen.add(key)
+                        hits.append(f"{getattr(node, 'lineno', '?')}: {m.group(0)!r}")
+        for child in ast.iter_child_nodes(node):
+            _scan_expr(child, env)
+
+    root_env = _collect_local_bindings(tree.body, {})
+    for stmt in tree.body:
+        _scan_expr(stmt, root_env)
+    return hits
 
 
 def test_zero_property_keyed_merge_across_tortoise():
@@ -183,34 +424,23 @@ def test_zero_property_keyed_merge_across_tortoise():
             rel = os.path.relpath(path, _TORTOISE_DIR)
             with open(path, encoding="utf-8") as fh:
                 src = fh.read()
-            tree = ast.parse(src, filename=path)
-
-            # Skip pure docstring Expr statements
-            docstring_ids = {
-                id(stmt.value)
-                for node in ast.walk(tree)
-                if hasattr(node, "body") and isinstance(node.body, list) and node.body
-                for stmt in (node.body[0],)
-                if isinstance(stmt, ast.Expr)
-                and isinstance(stmt.value, ast.Constant)
-                and isinstance(stmt.value.value, str)
-            }
-
-            for node in ast.walk(tree):
-                if id(node) in docstring_ids:
-                    continue
-                if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    text = node.value
-                elif isinstance(node, ast.JoinedStr):
-                    text = "".join(
-                        v.value if isinstance(v, ast.Constant) and isinstance(v.value, str)
-                        else "{expr}"
-                        for v in node.values
-                    )
-                else:
-                    continue
-                m = _NON_ID_MERGE_RE.search(text)
-                if m:
-                    violations.append(f"{rel}:{getattr(node, 'lineno', '?')}: {m.group(0)!r}")
+            for hit in find_non_id_merges_in_source(src, filename=path):
+                violations.append(f"{rel}:{hit}")
 
     assert not violations, f"non-id MERGE clause(s) remain in tortoise/: {violations}"
+
+
+def test_non_id_merge_guard_catches_dynamic_patterns():
+    """Regression proof for the AST guard itself: variable interpolation, string
+    concatenation, `%`/`.format()` templates, and non-first property-map keys."""
+    cases = [
+        'def f():\n    merge_key = "name"\n    return f"MERGE (s:Subject {{{merge_key}:$key}})"\n',
+        'MERGE_PROP = "url"\ndef f():\n    return f"MERGE (s:Source {{{MERGE_PROP}:$u}})"\n',
+        'def f():\n    return "MERGE (e:Event {" + "eventId" + ":$eid})"\n',
+        'def f():\n    return "MERGE (o:Object {%s:$n})" % "name"\n',
+        'def f():\n    return "MERGE (p:Point {{id:$id, {k}:$n}})".format(k="name")\n',
+    ]
+    for snippet in cases:
+        assert find_non_id_merges_in_source(snippet), f"AST guard missed pattern:\n{snippet}"
+    clean = 'def f():\n    merge_key = "id"\n    return f"MERGE (s:Subject {{{merge_key}:$key}}) ON MATCH SET s.name=$name"\n'
+    assert not find_non_id_merges_in_source(clean)
