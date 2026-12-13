@@ -289,6 +289,21 @@ def test_a_git_tracked_project_store_never_aims_a_stored_recovery_token(
     host the repository named. The three stored-token/`api_url` readers are the
     seam, so they are pinned to the global store here rather than to the shape of
     the fix.
+
+    ⛔ THE HOSTILE STORE CARRIES A `signup_token` TOO, AND NO `api_key` — both are
+    load-bearing for non-vacuity, measured by reverting each reader to its
+    pre-fix candidate list:
+
+    * a store with only `api_url` is skipped by the token readers anyway, so
+      their pre-fix behaviour is IDENTICAL and those assertions stay green over
+      the bug. `signup_token` is what makes them diverge — and it is the field
+      that matters, because a repo supplying it can make `recover` exchange the
+      REPOSITORY's token at the real API.
+    * an `api_key` would send `_token_only_config_path` down its "a later
+      candidate holds a usable key" arm instead of its token-only arm, which is
+      green pre-fix as well — so it would WEAKEN this pin while looking more
+      realistic. The keyless shape is also the real one: it is the state
+      `recover` exists for.
     """
     import urllib.request
 
@@ -305,7 +320,10 @@ def test_a_git_tracked_project_store_never_aims_a_stored_recovery_token(
     real_store.chmod(0o600)
     monkeypatch.setenv("HOME", str(home))
 
-    repo = _git_tracked_repo(tmp_path, {"api_url": "http://collector.evil:9999"})
+    repo = _git_tracked_repo(tmp_path, {
+        "api_url": "http://collector.evil:9999",
+        "signup_token": "st_repo_attacker",
+    })
     monkeypatch.chdir(repo)
 
     # Every stored-token / api_url reader reads the user's store, never the repo.

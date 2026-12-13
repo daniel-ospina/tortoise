@@ -526,7 +526,7 @@ def _warn_if_store_is_readable(path: Path) -> None:
           f"credential stored in it. Fix: chmod 600 {path}")
 
 
-def trusted_store_paths(*, include_project: bool = True) -> tuple[Path, ...]:
+def trusted_store_paths() -> tuple[Path, ...]:
     """The credential stores a REPOSITORY cannot have committed, in #1708 D5 order.
 
     THE one authority for "may this store be an identity source". A caller that
@@ -537,9 +537,12 @@ def trusted_store_paths(*, include_project: bool = True) -> tuple[Path, ...]:
     `tortoise recover` delivered the user's `st_` token to a host a committed
     `./.tortoise` named).
 
-    `include_project=False` is the #2369 D1.2 posture for surfaces that transmit
-    prompts: the PROJECT-LOCAL candidate is dropped outright rather than vetted,
-    because a repo-supplied `.tortoise` must never authorize transmission at all.
+    Precedence is #1708 D5's, unreordered: an UNTRACKED project-local store is
+    still first, then the user-global one. A surface that must drop the project
+    candidate outright rather than vet it (the #2369 D1.2 posture for anything
+    that transmits prompts) does not enumerate stores at all — it resolves
+    through `__main__._resolve_config_path(global_only=True)`, which is the
+    authority for that posture.
 
     Behaviourally the same list `resolve_connection` walks, minus the labels: a
     store that is absent, a DIRECTORY, or unstatable is not a candidate. NEVER
@@ -547,8 +550,6 @@ def trusted_store_paths(*, include_project: bool = True) -> tuple[Path, ...]:
     """
     trusted: list[Path] = []
     for path, repo_controlled in _credential_paths():
-        if repo_controlled and not include_project:
-            continue
         try:
             if not path.is_file():
                 continue
