@@ -1,0 +1,578 @@
+"""#16155 — `issue_insight` recognizes the issue Objects the indexer writes.
+
+The defect (owner-approved read-side fix): `_issue_insight`'s repo stage read
+`_query(kind="observation", source="github", github_repo=repo)`, a Point-shaped
+query for a kind ONTOLOGY §5 removed, while since **#1844** the GitHub indexer
+writes **no Point** — an issue is `Object(pm:issue)` + lifecycle Events + a
+Source.  The stage therefore never matched a real write: an ingested repository
+answered `repo_not_indexed: true` (populated graph) or `no_prior_knowledge: true`
+(zero Points), with "run tortoise_manage_sources(enable)" advice that was already
+satisfied — a positive absence claim derived from a dead read.
+
+This module drives the REAL write path (`GitHubIndexer` over a mock REST
+transport) and asserts the READ contract, not the query text:
+
+* a known imported issue is recognized in BOTH graph states (zero Points, and a
+  graph with unrelated Points),
+* the repository's own `prior_issues`/`open` counts are right, and a closed issue
+  is not counted open (the close folds onto the POSITION axis),
+* no cross-repo bleed — the two imported repos are deliberately `acme/widget` and
+  `acme/widgets`, the adjacency a prefix missing its `#` terminator would merge,
+* a genuinely unindexed repo still fails closed, and a graph FAULT in the repo
+  read surfaces as an error, never as an absence claim (#8447/#12378),
+* the response contract is unchanged (no new top-level field, `data_points`
+  never exceeds `limit`).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+import httpx
+import pytest
+
+from tests._github_mock import MockGitHubTransport, gh_issue
+from tortoise.indexer.github_indexer import GitHubIndexer
+from tortoise.sdk import TortoiseSDK
+
+WIDGET_TITLE = "Login crashes on refresh"
+WIDGETS_TITLE = "Stylesheet overflow in the widget panel"
+
+#: The response keys a caller may receive on the zero-semantic-hit route
+#: (`mcp_server.py:6980`'s promise + the #8447 marker).  Pinned EXACTLY so a new
+#: field cannot ride in unnoticed.
+RESPONSE_KEYS = {
+    "has_prior", "no_prior_knowledge", "repo_not_indexed",
+    "data_points", "insight", "more_in_graph", "repo_stats", "truncated",
+}
+
+
+@pytest.fixture(autouse=True)
+def _transport_context(monkeypatch):
+    """The MCP handler needs an initialized transport mode (#236)."""
+    from tortoise.mcp_auth import (  # noqa: I001
+        _current_org_id, _current_org_limits, _transport_mode,
+    )
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    _transport_mode.set("stdio")
+    _current_org_id.set(None)
+    _current_org_limits.set(None)
+    yield
+    _transport_mode.set(None)
+    _current_org_id.set(None)
+    _current_org_limits.set(None)
+
+
+def _sdk(tmp_path) -> TortoiseSDK:
+    return TortoiseSDK(os.path.join(str(tmp_path), "t.db"),
+                       namespace=f"test_16155_{os.urandom(4).hex()}")
+
+
+def _import_issues(sdk: TortoiseSDK, repo: str, issues: list[dict]) -> dict:
+    """Run the REAL indexer for one repo against a mock GitHub REST transport."""
+    transport = MockGitHubTransport(
+        issues_by_repo={repo: issues}, repos=[repo])
+    indexer = GitHubIndexer(
+        "fake-token", httpx_client=httpx.AsyncClient(transport=transport))
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(indexer.index_repo(sdk, repo))
+    finally:
+        loop.close()
+
+
+@pytest.fixture()
+def imported(sdk):
+    """Two repos imported through the real write path; no Points anywhere."""
+    _import_issues(sdk, "acme/widget", [
+        gh_issue(1, state="open", title=WIDGET_TITLE, repo="acme/widget"),
+        gh_issue(2, state="closed", title="Login button misaligned",
+                 repo="acme/widget", closed_at="2026-07-12T09:00:00Z"),
+    ])
+    _import_issues(sdk, "acme/widgets", [
+        gh_issue(1, state="open", title=WIDGETS_TITLE, repo="acme/widgets"),
+    ])
+    return sdk
+
+
+@pytest.fixture()
+def sdk(tmp_path):
+    return _sdk(tmp_path)
+
+
+def _assert_recognized(result: dict, repo: str, *, prior: int, open_: int) -> None:
+    """The recognition contract, asserted from the CALLER's side."""
+    assert result["repo_stats"] == {
+        "repo": repo, "prior_issues": prior, "open": open_}, (
+        f"{repo} must be reported from the imported issue records, got "
+        f"{result['repo_stats']!r}")
+    assert result["repo_not_indexed"] is False, (
+        f"{repo} IS indexed — the reply must not tell the agent to index it again")
+    assert result["no_prior_knowledge"] is False
+    assert result["has_prior"] is True, (
+        "imported issue records ARE prior knowledge")
+    # the remedy that was already satisfied must not be offered
+    assert "no indexed issues" not in result["insight"]
+    assert "tortoise_manage_sources" not in result["insight"], (
+        "the reply must not recommend re-running whole-source setup")
+    assert "no prior knowledge" not in result["insight"]
+    # the repo record itself is served as a data point
+    repo_rows = [dp for dp in result["data_points"] if dp["kind"] == "repo"]
+    assert repo_rows, f"the repo stage must serve its evidence: {result['data_points']!r}"
+    assert repo in repo_rows[0]["content"]
+    # bounded contract: the repo row does not push data_points past `limit`
+    # (asserted exactly at the two call sites below, which run the shipped
+    # `limit=2` over a graph with NO semantic hit — so `== 1` is the claim; a
+    # `<= 2` here was satisfied by any mutation of the append arm)
+    assert len(result["data_points"]) == 1, result["data_points"]
+
+
+class TestImportedIssuesAreRecognized:
+    def test_zero_points_graph_state(self, imported):
+        """The field-report state: 126 Objects, zero claims, nothing to find."""
+        sdk = imported
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point) RETURN count(n)").result_set[0][0] == 0, (
+            "precondition: the import must mint NO Point (#1844)")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+
+        _assert_recognized(result, "acme/widget", prior=2, open_=1)
+        # no new top-level field, and no invented truncation
+        assert set(result) == RESPONSE_KEYS, sorted(set(result) ^ RESPONSE_KEYS)
+        assert result["truncated"] is False
+        # ⛔ The "no semantic match" arm's PROSE is the payload the caller acts
+        # on: it must name BOTH counts the body carries, or it is a count the
+        # caller cannot see (the #8447 polarity, one level down). Asserting the
+        # numbers here is what makes swapping `prior_issues`/`open`, or restoring
+        # the bare "No graph matches" sentence, redden (#16155 review A).
+        assert result["insight"] == (
+            "No graph claims match this issue title, but acme/widget has 2 prior "
+            "issue(s) in the graph (1 open) — check them before filing."
+        ), result["insight"]
+
+    def test_populated_graph_state(self, imported):
+        """Same repo, a graph that already holds unrelated claims."""
+        sdk = imported
+        sdk._create_point(kind="decision",
+                          content="decision: ship the onboarding rework first")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+
+        _assert_recognized(result, "acme/widget", prior=2, open_=1)
+
+    def test_a_semantic_hit_and_the_repo_row_respect_the_limit(self, imported):
+        """The append arm: one semantic hit + the repo row at the shipped limit.
+
+        `limit=2` is the shipped default; one gate-passing Point plus the repo row
+        fills it exactly.
+        """
+        sdk = imported
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                   repo="acme/widget")
+
+        assert result["has_prior"] is True
+        assert len(result["data_points"]) == 2, result["data_points"]
+        assert [dp["kind"] for dp in result["data_points"]] == ["decision", "repo"]
+        assert result["insight"].startswith("at least 1") or \
+            result["insight"].startswith("1 "), result["insight"]
+
+    def test_the_repo_row_never_pushes_past_the_limit(self, imported):
+        """The CAP itself: semantic hits already fill `limit`, so no repo row.
+
+        This is where the cap bites (the one-hit case above always has room), and
+        it is the assertion a cap deletion reddens: with the append uncapped,
+        three rows would come back at `limit=2`.
+        """
+        sdk = imported
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes are also fixed by the refresh patch")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                   repo="acme/widget")
+
+        assert len(result["data_points"]) == 2, result["data_points"]
+        assert all(dp["kind"] != "repo" for dp in result["data_points"]), (
+            "the repo row must not be appended over the limit")
+        assert result["repo_stats"]["prior_issues"] == 2
+
+    def test_closed_issues_are_not_counted_open(self, imported):
+        """A GitHub close folds onto the POSITION axis, not `github_state`."""
+        sdk = imported
+        row = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/widget-2'}) "
+            "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
+        assert row[0] == "terminal", (
+            f"the close must fold to the terminal slot, got {row!r}")
+        assert bool(row[1]) is True, f"isClosed must be true, got {row!r}"
+
+        for title in ("anything at all", "Login button misaligned"):
+            result = sdk._issue_insight(title=title, repo="acme/widget")
+            assert result["repo_stats"]["open"] == 1, (
+                f"the closed issue was counted open: {result['repo_stats']!r}")
+
+    def test_a_legacy_position_less_closed_row_is_not_counted_open(self, imported):
+        """A pre-S0 row carries `status='completed'` and no position at all."""
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(7, title="Old closed issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "completed"      # the pre-#11824-S0 shape
+        proj.apply(obj)
+        assert proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-7'}) "
+            "RETURN o.pipelineSlot").result_set[0][0] is None, (
+            "precondition: a legacy row carries NO position")
+
+        result = sdk._issue_insight(title="Old closed issue", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a `status='completed'` row with no position is CLOSED")
+
+    def test_a_position_less_word_outside_the_map_is_not_counted_open(
+            self, imported):
+        """A legacy word OUTSIDE `_STATUS_TO_STATE` reads CLOSED, as the producer says.
+
+        This is the arm that made a deny-list of CLOSED words insufficient on its
+        own: `status='outdated'` is not a closed word, so with the Object
+        read-leg vocabulary the row came out OPEN — while the indexer's own reader
+        answers `closed` for a position-less wide-term row, and `ended.py` (via
+        `live.TERMINAL_EXCLUDED_STATUSES`, which holds `outdated`) ends it. The
+        same record would then be ended to the ended read and OPEN to this one
+        (#16155 review A/C). The exclusion now comes from the vocabulary, which is
+        the one owner of that answer.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(9, title="Wide-term legacy issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "outdated"       # a word outside `_STATUS_TO_STATE`
+        proj.apply(obj)
+        assert proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-9'}) "
+            "RETURN o.pipelineSlot").result_set[0][0] is None, (
+            "precondition: no position, so the legacy word decides")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a position-less word outside the map is CLOSED to the producer, "
+            f"so it must not be counted open: {result['repo_stats']!r}")
+
+    def test_a_stage_id_without_a_slot_does_not_skip_the_word(self, imported):
+        """An ORPHAN `pipelineStageId` is not a position: the word still decides.
+
+        The stage ID is resolvable to a slot only through the declaration, which a
+        Cypher conjunct does not join — and `live._terminal_excluded`'s position
+        arm cannot see `pipelineStageId` at all. So a presence test on the ID let a
+        `pipelineStageId='done'` row with no slot skip the word fallback and read
+        OPEN while the producer answers `closed` (its reader RESOLVES the id). The
+        shape is reachable through the props door:
+        `update_knowledge(id, pipelineStageId='done')` stores exactly this.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(13, title="Orphan stage id", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "completed"       # the legacy CLOSED word
+        obj["pipelineStageId"] = "done"     # resolves terminal, but no slot prop
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-13'}) "
+            "RETURN o.pipelineSlot, o.pipelineStageId").result_set[0]
+        assert row[0] is None and row[1] == "done", (
+            f"precondition: an orphan stage id, no slot, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "an orphan stage id is not a position, so the legacy CLOSED word still "
+            f"decides: {result['repo_stats']!r}")
+
+    def test_the_legacy_outdated_flag_is_not_counted_open(self, imported):
+        """`outdated=true` is a second, flag-based ended marker — not an open issue.
+
+        The DEFAULT family composes BOTH arms: the status WORD and the legacy
+        `outdated` FLAG. The word is pinned by
+        `test_a_word_the_ended_read_hides_is_not_counted_open`; the flag is a
+        different writer and a different conjunct, so it needs its own row
+        (#16155 review C, P3). `invalidate_point` sets the flag and leaves status
+        untouched, so a flag-only row is the shape it produces.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(14, title="Flag-ended issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["outdated"] = True            # the flag arm; `status` left absent
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-14'}) "
+            "RETURN o.status, o.outdated").result_set[0]
+        assert row[0] is None and bool(row[1]) is True, (
+            f"precondition: the FLAG is the only ended marker, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "an `outdated=true` row is ended to the ended read, so it cannot be "
+            f"OPEN here: {result['repo_stats']!r}")
+
+    def test_a_position_less_open_word_is_still_counted_open(self, imported):
+        """The allow-list must not turn a genuine legacy OPEN row into closed.
+
+        The producer maps `in_progress`/`live`/`open` to open, so a pre-S0 row
+        carrying one of those words with no position IS open; a conjunction that
+        only tested the position would report it closed.
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(10, title="Legacy open issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "in_progress"    # maps to open in `_STATUS_TO_STATE`
+        proj.apply(obj)
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 1}, (
+            "a position-less OPEN word is open to the producer too: "
+            f"{result['repo_stats']!r}")
+
+    def test_a_word_the_ended_read_hides_is_not_counted_open(self, imported):
+        """`outdated` ends a record for `ended.py`, so it cannot be OPEN here.
+
+        This pins the VOCABULARY half: `open` composes `live._terminal_excluded`
+        with its DEFAULT family, which is the De Morgan dual of `ended.py`'s
+        `live._terminal_expression` (#13034). A POSITIONED row carrying
+        `status='outdated'` is reachable through the props door
+        (`update_knowledge(id, status=…)` relays props unchanged), and under the
+        Object read-leg vocabulary it was CURRENT to this read and ENDED to the
+        ended read — the same record in both populations, the defect
+        `commitments.py` records as a review finding (#16155 review C).
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(11, title="Ended-by-word issue", repo="acme/legacy"),
+            "acme/legacy")
+        # a LIVE position (so the position axis does NOT end it) plus a word the
+        # ended read hides — only the vocabulary can exclude this row
+        obj["status"] = "outdated"
+        obj["pipelineSlot"] = "active"
+        obj["isClosed"] = False
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-11'}) "
+            "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
+        assert row[0] == "active" and bool(row[1]) is False, (
+            f"precondition: the position must be LIVE, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a word `ended.py` hides is not OPEN here: "
+            f"{result['repo_stats']!r}")
+
+    def test_a_falsy_isclosed_marker_is_not_a_position(self, imported):
+        """`isClosed=false` is NOT "has a position" — the stage is.
+
+        The props door relays `isClosed` unchanged, so a row can carry a stored
+        `False` with no stage at all. The indexer's own reader tests the STAGE
+        (`stage_id`/`slot`) for "has a position" and states why the marker cannot
+        serve: "a stored `False` carries the SAME position answer as an absent
+        value". An `isClosed IS NOT NULL` conjunct therefore skipped the legacy
+        word for exactly those rows and answered OPEN where the producer answers
+        `closed` (#16155 review C, P3).
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(12, title="Props-door closed issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "completed"      # the legacy CLOSED word
+        obj["isClosed"] = False          # a falsy marker, no stage
+        proj.apply(obj)
+        row = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-12'}) "
+            "RETURN o.pipelineSlot, o.pipelineStageId, o.isClosed").result_set[0]
+        assert row[0] is None and row[1] is None, (
+            f"precondition: no stage position at all, got {row!r}")
+
+        result = sdk._issue_insight(title="anything", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a falsy marker is not a position, so the legacy CLOSED word still "
+            f"decides: {result['repo_stats']!r}")
+
+    def test_a_reopened_pre_s0_row_is_not_counted_closed(self, imported):
+        """The lifecycle WORD is a fallback, never an override of the position.
+
+        A pre-S0 row keeps `status='completed'` after a reopen folds the POSITION
+        axis (`active`/`isClosed=false`). The indexer's own reader answers from the
+        position where the row has one, so this read must too — otherwise a
+        reopened issue is reported closed for ever (#16155 review C).
+        """
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        issue = gh_issue(8, title="Reopened old issue", repo="acme/legacy")
+        obj = github_map.issue_to_object(issue, "acme/legacy")
+        obj["status"] = "completed"      # the pre-#11824-S0 shape
+        proj.apply(obj)
+        proj.apply(github_map.issue_to_event(issue, "acme/legacy",
+                                             previous_state="closed"))
+        position = proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-8'}) "
+            "RETURN o.pipelineSlot, o.isClosed").result_set[0]
+        assert position[0] != "terminal" and bool(position[1]) is False, (
+            f"precondition: the reopen must fold a LIVE position, got {position!r}")
+
+        result = sdk._issue_insight(title="Reopened old issue", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 1}, (
+            "the position axis wins over the leftover legacy word")
+
+
+class TestTheLedgerSeesOnlyRealReads:
+    """#7983: an internal population scan is not usage; a served hit is.
+
+    Replaces the deleted source census in `tests/test_read_ledger.py`
+    (`test_the_internal_readers_pass_record_reads_false`, which pinned
+    `len(sites) >= 10` in `sdk.py`). That test constrained HOW the readers are
+    built — it reddened when #16155 removed the dead observation query — while
+    the claim it stood for is about OUTCOMES: an internal population scan or a
+    candidate pool must not inflate the hot fraction, and a row the caller is
+    actually served must. This measures both through the ledger itself.
+    """
+
+    def test_internal_readers_do_not_inflate_usage_but_a_served_hit_counts(
+            self, imported, tmp_path, monkeypatch):
+        import json
+
+        ledger = tmp_path / "read-ledger.jsonl"
+        monkeypatch.setenv("TORTOISE_READ_LEDGER", "1")
+        monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(ledger))
+        sdk = imported
+        decision = sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+
+        def read_events() -> list[dict]:
+            if not ledger.exists():
+                return []
+            return [event for event in map(json.loads,
+                                           ledger.read_text().splitlines())
+                    if event.get("event") == "read"]
+
+        # (a) A query that matches NO Point still runs BOTH internal stages: the
+        # repo aggregate (2 imported issues) and the candidate pool. Neither is
+        # usage, so the ledger must record no read — the aggregate counts Objects
+        # and the pool opted out (`_record_reads=False`).
+        unrelated = sdk._issue_insight(title="xylophone quokka", repo="acme/widget")
+        assert unrelated["repo_stats"]["prior_issues"] == 2, (
+            "precondition: the repo aggregate RAN — "
+            f"got {unrelated['repo_stats']!r}")
+        assert read_events() == [], (
+            "an internal population scan is not a read of the caller's rows: "
+            f"{read_events()!r}")
+
+        # (b) The SAME graph, a query the caller is SERVED an answer for: the
+        # surviving hit IS usage, and it is recorded exactly once (the wider
+        # candidate pool that produced it is not).
+        served = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+        assert served["data_points"], served["data_points"]
+        keys = [event.get("key") for event in read_events()]
+        assert keys == [decision["id"]], (
+            "exactly the served hit is recorded — the pool that produced it is "
+            f"not usage, got {keys!r}")
+
+
+class TestScoping:
+    def test_no_cross_repo_bleed(self, imported):
+        """`acme/widget` must not match `acme/widgets` (the prefix terminator)."""
+        sdk = imported
+
+        widget = sdk._issue_insight(title="anything", repo="acme/widget")
+        widgets = sdk._issue_insight(title="anything", repo="acme/widgets")
+
+        _assert_recognized(widget, "acme/widget", prior=2, open_=1)
+        _assert_recognized(widgets, "acme/widgets", prior=1, open_=1)
+
+    def test_an_unindexed_repo_still_fails_closed(self, imported):
+        result = imported._issue_insight(title="anything", repo="acme/nothing")
+
+        assert result["repo_not_indexed"] is True
+        assert result["repo_stats"] is None
+        assert result["no_prior_knowledge"] is False   # the graph is not empty
+
+    def test_an_empty_graph_still_says_so(self, sdk):
+        result = sdk._issue_insight(title="anything", repo="acme/widget")
+
+        assert result["no_prior_knowledge"] is True
+        assert result["has_prior"] is False
+        assert "no prior knowledge" in result["insight"]
+
+    def test_a_blank_repo_is_not_an_absence_claim(self, imported):
+        """A blank-but-truthy `repo` must not report a stage that never ran."""
+        result = imported._issue_insight(title="anything", repo="   ")
+
+        assert result["repo_stats"] is None
+        assert result["repo_not_indexed"] is False, (
+            "a blank repo runs no repo stage — reporting `repo_not_indexed` over "
+            "it is a fabricated zero")
+        assert "tortoise_manage_sources" not in result["insight"]
+
+    def test_a_fault_in_the_repo_read_is_not_an_absence_claim(
+            self, imported, monkeypatch):
+        """#8447/#12378 — an unread store is never reported as "no issues"."""
+        sdk = imported
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("graph down")
+
+        monkeypatch.setattr(sdk, "_issue_insight_repo_issues", _boom)
+
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything", repo="acme/widget")
+
+        import tortoise.mcp_server as ms
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+        result = ms.tortoise_issue_insight(title="anything", repo="acme/widget")
+
+        assert isinstance(result, dict)
+        assert result.get("error"), (
+            f"a failed read must surface as an error, not an absence claim: {result!r}")
+        assert "repo_not_indexed" not in result
+        assert "no_prior_knowledge" not in result

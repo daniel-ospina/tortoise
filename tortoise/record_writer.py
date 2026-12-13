@@ -2737,11 +2737,17 @@ def _count_write_failure(reason: str, *, lost: bool | None = None,
     :func:`monitoring.record_write_durability`, ONE home, so a caller here states
     what it knows and never spells a label.
 
-    ``cause`` is the OTHER fact only this place can see (#12822): the failing
-    driver class and SQLSTATE, built by :func:`_failure_cause` from the exception
-    the caller already caught. ``None`` for an arm that holds no exception (a
-    position refusal, a refused tenant): those reasons ARE their own class, and
-    inventing a cause for them would publish a guess as a measurement.
+    ``cause`` is the OTHER fact only this place can see (#12822): WHAT failed,
+    built by :func:`_failure_cause` from the exception the caller already caught.
+    The token is the innermost frame CARRYING a code, named ``class/SQLSTATE``
+    (which may be an OUTER wrap), or — when NO frame in the chain carries one —
+    the innermost frame's own class; so it is a driver's class on a store fault
+    and a PROJECTOR's on ``plan_refused``. Read the token, do not assume its
+    source. ``None`` for an arm that states no cause — one holding no exception
+    in scope (a pre-write position or tenant refusal, the post-write divergence
+    guard), one whose silence is deliberate (``journal_collision``, whose reason
+    token already names its class), or one of the two tracked gaps (#16159) — and
+    never a reading of "healthy".
     """
     with contextlib.suppress(Exception):
         from . import monitoring
@@ -4985,11 +4991,19 @@ def write_live_record(record: Mapping[str, Any], *,
             # over — a replay neither arms a cursor nor gets past #9318's
             # collision refusal. Named and counted the same way (one counter, the
             # closed `write_failed` token), but with the READING that applies.
-            # ⛔ AND THE DRIVER CLASS RIDES WITH IT (#12822): the allocator STATE
-            # above is derived from the SQLSTATE, so publishing the class beside
-            # the token is what lets an operator confirm that derivation instead
-            # of trusting it — the datum the counter could not previously be
-            # asked for.
+            # ⛔ AND THE DRIVER CLASS RIDES WITH IT (#12822): publishing the class
+            # beside the token is what lets an operator see WHICH of the two
+            # refusals this was without reading the log — the datum the counter
+            # could not previously be asked for. ⚠️ It is not a read-back of the
+            # state above: `_allocator_refusal_cause` classifies by TYPE, not by
+            # SQLSTATE, so the two do not always agree in shape. On
+            # `PositionCollision` the allocator's `raise_named` re-raises it `from
+            # exc`, so the chain reaches the driver's own coded frame
+            # (`UniqueViolation/23505`);
+            # on `CursorNotActive` nothing in the chain carries a code at all, and
+            # the token is the bare class — which is what
+            # `tests/test_14860_record_loss_vs_lag.py`'s allocator leg asserts.
+            # Do not restore a wording that promises a `class/SQLSTATE` pair here.
             _count_write_failure("write_failed", lost=journal_skipped,
                                  cause=_failure_cause(exc))
             # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
@@ -5035,8 +5049,29 @@ def write_live_record(record: Mapping[str, Any], *,
             # exception text below, never this token.
             # ⛔ The cause rides BESIDE the token here too (#12822): a plan refusal
             # is deterministic per SHAPE, and the class is what names the shape
-            # (a `DatatypeMismatch` and a `ProgrammingError` for a missing schema
-            # are two different repairs, and the token alone cannot separate them).
+            # — but ⛔ the token here is the PROJECTOR's own class, never a
+            # driver's: `replay_plan` executes NO statement and holds no
+            # connection, so the cause is whatever IT raised, named by its
+            # innermost frame (`_failure_cause` publishes `type(frame).__name__`,
+            # so a subclass appears under its own name, not its base's). ⛔ THAT
+            # SET IS OPEN — the projector's classes, serialization
+            # (`TypeError`/`ValueError`), the migrations-file read
+            # (`OSError`/`UnicodeDecodeError`) — so do not write it down as a
+            # closed list: the plan build owns its own tail, and a refusal added
+            # there is classified correctly with no edit here. What IS closed,
+            # today, is the other half: nothing in the plan build carries a
+            # SQLSTATE, because no driver is in this chain. ⛔ That half is a fact
+            # about TODAY's plan build, not a structural guard — this arm counts
+            # `_failure_cause(exc)`, which walks the WHOLE chain to the innermost
+            # CODED frame (`_plan_refusal_cause` above classifies by PHASE, a
+            # narrower question), so a plan-build refusal that ever wrapped a
+            # driver error would publish that pair here. If the plan build gains a
+            # connection, re-read this. The classes are different repairs (a
+            # payload shape, a missing schema, a broken deploy artifact), which is
+            # why the reason token beside them is not enough. ⚠️ A
+            # `DatatypeMismatch` is a statement that RAN, which is `write_failed`
+            # (runbook: "refused with `DatatypeMismatch` and counted" on that
+            # token).
             _count_write_failure("plan_refused", lost=journal_skipped,
                                  cause=_failure_cause(exc))
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the

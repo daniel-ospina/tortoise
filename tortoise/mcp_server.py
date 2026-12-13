@@ -6975,9 +6975,10 @@ def tortoise_issue_insight(title: str, body: str | None = None,
     """Return a compact 'there's more in the graph' insight for a would-be issue.
 
     Call BEFORE filing an issue: surfaces cross-session decisions / EP-tagged
-    claims matching the title (semantic stage) plus prior indexed issues for
-    the repo (repo stage, when repo= given). Fail-closed: empty graph ->
-    no_prior_knowledge; populated graph + repo with zero indexed points ->
+    claims matching the title (semantic stage) plus prior imported issues for
+    the repo (repo stage, when repo= given — read from the indexer's issue
+    Objects, #16155). Fail-closed: a graph with no Points and no Objects ->
+    no_prior_knowledge; populated graph + repo with zero imported issues ->
     repo_not_indexed. Returns {has_prior, data_points, insight, more_in_graph}.
     """
     return _safe(_get_org_sdk()._issue_insight, title, body=body, repo=repo, limit=limit)

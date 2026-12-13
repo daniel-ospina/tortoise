@@ -1407,15 +1407,41 @@ RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 _RECORD_LAST_REFUSAL: tuple[float, str, str, str | None] | None = None
 
 #: How many DISTINCT causes the bounded map below keeps (#12822). The reason set
-#: is a closed vocabulary; a cause is a driver class + SQLSTATE, which is
-#: open-ended in principle and must therefore be BOUNDED here rather than
-#: trusted — the same rule every other in-process map in this module keeps.
+#: is a closed vocabulary; a cause is the innermost frame CARRYING a code, with
+#: that frame's class + SQLSTATE (class and code come from the SAME frame, which
+#: may be an OUTER wrap), or the innermost frame's own class when NO frame
+#: carries one — open-ended in principle, so BOUNDED here rather than trusted,
+#: the same rule every other in-process map in this module keeps.
 RECORD_FAILURE_CAUSE_CAP = 8
 
 #: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
 #: refusal is never DROPPED to stay in bounds: the counts must still sum to the
-#: number of refusals, or this channel would silently under-report the thing it
-#: exists to expose.
+#: number of refusals that STATED a cause, or this channel would silently
+#: under-report the thing it exists to expose. (The map holds at most
+#: ``RECORD_FAILURE_CAUSE_CAP`` real tokens PLUS ``other``. An arm that holds no
+#: exception in scope contributes no bucket at all. That family is the door's
+#: refusals that hold NO exception — the pre-write ones (a position refusal, a
+#: refused tenant, ``circuit_open``) AND the POST-write ``position_divergence``
+#: guard, which has already run its statements when it refuses, so ``{}`` beside
+#: ``write_failed`` never means "the write did not start". ⛔ "Pre-write" is not
+#: the boundary in EITHER direction: the door's ``malformed_dsn`` arm is pre-write
+#: and DOES hold one (a tracked gap, not a member), and the divergence guard holds
+#: none while sitting on the far side of the write. The family is defined by the
+#: RULE ("holds no exception"), not by those names: do not read the list as the
+#: complete set. ``circuit_open`` is silent for a second, stronger reason too —
+#: the breaker only opens on a ``RecordConnectError`` whose own refusal is counted
+#: WITH its class, so a bucket here would report one failure as the many writes
+#: it silenced. And
+#: ``journal_collision`` states none deliberately: its REASON token already
+#: names its class. ⚠️ Two more hold an exception and still name no class: the
+#: SDK's own writer and the door's ``malformed_dsn`` arm — GAPS rather than
+#: decisions, filed as #16159, and the exception each seals adds nothing over the
+#: reason token (of the SDK's three sites only ``malformed_dsn`` holds a
+#: ``RecordWriteError``; its seam import passes an ``ImportError`` and its arming
+#: probe an inline ``RuntimeError`` — so do not name one class for all three).
+#: (``plan_refused`` is NOT one of them: it states
+#: the PROJECTOR's class — see :func:`record_write_failure_cause_counts`.) Read the
+#: map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
 
 #: ``{cause: count}`` over the life of the process — the channel that makes
@@ -1429,7 +1455,7 @@ RECORD_FAILURE_CAUSE_OTHER = "other"
 #: this field. A prometheus label would multiply the series by a value set the
 #: driver owns (unbounded cardinality), while this map is one dict in process
 #: memory with a declared cap — no I/O on ``/health`` (#2850), no new metric
-#: contract, and the counts still sum to the refusals.
+#: contract, and the counts still sum to the refusals that stated a cause.
 RECORD_FAILURE_CAUSES: dict[str, int] = {}
 
 #: Serialises the CAP TEST and the increment below (#12822 review). Every other
@@ -2889,12 +2915,55 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     class existed only in the WARNING line, so the only way to read it was the
     platform's log — which is the datum six turns of #12822 were blocked on.
 
-    Cause tokens are the failing driver exception's class plus its SQLSTATE
-    (``OperationalError/57P01``, ``QueryCanceled/57014``), or just the class when
-    the exception carries no SQLSTATE. Bounded to
-    :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
+    Cause tokens follow :func:`tortoise.record_writer._failure_cause` exactly:
+    the innermost frame CARRYING a code (which may be an OUTER wrap), named
+    class + SQLSTATE (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or —
+    when NO frame in the chain carries one — the innermost frame's own class. On
+    ``plan_refused`` it is the projector's (that arm holds no connection); on
+    ``write_failed`` it is USUALLY the driver's, but not always — a refusal
+    raised AFTER the plan was built (the tenant-GUC read-back raises a bare
+    ``RecordProjectionError``, no ``from``) lands on this same token with a
+    PROJECTOR class, so a bare bucket names a fault and never proves which layer
+    raised it. Bounded to
+    :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
+    :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
-    the number of refusals rather than silently dropping the rare class.
+    the number of refusals that STATED a cause rather than silently dropping the
+    rare class. ⚠️ An arm that holds no exception in scope states none, and the
+    family is the door's refusals that hold NO exception: the pre-write ones (a
+    position refusal, a refused tenant, ``circuit_open``, whose class the refusal
+    that TRIPPED the breaker already counted) AND the POST-write
+    ``position_divergence`` guard, which refuses AFTER its statements ran, so a
+    ``{}`` beside ``write_failed`` never means "the write did not start". ⛔
+    "Pre-write" is not the boundary in EITHER direction: the door's
+    ``malformed_dsn`` arm is pre-write and DOES hold one, so it is a tracked gap
+    (below), not a member of this family. Read the family as a RULE,
+    not a list: the set is "the arms holding no exception", and a fifth name is
+    not a defect. And ``journal_collision`` states none deliberately — its REASON
+    token already names its class. Two more hold an exception and name no class:
+    the SDK's own
+    writer and the door's ``malformed_dsn`` arm (both GAPS, not decisions, filed
+    as #16159 — the exception each seals adds nothing over the reason token, and
+    it is not one class: of the SDK's three sites only ``malformed_dsn`` holds a
+    ``RecordWriteError``, while its seam import passes an ``ImportError`` and its
+    arming probe an inline ``RuntimeError``). None of those contributes a bucket,
+    so read this BESIDE
+    :func:`record_write_failure_counts`, which is the total. ⚠️ The
+    ``plan_refused`` arm DOES state a class, but it is an OPEN set and never a
+    driver one: the plan build runs before any statement and holds no
+    connection, so no frame it raises can carry a code — the token is then the
+    innermost frame's own name: the projector's classes, a
+    ``TypeError``/``ValueError`` from payload serialization, an
+    ``OSError``/``UnicodeDecodeError`` from the migrations-file read. ⛔ Do not
+    write that down as a closed list: it is open for the same reason this map is
+    capped rather than published as a metric label, and three review rounds each
+    found a "complete" list missing one. ⚠️ And "never a driver one" is a fact
+    about TODAY's plan build rather than a structural guard — this count walks the
+    whole chain to the innermost CODED frame, so a plan-build refusal that ever
+    wrapped a driver error would publish that pair. A bare class on this map means
+    "the frame named itself and nothing in its chain carried a code" — a different
+    fact from a ``class/SQLSTATE`` pair, and a different thing again from "no
+    refusal happened".
 
     Read it as a RATIO over the lifetime counters (``record_write_failures`` /
     this / ``record_writes_applied``), never as a verdict: a class that stopped
@@ -10018,9 +10087,14 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # BEHIND (a line exists; a replay owns it). One token could not.
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
-        # #12822: WHY the refused writes failed — the failing driver class plus its
-        # SQLSTATE (``OperationalError/57P01``), or ``None``-less ``{}`` when no
-        # arm that holds an exception has fired. Beside the reason and the class,
+        # #12822: WHY the refused writes failed — the innermost frame CARRYING a
+        # code, with that frame's class + SQLSTATE (``AdminShutdown/57P01``; class
+        # and code from the SAME frame), or ``None``-less ``{}`` when no
+        # counted refusal STATED a cause. ⛔ Not "when no arm that holds an
+        # exception has fired": several do hold one and stay silent
+        # (``journal_collision``, the door's ``malformed_dsn``, the SDK's own
+        # writer), so ``{}`` beside a populated reason counter is a fired arm that
+        # named no class, never a quiet one. Beside the reason and the class,
         # never instead of them: ``write_failed`` is one token over a connect, a
         # statement and a commit fault, whose remedies are three different things
         # and whose class used to exist only in the platform's log.
