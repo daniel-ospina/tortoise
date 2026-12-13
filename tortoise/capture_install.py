@@ -1139,9 +1139,15 @@ def _workspace_dir_refusal(harness: str, scope: str | None,
         layout = hook_install.get_layout("antigravity")
         global_root = hook_install.default_root(
             layout, Path(home) if home is not None else Path.home()).resolve()
+        # ⛔ The `--dir` VALUE is a raise site for the same reason, and it is a
+        # SEPARATE one: `--dir '~someone/repo'` names a user `expanduser`
+        # cannot resolve, so it raises even though `$HOME` is perfectly fine —
+        # the `Path.home()` guard above succeeds and never fires, and the
+        # traceback came straight out of `record on|off --scope workspace`
+        # (#16102 review round 4, P2).
+        given = Path(root).expanduser().resolve()
     except Exception:
         return None
-    given = Path(root).expanduser().resolve()
     # `<global root>/.agents` is the same mistake one level down — `install
     # antigravity` strips it, so `record on|off --scope workspace` must refuse it
     # rather than write a seam no client reads (#16054 review round 8).

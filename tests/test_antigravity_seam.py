@@ -1766,3 +1766,27 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
         # …and the refusal NAMES the cause, so a blanket `except` that reported
         # some other failure would not satisfy this pin.
         assert "Could not determine home directory" in combined, (argv, combined)
+
+    # ⛔ A RESOLVABLE `$HOME` IS NOT ENOUGH — the `--dir` VALUE is a second raise
+    # site. `--dir '~someone/repo'` names a user `expanduser()` cannot resolve,
+    # so it raises even though `$HOME` itself is fine; the `Path.home()` guard
+    # upstream succeeds, only the `--dir` expansion fails. Without the boundary
+    # around it, `record on|off` died with a raw traceback here while
+    # `install antigravity` refused on the identical `--dir` (#16102 review
+    # round 4, P2) — so this half is pinned with the box's real `$HOME`.
+    for argv in [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", "~nosuchuser/repo"),
+        ("install", "antigravity", "--scope", "workspace",
+         "--dir", "~nosuchuser/repo"),
+    ]:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env={**os.environ}, capture_output=True, text=True,
+                           check=False)
+        combined = p.stdout + p.stderr
+        assert "Traceback" not in combined, (
+            f"{argv} crashed on an unresolvable `--dir` user: " + combined[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
+        assert "Could not determine home directory" in combined, (argv, combined)
