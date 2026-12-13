@@ -12919,9 +12919,10 @@ def _object_kind_forms(master: dict) -> set[str]:
     failure degrades to the master-forms-only set (mirrors
     _event_kind_forms)."""
     forms = master_kind_forms(master)
-    # Phase 3 (#15783): core:budget and core:spec are governed Core Type Scheme
-    # concepts and are always writable alongside core §5 kinds.
-    forms |= {"budget", "core:budget", "spec", "core:spec"}
+    # Phase 3 (#15783): core:budget is a governed Core Type Scheme object concept
+    # and is always writable alongside core §5 kinds (core:spec lives in
+    # core:documentGenres rather than core:objectTypes).
+    forms |= {"budget", "core:budget"}
     gate = _installed_pack_ns(master)
     pack_forms = _PACK_OBJECT_FORMS.get(gate)
     if pack_forms is None:

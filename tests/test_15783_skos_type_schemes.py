@@ -2079,3 +2079,68 @@ def test_upsert_effective_kcid_link_source_to_entity_and_stub_memoization(
             assert load_calls["n"] == 2
     finally:
         proj.close()
+
+
+def test_status_fold_owns_state_authoritative_kcid_and_object_kind_forms_scope() -> None:
+    """[P2] owns_state honors authoritative kind_concept_id and never matches altLabels;
+    [P3] _object_kind_forms includes core:budget and excludes document-genre core:spec."""
+    from tortoise.extractor_v2 import _object_kind_forms
+    from tortoise.pack_registry import PackRegistry
+
+    reg = PackRegistry(REPO_ROOT / "packs")
+    reg.load_all()
+    idx = reg.status_fold_index
+
+    assert idx.owns_state("product") is False
+    assert idx.owns_state("product-strategy:product") is False
+    assert idx.owns_state("requirement") is False
+    assert idx.owns_state("product-strategy:requirement") is False
+
+    product_cid = _cid("core:objectTypes", "product-strategy:product")
+    assert idx.owns_state("product", kind_concept_id=product_cid) is False
+    assert idx.owns_state("venture:asset") is True
+    assert idx.owns_state("venture:tranche") is True
+    assert idx.owns_state("dev:bug") is False
+
+    # Authoritative kind_concept_id never falls through when a colliding bare name exists
+    custom_cache = seed_concept_cache()
+    grant_cid = _cid("core:objectTypes", "venture:grantTranche")
+    tranche_cid = _cid("core:objectTypes", "venture:tranche")
+    custom_cache.apply_event({
+        "type": "ConceptCreated",
+        "id": grant_cid,
+        "scheme_id": SCHEME_IDS["core:objectTypes"],
+        "slug": "venture:grantTranche",
+        "pref_label": "Grant Tranche",
+        "origin": "runtime",
+        "status": "live",
+        "behavior": {},
+    })
+    custom_cache.apply_event({
+        "type": "ConceptLinked",
+        "src_id": grant_cid,
+        "rel_type": "BROADER",
+        "tgt_id": tranche_cid,
+    })
+    colliding_asset_cid = _cid("core:objectTypes", "custom:product")
+    custom_cache.apply_event({
+        "type": "ConceptCreated",
+        "id": colliding_asset_cid,
+        "scheme_id": SCHEME_IDS["core:objectTypes"],
+        "slug": "custom:product",
+        "pref_label": "product",
+        "origin": "runtime",
+        "status": "live",
+        "behavior": {"statuses": ["custom_open", "custom_closed"]},
+    })
+    c_idx = build_status_fold_index(reg.packs, concept_cache=custom_cache)
+    assert c_idx.owns_state("venture:grantTranche", kind_concept_id=grant_cid) is True
+    assert c_idx.owns_state("product", kind_concept_id=product_cid) is False
+    assert c_idx.statuses_for("product", kind_concept_id=product_cid) == ()
+    assert c_idx.pipeline_for("product", kind_concept_id=product_cid) is None
+    assert c_idx.owns_state("product", kind_concept_id=colliding_asset_cid) is True
+
+    # _object_kind_forms includes core:budget and omits document genre core:spec
+    forms = _object_kind_forms({})
+    assert "budget" in forms and "core:budget" in forms
+    assert "spec" not in forms and "core:spec" not in forms

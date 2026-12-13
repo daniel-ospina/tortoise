@@ -961,11 +961,14 @@ class StatusFoldIndex:
         concept_cache=None,
     ) -> dict | None:
         """The kind's declared ``pipeline``, or ``None`` when it declares none."""
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
         if kind_concept_id and hasattr(self, "pipelines_by_concept"):
-            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache):
+            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=cc):
                 found = self.pipelines_by_concept.get(cid)
                 if found is not None:
                     return found
+            if cc is not None and cc.get_concept(kind_concept_id) is not None:
+                return None
         return self.pipelines_by_kind.get(namespaced_kind)
 
     def statuses_for(
@@ -975,11 +978,14 @@ class StatusFoldIndex:
         kind_concept_id: str | None = None,
         concept_cache=None,
     ) -> tuple[str, ...]:
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
         if kind_concept_id and hasattr(self, "statuses_by_concept"):
-            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache):
+            for cid in self._ancestor_concept_ids(kind_concept_id, concept_cache=cc):
                 found = self.statuses_by_concept.get(cid)
                 if found is not None:
                     return found
+            if cc is not None and cc.get_concept(kind_concept_id) is not None:
+                return ()
         return self.statuses_by_kind.get(namespaced_kind, ())
 
     def owns_state(
@@ -990,19 +996,34 @@ class StatusFoldIndex:
         concept_cache=None,
     ) -> bool:
         owns_ids = getattr(self, "owns_concept_ids", ())
-        if kind_concept_id and owns_ids:
-            ancestors = self._ancestor_concept_ids(kind_concept_id, concept_cache=concept_cache)
-            if any(cid in owns_ids for cid in ancestors):
-                return True
+        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
+        if isinstance(kind_concept_id, str) and kind_concept_id.strip():
+            kcid = kind_concept_id.strip()
+            if (
+                kcid in owns_ids
+                or (cc is not None and cc.get_concept(kcid) is not None)
+                or not owns_ids
+            ):
+                return bool(owns_ids) and any(
+                    cid in owns_ids
+                    for cid in self._ancestor_concept_ids(kcid, concept_cache=cc)
+                )
         if bool(namespaced_kind) and namespaced_kind.lower() in self.kind_forms:
             return True
-        cc = concept_cache if concept_cache is not None else getattr(self, "_concept_cache", None)
-        if cc is not None and namespaced_kind and owns_ids:
-            hits = cc.resolve_by_label(namespaced_kind, include_deprecated=True)
-            for rec in hits:
-                ancestors = self._ancestor_concept_ids(rec.id, concept_cache=cc)
-                if any(cid in owns_ids for cid in ancestors):
-                    return True
+        if (
+            cc is not None
+            and isinstance(namespaced_kind, str)
+            and namespaced_kind.strip()
+            and owns_ids
+        ):
+            low = namespaced_kind.strip().lower()
+            has_ns = ":" in low
+            for rec in cc._concepts.values():
+                slug_low = rec.slug.lower()
+                if slug_low == low or (not has_ns and slug_low.split(":", 1)[-1] == low):
+                    ancestors = self._ancestor_concept_ids(rec.id, concept_cache=cc)
+                    if any(cid in owns_ids for cid in ancestors):
+                        return True
         return False
 
     def concept_ids_for(
