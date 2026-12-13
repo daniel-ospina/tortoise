@@ -322,14 +322,14 @@ def test_the_refusals_own_attribution_travels_with_it(tmp_path, monkeypatch):
     to publish — absence, never an empty mapping passed off as "nothing" (#3253,
     #13526).
     """
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
 
     import tortoise.allowance_gate as ag
 
     sdk = _sdk(tmp_path / "attr.db", "attr", points=1)
     _pin_count(monkeypatch, 100)
     per_graph = {"org_t_g_aaa": 121.0, "org_t_g_bbb": 50.0}
-    fresh = datetime.now(timezone.utc).isoformat()
+    fresh = datetime.now(UTC).isoformat()
 
     def _meter(reading):
         return lambda org_id: reading
