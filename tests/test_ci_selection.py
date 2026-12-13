@@ -15192,8 +15192,8 @@ ROWED_BY_THIS_FOLD = (
     # LITERAL, so a file nobody lists is a file whose row can be deleted without
     # a red.
     "test_15735_source_canonical_id.py",
-    # #15736 (parent #15702 slice 3) — `:Tag` id, residuals, and 7-type invariance.
-    "test_15736_tag_id_residuals.py",
+    # #15736 (parent #15702 slice 3) — Entity identity and structural edge replay.
+    "test_15736_identity_residuals.py",
     # #15781 (#15705 Phase 1) — SKOS ConceptScheme & Concept foundation.
     "test_15781_skos_concept_foundation.py",
     # #12186 capstone (PR #13680) - the measurement record pins. A file this fold ADDED,

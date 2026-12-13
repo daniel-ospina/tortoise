@@ -7642,7 +7642,6 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # identity S0b resolves against, so the resolver
     # is an index seek, not a label scan.
     ("Source", ("id", "url", "canonicalUrl")),
-    ("Tag", ("id", "name")),
     ("Concept", ("id", "slug", "prefLabel", "schemeId")),
     ("ConceptScheme", ("id", "slug")),
 )
@@ -22250,8 +22249,6 @@ class FalkorProjection(
         ("Source", "canonicalUrl", "RANGE"),
         ("Session", "actor_user_id", "RANGE"),
         ("Session", "id", "RANGE"),
-        ("Tag", "id", "RANGE"),
-        ("Tag", "name", "RANGE"),
         ("Concept", "id", "RANGE"),
         ("Concept", "slug", "RANGE"),
         ("Concept", "prefLabel", "RANGE"),
@@ -23383,9 +23380,9 @@ class FalkorProjection(
 
           * RANGE indexes on canonical entity keys — ``Point``
             (``_POINT_RANGE_INDEX_PROPS``, plus the plain ``Point.lastDreamedAt``
-            staleness index, epic 903-C2, #1240); the entity, Tag, and SKOS labels
+            staleness index, epic 903-C2, #1240); the entity and SKOS labels
             ``_RANGE_INDEX_LABEL_PROPS`` names — ``Subject``, ``Object``,
-            ``Event``, ``Source``, ``Tag``, ``Concept``, ``ConceptScheme`` (#327, #15736, #15781);
+            ``Event``, ``Source``, ``Concept``, ``ConceptScheme`` (#327, #15781);
             and two ``Session`` keys (``actor_user_id``, #2600; ``id``, #3947);
           * FULL-TEXT indexes on the FIVE labels ``_FULLTEXT_INDEX_LABEL_FIELDS``
             names — ``Point``, ``Event``, ``Subject``, ``Object``, ``Source``;

@@ -144,8 +144,7 @@ def stub_key(rel: str, target: dict):
     """Extract the replayable (label, key) for a structural edge's target node.
 
     ``target`` is the target node's property dict (the 2b SELECT returns
-    ``properties(target)``). Since #15736 all 7 node types carry an immutable
-    ``id``, so descriptors address targets by ``id`` first, falling back to
+    ``properties(target)``). Descriptors address targets by ``id`` first, falling back to
     legacy natural keys (``url`` for Sources, ``eventId``/``name`` for Events,
     ``name`` for Subject/Object/Point) only when ``id`` is absent. Returns None
     for a rel outside the derivable set or an unresolvable empty/non-str key.
@@ -2070,43 +2069,28 @@ class _EdgeHandlers:
         """
         if not isinstance(tags, (list, tuple)):
             return
-        from tortoise.ids import deterministic_tag_id
-
-        desired_ids: set[str] = set()
         for tag in tags:
-            if isinstance(tag, (str, int, float, bool)):
-                tid = deterministic_tag_id(tag)
-                desired_ids.add(tid)
-            else:
-                # Non-scalar tag (e.g. dict): forward as the MERGE key so
-                # #7369 leaves it untouched and FalkorDB refuses it with its
-                # engine ResponseError instead of minting a null-named :Tag.
-                tid = tag
             self.g.query(
                 "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {id:$tid}) "
-                "ON CREATE SET t.name=$tag "
-                "ON MATCH SET t.name=coalesce(t.name, $tag) "
+                "MERGE (t:Tag {name:$tag}) "
                 "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": point_id, "tid": tid, "tag": tag},
+                params={"pid": point_id, "tag": tag},
             )
         # Delete edges to tags no longer in the list (diff via graph read to
         # avoid list-parameter IN-clause portability concerns on FalkorDB).
         stale = self.g.query(
-            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.id, ID(t)",
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(t:Tag) RETURN t.name",
             params={"pid": point_id},
         ).result_set
         removed = 0
         for row in stale:
-            row_id, node_internal_id = row[0], row[1]
-            if row_id is not None and row_id in desired_ids:
-                continue
-            self.g.query(
-                "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag) "
-                "WHERE ID(t) = $nid DELETE r",
-                params={"pid": point_id, "nid": node_internal_id},
-            )
-            removed += 1
+            if row[0] not in tags:
+                self.g.query(
+                    "MATCH (p:Point {id:$pid})-[r:TAGGED]->(t:Tag {name:$tag}) "
+                    "DELETE r",
+                    params={"pid": point_id, "tag": row[0]},
+                )
+                removed += 1
         # GC orphaned :Tag nodes when the sync actually removed edges — tag
         # removal can leave a Tag with no TAGGED referrers (#485). Skipped on
         # create_point (no stale edges there), so new-point creation never pays

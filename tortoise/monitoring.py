@@ -1394,12 +1394,63 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 #: restart, and the cumulative totals keep the history.
 RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 
-#: ``(monotonic_ts, reason, durability)`` of the most recent counted refusal,
-#: or ``None``. Process memory on purpose — the same lifetime as the counter it
-#: annotates; persisting it would need a store the health path may not touch
-#: (#2850: no I/O on ``/health``). A single tuple assignment is atomic under the
-#: GIL, so the read below can never see a torn value.
-_RECORD_LAST_REFUSAL: tuple[float, str, str] | None = None
+#: ``(monotonic_ts, reason, durability, cause)`` of the most recent counted
+#: refusal, or ``None``. Process memory on purpose — the same lifetime as the
+#: counter it annotates; persisting it would need a store the health path may
+#: not touch (#2850: no I/O on ``/health``). A single tuple assignment is atomic
+#: under the GIL, so the read below can never see a torn value.
+#:
+#: ⛔ THE FOURTH FIELD IS THE CAUSE (#12822), and it is read DEFENSIVELY: a stamp
+#: written by anything that predates it (a test stand-in, a stale tuple) is
+#: three long, and a caller indexing ``[3]`` would turn a monitoring read into an
+#: ``IndexError`` on the endpoint Fly probes. See :func:`record_refusing`.
+_RECORD_LAST_REFUSAL: tuple[float, str, str, str | None] | None = None
+
+#: How many DISTINCT causes the bounded map below keeps (#12822). The reason set
+#: is a closed vocabulary; a cause is a driver class + SQLSTATE, which is
+#: open-ended in principle and must therefore be BOUNDED here rather than
+#: trusted — the same rule every other in-process map in this module keeps.
+RECORD_FAILURE_CAUSE_CAP = 8
+
+#: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
+#: refusal is never DROPPED to stay in bounds: the counts must still sum to the
+#: number of refusals, or this channel would silently under-report the thing it
+#: exists to expose.
+RECORD_FAILURE_CAUSE_OTHER = "other"
+
+#: ``{cause: count}`` over the life of the process — the channel that makes
+#: ``write_failed`` ASKABLE (#12822).
+#:
+#: WHY A SECOND CHANNEL AND NOT A THIRD METRIC LABEL. ``write_failed`` covers
+#: three different faults with three different remedies (a connect, a statement,
+#: a commit) and its only trace was the WARNING line, which lives in the
+#: platform's log. Six turns of #12822 were spent blocked on one ``flyctl logs``
+#: grep because the counter could not be asked; #15094's own suggested scope is
+#: this field. A prometheus label would multiply the series by a value set the
+#: driver owns (unbounded cardinality), while this map is one dict in process
+#: memory with a declared cap — no I/O on ``/health`` (#2850), no new metric
+#: contract, and the counts still sum to the refusals.
+RECORD_FAILURE_CAUSES: dict[str, int] = {}
+
+#: Serialises the CAP TEST and the increment below (#12822 review). Every other
+#: capped map in this module admits under a lock — ``_COMPUTE_LOCK`` (the
+#: compute-label loop bound), ``_EGRESS_LOCK`` (`_admit_egress_label`) and
+#: ``_WAIT_BOUND_RECENT_LOCK`` — for exactly this reason: ``token not in map``
+#: followed by ``len(map) >= CAP`` is a check-then-insert, and
+#: ``map[token] = map.get(token, 0) + 1`` is a read-modify-write. Neither is
+#: atomic (#2051's class), and the record's write path is driven by a worker
+#: POOL (``hosted_api._CAPTURE_EXECUTOR``, up to 8 threads) where refusals arrive
+#: in bursts (#11783: 182 in one window). MEASURED without this lock — 4 threads
+#: x 25 000 increments summed 72 000-86 000 of 100 000: the map under-reported
+#: most when the write path was busiest, which is precisely backwards for the
+#: channel that exists to explain a burst. It sits on an already-failed path, so
+#: the lock costs nothing that matters.
+_RECORD_FAILURE_CAUSE_LOCK = threading.Lock()
+
+#: Longest cause token kept, in characters. A class name plus a SQLSTATE is well
+#: under this; the bound exists because nothing reaching this map may be sized by
+#: the caller (the same rule as `_IDENTITY_VALUE_LIMIT` on the log line).
+RECORD_FAILURE_CAUSE_LIMIT = 60
 # #9231 review P2: an armed record write into a lane whose log is NOT a journal.
 # SEPARATE from ``RECORD_WRITE_FAILURE_COUNT`` on purpose: this is a DECLINE, not
 # a loss. The record is ``replay(journal)``, and these lanes have no journal at
@@ -2829,8 +2880,56 @@ def record_write_durability(lost: bool | None) -> str:
     return RECORD_WRITE_DURABILITY_UNSTATED
 
 
+def record_write_failure_cause_counts() -> dict[str, int]:
+    """``{cause: count}`` — WHY the record's refused writes failed (#12822).
+
+    ``write_failed`` is one token over a connect fault, a statement fault and a
+    failed commit, whose remedies are three different things (retry the
+    statement, fix the statement's CAUSE, or reconnect). Until this channel the
+    class existed only in the WARNING line, so the only way to read it was the
+    platform's log — which is the datum six turns of #12822 were blocked on.
+
+    Cause tokens are the failing driver exception's class plus its SQLSTATE
+    (``OperationalError/57P01``, ``QueryCanceled/57014``), or just the class when
+    the exception carries no SQLSTATE. Bounded to
+    :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
+    folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
+    the number of refusals rather than silently dropping the rare class.
+
+    Read it as a RATIO over the lifetime counters (``record_write_failures`` /
+    this / ``record_writes_applied``), never as a verdict: a class that stopped
+    failing keeps its count here, exactly like the reason counter beside it.
+    """
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        return dict(RECORD_FAILURE_CAUSES)
+
+
+def _note_failure_cause(cause: str | None) -> None:
+    """Count one cause into the BOUNDED map, never raising (#12822).
+
+    ``None`` is not counted: an arm that holds no exception (a position refusal,
+    a refused tenant) states no cause, and inventing one would be a guess this
+    channel would then publish as a measurement.
+    """
+    if not cause:
+        return
+    token = str(cause)[:RECORD_FAILURE_CAUSE_LIMIT]
+    # ⛔ ONE lock over BOTH the cap test and the increment (#12822 review P2):
+    # re-taking the cap inside the lock is what `_admit_bounded_label` does for
+    # the same reason — a check taken outside the lock is a check against a map
+    # another thread is already changing. Without it a burst loses increments
+    # (the sum then under-reports the refusals, the one thing this channel
+    # exists to avoid) and two racing inserts can walk past the cap.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        if token not in RECORD_FAILURE_CAUSES and (
+                len(RECORD_FAILURE_CAUSES) >= RECORD_FAILURE_CAUSE_CAP):
+            token = RECORD_FAILURE_CAUSE_OTHER
+        RECORD_FAILURE_CAUSES[token] = RECORD_FAILURE_CAUSES.get(token, 0) + 1
+
+
 def record_record_write_failure(reason: str, *,
-                                lost: bool | None = None) -> None:
+                                lost: bool | None = None,
+                                cause: str | None = None) -> None:
     """Count one ARMED record write that did not happen (#9188), and SAY whether
     it can be healed (#14860).
 
@@ -2947,19 +3046,25 @@ def record_record_write_failure(reason: str, *,
     """
     durability = record_write_durability(lost)
     RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
+    # #12822: WHY it failed, bounded and in process memory. Counted BEFORE the
+    # stamp below so a reader can never see the newest stamp without the count
+    # that produced it (the same ordering rule the health block keeps).
+    _note_failure_cause(cause)
     # #10185: the CUMULATIVE counter above can never answer "refusing now", so
     # every counted refusal also stamps WHEN and WHY — and, since #14860,
-    # WHETHER it can be healed. `monotonic` (not wall clock) because only the
+    # WHETHER it can be healed, and since #12822 the failing CLASS beside the
+    # reason token. `monotonic` (not wall clock) because only the
     # AGE is published: a wall-clock read would report a negative age across an
     # NTP step and read as "not refusing" — the one direction this signal must
     # never fail in.
     global _RECORD_LAST_REFUSAL
-    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability)
+    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability,
+                            cause[:RECORD_FAILURE_CAUSE_LIMIT] if cause else None)
 
 
-def record_last_refusal() -> tuple[float, str, str] | None:
-    """``(monotonic_ts, reason, durability)`` of the newest counted refusal
-    (#10185, #14860).
+def record_last_refusal() -> tuple[float, str, str, str | None] | None:
+    """``(monotonic_ts, reason, durability, cause)`` of the newest counted
+    refusal (#10185, #14860, #12822).
 
     The RAW stamp, not a verdict — callers that want ``refusing-now`` semantics
     use :func:`record_refusing`, which applies the window.
@@ -2983,8 +3088,9 @@ def record_refusing() -> dict[str, object] | None:
     """The record's CURRENT refusal state, or ``None`` if it is not refusing.
 
     ``{"reason": <the newest counted reason>, "age_s": <seconds since it was
-    counted>, "durability": <its #14860 class>}`` inside
-    :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else ``None``.
+    counted>, "durability": <its #14860 class>, "cause": <the #12822 class +
+    SQLSTATE, or ``None``>}`` inside :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else
+    ``None``.
 
     This is the signal #10185 asks for: it CLEARS on a quiet window with no
     restart and without resetting or hiding any cumulative counter (indicator
@@ -2997,8 +3103,14 @@ def record_refusing() -> dict[str, object] | None:
     age = time.monotonic() - stamp[0]
     if age > RECORD_REFUSAL_WINDOW_SECONDS:
         return None
+    # ⛔ POSITIONAL, WITH A LENGTH TEST (#12822): `_RECORD_LAST_REFUSAL` is a
+    # module global a test stand-in may write, and a three-long stamp is the
+    # pre-#12822 shape. Indexing [3] unguarded would raise on the liveness
+    # endpoint — the contract every read in this module keeps is "must answer,
+    # always".
     return {"reason": stamp[1], "age_s": round(age, 1),
-            "durability": stamp[2]}
+            "durability": stamp[2],
+            "cause": stamp[3] if len(stamp) > 3 else None}
 
 
 def record_non_journal_skip(reason: str = "no_durable_journal") -> None:
@@ -3473,6 +3585,11 @@ def clear_record_write_failure_counters() -> None:
     """
     RECORD_WRITE_FAILURE_COUNT.clear()
     RECORD_WRITE_RETRY_COUNT.clear()
+    # #12822: the cause map is a third cumulative channel on the same subject, so
+    # a leg that resets two of three reads a number from a previous leg and calls
+    # it a measurement — the shape this helper exists to remove.
+    with _RECORD_FAILURE_CAUSE_LOCK:
+        RECORD_FAILURE_CAUSES.clear()
 
 
 def record_write_retry(reason: str, outcome: str) -> None:
@@ -4379,19 +4496,18 @@ CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 
 #: #10618: a DEDICATED pool for the per-request ``#308`` telemetry hooks
 #: (``hosted_api._abuse_post_auth`` and its two siblings, plus
-#: ``first_api_call``), which are awaited on EVERY authenticated request.
+#: ``first_api_call``, AND — since #10720 — the `/mcp` R4 geo hook in
+#: ``mcp_auth.OrgResolutionMiddleware.dispatch``), which are awaited on EVERY
+#: authenticated request on either serving surface.
 #:
 #: They are not on ``telemetry`` because that pool also carries the
 #: **unrecoverable** ``billing_notify`` (its ``WebhookEvent`` marker is already
 #: committed, so a refused submission is a notification lost for good — see
-#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` holds a
-#: PROCESS-GLOBAL lock across a PostgREST round trip (``abuse.py``, a
-#: pre-existing defect), so a cold geo cache — i.e. the first request after
-#: every process restart, which #10602's own evidence shows happens every
-#: ~5–20 min in production — can stall every worker of whichever pool it rides.
-#: Putting the hooks on ``telemetry`` would have offered that stall the
-#: capacity a permanently-lost billing notify needs; on their OWN pool they can
-#: only ever starve themselves (#3060's rule).
+#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` does a
+#: PostgREST round trip on a cold geo cache (``abuse.py``; the lookup used to
+#: span a PROCESS-GLOBAL lock, fixed in #10720), so a cold geo stall could have
+#: offered that round trip the capacity a permanently-lost billing notify needs;
+#: on their OWN pool the hooks can only ever starve themselves (#3060's rule).
 CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 
 #: Hook pool size. Each call is microseconds of accounting plus, on a cold geo
@@ -4400,7 +4516,7 @@ CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 CONTROL_PLANE_ABUSE_WORKERS = 4
 
 #: Hook backlog — the same size as ``telemetry``'s. A refusal here is a real
-#: drop, so it is REPORTED (``hosted_api._log_abuse_offload_refused``) rather
+#: drop, so it is REPORTED (see ``log_abuse_hook_refused`` below) rather
 #: than swallowed.
 CONTROL_PLANE_ABUSE_BACKLOG = 256
 
@@ -5423,6 +5539,161 @@ def _log_abandoned_outcome(op: str):
                     "control-plane call %r abandoned at the wait bound then "
                     "FAILED: %r", op, exc)
     return _cb
+
+
+# ── #10618/#10720: the per-request abuse hook's ONE bounded lane ───────────
+# EVERY authenticated request on BOTH serving surfaces — REST
+# (``hosted_api._abuse_post_auth``, ``first_api_call``, ``record_points``,
+# ``evaluate_keys``) and `/mcp` (``mcp_auth.OrgResolutionMiddleware.dispatch``'s
+# R4 geo check) — awaits one of these hooks BEFORE its handler runs. They all
+# ride this seam or they ride the loop's SHARED default executor
+# (``asyncio.to_thread``, ``min(32, cpu+4)`` = **6** on prod's 2 vCPU) with an
+# UNBOUNDED wait and ~180 other ``to_thread`` tenants, so a few stalled tenants
+# park every worker and the request that cannot get one never reaches its
+# handler at all — the #10602 shape ("a 40–80 ms store behind a 3.7–14.6 s
+# answer").
+#
+# WHY IT LIVES HERE, IN ``monitoring``, AND NOT IN EITHER CALLER (#10720):
+# ``mcp_auth`` may not import ``hosted_api`` (cycle, and its *presence* in
+# ``sys.modules`` is the self-host deployment discriminator) and ``hosted_api``
+# imports ``mcp_auth``, so neither can own the seam the other calls. This module
+# imports neither, so it is the only home that gives the two surfaces ONE
+# implementation instead of two copies that drift — the same reason
+# ``mcp_auth.await_under_wait_bound`` is shared by both bound seams.
+#
+# The pool is ``abuse``, NOT ``telemetry``: ``telemetry`` also carries the
+# UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent`` marker is already
+# committed, so a refused submission is a notification lost for good), and
+# ``check_new_country`` does a PostgREST round trip on a cold geo cache, so a
+# cold geo stall could otherwise consume the capacity a billing notify needs.
+# On its own pool a hook can only ever starve itself.
+#
+# Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
+# the bound abandon only the AWAIT, so a submission still QUEUED when the bound
+# expires STILL RUNS and the record lands later instead of vanishing. The only
+# real drop left is a genuinely REFUSED submission (the pool's backlog is
+# full), escalated to a rate-limited ERROR line so a suppression is
+# ATTRIBUTABLE rather than silent.
+
+#: Bound on the per-request abuse hook's AWAIT (#10618). Short on purpose:
+#: this is bookkeeping a request must not pay seconds for, and the bound is
+#: delivery-preserving, so a short one costs LATENCY of the record, never the
+#: record itself.
+ABUSE_HOOK_OFFLOAD_TIMEOUT_S = 1.0
+
+#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor. ONE saturation
+#: refuses a hook per request for EVERY tenant, and the repo has already ruled
+#: against per-drop alert amplification (``operator_alert._log_shed``), so the
+#: line is shed-logged: one per window is enough to see it.
+ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
+#: The floor is shed PER ``op`` — per SURFACE, not per process (#10720). A
+#: single process-global clock let whichever surface refused FIRST open the
+#: window and swallow the other surface's refusal for the next 60 s, which is
+#: exactly the attribution the ``op`` label exists to provide: with one clock, a
+#: saturated pool refuses ``/mcp`` and REST in the same instant and only ONE of
+#: them is ever named. Keyed by ``op``, each surface gets its own line per
+#: window, and the rule that matters (one line per window, never one per
+#: request — #4456/#10618) is unchanged.
+#:
+#: An absent (or non-positive-age) entry = never logged. ``time.monotonic()``'s
+#: reference point is undefined, so a fresh-boot clock must not suppress.
+#: Bounded by the closed set of ``op`` labels the hooks emit (a handful);
+#: entries older than the window are pruned on write.
+_LAST_ABUSE_REFUSED_LOG: dict[str, float] = {}
+_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
+
+
+def log_abuse_hook_refused(op: str) -> None:
+    """The rate-limited ERROR floor for a REFUSED abuse hook, shed per ``op``.
+
+    Without it a refused submission is indistinguishable from routine
+    best-effort telemetry noise — a WARNING at most, and
+    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
+    outcome, neither of which says an abuse record was LOST for a request the
+    caller got a 200 for. Never raises (a reporting path must not become the
+    failure it reports).
+
+    ⛔ The window is PER ``op`` (#10720): REST and ``/mcp`` share the ``abuse``
+    pool, so a shared clock would let the first surface to refuse silence the
+    other's line — and a saturated pool refuses both at once. See
+    ``_LAST_ABUSE_REFUSED_LOG``.
+    """
+    with contextlib.suppress(Exception):
+        now = time.monotonic()
+        with _ABUSE_REFUSED_LOG_LOCK:
+            last = _LAST_ABUSE_REFUSED_LOG.get(op)
+            if last is not None and now - last < ABUSE_REFUSED_LOG_INTERVAL_S:
+                return
+            _LAST_ABUSE_REFUSED_LOG[op] = now
+            # Bounded memory: drop the entries whose window has already elapsed
+            # (they would log again anyway, so keeping them buys nothing).
+            for stale in [k for k, ts in _LAST_ABUSE_REFUSED_LOG.items()
+                          if now - ts >= ABUSE_REFUSED_LOG_INTERVAL_S]:
+                _LAST_ABUSE_REFUSED_LOG.pop(stale, None)
+        logger.error(
+            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
+            "offload seam — the abuse/activation record for this request was "
+            "DROPPED (the abuse pool's backlog is full), so velocity "
+            "accounting is missing a request it served. One line per %.0fs "
+            "window per op.",
+            op, ABUSE_REFUSED_LOG_INTERVAL_S)
+
+
+async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
+    """Run ONE per-request abuse hook on the BOUNDED ``abuse`` lane.
+
+    Never the loop's shared default executor (#10618, #10720). Three
+    properties are deliberate:
+
+    * ``cancel_on_timeout=False`` (#4456) makes the short bound
+      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
+      still QUEUED when it expires STILL RUNS. A saturated pool delays the
+      record; it does not drop it.
+    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
+      and it is reported through :func:`log_abuse_hook_refused` (rate-limited)
+      instead of being swallowed.
+    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
+      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
+      authenticated request — under saturation that would be one WARNING per
+      request, exactly the per-drop amplification the refusal line sheds, and
+      it would bury the one line worth reading. ``run_control_plane_call``
+      still records the miss on the ``bound_miss_running`` outcome and
+      attributes the abandoned work's eventual result (#4456), so nothing is
+      invisible — it is simply metered instead of shouted.
+
+    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
+    under a FRESH COPY of the submitting context (``confine_context``, wrapped
+    per submission because the wrapper binds the context it was created with —
+    #10612/#10642). That reproduces the ``asyncio.to_thread`` copy these hooks
+    relied on (a request's ContextVars — the **#2600/C5 org/graph** ones the
+    caller sets on the loop, e.g. ``_current_org_id``/``_current_graph_id`` —
+    are still visible inside the hook) and guarantees a ContextVar set there
+    cannot leak into the NEXT request the worker serves.
+
+    ⛔ WHAT IS **NOT** IN THAT COPY: the #9192 RECORD tenant scope. For the
+    `/mcp` caller (``mcp_auth.OrgResolutionMiddleware.dispatch``) that scope's
+    ``tenant_scope``/``recording_scope`` are entered BELOW the hook (around
+    ``call_next``; no line count here — it has already rotted once), so no
+    record-layer scope is active inside a hook submitted from there. Stated
+    here, at the seam both surfaces share, because it is load-bearing: a RECORD
+    write added inside one of these hooks would be written UNATTRIBUTED.
+    (Review round 4 surfaced that this docstring still carried the old, wrong
+    example after both callers had been corrected.)
+
+    A raise from the callable ITSELF still propagates to the caller's own guard
+    — same as the direct ``to_thread``/``await`` it replaces.
+    ``CancelledError`` is a ``BaseException`` and is untouched.
+    """
+    try:
+        await run_control_plane_call(
+            confine_context(fn), op=op, pool="abuse",
+            timeout=ABUSE_HOOK_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
+    except ControlPlaneOffloadError as exc:
+        if exc.refused:
+            log_abuse_hook_refused(op)
+        # A bound miss is not a drop: the queued submission still runs and the
+        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
+        # callback). Deliberately no per-call line (#10618 review P2).
 
 
 async def run_control_plane_call(fn, *, op: str,
@@ -9747,6 +10018,13 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # BEHIND (a line exists; a replay owns it). One token could not.
         "record_write_failures_durability":
             record_write_failure_durability_counts(),
+        # #12822: WHY the refused writes failed — the failing driver class plus its
+        # SQLSTATE (``OperationalError/57P01``), or ``None``-less ``{}`` when no
+        # arm that holds an exception has fired. Beside the reason and the class,
+        # never instead of them: ``write_failed`` is one token over a connect, a
+        # statement and a commit fault, whose remedies are three different things
+        # and whose class used to exist only in the platform's log.
+        "record_write_failure_causes": record_write_failure_cause_counts(),
         # #14860: the bounded-retry channel. ``recovered`` is the count of writes
         # the bound SAVED from the loss counter above.
         "record_write_retries": record_write_retry_outcome_counts(),

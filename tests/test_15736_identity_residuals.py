@@ -1,16 +1,4 @@
-"""#15736 — `:Tag` canonical `id`, Subject/Object/stub_key residuals, and 7-type invariance.
-
-Coarse-grained behavioural pins covering:
-1. `:Tag` deterministic `id = tag_<sha256(normalized_name)[:16]>` (case-sensitive
-   for `str`, distinct type-tag for `int`), `:Tag(id)` / `:Tag(name)` range
-   indexes, and orphan cleanup across live + `rebuild_all`;
-2. 7-node-type (`Point`, `Subject`, `Object`, `Event`, `Source` doc + corpus D10,
-   `Tag`, `Session`) rename/alias + supersede + `rebuild_all` identity invariance;
-3. `#8919` (`ON MATCH` name update + carrier-model parity) and `#8398` legacy
-   `how="name"` replay / `_mint_subject_stub` `id`-keyed MERGE;
-4. Zero non-`id` property-keyed `MERGE` (`{name:`, `{eventId:`, `{url:`) across
-   the 7 core ontology labels in `tortoise/`.
-"""
+"""#15736 — Entity identity, structural edge replay and legacy stub resolution."""
 from __future__ import annotations
 
 import ast
@@ -19,11 +7,8 @@ import re
 
 import pytest
 
-from tortoise.ids import TAG_ID_PREFIX, deterministic_tag_id, normalize_tag_name
 from tortoise.projection import (
     _EXISTENCE_EXISTS,
-    _RANGE_INDEX_LABEL_PROPS,
-    FalkorProjection,
     _existence_state,
     _replay_write_scope,
     journal_epistemic_existence,
@@ -37,7 +22,7 @@ _TORTOISE_DIR = os.path.join(
 )
 
 _NON_ID_MERGE_RE = re.compile(
-    r"MERGE\s*\(\s*\w+\s*:\s*(Point|Subject|Object|Event|Source|Tag|Session)\s*"
+    r"MERGE\s*\(\s*\w+\s*:\s*(Point|Subject|Object|Event|Source|Session)\s*"
     r"\{\s*(name|eventId|url)\s*:",
     re.IGNORECASE,
 )
@@ -59,51 +44,8 @@ def _ro(sdk: TortoiseSDK, cypher: str, **params):
     return proj.g.ro_query(cypher, params=params or None).result_set
 
 
-def test_tag_deterministic_id_roundtrip_and_rebuild(sdk_env):
-    """`:Tag` derives deterministic `tag_<16hex>` id, preserves case and `int`
-    round-trip, declares range indexes on `(id, name)`, and survives rebuild."""
-    sdk, events_dir, _ = sdk_env
-
-    # Index declarations must carry Tag(id) and Tag(name)
-    prop_map = dict(_RANGE_INDEX_LABEL_PROPS)
-    assert prop_map.get("Tag") == ("id", "name")
-    assert ("Tag", "id", "RANGE") in FalkorProjection._REQUIRED_RANGE_INDEXES
-    assert ("Tag", "name", "RANGE") in FalkorProjection._REQUIRED_RANGE_INDEXES
-
-    # Normalization preserves case and separates int vs str tags
-    assert normalize_tag_name("  Alpha ") == "Alpha"
-    assert deterministic_tag_id("Alpha") != deterministic_tag_id("alpha")
-    assert deterministic_tag_id(123) != deterministic_tag_id("123")
-    assert deterministic_tag_id("Alpha").startswith(TAG_ID_PREFIX)
-
-    p1 = sdk._create_point("statement", "Claim one", tags=["Alpha", "alpha", 123])["id"]
-    p2 = sdk._create_point("statement", "Claim two", tags=["Alpha", "123"])["id"]
-
-    rows = _ro(sdk, "MATCH (t:Tag) RETURN t.id, t.name")
-    by_name = {r[1]: r[0] for r in rows}
-    assert len(rows) == 4, f"expected 4 distinct Tag nodes, got {rows}"
-    for tag_val in ("Alpha", "alpha", 123, "123"):
-        assert by_name[tag_val] == deterministic_tag_id(tag_val)
-
-    # Read path via `name` still works (backed by Tag(name) range index)
-    alpha_hits = sdk._query_points_by_tag("Alpha")
-    assert {pt["id"] for pt in alpha_hits} == {p1, p2}
-
-    # Rebuild preserves identical Tag ids and TAGGED edges
-    sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
-    rebuilt_rows = _ro(sdk, "MATCH (t:Tag) RETURN t.id, t.name")
-    assert {r[1]: r[0] for r in rebuilt_rows} == by_name
-
-    # Removing last Point using "alpha" sweeps orphaned Tag node
-    sdk._update_point(p1, tags=["Alpha", 123])
-    remaining_names = {r[0] for r in _ro(sdk, "MATCH (t:Tag) RETURN t.name")}
-    assert "alpha" not in remaining_names
-    assert {"Alpha", 123, "123"} <= remaining_names
-
-
-def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
-    """Renaming / aliasing mutable properties across all 7 node types keeps
-    every immutable `id` and structural edge invariant across `rebuild_all`."""
+def test_rename_and_rebuild_invariance(sdk_env):
+    """Renaming targets preserves their IDs, structural edges and tag search after replay."""
     sdk, events_dir, _ = sdk_env
     proj = sdk._get_proj()
 
@@ -143,7 +85,7 @@ def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
     sdk.update_knowledge(ev_id, name="Renamed Event")
     sdk.update_knowledge(p_target, content="Renamed Target Claim")
 
-    # Session node (7th core type) captured via private door
+    # Capture a session for replay
     sess = sdk._capture_session(
         [{"role": "user", "content": "Hello uniform id"}],
         session_id="sess_15736_inv",
@@ -151,7 +93,6 @@ def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
     )
     assert sess["session_id"] == "sess_15736_inv"
 
-    tag_id = deterministic_tag_id("roadmap")
     expected_edges = {
         ("aboutSubject", subj_id),
         ("aboutObject", obj_id),
@@ -159,7 +100,6 @@ def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
         ("aboutPoint", p_target),
         ("aboutDocument", doc_id),
         ("extractedFrom", src_id),
-        ("TAGGED", tag_id),
     }
 
     def _succ_edges():
@@ -167,7 +107,7 @@ def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
             sdk,
             "MATCH (p:Point {id:$pid})-[r]->(t) "
             "WHERE type(r) IN ['aboutSubject','aboutObject','aboutEvent',"
-            "'aboutPoint','aboutDocument','extractedFrom','TAGGED'] "
+            "'aboutPoint','aboutDocument','extractedFrom'] "
             "RETURN type(r), t.id",
             pid=p_new,
         )
@@ -175,13 +115,13 @@ def test_7_node_type_rename_and_rebuild_invariance(sdk_env):
 
     assert expected_edges <= _succ_edges()
 
-    # Rebuild from journal and verify all 7 node types & re-pointed edges survive
+    # Rebuild from the journal and verify the repointed edges survive.
     sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
     assert expected_edges <= _succ_edges()
     assert _ro(sdk, "MATCH (s:Subject {id:$id}) RETURN s.name", id=subj_id) == [["Renamed Subj"]]
     assert _ro(sdk, "MATCH (o:Object {id:$id}) RETURN o.name", id=obj_id) == [["Renamed Obj"]]
     assert _ro(sdk, "MATCH (e:Event {id:$id}) RETURN e.name", id=ev_id) == [["Renamed Event"]]
-    assert _ro(sdk, "MATCH (t:Tag {id:$id}) RETURN t.name", id=tag_id) == [["roadmap"]]
+    assert p_new in {hit["id"] for hit in sdk._query_points_by_tag("roadmap")}
     assert _ro(sdk, "MATCH (s:Session {id:$id}) RETURN s.id", id="sess_15736_inv") == [["sess_15736_inv"]]
 
     # Verify stub_key emits canonical id for new descriptors and skips empty dicts
@@ -232,7 +172,7 @@ def test_8919_on_match_name_sync_models_and_legacy_subject_stub(sdk_env):
 
 def test_zero_property_keyed_merge_across_tortoise():
     """AST scan over `tortoise/` confirming zero non-`id` property-keyed
-    `MERGE` clauses remain for any of the 7 core ontology node types."""
+    `MERGE` clauses remain for the ID-addressed entity types."""
     violations: list[str] = []
 
     for root, _dirs, files in os.walk(_TORTOISE_DIR):

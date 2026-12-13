@@ -99,7 +99,7 @@ _OBJECT_PROMOTE_NEEDLE = (
 # (the per-key ``SET n += $props`` loop never touches ``n.embedding``).
 _EMBEDDING_NEEDLE = (
     "REMOVE n.embedding) SET n.embedding = CASE WHEN $embedding IS NOT NULL")
-_TAGGED_NEEDLE = "MERGE (t:Tag {id:$tid}) "
+_TAGGED_NEEDLE = "MERGE (t:Tag {name:$tag}) "
 _TAG_GC_NEEDLE = "WHERE NOT (t)<-[:TAGGED]-() DELETE t"
 _INVALIDATE_STAMP_NEEDLE = "SET n.outdated = true"
 _INVALIDATE_CORRECTS_NEEDLE = "MERGE (a)-[:CORRECTS]->(b)"
@@ -286,10 +286,7 @@ class _DropOneTag(_AbortOnceGraph):
     def query(self, cypher, params=None, timeout=None):
         if (self._needle in cypher and isinstance(params, dict)
                 and params.get("tag") == self._drop):
-            from tortoise.ids import deterministic_tag_id
-
-            dropped = self._drop + "__never_landed"
-            params = {**params, "tag": dropped, "tid": deterministic_tag_id(dropped)}
+            params = {**params, "tag": self._drop + "__never_landed"}
         return super().query(cypher, params=params, timeout=timeout)
 
 
@@ -3575,7 +3572,7 @@ def test_a_deleted_graph_abort_on_the_property_set_stays_loud(tmp_path):
 # ── 9. the tag sync's LANDING WITNESS (#8854 review round 5, P1) ────────
 
 # The stale-edge DELETE the reconciler issues for a tag the caller dropped.
-_TAG_DELETE_NEEDLE = "-[r:TAGGED]->(t:Tag) WHERE ID(t) = $nid DELETE r"
+_TAG_DELETE_NEEDLE = "-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r"
 
 
 class _AbortThenUnreplay(_AbortOnceGraph):

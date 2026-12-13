@@ -4544,9 +4544,12 @@ _DREAM_QUEUE_TTL_S = 600
 # auth path (`first_api_call` and `_abuse_post_auth`, both awaited on every
 # authenticated request; they ride the bounded ``abuse`` lane now), which
 # shortens no fuse: the shared pool is still unbounded-wait and still
-# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side still
-# awaits `abuse.check_new_country` there (pre-existing, tracked as #10720) — so
-# read this as "one tenant moved", never "the hazard is gone". While `/health`
+# `min(32, cpu+4)`. It is not empty of per-request hops — the `/mcp` side
+# awaited `abuse.check_new_country` there too until #10720 moved that hook onto
+# the bounded ``abuse`` lane; the shared-pool tenants left on this path are
+# fire-and-forget writes (`/v1/agent/signup/recover`'s
+# `record_recovery`/`check_new_country`) — so read this as "some tenants moved",
+# never "the hazard is gone". While `/health`
 # stays green by design (#2850), nothing would notice. That
 # is the #3060 starvation path relocated, not removed. Dream therefore gets its
 # OWN pool: it can only ever starve itself.
@@ -9079,6 +9082,7 @@ def _record_health() -> dict:
             record_position_unproven_count,
             record_refusing,
             record_write_applied_count,
+            record_write_failure_cause_counts,
             record_write_failure_counts,
             record_write_failure_durability_counts,
             record_write_retry_outcome_counts,
@@ -9095,6 +9099,12 @@ def _record_health() -> dict:
                 # #14860: present-and-null for the same reason as every key
                 # above — a missing key must not read as "nothing was lost".
                 "record_write_failures_durability": None,
+                # #12822 review P2-2: the cause map is a SIBLING of the split
+                # above and is seeded on this arm for the same reason — a key
+                # present in one arm and absent in the other reads as "no class
+                # of failure has happened", which is the one reading a failed
+                # snapshot must never make (#9548's missing-key class).
+                "record_write_failure_causes": None,
                 "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
@@ -9128,6 +9138,12 @@ def _record_health() -> dict:
                 # ``null`` meaning — so a consumer keying on
                 # ``b["degraded_durability"]`` must not raise here.
                 "degraded_durability": None,
+                # #12822 review P2-2: ``degraded_cause`` rides ``degraded`` and
+                # ``degraded_durability`` on this arm too, for the same reason
+                # the durability class is seeded here — a consumer keying on
+                # ``b["degraded_cause"]`` must not raise, and ``.get()`` must
+                # not read absence as "the site named no cause".
+                "degraded_cause": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,
@@ -9163,6 +9179,12 @@ def _record_health() -> dict:
         # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
         # absent key reads as "nothing was lost".
         "record_write_failures_durability": None,
+        # #12822: WHY the refused writes failed — the failing driver class plus its
+        # SQLSTATE (`OperationalError/57P01`, `QueryCanceled/57014`), keyed over
+        # the life of the process. Seeded ``None`` for the #9548 missing-key class
+        # above: an absent key reads as "no class of failure has happened", which
+        # is the one reading a failed snapshot must never make.
+        "record_write_failure_causes": None,
         # #14860 ask 2: the BOUNDED RETRY's own channel. `recovered` is writes the
         # bound SAVED from the map above; `exhausted` is writes that spent it and
         # are counted as lost/lagging like any other refusal.
@@ -9239,6 +9261,11 @@ def _record_health() -> dict:
         # the success arm only when the verdict could be read (``refusal_error``
         # names the other case).
         "degraded_durability": None,
+        # #12822: the newest refusal's CAUSE, beside its durability class. Seeded
+        # ``None`` on the same rule — and it stays ``None`` when the arm that
+        # refused holds no exception (a position refusal, a refused tenant), so
+        # ``None`` here means "the site named no cause", never "healthy".
+        "degraded_cause": None,
         # ⛔ NOT SEEDED HERE (#10648 review P3). WHAT is refusing and HOW LONG
         # AGO is set on the SUCCESS path only — ``{"reason", "age_s"}`` or
         # ``None``. ``degraded`` is this block's boolean; ``refusing`` is its
@@ -9277,6 +9304,12 @@ def _record_health() -> dict:
         # zero-padded set (`{"lost": {}, "lagging": {}, "unstated": {}}`), so a
         # class with no refusals is a real empty dict and never an absent key.
         failures_by_durability = record_write_failure_durability_counts()
+        # #12822: WHY, read in the SAME snapshot (all-or-nothing, like every key
+        # beside it). One token (`write_failed`) covers a connect fault, a
+        # statement fault and a failed commit, whose remedies are three different
+        # things; the class existed only in the platform's log, so the counter
+        # could not be asked — the datum six turns of that issue were blocked on.
+        failure_causes = record_write_failure_cause_counts()
         # #14860: the bounded retry's outcomes, same snapshot.
         retries = record_write_retry_outcome_counts()
         # The sibling keys, not folded into the counter above: a
@@ -9325,6 +9358,7 @@ def _record_health() -> dict:
         # arm — a split published on a different arm than its total is exactly
         # the half-read snapshot this block refuses (#9548 cycles 3-4).
         block["record_write_failures_durability"] = failures_by_durability
+        block["record_write_failure_causes"] = failure_causes
         block["record_write_retries"] = retries
         block["record_non_journal_skips"] = skips
         block["record_position_unproven"] = unproven
@@ -9468,6 +9502,10 @@ def _record_health() -> dict:
             # answer, always" contract every sibling read here keeps.
             block["degraded_durability"] = (
                 refusing.get("durability") if refusing else None)
+            # #12822: the same rule one field over — `.get`, never indexed, so a
+            # stand-in that answers the pre-#12822 shape keeps this read alive.
+            block["degraded_cause"] = (
+                refusing.get("cause") if refusing else None)
             block["degraded_reasons"] = (
                 {reason: failures.get(reason, 0)}
                 if isinstance(reason, str) else {})
@@ -13282,113 +13320,52 @@ def _suspended_detail() -> dict:
 # rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
 # ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
 # refused submission is a notification lost for good), and ``check_new_country``
-# holds a PROCESS-GLOBAL lock across a PostgREST round trip, so a cold geo cache
-# — the first request after every restart — could have offered that stall the
-# capacity a billing notify needs. On their own pool the hooks can only ever
-# starve themselves.
+# does a PostgREST round trip on a cold geo cache (its lookup USED to span a
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# that round trip the capacity a billing notify needs. On their own pool the
+# hooks can only ever starve themselves.
 #
 # Delivery is PRESERVED, not traded: ``cancel_on_timeout=False`` (#4456) makes
 # the bound abandon only the AWAIT, so a submission still QUEUED when the bound
 # expires STILL RUNS, and the record lands later instead of vanishing. The only
 # real drop left is a genuinely REFUSED submission (the pool's backlog is
 # full), which is escalated to a rate-limited ERROR line
-# (``_log_abuse_offload_refused``) so a suppression is ATTRIBUTABLE — never
-# silent. That is deliberate: an attacker who can saturate the pool must not be
-# able to suppress their own velocity accounting INVISIBLY.
+# (``monitoring.log_abuse_hook_refused``) so a suppression is ATTRIBUTABLE —
+# never silent. That is deliberate: an attacker who can saturate the pool must
+# not be able to suppress their own velocity accounting INVISIBLY.
 #
 # The bound is short on purpose. These hooks are bookkeeping; a request must not
 # pay seconds for them, and because the bound is delivery-preserving a short one
 # costs LATENCY of the record, never the record itself.
-_ABUSE_OFFLOAD_TIMEOUT_S = 1.0
-
-#: Rate limit for the ``ABUSE_OFFLOAD_REFUSED`` ERROR floor (#10618, the #4456
-#: shape). ONE saturation refuses a hook per request for EVERY tenant — the repo
-#: already ruled against per-drop alert amplification
-#: (``operator_alert._log_shed``), so the line is shed-logged: one per window is
-#: enough to see it.
-_ABUSE_REFUSED_LOG_INTERVAL_S = 60.0
-#: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference point
-#: is undefined, so a fresh-boot clock would suppress every line).
-_LAST_ABUSE_REFUSED_LOG: float | None = None
-_ABUSE_REFUSED_LOG_LOCK = threading.Lock()
-
-
-def _log_abuse_offload_refused(op: str) -> None:
-    """The rate-limited ERROR floor for a REFUSED hook (#10618).
-
-    Without it a refused submission is indistinguishable from routine
-    best-effort telemetry noise — a WARNING at most, and
-    ``record_control_plane_offload`` counts it on the ``bound_miss_refused``
-    outcome, neither of which says an abuse record was LOST for a request the
-    caller got a 200 for. Never raises (a reporting path must not become the
-    failure it reports).
-    """
-    global _LAST_ABUSE_REFUSED_LOG
-    with contextlib.suppress(Exception):
-        now = time.monotonic()
-        with _ABUSE_REFUSED_LOG_LOCK:
-            if (_LAST_ABUSE_REFUSED_LOG is not None
-                    and now - _LAST_ABUSE_REFUSED_LOG
-                    < _ABUSE_REFUSED_LOG_INTERVAL_S):
-                return
-            _LAST_ABUSE_REFUSED_LOG = now
-        _logger.error(
-            "ABUSE_OFFLOAD_REFUSED: %s was REFUSED by the control-plane "
-            "offload seam — the abuse/activation record for this request was "
-            "DROPPED (the abuse pool's backlog is full), so velocity "
-            "accounting is missing a request it served. One line per %.0fs "
-            "window.",
-            op, _ABUSE_REFUSED_LOG_INTERVAL_S)
+#
+# ⛔ THE SEAM ITSELF IS NOT HERE ANY MORE (#10720): it moved to
+# ``monitoring.run_abuse_hook_off_loop`` because `/mcp` carries the SAME
+# per-request hook (``mcp_auth.OrgResolutionMiddleware.dispatch``'s R4 geo
+# check) and ``mcp_auth`` may not import this module — so a copy here would have
+# been two implementations of one contract, free to drift. The bound and the
+# refusal floor are read from ``monitoring`` directly; there is deliberately NO
+# ``_ABUSE_OFFLOAD_TIMEOUT_S`` / ``_log_abuse_offload_refused`` alias left here
+# — a value copy of the bound would be an inert knob (patching it no-ops) and a
+# function alias with no caller is dead surface a reader mistakes for the live
+# one.
 
 
 async def _telemetry_hook_off_loop(fn, *, op: str) -> None:
-    """Run ONE per-request telemetry hook on the BOUNDED ``abuse`` lane.
+    """Run ONE per-request abuse/activation hook on the BOUNDED ``abuse`` lane.
 
-    #10618: never the loop's shared default executor (``min(32, cpu+4)``,
-    unbounded wait — a stalled tenant there parks a request BEFORE its
-    handler). Three properties are deliberate:
+    #10618 built this seam for the REST hooks; #10720 gave it a second caller
+    (`/mcp`) and moved the implementation to ``monitoring`` so both surfaces
+    share ONE copy. See ``monitoring.run_abuse_hook_off_loop`` for the three
+    deliberate properties (``cancel_on_timeout=False`` delivery preservation, a
+    REPORTED refusal, and no per-call line for a bound miss) and for why the
+    callable is wrapped in ``monitoring.confine_context`` per submission.
 
-    * ``cancel_on_timeout=False`` (#4456) makes the short bound
-      DELIVERY-preserving: the bound abandons only the AWAIT, so a submission
-      still QUEUED when it expires STILL RUNS. A saturated pool delays the
-      record; it does not drop it.
-    * A REFUSAL (backlog full — the callable never ran) is the ONE real drop,
-      and it is reported through ``_log_abuse_offload_refused`` (rate-limited)
-      instead of being swallowed.
-    * A BOUND MISS is NOT logged per call. ``_cp_offload(best_effort=True)``
-      emits an unthrottled WARNING on every miss, and this hook runs on EVERY
-      authenticated request — under saturation that would be one WARNING per
-      request, exactly the per-drop amplification the refusal line sheds, and
-      it would bury the one line worth reading. ``run_control_plane_call``
-      still records the miss on the ``bound_miss_running`` outcome and
-      attributes the abandoned work's eventual result (#4456), so nothing is
-      invisible — it is simply metered instead of shouted.
-
-    ⛔ CONTEXT: a pool thread is process-lifetime, so each invocation runs
-    under a FRESH COPY of the submitting context (``monitoring.confine_context``,
-    wrapped per submission because the wrapper binds the context it was created
-    with — #10612/#10642). That reproduces the ``asyncio.to_thread`` copy the
-    hooks relied on (a request's ContextVars are still visible inside the hook)
-    and guarantees a ContextVar set there cannot leak into the NEXT request the
-    worker serves — the same rule ``_graph_offload`` follows. None of today's
-    hook callables touches a ContextVar; this keeps that from becoming a silent
-    trap if one ever does.
-
-    A raise from the callable ITSELF still propagates to the caller's own guard
-    — same as the direct ``to_thread``/``await`` it replaces.
-    ``CancelledError`` is a ``BaseException`` and is untouched.
+    ⛔ Reached through the MODULE (``_monitoring.``), not a from-import binding:
+    a module-level name is captured at import, so a test that patches the seam
+    on ``monitoring`` would not reach this delegation and nothing could assert
+    it (``_monitoring`` is the #2924 call-time-read alias for the same reason).
     """
-    from tortoise.monitoring import ControlPlaneOffloadError
-    try:
-        await run_control_plane_call(
-            confine_context(fn), op=op, pool="abuse",
-            timeout=_ABUSE_OFFLOAD_TIMEOUT_S, cancel_on_timeout=False)
-    except ControlPlaneOffloadError as exc:
-        if exc.refused:
-            _log_abuse_offload_refused(op)
-        # A bound miss is not a drop: the queued submission still runs and the
-        # seam meters its outcome (``bound_miss_running`` + the abandoned-result
-        # callback). Deliberately no per-call line (#10618 review P2).
+    await _monitoring.run_abuse_hook_off_loop(fn, op=op)
 
 
 def _abuse_post_auth_sync(method: str, headers: dict, org: dict) -> None:
@@ -21394,18 +21371,6 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
     sdk = sdk if sdk is not None else _org_sdk(org_id)
     proj = sdk._get_proj()
     now = datetime.now(UTC).isoformat()
-    from tortoise.ids import deterministic_tag_id
-
-    def _attach_demo_tags(pid: str, tag_list: list) -> None:
-        for tag in tag_list:
-            proj.g.query(
-                "MATCH (p:Point {id:$pid}) "
-                "MERGE (t:Tag {id:$tid}) "
-                "ON CREATE SET t.name=$tag "
-                "ON MATCH SET t.name=coalesce(t.name, $tag) "
-                "MERGE (p)-[:TAGGED]->(t)",
-                params={"pid": pid, "tid": deterministic_tag_id(tag), "tag": tag},
-            )
 
     # Idempotency: sentinel written last — skip if already fully seeded
     existing = proj.g.query(
@@ -21425,7 +21390,13 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        _attach_demo_tags(pid, tags)
+        for tag in tags:
+            proj.g.query(
+                "MATCH (p:Point {id:$pid}) "
+                "MERGE (t:Tag {name:$tag}) "
+                "MERGE (p)-[:TAGGED]->(t)",
+                params={"pid": pid, "tag": tag},
+            )
 
     # ── Episodic Layer — session events ──────────────────────────
     # #3554: the id comes from the ONE declaration (`session_schema.demo_session_id`),
@@ -21544,7 +21515,13 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "conf": confidence,
                     "now": now, "tags": tags},
         )
-        _attach_demo_tags(pid, tags)
+        for tag in tags:
+            proj.g.query(
+                "MATCH (p:Point {id:$pid}) "
+                "MERGE (t:Tag {name:$tag}) "
+                "MERGE (p)-[:TAGGED]->(t)",
+                params={"pid": pid, "tag": tag},
+            )
 
     # ── Procedural Layer — workflows ─────────────────────────────
     procedural_points = _DEMO_PROCEDURAL_POINTS
@@ -21557,7 +21534,13 @@ def _seed_demo_graph(org_id: str, sdk=None) -> dict:
             params={"id": pid, "c": content, "k": kind, "now": now,
                     "tags": tags},
         )
-        _attach_demo_tags(pid, tags)
+        for tag in tags:
+            proj.g.query(
+                "MATCH (p:Point {id:$pid}) "
+                "MERGE (t:Tag {name:$tag}) "
+                "MERGE (p)-[:TAGGED]->(t)",
+                params={"pid": pid, "tag": tag},
+            )
 
     # ── Cross-layer links ────────────────────────────────────────
     # Link epistemic claim to supporting semantic fact
