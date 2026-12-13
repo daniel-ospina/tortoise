@@ -1458,12 +1458,14 @@ def test_the_workspace_readers_resolve_the_same_root_the_installer_wrote(tmp_pat
 
 def test_a_workspace_scoped_toggle_never_sends_the_machine_wide_probe(
         tmp_path, monkeypatch):
-    """#16017: `record on|off --scope workspace` posts no install-probe.
+    """#16017: `record off` posts no install-probe; `record on` does.
 
-    The probe carries `{harness, active}` and nothing else, and the server keys
-    Settings off it — a `record_off_` row is what stops Settings offering STOP
-    permanently. One repository's toggle is not that fact: the global recorder
-    can still be installed and filing (#16054 review).
+    The endpoint is install TELEMETRY (`install_probe_<h>` / `record_off_<h>`
+    on the org's onboarding row), so `on` is true of this machine whatever the
+    scope. `off` is not: for antigravity both scopes remove ONE of two roots,
+    and neither proves no repository still carries a `.agents` seam — a
+    `record_off_` row there would say "stopped" over a capture that continues
+    (#16054 review rounds 4/7; residual #16076).
     """
     import tortoise.__main__ as cli
 
@@ -1628,3 +1630,62 @@ def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     assert "tortoise" not in data.get("mcpServers", {}), (
         "the report said the tools were removed while the workspace "
         f"mcp_config.json still lists them: {data}")
+
+
+def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
+    """#16017: the removal / no-op sentences follow the run, not the scope.
+
+    Three claims regressed once each during review, all of them a sentence that
+    outran its own action lines: an uninstall summary that named a hooks file the
+    run never touched, a `record off` that carried `on`'s advice, and a no-op
+    that named the GLOBAL file a workspace-scoped run never inspected.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    ws_dir = repo / ".agents"
+    env = {**os.environ, "HOME": str(home)}
+
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                              env=env, capture_output=True, text=True, check=False)
+
+    # (a) The default install writes hooks GLOBALLY, so a workspace-scoped
+    #     uninstall removes only the workspace MCP entry — and must say so.
+    assert run("install", "antigravity", "--dir", str(repo)).returncode == 0
+    p_un = run("install", "antigravity", "--uninstall",
+               "--scope", "workspace", "--dir", str(repo))
+    assert p_un.returncode == 0, p_un.stderr + p_un.stdout
+    summary = [ln for ln in p_un.stdout.splitlines() if ln.startswith("Removed ")]
+    assert summary, p_un.stdout
+    removed = summary[0].split(" (")[0]  # the removed items, before the caveat
+    assert "hooks.json" not in removed, (
+        "the summary claimed a hooks file the run never touched: " + summary[0])
+    assert "was not touched" in summary[0], summary[0]
+
+    # (b) `off` must not carry `on`'s advice ("writes a repo-only pair INSTEAD").
+    assert run("record", "on", "--harness", "antigravity").returncode == 0
+    p_off = run("record", "off", "--harness", "antigravity")
+    assert p_off.returncode == 0, p_off.stderr + p_off.stdout
+    lines = [ln for ln in p_off.stdout.splitlines() if "no longer records" in ln]
+    assert lines, p_off.stdout
+    assert "INSTEAD" not in lines[0], (
+        "`off` printed the `on` direction's advice: " + lines[0])
+    assert "is separate" in lines[0], lines[0]
+
+    # (c) A workspace-scoped no-op names the repository's seam, not the global
+    #     file that run explicitly left alone.
+    p_none = run("record", "off", "--harness", "antigravity",
+                 "--scope", "workspace", "--dir", str(other))
+    assert p_none.returncode == 0, p_none.stderr + p_none.stdout
+    none_line = [ln for ln in p_none.stdout.splitlines()
+                 if "No antigravity recorder found" in ln]
+    assert none_line, p_none.stdout
+    assert str(other / ".agents" / "hooks.json") in none_line[0], none_line[0]
+    assert ".gemini/config" not in none_line[0], (
+        "the no-op named the global file a workspace-scoped run never "
+        "inspected: " + none_line[0])
+    assert not ws_dir.exists() or not (ws_dir / "hooks.json").exists()

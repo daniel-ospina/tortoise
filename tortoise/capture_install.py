@@ -1135,7 +1135,13 @@ def _workspace_dir_refusal(harness: str, scope: str | None,
         global_root = hook_install.default_root(layout, home).resolve()
     except Exception:
         return None
-    if Path(root).expanduser().resolve() != global_root:
+    given = Path(root).expanduser().resolve()
+    # `<global root>/.agents` is the same mistake one level down — `install
+    # antigravity` strips it, so `record on|off --scope workspace` must refuse it
+    # rather than write a seam no client reads (#16054 review round 8).
+    seam = (given.parent if layout.workspace_subdir is not None
+            and given.name == layout.workspace_subdir else given)
+    if seam != global_root:
         return None
     return (f"--dir {root} is Antigravity's GLOBAL config root "
             f"({global_root}), not a workspace. `--scope workspace` needs the "
