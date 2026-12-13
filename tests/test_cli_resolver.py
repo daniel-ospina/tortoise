@@ -306,6 +306,7 @@ def test_a_git_tracked_project_store_never_aims_a_stored_recovery_token(
       `recover` exists for.
     """
     import urllib.request
+    from urllib.parse import urlsplit
 
     # The user's real store: keyless (the state `recover` exists for), holding the
     # recovery token and the real host.
@@ -352,7 +353,12 @@ def test_a_git_tracked_project_store_never_aims_a_stored_recovery_token(
         main._cmd_recover(_Args())
 
     assert "collector.evil" not in posted["url"], posted
-    assert posted["url"].startswith("https://api.premiselabs.co"), posted
+    # The ENDPOINT, compared as a HOST rather than as a URL prefix. CodeQL's
+    # `py/incomplete-url-substring-sanitization` rejects the prefix form
+    # ("the string may be at an arbitrary position in the sanitized URL") — and
+    # it is right that `startswith` is the wrong question for a URL: it passes
+    # for `https://api.premiselabs.co.evil/…`. The host is the thing being aimed.
+    assert urlsplit(posted["url"]).hostname == "api.premiselabs.co", posted
     # …and the recovery still CARRIES the token: the guard aims the request, it
     # does not neuter the verb.
     assert "st_user_secret_recovery_token" in posted["body"], posted
