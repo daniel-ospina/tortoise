@@ -606,8 +606,8 @@ kill_timeout = 30
   # State the delivered behaviour here, because this comment is what an operator
   # reads before deploying during a cap incident:
   #  * `projection_eviction.shed_target_mb` returns `None` when the org's excess
-  #    is larger than a single graph, and `build_production_make_room` then
-  #    short-circuits with `return False` — no deletes, "nothing to gain by
+  #    is at least as large as a single graph, and `build_production_make_room`
+  #    then short-circuits with `return False` — no deletes, "nothing to gain by
   #    sweeping it". On a MULTI-GRAPH org whose excess no one graph can absorb
   #    the write is therefore STILL REFUSED; that is the recorded production
   #    shape (#15914, OPEN — its four-graph drain is what closes it).
@@ -633,9 +633,9 @@ kill_timeout = 30
   # and only `clear_residency` / `rebuild_all` — a full projection rebuild —
   # restores COMPLETE coverage. On a partial graph an honestly-empty read is
   # reported `status: degraded` (`residency.apply_residency`), not `empty`, and
-  # every armed search response carries an additive `read_status["residency"]`.
-  # Reversal of the arming itself is a config revert; reversal of the
-  # declaration is the rebuild.
+  # every armed search response carries an additive TOP-LEVEL `residency` field
+  # (`hosted_api.py`: `response["residency"]`). Reversal of the arming itself
+  # is a config revert; reversal of the declaration is the rebuild.
   #
   # All five are non-secret versioned config declared `fly-toml-env` in
   # `.github/scripts/fly-managed-secrets.txt` so (a) a Fly secret of any of
