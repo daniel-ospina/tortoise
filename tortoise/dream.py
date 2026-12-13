@@ -1061,21 +1061,26 @@ class Dreamer:
             usage_count[cid] = int(cnt or 0)
             entity_sets[cid] = {str(x) for x in (eids or ()) if x}
 
-        vec_map: dict[str, list[float]] = dict(
-            getattr(self._sdk, "_concept_vectors", None) or {}
-        )
+        sdk_vecs = getattr(self._sdk, "_concept_vectors", None)
+        if sdk_vecs is None and hasattr(self._sdk, "__dict__"):
+            sdk_vecs = {}
+            self._sdk._concept_vectors = sdk_vecs
+        vec_map: dict[str, list[float]] = dict(sdk_vecs or {})
         if vectors:
             for cid, vec in vectors.items():
                 if vec:
                     vec_map[cid] = [float(x) for x in vec]
 
-        # Fill missing vectors fail-open via local embedder if available.
+        # Fill missing vectors fail-open via local embedder if available,
+        # persisting them on sdk._concept_vectors so subsequent writes reuse them.
         resolver = ConceptResolver(cache, in_memory_vectors=vec_map)
         for rec in live_concepts:
             if rec.id not in vec_map:
                 vec = resolver._embed(rec.pref_label)
                 if vec is not None:
                     vec_map[rec.id] = vec
+                    if isinstance(sdk_vecs, dict):
+                        sdk_vecs[rec.id] = vec
 
         ordered = sorted(
             live_concepts,
@@ -1163,6 +1168,8 @@ class Dreamer:
 
                     updated_survivor = cache.merge_concept(victim.id, survivor.id)
                     superseded_in_pass.add(victim.id)
+                    if isinstance(sdk_vecs, dict):
+                        sdk_vecs.pop(victim.id, None)
                     entity_sets[survivor.id] = (
                         entity_sets.get(survivor.id, set()) | entity_sets.get(victim.id, set())
                     )

@@ -17440,12 +17440,25 @@ class TortoiseSDK:
         """Journal EntityTagged / EntityUntagged edge events after the entity write lands."""
         if not sync_result or not sync_result.get("matched"):
             return
-        for cid in sync_result.get("added_cids") or ():
+        tag_labels_by_cid = sync_result.get("tag_labels_by_cid") or {}
+        added_cids = list(sync_result.get("added_cids") or ())
+        added_set = set(added_cids)
+        emit_cids = list(added_cids)
+        for cid in sync_result.get("alias_mapped_cids") or ():
+            if cid not in added_set:
+                added_set.add(cid)
+                emit_cids.append(cid)
+        for cid in emit_cids:
+            extra = {}
+            lbls = tag_labels_by_cid.get(cid)
+            if lbls:
+                extra["tag_labels"] = list(lbls)
             self._emit_event(
                 "EntityTagged",
                 entity_label=entity_label,
                 entity_id=entity_id,
                 concept_id=cid,
+                **extra,
             )
         for cid in sync_result.get("removed_cids") or ():
             self._emit_event(
@@ -34695,6 +34708,11 @@ class TortoiseSDK:
                 raise ValueError(
                     "search_knowledge(mode='tag') requires tag= — name the Tag "
                     "or Topic Concept whose entities to read")
+            if entity_type is not None and not isinstance(entity_type, str):
+                raise ValueError(
+                    f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+                    "expected one of: point, operator, object, subject, event, source, all"
+                )
             rows = self._query_points_by_tag(
                 tag, entity_type=entity_type, _record_reads=False,
             )
@@ -35495,6 +35513,11 @@ class TortoiseSDK:
         from .concept_cache import TOPIC_ENTITY_LABELS, _ro_query
 
         proj = self._get_proj()
+        if entity_type is not None and not isinstance(entity_type, str):
+            raise ValueError(
+                f"search_knowledge(mode='tag') unsupported entity_type {entity_type!r}; "
+                "expected one of: point, operator, object, subject, event, source, all"
+            )
         etype = (entity_type or "point").strip().lower()
         cids = self._resolve_filter_concept_ids(proj, str(tag))
 
@@ -60039,6 +60062,10 @@ class TortoiseSDK:
         # crash between the two is replay-healable; the append itself stays
         # best-effort (an append failure leaves the Document live-only, as the
         # Object/Subject/Event blocks already do — see KNOWN DEVIATIONS).
+        _ce_concept_map: dict | None = None
+        if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
+            _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(proj, props["tags"])
+            self._commit_skos_tag_events(proj, _ce_skos_events)
         if event_type == "DocumentCreated":
             self._journal_entity_event(event)
         # (#9419) ONE clock read for the whole Event write. This funnel folds
@@ -60062,10 +60089,6 @@ class TortoiseSDK:
         # Subject / Document / Source folds keep their pre-#9419 input dicts
         # byte-identical.
         _record_ts = None
-        _ce_concept_map: dict | None = None
-        if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
-            _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(proj, props["tags"])
-            self._commit_skos_tag_events(proj, _ce_skos_events)
         if label == "Event":
             from .ids import now_iso
             _record_ts = now_iso()
@@ -60218,8 +60241,16 @@ class TortoiseSDK:
         if props.get("managedBy"):
             proj.create_managed_by(canonical_id, props["managedBy"])
         if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
+            tag_entity_label = "Source" if label == "Document" else label
+            tag_entity_id = canonical_id
+            if event_type == "DocumentCreated":
+                from tortoise.source_identity import resolve_source
+
+                _resolved_doc = resolve_source(proj.g, id_val)
+                if _resolved_doc.exists and _resolved_doc.id:
+                    tag_entity_id = _resolved_doc.id
             self._sync_entity_tags(
-                proj, label, canonical_id, props["tags"],
+                proj, tag_entity_label, tag_entity_id, props["tags"],
                 emit=True, concept_map=_ce_concept_map,
             )
         entity = self._get_entity(canonical_id, _echo_written=dict(props))

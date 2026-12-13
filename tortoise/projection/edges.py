@@ -1976,9 +1976,42 @@ class _EdgeHandlers:
           any matching live ``:Concept`` in ``cs_core:topics`` or mints a
           deterministic ID via ``deterministic_concept_id("core:topics", norm)``
           (#3590 D9).
+        - Replay of #15782 journals consults ``_replay_tag_concept_hints`` when
+          *concept_map* is omitted so alias/proposal tags reuse the journaled Concept.
         - Zero orphan garbage collection (``#3856 OD-4``): untagged ``:Concept``
           nodes survive with their hierarchy, definitions, and ``altLabels`` intact.
         """
+        if concept_map is None:
+            hints_map = getattr(self, "_replay_tag_concept_hints", None)
+            if isinstance(hints_map, dict) and isinstance(tags, (list, tuple)):
+                pt_hints = hints_map.get(point_id)
+                if pt_hints:
+                    cur_seq = getattr(self, "_replay_seq", -1)
+                    derived: dict = {}
+                    for tag in tags:
+                        if not isinstance(tag, (str, int, float, bool)):
+                            continue
+                        lbl = str(tag).strip()
+                        if not lbl:
+                            continue
+                        lbl_l = lbl.lower()
+                        matches = [
+                            (et_seq, rec)
+                            for et_seq, r_lbl, rec in pt_hints
+                            if r_lbl == lbl or r_lbl.lower() == lbl_l
+                        ]
+                        if not matches:
+                            continue
+                        chosen = None
+                        if isinstance(cur_seq, int) and cur_seq >= 0:
+                            after = [m for m in matches if m[0] >= cur_seq]
+                            chosen = after[0][1] if after else matches[-1][1]
+                        else:
+                            chosen = matches[0][1]
+                        derived[tag] = chosen
+                        derived[lbl] = chosen
+                    if derived:
+                        concept_map = derived
         return self._sync_entity_tags(
             "Point",
             point_id,
@@ -2038,6 +2071,9 @@ class _EdgeHandlers:
 
         wanted_cids: list[str] = []
         wanted_cid_set: set[str] = set()
+        tag_labels_by_cid: dict[str, list[str]] = {}
+        alias_mapped_cids: list[str] = []
+        alias_mapped_set: set[str] = set()
 
         for tag in tags:
             if not isinstance(tag, (str, int, float, bool)):
@@ -2051,6 +2087,7 @@ class _EdgeHandlers:
             norm_slug = normalize_tag_name(tag)
             if not pref_label or not norm_slug:
                 continue
+            raw_lower = pref_label.lower()
 
             rec = None
             if concept_map is not None:
@@ -2067,21 +2104,63 @@ class _EdgeHandlers:
                 alt_labels = list(rec.alt_labels)
                 status = rec.status
                 origin = rec.origin
+                known_lbls = {
+                    str(c_pref or "").strip().lower(),
+                    *(str(a or "").strip().lower() for a in alt_labels if isinstance(a, str)),
+                }
+                if raw_lower not in known_lbls and norm_slug != slug and cid not in alias_mapped_set:
+                    alias_mapped_set.add(cid)
+                    alias_mapped_cids.append(cid)
             else:
-                # Replay / legacy fallback: reuse existing live or draft Concept in core:topics by
-                # label/altLabel (preferring live over draft), or mint deterministic ID (#3590 D9).
+                # Replay / legacy fallback: reuse existing live/draft/superseded Concept in
+                # core:topics by slug/prefLabel/altLabel, or mint deterministic ID (#3590 D9).
                 found = _ro_q(
                     "MATCH (c:Concept {schemeId:$scheme_id}) "
-                    "WHERE coalesce(c.status, 'live') IN ['live', 'draft'] "
+                    "WHERE coalesce(c.status, 'live') IN ['live', 'draft', 'superseded'] "
                     "AND (c.slug = $norm OR toLower(c.prefLabel) = $norm "
-                    "OR $norm IN [a IN coalesce(c.altLabels, []) | toLower(a)]) "
+                    "OR toLower(c.prefLabel) = $raw_lower "
+                    "OR $norm IN [a IN coalesce(c.altLabels, []) | toLower(a)] "
+                    "OR $raw_lower IN [a IN coalesce(c.altLabels, []) | toLower(a)]) "
                     "RETURN c.id, c.slug, c.prefLabel, c.altLabels, c.status, c.origin "
-                    "ORDER BY CASE WHEN coalesce(c.status, 'live') = 'live' THEN 0 ELSE 1 END, c.id "
+                    "ORDER BY CASE coalesce(c.status, 'live') "
+                    "  WHEN 'live' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, "
+                    "  CASE WHEN c.slug = $norm THEN 0 ELSE 1 END, "
+                    "  c.id "
                     "LIMIT 1",
-                    params={"scheme_id": DEFAULT_TOPIC_SCHEME_ID, "norm": norm_slug},
+                    params={
+                        "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                        "norm": norm_slug,
+                        "raw_lower": raw_lower,
+                    },
                 ).result_set
                 if found:
                     cid, slug, c_pref, alts_raw, status, origin = found[0]
+                    if status == "superseded":
+                        seen_sup = {cid}
+                        cur_cid = cid
+                        for _ in range(10):
+                            srow = _ro_q(
+                                "MATCH (c:Concept {id:$cid}) "
+                                "RETURN c.id, c.slug, c.prefLabel, c.altLabels, "
+                                "c.status, c.origin, c.supersededBy",
+                                params={"cid": cur_cid},
+                            ).result_set
+                            if not srow:
+                                break
+                            s_cid, s_slug, s_pref, s_alts, s_st, s_orig, s_by = srow[0]
+                            cid, slug, c_pref, alts_raw, status, origin = (
+                                s_cid, s_slug, s_pref, s_alts, s_st, s_orig
+                            )
+                            if (
+                                s_st == "superseded"
+                                and isinstance(s_by, str)
+                                and s_by
+                                and s_by not in seen_sup
+                            ):
+                                seen_sup.add(s_by)
+                                cur_cid = s_by
+                            else:
+                                break
                     alt_labels = list(alts_raw) if isinstance(alts_raw, (list, tuple)) else []
                     scheme_id = DEFAULT_TOPIC_SCHEME_ID
                     scheme_slug = DEFAULT_TOPIC_SCHEME_SLUG
@@ -2094,6 +2173,10 @@ class _EdgeHandlers:
                     alt_labels = []
                     status = "live"
                     origin = "runtime"
+
+            lbls_for_cid = tag_labels_by_cid.setdefault(cid, [])
+            if pref_label not in lbls_for_cid:
+                lbls_for_cid.append(pref_label)
 
             self.g.query(
                 entity_match
@@ -2151,6 +2234,8 @@ class _EdgeHandlers:
             "wanted_cids": wanted_cids,
             "added_cids": added_cids,
             "removed_cids": removed_cids,
+            "tag_labels_by_cid": tag_labels_by_cid,
+            "alias_mapped_cids": alias_mapped_cids,
         }
 
     #: The cascading name path's label/rel order — Subject → Object → Event →
@@ -3654,6 +3739,42 @@ class _EdgeHandlers:
             {"eid": entity_id, "cid": resolved_cid},
         )
         matched = int(r.result_set[0][0]) if r.result_set else 0
+        # Reconcile speculative deterministic placeholder Concept minted when apply()
+        # processed PointAdded/PointRevised before this EntityTagged arrived (#15782).
+        raw_labels = ev.get("tag_labels") or ev.get("tagLabels") or ev.get("tag_label") or ev.get("tagLabel")
+        labels_list: list[str] = []
+        if isinstance(raw_labels, str) and raw_labels.strip():
+            labels_list = [raw_labels.strip()]
+        elif isinstance(raw_labels, (list, tuple)):
+            labels_list = [str(x).strip() for x in raw_labels if isinstance(x, str) and x.strip()]
+        if labels_list and matched > 0:
+            from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_SLUG
+            from tortoise.ids import deterministic_concept_id, normalize_tag_name
+
+            for lbl in labels_list:
+                norm_lbl = normalize_tag_name(lbl)
+                if not norm_lbl:
+                    continue
+                det_cid = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, norm_lbl)
+                if not det_cid or det_cid == resolved_cid:
+                    continue
+                self._exec_skos_cypher(
+                    self.g,
+                    src_match
+                    + "MATCH (e)-[r:TAGGED]->(det:Concept {id:$det_cid}) "
+                    + "WHERE coalesce(det.origin, 'runtime') = 'runtime' "
+                    + "AND coalesce(det.definition, '') = '' "
+                    + "AND coalesce(det.scopeNote, '') = '' "
+                    + "AND size(coalesce(det.altLabels, [])) = 0 "
+                    + "AND NOT (det)-[:BROADER]-() "
+                    + "AND NOT (det)-[:RELATED]-() "
+                    + "AND NOT (det)-[:EXACT_MATCH]-() "
+                    + "DELETE r "
+                    + "WITH det "
+                    + "WHERE NOT (det)<-[:TAGGED]-() "
+                    + "DELETE det",
+                    {"eid": entity_id, "det_cid": det_cid},
+                )
         return (1, "ok") if matched > 0 else (0, "absent")
 
     def _fold_entity_untagged(self, ev: dict) -> tuple[int, str]:

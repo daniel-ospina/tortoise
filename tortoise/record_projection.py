@@ -7773,6 +7773,7 @@ def _skos_mutation_statements(
             "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
             "entity_label", "entityLabel", "entity_id", "entityId",
             "concept_id", "conceptId",
+            "tag_label", "tagLabel", "tag_labels", "tagLabels",
         }
         tail = {k: v for k, v in record.items() if k not in known}
         return [Statement(

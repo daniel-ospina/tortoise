@@ -1196,3 +1196,214 @@ def test_merge_repoints_skos_edges_scope_note_retry_events_and_dream_error(tmp_p
         assert dreamer._last_topic_consolidation == {"error": "boom", "candidates": 0, "merged": 0}
     finally:
         sdk.close()
+
+
+def test_document_entity_tagging_and_mode_tag_entity_type_guard(tmp_path):
+    """[P1] Document -> Source tagging + journal order; [P3] search_knowledge(mode='tag') entity_type guard."""
+    log_path = str(tmp_path / "events.jsonl")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "g"), event_log_path=log_path)
+    try:
+        doc_res = sdk.create_entity(
+            "document", "Architecture Spec",
+            documentKind="spec", tags=["doc-topic"], session_id="sess-doc",
+        )
+        doc_id = doc_res["node"]["id"]
+        doc2 = sdk._create_document(
+            "Runbook", "spec", tags=["doc-topic-2"], session_id="sess-doc",
+        )
+        doc2_id = doc2["id"]
+        proj = sdk._get_proj()
+        assert proj.g.ro_query(
+            "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept {prefLabel:'doc-topic'}) RETURN count(c)",
+            params={"id": doc_id},
+        ).result_set[0][0] == 1
+        assert proj.g.ro_query(
+            "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept {prefLabel:'doc-topic-2'}) RETURN count(c)",
+            params={"id": doc2_id},
+        ).result_set[0][0] == 1
+
+        # ConceptCreated must precede DocumentCreated in the JSONL journal.
+        with open(log_path, encoding="utf-8") as fh:
+            evs = [json.loads(line) for line in fh if line.strip()]
+        types_order = [e.get("type") for e in evs]
+        assert types_order.index("ConceptCreated") < types_order.index("DocumentCreated")
+
+        # update_knowledge on Source/Document updates TAGGED edges cleanly.
+        sdk.update_knowledge(doc_id, tags=["doc-topic-3"])
+        assert [r[0] for r in proj.g.ro_query(
+            "MATCH (s:Source {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel ORDER BY c.prefLabel",
+            params={"id": doc_id},
+        ).result_set] == ["doc-topic-3"]
+
+        # [P3] Non-string entity_type on mode='tag' returns structured ValueError (not AttributeError).
+        with pytest.raises(ValueError, match="unsupported entity_type"):
+            sdk.search_knowledge(mode="tag", tag="doc-topic-3", entity_type=123)
+        with pytest.raises(ValueError, match="unsupported entity_type"):
+            sdk._query_points_by_tag("doc-topic-3", entity_type=["source"])
+    finally:
+        sdk.close()
+
+
+def test_governed_proposal_alias_and_superseded_three_arm_replay_parity(tmp_path, monkeypatch):
+    """[P1] proposal_alias (no altLabel edit) + superseded tag writes match across apply/rebuild/rebuild_all."""
+    from tortoise.concept_cache import (
+        DEFAULT_TOPIC_SCHEME_ID,
+        DEFAULT_TOPIC_SCHEME_SLUG,
+        ConceptCache,
+    )
+    from tortoise.dream import Dreamer
+    from tortoise.ids import deterministic_concept_id, normalize_tag_name
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _live_write_scope, _replay_write_scope
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_path = str(log_dir / "events.jsonl")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "live"), event_log_path=log_path)
+    try:
+        proj = sdk._get_proj()
+        # Seed a governed scheme with an existing anchor Concept "Authentication" and a superseded one.
+        with _live_write_scope("test_seed"):
+            proj.apply({
+                "type": "ConceptSchemeUpserted",
+                "id": DEFAULT_TOPIC_SCHEME_ID,
+                "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "role": "topic",
+                "governance_mode": "governed",
+                "title": "Topics",
+            })
+        sdk._emit_event(
+            "ConceptSchemeUpserted",
+            id=DEFAULT_TOPIC_SCHEME_ID,
+            slug=DEFAULT_TOPIC_SCHEME_SLUG,
+            role="topic",
+            governance_mode="governed",
+            title="Topics",
+        )
+        auth_ev = {
+            "type": "ConceptCreated",
+            "id": "cpt_anchor_auth",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "authentication",
+            "pref_label": "Authentication",
+            "alt_labels": [],
+            "status": "live",
+            "origin": "core",
+        }
+        old_ev = {
+            "type": "ConceptCreated",
+            "id": "cpt_old_legacy_auth",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "legacy-oauth",
+            "pref_label": "Legacy OAuth",
+            "alt_labels": [],
+            "status": "live",
+            "origin": "runtime",
+        }
+        sup_ev = {
+            "type": "ConceptSuperseded",
+            "id": "cpt_old_legacy_auth",
+            "superseded_by": "cpt_anchor_auth",
+        }
+        with _live_write_scope("test_seed"):
+            for ev in (auth_ev, old_ev, sup_ev):
+                proj.apply(ev)
+                sdk._emit_event(ev["type"], **{k: v for k, v in ev.items() if k != "type"})
+
+        # Embedder places "AuthN" >= 0.94 close to "Authentication" so governed mode returns proposal_alias
+        # without adding "AuthN" to altLabels.
+        sdk._concept_vectors = {"cpt_anchor_auth": [1.0, 0.0, 0.0]}
+
+        def _fake_embed(_self, text: str, context: str | None = None):
+            norm = normalize_tag_name(text)
+            if norm in ("authn", "authentication"):
+                return [0.99, 0.14, 0.0]
+            if norm == "ml":
+                return [0.0, 1.0, 0.0]
+            return [0.0, 0.0, 1.0]
+
+        monkeypatch.setattr("tortoise.concept_resolver.ConceptResolver._embed", _fake_embed)
+
+        # Create point with proposal_alias ("AuthN" -> cpt_anchor_auth, NO altLabel mutation).
+        p1 = sdk._create_point("statement", "Auth claim", tags=["AuthN"])
+        # Create point with "Authentication", then update adding "AuthN" alongside superseded "Legacy OAuth".
+        p2 = sdk._create_point("statement", "ML + Auth", tags=["Authentication"])
+        sdk._update_point(p2["id"], tags=["Authentication", "AuthN", "Legacy OAuth"])
+
+        phantom_det_id = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, normalize_tag_name("AuthN"))
+        assert proj.g.ro_query(
+            "MATCH (c:Concept {id:$cid}) RETURN count(c)", params={"cid": phantom_det_id},
+        ).result_set[0][0] == 0
+
+        def _snapshot_graph(g):
+            edges = g.ro_query(
+                "MATCH (p:Point)-[:TAGGED]->(c:Concept) "
+                "RETURN p.id, c.id ORDER BY p.id, c.id"
+            ).result_set
+            cids = [r[0] for r in g.ro_query("MATCH (c:Concept) RETURN c.id ORDER BY c.id").result_set]
+            return ([tuple(r) for r in edges], cids)
+
+        live_state = _snapshot_graph(proj.g)
+        assert (p1["id"], "cpt_anchor_auth") in live_state[0]
+        assert (p2["id"], "cpt_anchor_auth") in live_state[0]
+        assert phantom_det_id not in live_state[1]
+
+        # Arm 1: chronological apply() event-by-event.
+        with open(log_path, encoding="utf-8") as fh:
+            events = [json.loads(line) for line in fh if line.strip()]
+        p_apply = FalkorProjection(path=str(tmp_path / "apply_g"))
+        try:
+            with _replay_write_scope():
+                for ev in events:
+                    p_apply.apply(ev)
+            assert _snapshot_graph(p_apply.g) == live_state
+        finally:
+            p_apply.close()
+
+        # Arm 2: rebuild(EventLog).
+        p_reb = FalkorProjection(path=str(tmp_path / "reb_g"))
+        try:
+            p_reb.rebuild(EventLog(log_path), confirm_destructive=True)
+            assert _snapshot_graph(p_reb.g) == live_state
+        finally:
+            p_reb.close()
+
+        # Arm 3: rebuild_all(log_dir).
+        p_all = FalkorProjection(path=str(tmp_path / "all_g"))
+        try:
+            p_all.rebuild_all(str(log_dir), confirm_destructive=True)
+            assert _snapshot_graph(p_all.g) == live_state
+        finally:
+            p_all.close()
+
+        # [P3] Dreamer.consolidate_topics persists embedded vectors into sdk._concept_vectors.
+        sdk._concept_vectors = {}
+        with _live_write_scope("test_seed"):
+            proj.apply({
+                "type": "ConceptSchemeUpserted",
+                "id": DEFAULT_TOPIC_SCHEME_ID,
+                "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "role": "topic",
+                "governance_mode": "open",
+                "title": "Topics",
+            })
+            proj.apply({
+                "type": "ConceptCreated",
+                "id": "cpt_embed_cache_check",
+                "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "slug": "ml",
+                "pref_label": "ML",
+                "alt_labels": [],
+                "status": "live",
+                "origin": "runtime",
+            })
+        dreamer = Dreamer(sdk)
+        dreamer.consolidate_topics()
+        assert "cpt_embed_cache_check" in sdk._concept_vectors
+        assert sdk._concept_vectors["cpt_embed_cache_check"] == [0.0, 1.0, 0.0]
+        assert ConceptCache.load_from_graph(proj.g).get_concept("cpt_embed_cache_check") is not None
+    finally:
+        sdk.close()

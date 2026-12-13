@@ -656,6 +656,8 @@ def _clears_replay_anchors(fn):
             self._replay_mint_seq = None
             self._replay_session_mint_seq = None
             self._replay_session_deleted_seq = None
+            self._replay_tag_concept_hints = None
+            self._replay_seq = -1
     return wrapper
 
 
@@ -12266,6 +12268,8 @@ _REPLAY_SESSION_MINT_SEQ: ContextVar[dict[str, int] | None] = ContextVar(
 _REPLAY_SESSION_DELETED_SEQ: ContextVar[dict[str, int] | None] = ContextVar(
     "tortoise_replay_session_deletes", default=None)
 _REPLAY_SEQ: ContextVar[int] = ContextVar("tortoise_replay_seq", default=-1)
+_REPLAY_TAG_CONCEPT_HINTS: ContextVar[dict[str, list[tuple[int, str, Any]]] | None] = ContextVar(
+    "tortoise_replay_tag_concept_hints", default=None)
 
 
 class FalkorProjection(
@@ -12429,6 +12433,117 @@ class FalkorProjection(
     @_replay_session_deleted_seq.setter
     def _replay_session_deleted_seq(self, value: dict[str, int] | None) -> None:
         _REPLAY_SESSION_DELETED_SEQ.set(value)
+
+    @property
+    def _replay_tag_concept_hints(self) -> dict[str, list[tuple[int, str, Any]]] | None:
+        return _REPLAY_TAG_CONCEPT_HINTS.get()
+
+    @_replay_tag_concept_hints.setter
+    def _replay_tag_concept_hints(
+        self, value: dict[str, list[tuple[int, str, Any]]] | None
+    ) -> None:
+        _REPLAY_TAG_CONCEPT_HINTS.set(value)
+
+    def _build_replay_tag_concept_hints(
+        self, events: list[dict]
+    ) -> dict[str, list[tuple[int, str, Any]]]:
+        """Pre-index Point ``EntityTagged(tag_labels=...)`` hints for replay parity (#15782)."""
+        from tortoise.concept_cache import (
+            DEFAULT_TOPIC_SCHEME_ID,
+            DEFAULT_TOPIC_SCHEME_SLUG,
+            ConceptRecord,
+        )
+        from tortoise.ids import normalize_tag_name
+
+        concepts_meta: dict[str, dict] = {}
+        raw_tagged: list[tuple[int, str, str, str]] = []
+        for seq, raw_ev in enumerate(events):
+            if not isinstance(raw_ev, dict):
+                continue
+            ev = self._norm(raw_ev)
+            t = ev.get("type")
+            if t == "ConceptCreated":
+                cid = ev.get("id")
+                if isinstance(cid, str) and cid:
+                    alts = ev.get("alt_labels", ev.get("altLabels"))
+                    concepts_meta[cid] = {
+                        "id": cid,
+                        "scheme_id": ev.get("scheme_id") or ev.get("schemeId") or DEFAULT_TOPIC_SCHEME_ID,
+                        "scheme_role": ev.get("scheme_role") or ev.get("schemeRole") or "topic",
+                        "scheme_slug": ev.get("scheme_slug") or ev.get("schemeSlug") or DEFAULT_TOPIC_SCHEME_SLUG,
+                        "slug": ev.get("slug") or normalize_tag_name(ev.get("pref_label") or ev.get("prefLabel") or cid),
+                        "pref_label": ev.get("pref_label") or ev.get("prefLabel") or cid,
+                        "alt_labels": (
+                            tuple(str(a) for a in alts if isinstance(a, str))
+                            if isinstance(alts, (list, tuple)) else ()
+                        ),
+                        "status": ev.get("status") or "live",
+                        "origin": ev.get("origin") or "runtime",
+                    }
+            elif t == "ConceptUpdated":
+                cid = ev.get("id")
+                if isinstance(cid, str) and cid in concepts_meta:
+                    meta = concepts_meta[cid]
+                    if ev.get("pref_label") or ev.get("prefLabel"):
+                        meta["pref_label"] = ev.get("pref_label") or ev.get("prefLabel")
+                    if "alt_labels" in ev or "altLabels" in ev:
+                        alts = ev.get("alt_labels", ev.get("altLabels"))
+                        meta["alt_labels"] = (
+                            tuple(str(a) for a in alts if isinstance(a, str))
+                            if isinstance(alts, (list, tuple)) else ()
+                        )
+                    if ev.get("status"):
+                        meta["status"] = ev["status"]
+            elif t == "EntityTagged":
+                elbl = ev.get("entity_label") or ev.get("entityLabel")
+                eid = ev.get("entity_id") or ev.get("entityId")
+                cid = ev.get("concept_id") or ev.get("conceptId")
+                raw_lbls = (
+                    ev.get("tag_labels") or ev.get("tagLabels")
+                    or ev.get("tag_label") or ev.get("tagLabel")
+                )
+                lbls: list[str] = []
+                if isinstance(raw_lbls, str) and raw_lbls.strip():
+                    lbls = [raw_lbls.strip()]
+                elif isinstance(raw_lbls, (list, tuple)):
+                    lbls = [
+                        str(x).strip()
+                        for x in raw_lbls
+                        if isinstance(x, (str, int, float, bool)) and str(x).strip()
+                    ]
+                if elbl == "Point" and isinstance(eid, str) and isinstance(cid, str) and lbls:
+                    for lbl in lbls:
+                        raw_tagged.append((seq, eid, cid, lbl))
+
+        hints: dict[str, list[tuple[int, str, Any]]] = {}
+        for seq, eid, cid, lbl in raw_tagged:
+            meta = concepts_meta.get(cid)
+            if meta is not None:
+                rec = ConceptRecord(
+                    id=meta["id"],
+                    scheme_id=meta["scheme_id"],
+                    scheme_role=meta["scheme_role"],
+                    scheme_slug=meta["scheme_slug"],
+                    slug=meta["slug"],
+                    pref_label=meta["pref_label"],
+                    alt_labels=meta["alt_labels"],
+                    status=meta["status"],
+                    origin=meta["origin"],
+                )
+            else:
+                rec = ConceptRecord(
+                    id=cid,
+                    scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                    scheme_role="topic",
+                    scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
+                    slug=normalize_tag_name(lbl) or cid,
+                    pref_label=lbl,
+                    alt_labels=(),
+                    status="live",
+                    origin="runtime",
+                )
+            hints.setdefault(eid, []).append((seq, lbl, rec))
+        return hints
 
     def __init__(self, path: str | None = None, *,
                  host: str | None = None,
@@ -12815,6 +12930,7 @@ class FalkorProjection(
         # record re-materialises the node (a fresh incarnation has no edge to
         # the pre-delete point). ``None`` outside a replay.
         self._replay_session_deleted_seq: dict[str, int] | None = None
+        self._replay_tag_concept_hints: dict[str, list[tuple[int, str, Any]]] | None = None
         # #5119: `_vector_index_api` MUST exist before the health check below.
         # Recovery replays the journal through `apply()` -> `_upsert_point_props`,
         # which reads `self.required_embedding_dim` to guard a journalled
@@ -14878,6 +14994,7 @@ class FalkorProjection(
         with _replay_write_scope():
             self._replay_log(log, confirm_destructive=confirm_destructive)
 
+    @_clears_replay_anchors
     def _replay_log(self, log, *, confirm_destructive: bool = False) -> None:
         """Wipe the graph and replay one EventLog. DESTRUCTIVE.
 
@@ -15010,7 +15127,9 @@ class FalkorProjection(
         # Buffer the endpoints and re-apply them after the pass — the same
         # forward-reference treatment ``EntityLinked`` gets below.
         deferred_corrects: list[tuple[int, str, str]] = []
+        self._replay_tag_concept_hints = self._build_replay_tag_concept_hints(events)
         for seq, ev in enumerate(events):
+            self._replay_seq = seq
             if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
                 entity_link_events.append((seq, ev))
                 continue
@@ -17231,6 +17350,7 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        self._replay_tag_concept_hints = self._build_replay_tag_concept_hints(events)
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
