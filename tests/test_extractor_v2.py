@@ -8307,9 +8307,14 @@ class TestCompactReferenceClosure:
         `test_declared_endpoints_absent_from_the_brief_are_known` so the
         qualification cannot silently grow. Without that pairing, "zero" reads
         as a claim about all declared relations, which would be false (measured:
-        `marketing:content → marketing:keyword` and
-        `agent-ops:rule → agent-ops:rationale` are half-offered on any story that
-        selects their namespace, and always were — pre-existing, not this fix's).
+        `marketing:content → marketing:keyword` is half-offered on any story that
+        selects its namespace, and always was — pre-existing, not this fix's. The
+        third pair this docstring used to name, `agent-ops:rule →
+        agent-ops:rationale`, LEFT the population in #14936 when `rule` became a
+        core kind — the pair is `core:rule → agent-ops:rationale`, and the helper
+        drops any relation with a `core:` endpoint, so it can never be the missing
+        half. Stated here because the sibling docstring 150 lines down already says
+        so: one file must not hold two answers for one measurement).
 
         Reads the pairings off the BRIEF (`pack_refs`), not off a second YAML
         parse, so it cannot drift from what the selector actually consumes.

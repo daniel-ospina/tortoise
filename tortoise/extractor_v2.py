@@ -1244,13 +1244,23 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
         # a `dev:` trigger the brief cannot offer, passed the test above, and
         # returned NOTHING where main returned the brief's 19 kinds (measured).
         # `installed_ns is None` = no gate, so the offerable set is the catalogue
-        # union — the same answer there, since every shipped namespace is
-        # installed.
+        # trigger table — correct on the ungated default path, where every shipped
+        # namespace is installed. ⛔ Residual, stated rather than papered over: an
+        # UNGATED master carrying a SUBSET `pack_kinds` (no `_installed_namespaces`,
+        # which no production caller builds — `_render_master_compact` always passes
+        # `_installed_pack_ns(master)`) would still read a story against the whole
+        # table and could return nothing where it should return the brief's kinds.
+        # A `|=` union of `pack_kinds`' own namespaces looks like it covers that and
+        # does NOT: it is provably inert on every CONSISTENT input (a namespace in
+        # `pack_kinds` either has no trigger row — so it is selected unconditionally
+        # and this branch is never reached — or its row is already in the offerable
+        # set), measured 0 of 371 word×brief combinations. It was removed rather
+        # than left advertising a case it cannot serve; the real fix for that shape
+        # is to supply `installed_ns`, not to infer it from a lossy section (#5163).
         matched_ns = {ns for ns, triggers in _PACK_TRIGGERS.items()
                       if any(t in low for t in triggers)}
         offerable_ns = set(_PACK_TRIGGERS if installed_ns is None
                            else installed_ns)
-        offerable_ns |= {k.split(":")[0] + ":" for k in pack_kinds}
         if not (matched_ns & offerable_ns):
             return dict(pack_kinds)  # nothing THIS brief offers matched → all (safe)
         return selected
