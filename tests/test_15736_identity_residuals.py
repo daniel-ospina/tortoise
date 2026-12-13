@@ -133,35 +133,36 @@ def test_rename_and_rebuild_invariance(sdk_env):
     assert stub_key("aboutEvent", {"id": ev_id, "name": "Renamed Event"}) == ("Event", ev_id)
     assert stub_key("aboutPoint", {"id": p_target}) == ("Point", p_target)
     assert stub_key("aboutSubject", {}) is None
+    assert stub_key("aboutSubject", {"id": 42, "name": "Acme"}) == ("Subject", "Acme")
 
 
-def test_8919_on_match_name_sync_models_and_legacy_subject_stub(sdk_env):
-    """#8919: id-keyed ON MATCH updates name across graph and both read-side
-    carrier models; #8398 legacy Subject stub MERGE keys on `id`."""
+def test_12047_on_match_preserves_survivor_and_legacy_subject_stub(sdk_env):
+    """#12047 F-A: id-keyed ON MATCH preserves existing survivor name across both
+    graph and read-side carrier models; #8398 legacy Subject stub MERGE keys on `id`."""
     sdk, _, _ = sdk_env
     proj = sdk._get_proj()
 
     events = [
-        {"type": "ObjectRegistered", "id": "obj-8919", "name": "Alpha", "objectKind": "org"},
-        {"type": "EntityMutated", "label": "Object", "id": "obj-8919",
+        {"type": "ObjectRegistered", "id": "obj-12047", "name": "Alpha", "objectKind": "org"},
+        {"type": "EntityMutated", "label": "Object", "id": "obj-12047",
          "op": "rename", "state": {"name": "Beta"}},
-        {"type": "ObjectRegistered", "id": "obj-8919", "name": "Alpha", "objectKind": "org"},
-        {"type": "SubjectAdded", "id": "sub-8919", "name": "Alice", "subjectKind": "person"},
-        {"type": "EntityMutated", "label": "Subject", "id": "sub-8919",
+        {"type": "ObjectRegistered", "id": "obj-12047", "name": "Alpha", "objectKind": "org"},
+        {"type": "SubjectAdded", "id": "sub-12047", "name": "Alice", "subjectKind": "person"},
+        {"type": "EntityMutated", "label": "Subject", "id": "sub-12047",
          "op": "rename", "state": {"name": "Alicia"}},
-        {"type": "SubjectAdded", "id": "sub-8919", "name": "Alice", "subjectKind": "person"},
+        {"type": "SubjectAdded", "id": "sub-12047", "name": "Alice", "subjectKind": "person"},
     ]
     with _replay_write_scope():
         for ev in events:
             proj.apply(ev)
 
-    assert _ro(sdk, "MATCH (o:Object {id:'obj-8919'}) RETURN o.name") == [["Alpha"]]
-    assert _ro(sdk, "MATCH (s:Subject {id:'sub-8919'}) RETURN s.name") == [["Alice"]]
+    assert _ro(sdk, "MATCH (o:Object {id:'obj-12047'}) RETURN o.name") == [["Beta"]]
+    assert _ro(sdk, "MATCH (s:Subject {id:'sub-12047'}) RETURN s.name") == [["Alicia"]]
 
-    # Read-side surviving-key carrier tracks the id under the updated name
+    # Read-side surviving-key carrier preserves the renamed name across re-registration
     surviving_ids, surviving_names = journal_object_surviving_keys(events)
-    assert "obj-8919" in surviving_ids
-    assert "Alpha" in surviving_names and "Beta" not in surviving_names
+    assert "obj-12047" in surviving_ids
+    assert "Beta" in surviving_names and "Alpha" not in surviving_names
 
     # Legacy Subject stub replay uses MERGE (s:Subject {id:$id}): pre-existing
     # node with id='Legacy Stub' and a different name is matched by id (not
@@ -185,6 +186,31 @@ def test_8919_on_match_name_sync_models_and_legacy_subject_stub(sdk_env):
     assert _ro(sdk, "MATCH (s:Subject {id:'Fresh Legacy Stub'}) RETURN s.name, s.subjectKind") == [
         ["Fresh Legacy Stub", "other"]
     ]
+
+
+def test_12047_fa_approve_merge_survives_alias_reregistration(sdk_env):
+    """#12047 F-A: re-registering a merged-away alias via EventAPI or SDK never
+    clobbers the survivor's stored `name` or `canonical_name`."""
+    from tortoise.api import EventAPI
+
+    sdk, _, _ = sdk_env
+    acme_id = sdk.create_entity("subject", "Acme Holdings", props={"subjectKind": "org"})["node"]["id"]
+    team_id = sdk.create_entity("subject", "the team", props={"subjectKind": "org"})["node"]["id"]
+    merged = sdk.approve_merge(team_id, action="merge", target_id=acme_id)
+    assert merged["survived_id"] == acme_id
+
+    api = EventAPI(sdk._get_event_log(), initiated_by="user", projection=sdk._get_proj())
+    alias_sid = api.add_subject("the team")
+    assert alias_sid == acme_id
+    sdk_alias = sdk.create_entity("subject", "the team")["node"]["id"]
+    assert sdk_alias == acme_id
+
+    rows = _ro(sdk, "MATCH (s:Subject {id:$id}) RETURN s.name, s.canonical_name", id=acme_id)
+    assert rows == [["Acme Holdings", "acme holdings"]]
+
+    resolved = sdk.create_entity("subject", "Acme Holdings")["node"]["id"]
+    assert resolved == acme_id
+    assert _ro(sdk, "MATCH (s:Subject) RETURN count(s)") == [[2]]
 
 
 def _combine_parts(parts_list: list[list[str]]) -> list[str]:

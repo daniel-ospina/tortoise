@@ -64009,21 +64009,11 @@ class TortoiseSDK:
                 if _holder_id is not None:
                     from .entity_resolver import refuse_role_self_edge
                     refuse_role_self_edge(_holder_id, _subject_id)
-                _record_name = name
-                if not _subject_created and _server_id is None:
-                    _existing_rows = self._get_proj().g.ro_query(
-                        "MATCH (s:Subject {id:$id}) RETURN s.name LIMIT 1",
-                        params={"id": _subject_id},
-                    ).result_set
-                    if (_existing_rows and isinstance(_existing_rows[0][0], str)
-                            and _existing_rows[0][0].strip()):
-                        _record_name = _existing_rows[0][0]
                 node = self._create_entity(
                     "Subject",
                     _subject_id,
                     _entity_door_props(
-                        "subjectKind", _record_name,
-                        _with_folded_entity_name(_record_name, props)),
+                        "subjectKind", name, _with_folded_entity_name(name, props)),
                     "SubjectAdded", is_episodic=is_episodic)
             if _role_holder is not None:
                 # #12047: PRODUCE the edge. Declared, never inferred: the holder
@@ -64139,20 +64129,10 @@ class TortoiseSDK:
                         props, door="create_entity(type='object')",
                         target=name,
                         lands=_np_lands)
-                _record_name = name
-                if not _obj_created and _server_id is None:
-                    _existing_rows = self._get_proj().g.ro_query(
-                        "MATCH (o:Object {id:$id}) RETURN o.name LIMIT 1",
-                        params={"id": _obj_target},
-                    ).result_set
-                    if (_existing_rows and isinstance(_existing_rows[0][0], str)
-                            and _existing_rows[0][0].strip()):
-                        _record_name = _existing_rows[0][0]
                 node = self._create_entity(
                     "Object", _obj_target,
                     _entity_door_props(
-                        "objectKind", _record_name,
-                        _with_folded_entity_name(_record_name, props)),
+                        "objectKind", name, _with_folded_entity_name(name, props)),
                     "ObjectRegistered", is_episodic=is_episodic,
                     _status_lands=_status_lands)
         elif t == "event":

@@ -10116,15 +10116,7 @@ def journal_epistemic_existence(events) -> dict:
                     # nothing moves; otherwise it creates exactly ONE node. The
                     # #8864 dual-key branch this replaces existed only because a
                     # NAME-DERIVED id made several carriers share one name.
-                    matches = list(by_id.get((label, eid), ()))
-                    if matches:
-                        # #8919: id-keyed ON MATCH updates `name` in place, so
-                        # re-index `by_name` on the tracked node(s) too.
-                        for node in matches:
-                            if node.name != name:
-                                _reindex(label, node, by_name, node.name, name)
-                                node.name = name
-                    else:
+                    if not by_id.get((label, eid)):
                         was_live = _id_live(label, eid)
                         _track(label, _Node(eid, eid, name))
                         _note_presence(label, eid, seq, was_live)
@@ -10404,11 +10396,13 @@ def journal_object_surviving_keys(
             # `consistency._fold_journal_entities` already carries the same
             # add-never-evict rule for its own carrier index; this is the third
             # model of one fold and it must agree with them.
-            old = id_to_name.get(oid)
-            if old is not None and old != name:
-                _drop_carrier(old, oid)
-            name_to_ids.setdefault(name, set()).add(oid)
-            id_to_name[oid] = name
+            # #12047 F-A: `_upsert_object` fills `o.name` only when absent
+            # (`coalesce(o.name, $name)`), so a re-registration or alias mention
+            # carrying an existing `oid` never re-keys `id_to_name` off a
+            # renamed/merged survivor; only `EntityMutated(op="rename")` moves it.
+            if oid not in id_to_name:
+                name_to_ids.setdefault(name, set()).add(oid)
+                id_to_name[oid] = name
         elif t == "EventRecorded":
             # #3590: `_event_plain_merge` no longer MINTS Object/Subject name
             # stubs for a mention — the fold RESOLVES the name and, when it
@@ -23249,7 +23243,10 @@ class FalkorProjection(
         correct for every node that already has an `id`. The watermark is set
         ONLY on success, so a failed pass simply retries on the next
         construction — an error is logged naming the duplicate risk, never
-        swallowed into a false success.
+        swallowed into a false success. When colliding `:Event` canonical IDs are
+        detected, the ``logger.error`` naming those skipped IDs fires once on
+        the first open before ``_EVENT_ID_HEAL_FLAG`` seals; subsequent opens
+        stay silent until the `:Meta` watermark is cleared.
         """
         colliding_ids: list[str] = []
         try:

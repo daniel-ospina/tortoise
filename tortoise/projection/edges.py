@@ -153,12 +153,13 @@ def stub_key(rel: str, target: dict):
     if label is None:
         return None
     if rel in ('aboutDocument', 'extractedFrom'):
-        key = target.get('id') or target.get('url')
+        candidates = (target.get('id'), target.get('url'))
     elif rel == 'aboutEvent':
-        key = target.get('id') or target.get('eventId') or target.get('name')
+        candidates = (target.get('id'), target.get('eventId'), target.get('name'))
     else:
-        key = target.get('id') or target.get('name')
-    if not isinstance(key, str) or not key:
+        candidates = (target.get('id'), target.get('name'))
+    key = next((v for v in candidates if isinstance(v, str) and v), None)
+    if key is None:
         return None
     return (label, key)
 
