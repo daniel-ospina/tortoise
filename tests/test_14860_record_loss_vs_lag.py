@@ -651,10 +651,10 @@ def test_the_cause_map_is_BOUNDED_and_never_drops_a_refusal(armed):
     """The cap folds into ``other``; the counts still sum to the refusals
     that STATED a cause.
 
-    A cause set is open-ended (it is whatever the innermost CODED frame names —
-    a driver's class, the projector's, the allocator's), so the map is
-    bounded — but a bounded map that DROPS the overflow would under-report the
-    very thing it exists to expose, one bucket at a time.
+    A cause set is open-ended (a bare class, or ``class/SQLSTATE`` — whatever
+    :func:`tortoise.record_writer._failure_cause` reads off the chain), so the
+    map is bounded — but a bounded map that DROPS the overflow would under-report
+    the very thing it exists to expose, one bucket at a time.
     """
     monitoring.clear_record_write_failure_counters()
     try:

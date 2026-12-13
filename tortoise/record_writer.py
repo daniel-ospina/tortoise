@@ -2701,11 +2701,17 @@ def _count_write_failure(reason: str, *, lost: bool | None = None,
     :func:`monitoring.record_write_durability`, ONE home, so a caller here states
     what it knows and never spells a label.
 
-    ``cause`` is the OTHER fact only this place can see (#12822): the failing
-    driver class and SQLSTATE, built by :func:`_failure_cause` from the exception
-    the caller already caught. ``None`` for an arm that holds no exception (a
-    position refusal, a refused tenant): those reasons ARE their own class, and
-    inventing a cause for them would publish a guess as a measurement.
+    ``cause`` is the OTHER fact only this place can see (#12822): WHAT failed,
+    built by :func:`_failure_cause` from the exception the caller already caught.
+    The token is the innermost frame CARRYING a code, named ``class/SQLSTATE``
+    (which may be an OUTER wrap), or — when NO frame in the chain carries one —
+    the innermost frame's own class; so it is a driver's class on a store fault
+    and a PROJECTOR's on ``plan_refused``. Read the token, do not assume its
+    source. ``None`` for an arm that states no cause — one holding no exception
+    in scope (a pre-write position or tenant refusal, the post-write divergence
+    guard), one whose silence is deliberate (``journal_collision``, whose reason
+    token already names its class), or one of the two tracked gaps (#16159) — and
+    never a reading of "healthy".
     """
     with contextlib.suppress(Exception):
         from . import monitoring
