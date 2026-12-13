@@ -7283,8 +7283,10 @@ def _cmd_install_antigravity(args) -> int:
     except MemoryError:
         raise
     except Exception as e:
-        # A literal/relative `$HOME` makes `expanduser()` raise; every other
-        # verb reports that as a refusal, so this one must too (#16098 review).
+        # A LITERAL `$HOME` (`'~'`, `'~/x'`) or an unresolvable `~user` makes
+        # `expanduser()` raise; every other verb reports that as a refusal, so
+        # this one must too (#16098 review). ⚠️ A RELATIVE `$HOME` does NOT
+        # raise — it resolves cwd-relative and passes silently, which is #16110.
         print(f"install antigravity: {e.__class__.__name__}: {e}",
               file=sys.stderr)
         return 1
@@ -7305,8 +7307,9 @@ def _cmd_install_antigravity(args) -> int:
         except MemoryError:
             raise
         except Exception as e:
-            # `Path.home()`/`default_root` raise on a literal/relative `$HOME`;
-            # without this the whole verb died with a traceback (#16098 review).
+            # `Path.home()`/`default_root` raise on a LITERAL `$HOME`; without
+            # this the whole verb died with a traceback (#16098 review); a
+            # RELATIVE one does not raise and resolves cwd-relative (#16110).
             print(f"install antigravity: {e.__class__.__name__}: {e}",
                   file=sys.stderr)
             return 1
@@ -7437,8 +7440,9 @@ def _cmd_install_antigravity(args) -> int:
     except MemoryError:
         raise
     except Exception as e:
-        # `Path.home()` raises on a literal/relative `$HOME`; every sibling verb
-        # refuses rather than tracebacks (#16098 review).
+        # `Path.home()` raises on a LITERAL `$HOME`; every sibling verb refuses
+        # rather than tracebacks (#16098 review). A RELATIVE one does not raise
+        # (it resolves cwd-relative — #16110).
         print(f"Install FAILED for the Antigravity MCP entry: "
               f"{e.__class__.__name__}: {e}", file=sys.stderr)
         return 1
@@ -7570,7 +7574,8 @@ def _cmd_install_hooks(args) -> int:
                     raise
                 except Exception as e:
                     # `_write_global_credentials` resolves `~/.tortoise` through
-                    # `Path.home()`, which raises on a literal/relative `$HOME`;
+                    # `Path.home()`, which raises on a LITERAL `$HOME` (a
+                    # RELATIVE one silently resolves cwd-relative — #16110);
                     # every other resolution in this verb refuses rather than
                     # tracebacks (#16102 review).
                     print(f"install {harness}: could not save the API key: "
