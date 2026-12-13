@@ -17409,17 +17409,12 @@ class TortoiseSDK:
             skos_events.extend(res.events)
         return concept_map, skos_events
 
-    def _emit_entity_tag_events(
+    def _commit_skos_tag_events(
         self,
         proj: FalkorProjection,
-        entity_label: str,
-        entity_id: str,
-        sync_result: dict,
         skos_events: list[dict],
     ) -> None:
-        """Apply resolver delta events and journal SKOS + EntityTagged/Untagged."""
-        if not sync_result or not sync_result.get("matched"):
-            return
+        """Apply concept-level live updates and journal SKOS Concept events BEFORE entity events."""
         for ev in skos_events:
             ev_type = ev.get("type")
             if ev_type in ("ConceptUpdated", "ConceptLinked"):
@@ -17435,6 +17430,16 @@ class TortoiseSDK:
                     self._emit_event(ev_type, id=ev_id, **payload)
                 else:
                     self._emit_event(ev_type, **payload)
+
+    def _emit_entity_tag_edge_events(
+        self,
+        entity_label: str,
+        entity_id: str,
+        sync_result: dict,
+    ) -> None:
+        """Journal EntityTagged / EntityUntagged edge events after the entity write lands."""
+        if not sync_result or not sync_result.get("matched"):
+            return
         for cid in sync_result.get("added_cids") or ():
             self._emit_event(
                 "EntityTagged",
@@ -17450,6 +17455,20 @@ class TortoiseSDK:
                 concept_id=cid,
             )
 
+    def _emit_entity_tag_events(
+        self,
+        proj: FalkorProjection,
+        entity_label: str,
+        entity_id: str,
+        sync_result: dict,
+        skos_events: list[dict],
+    ) -> None:
+        """Apply resolver delta events and journal SKOS + EntityTagged/Untagged."""
+        if not sync_result or not sync_result.get("matched"):
+            return
+        self._commit_skos_tag_events(proj, skos_events)
+        self._emit_entity_tag_edge_events(entity_label, entity_id, sync_result)
+
     def _sync_entity_tags(
         self,
         proj: FalkorProjection,
@@ -17459,6 +17478,7 @@ class TortoiseSDK:
         *,
         emit: bool = False,
         allow_llm: bool = True,
+        concept_map: dict | None = None,
     ) -> dict:
         """Resolve tags to Topic Concepts and reconcile ``TAGGED`` edges for any of the 5 layers."""
         if not isinstance(tags, (list, tuple)):
@@ -17482,18 +17502,23 @@ class TortoiseSDK:
                 entity_label, entity_id, tags,
             )
 
-        concept_map, skos_events = self._resolve_tags_for_sync(
-            proj, tags, allow_llm=allow_llm,
-        )
+        if concept_map is None:
+            resolved_map, skos_events = self._resolve_tags_for_sync(
+                proj, tags, allow_llm=allow_llm,
+            )
+            if emit:
+                self._commit_skos_tag_events(proj, skos_events)
+        else:
+            resolved_map = concept_map
         with _live_write_scope("sync_tags"):
             res = proj._sync_entity_tags(
                 entity_label,
                 entity_id,
                 tags,
-                concept_map=concept_map,
+                concept_map=resolved_map,
             )
         if emit:
-            self._emit_entity_tag_events(proj, entity_label, entity_id, res, skos_events)
+            self._emit_entity_tag_edge_events(entity_label, entity_id, res)
         return res
 
     def _sync_tags(self, proj: FalkorProjection, pid: str, tags,
@@ -20865,6 +20890,14 @@ class TortoiseSDK:
         # REFUSED read as landed, the CREATE below went ahead, and the caller got
         # success for an event in NEITHER store — the exact reported-opposite
         # state R2 exists to prevent (review cycle 7, FINDING 1).
+        # #15782: journal ConceptSchemeUpserted / ConceptCreated / ConceptUpdated /
+        # ConceptLinked BEFORE PointAdded so sequential apply() and rebuild(EventLog)
+        # fold the Concept node before PointAdded.tags runs _sync_tags(concept_map=None).
+        tags = props.get("tags") or []
+        _cp_concept_map: dict = {}
+        if isinstance(tags, (list, tuple)):
+            _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
+            self._commit_skos_tag_events(proj, _cp_skos_events)
         _record_committed = self._emit_event(
             "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
             point=_intended, write_sink=(_ws := []))
@@ -20971,7 +21004,6 @@ class TortoiseSDK:
                 # land, exactly the contract `retryable_aborted_write` is built on.
                 tags = props.get("tags") or []
                 if isinstance(tags, (list, tuple)):
-                    _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
                     _cp_sync_state: dict = {}
 
                     def _cp_sync_tags() -> None:
@@ -20983,12 +21015,10 @@ class TortoiseSDK:
                         _cp_sync_tags,
                         what="create_point TAGGED edges",
                     )
-                    self._emit_entity_tag_events(
-                        proj,
+                    self._emit_entity_tag_edge_events(
                         "Point",
                         pid,
                         _cp_sync_state.get("res") or {},
-                        _cp_skos_events,
                     )
                 # P1-1: Ontology v2.1 — link Point → Source via extractedFrom
                 if props.get("extractedFrom"):
@@ -26891,6 +26921,35 @@ class TortoiseSDK:
             and not (_derived_search_keys and k == "search_keys")
         }
         _promote_arm = 'status' in props
+        _has_tags_update = "tags" in props
+        _sync_raw_tags = (props["tags"] or []) if _has_tags_update else None
+        _sync_state: dict = {
+            "concept_map": None,
+            "skos_events": [],
+            "wanted_cids": None,
+            "res": None,
+        }
+        if _has_tags_update and isinstance(_sync_raw_tags, (list, tuple)):
+            try:
+                list(dict.fromkeys(_sync_raw_tags))
+                _sync_concept_map, _sync_skos_events = self._resolve_tags_for_sync(
+                    proj, _sync_raw_tags,
+                )
+                _sync_state["concept_map"] = _sync_concept_map
+                _sync_state["skos_events"] = _sync_skos_events
+                _wanted = []
+                _seen_cids = set()
+                for _t in _sync_raw_tags:
+                    _rec = _sync_concept_map.get(_t) or (
+                        _sync_concept_map.get(str(_t).strip())
+                        if isinstance(_t, (str, int, float, bool)) else None
+                    )
+                    if _rec is not None and _rec.id not in _seen_cids:
+                        _seen_cids.add(_rec.id)
+                        _wanted.append(_rec.id)
+                _sync_state["wanted_cids"] = _wanted
+            except TypeError:
+                _sync_state["wanted_cids"] = None
 
         def _record_promote() -> None:
             """Append the promote's record where the promote LANDS (#7951 2b).
@@ -26949,10 +27008,16 @@ class TortoiseSDK:
             ``WriteNotLandedError`` — which would claim the opposite of what
             happened.
             """
+            if _sync_state["skos_events"]:
+                self._commit_skos_tag_events(proj, _sync_state["skos_events"])
             self._emit_event("PointRevised", id=id,
                              new_content=props.get("content"), **emit_props)
 
         if not _promote_arm:
+            # #15782: commit SKOS Concept events BEFORE PointRevised so replay
+            # sees ConceptCreated before PointRevised._revise_point -> _sync_tags.
+            if _sync_state["skos_events"]:
+                self._commit_skos_tag_events(proj, _sync_state["skos_events"])
             # The append's OWN per-call outcome is the commit signal — a
             # per-call value, not a delta of the shared
             # `_journal_write_failures` counter, which a CONCURRENT writer on
@@ -27382,38 +27447,7 @@ class TortoiseSDK:
         # the caller used. `_sync_tags` MERGEs each TAGGED edge and DELETEs the
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
-        if "tags" in props:
-            _sync_raw_tags = props["tags"] or []
-            _sync_state: dict = {
-                "concept_map": None,
-                "skos_events": [],
-                "wanted_cids": None,
-                "res": None,
-            }
-            if isinstance(_sync_raw_tags, (list, tuple)):
-                try:
-                    list(dict.fromkeys(_sync_raw_tags))
-                    _sync_concept_map, _sync_skos_events = self._resolve_tags_for_sync(
-                        proj, _sync_raw_tags,
-                    )
-                    _sync_state["concept_map"] = _sync_concept_map
-                    _sync_state["skos_events"] = _sync_skos_events
-                    _wanted = []
-                    _seen_cids = set()
-                    for _t in _sync_raw_tags:
-                        _rec = _sync_concept_map.get(_t) or (
-                            _sync_concept_map.get(str(_t).strip())
-                            if isinstance(_t, (str, int, float, bool)) else None
-                        )
-                        if _rec is not None and _rec.id not in _seen_cids:
-                            _seen_cids.add(_rec.id)
-                            _wanted.append(_rec.id)
-                    _sync_state["wanted_cids"] = _wanted
-                except TypeError:
-                    _sync_state["wanted_cids"] = None
-            else:
-                _sync_state["wanted_cids"] = None
-
+        if _has_tags_update:
             def _sync() -> None:
                 _sync_state["res"] = self._sync_tags(
                     proj, id, _sync_raw_tags,
@@ -27436,12 +27470,10 @@ class TortoiseSDK:
             self._graph_write_with_retry(
                 _sync, what="update_point TAGGED edges",
                 witness=_sync_witness)
-            self._emit_entity_tag_events(
-                proj,
+            self._emit_entity_tag_edge_events(
                 "Point",
                 id,
                 _sync_state.get("res") or {},
-                _sync_state["skos_events"],
             )
         # Dreaming (#85): property mutations can affect confidence.
         self._mark_dirty([id])
@@ -60010,6 +60042,10 @@ class TortoiseSDK:
         # Subject / Document / Source folds keep their pre-#9419 input dicts
         # byte-identical.
         _record_ts = None
+        _ce_concept_map: dict | None = None
+        if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
+            _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(proj, props["tags"])
+            self._commit_skos_tag_events(proj, _ce_skos_events)
         if label == "Event":
             from .ids import now_iso
             _record_ts = now_iso()
@@ -60061,6 +60097,10 @@ class TortoiseSDK:
                     # either — a stray `aliases: []` here would make the two
                     # stores disagree about the property's SHAPE.
                     event.pop("aliases", None)
+        _ce_concept_map: dict | None = None
+        if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
+            _ce_concept_map, _ce_skos_events = self._resolve_tags_for_sync(proj, props["tags"])
+            self._commit_skos_tag_events(proj, _ce_skos_events)
         if label == "Event":
             # #2061: journal EventRecorded so SDK-created Events survive
             # rebuild_all (fold parity for Event-input operators).
@@ -60162,7 +60202,10 @@ class TortoiseSDK:
         if props.get("managedBy"):
             proj.create_managed_by(canonical_id, props["managedBy"])
         if event_type != "SourceCreated" and "tags" in props and isinstance(props.get("tags"), (list, tuple)):
-            self._sync_entity_tags(proj, label, canonical_id, props["tags"], emit=True)
+            self._sync_entity_tags(
+                proj, label, canonical_id, props["tags"],
+                emit=True, concept_map=_ce_concept_map,
+            )
         entity = self._get_entity(canonical_id, _echo_written=dict(props))
         if _return_apply_result:
             # #5024 P2-2: the conditional-MERGE QueryResult travels on THIS
@@ -63673,6 +63716,12 @@ class TortoiseSDK:
                         ).result_set
                         if _p_row and _p_row[0] and _p_row[0][0]:
                             _journal_id = _p_row[0][0]
+                    _ue_point_concept_map: dict | None = None
+                    if _has_tags_prop and res.result_set and res.result_set[0][0]:
+                        _ue_point_concept_map, _ue_point_skos = self._resolve_tags_for_sync(
+                            proj, _raw_tags_prop or [],
+                        )
+                        self._commit_skos_tag_events(proj, _ue_point_skos)
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
@@ -63695,7 +63744,8 @@ class TortoiseSDK:
                                    "_aliasText": point_props.get("_aliasText")})
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         self._sync_entity_tags(
-                            proj, "Point", _journal_id, _raw_tags_prop or [], emit=True,
+                            proj, "Point", _journal_id, _raw_tags_prop or [],
+                            emit=True, concept_map=_ue_point_concept_map,
                         )
                 else:
                     # C1 (#3312 statuses, #3377 rename): this branch used to apply
@@ -63818,13 +63868,20 @@ class TortoiseSDK:
                         ).result_set
                         if _row and _row[0] and _row[0][0]:
                             _journal_id = _row[0][0]
+                    _ue_concept_map: dict | None = None
+                    if _has_tags_prop:
+                        _ue_concept_map, _ue_skos = self._resolve_tags_for_sync(
+                            proj, _raw_tags_prop or [],
+                        )
+                        self._commit_skos_tag_events(proj, _ue_skos)
                     self._journal_entity_mutation(
                         label, _journal_id, classify_entity_mutation_op(props),
                         state=dict(zip(keys, vals, strict=False)),
                     )
                     if _has_tags_prop:
                         self._sync_entity_tags(
-                            proj, label, _journal_id, _raw_tags_prop or [], emit=True,
+                            proj, label, _journal_id, _raw_tags_prop or [],
+                            emit=True, concept_map=_ue_concept_map,
                         )
         # ── #15691: mark the belief network, through the ONE mechanism ──
         # `_mark_dirty` (ep_dirty + the graph-wide epoch) is what every sibling
@@ -68789,11 +68846,18 @@ class TortoiseSDK:
         # `src_<ulid>`s, and create duplicate `:Source` nodes + `public.source`
         # rows. `RLock` lets `_index_source_merge` hold the same lock around its
         # call here without deadlocking.
+        _src_concept_map: dict | None = None
+        if isinstance(_source_tags, (list, tuple)):
+            _src_concept_map, _src_skos = self._resolve_tags_for_sync(
+                self._get_proj(), _source_tags,
+            )
+            self._commit_skos_tag_events(self._get_proj(), _src_skos)
         with _source_merge_lock_for(url):
             result = self._create_source_locked(url, ev)
         if isinstance(_source_tags, (list, tuple)) and isinstance(result, dict) and result.get("id"):
             self._sync_entity_tags(
-                self._get_proj(), "Source", result["id"], _source_tags, emit=True,
+                self._get_proj(), "Source", result["id"], _source_tags,
+                emit=True, concept_map=_src_concept_map,
             )
         # Write events invalidate the inheritance gate + reliability cache
         self._invalidate_inheritance_gate_for_source(url)

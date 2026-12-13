@@ -919,3 +919,94 @@ def test_review_regressions_point_secondary_key_legacy_tag_gc_and_search(tmp_pat
         assert mc._concepts_by_scheme_slug.get((s.id, "tgt-topic")) == c2.id
     finally:
         sdk.close()
+
+
+def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplicates(tmp_path: Path) -> None:
+    """[P1] SKOS ConceptCreated precedes PointAdded/PointRevised so all 3 replay arms reuse runtime IDs."""
+    from tortoise.log import read_for_replay
+    from tortoise.projection import _replay_write_scope
+
+    sdk, log_dir = _make_sdk(tmp_path, "p1_journal_order")
+    try:
+        proj = sdk._get_proj()
+        # 1. Open mode: create_point + update_point mint runtime cpt_... Concepts.
+        p_open = sdk._create_point("statement", "Open claim", tags=["ZeroTrust"])
+        sdk._update_point(p_open["id"], tags=["ZeroTrust", "Observability"])
+
+        # 2. Governed mode: create_point + update_point mint draft cpt_... Concepts.
+        sdk._apply_and_journal(proj, {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "governed",
+            "title": "Topics",
+        })
+        p_gov = sdk._create_point("statement", "Governed claim", tags=["DraftTopicA"])
+        sdk._update_point(p_gov["id"], tags=["DraftTopicA", "DraftTopicB"])
+
+        live_concepts = {
+            (r[0], r[1], r[2])
+            for r in proj.g.ro_query(
+                "MATCH (c:Concept) RETURN c.id, c.slug, coalesce(c.status, 'live')"
+            ).result_set
+        }
+        live_edges = {
+            (r[0], r[1])
+            for r in proj.g.ro_query(
+                "MATCH (p:Point)-[:TAGGED]->(c:Concept) RETURN p.id, c.id"
+            ).result_set
+        }
+        assert len(live_concepts) == 4
+        assert all(cid.startswith("cpt_") for cid, _, _ in live_concepts)
+        assert {s for _, _, s in live_concepts} == {"live", "draft"}
+        assert live_edges == {
+            (p_open["id"], next(cid for cid, slug, _ in live_concepts if slug == "zerotrust")),
+            (p_open["id"], next(cid for cid, slug, _ in live_concepts if slug == "observability")),
+            (p_gov["id"], next(cid for cid, slug, _ in live_concepts if slug == "drafttopica")),
+            (p_gov["id"], next(cid for cid, slug, _ in live_concepts if slug == "drafttopicb")),
+        }
+
+        events_path = log_dir / "events.jsonl"
+        events = list(read_for_replay(EventLog(str(events_path))))
+        ev_types = [ev.get("type") for ev in events if isinstance(ev, dict)]
+        # Verify ConceptCreated strictly precedes PointAdded / PointRevised for runtime concepts.
+        first_pt_added = ev_types.index("PointAdded")
+        first_cpt_created = ev_types.index("ConceptCreated")
+        assert first_cpt_created < first_pt_added
+        # Every ConceptCreated appears before its corresponding PointRevised / PointAdded.
+        last_cpt_created = len(ev_types) - 1 - ev_types[::-1].index("ConceptCreated")
+        last_pt_rev = len(ev_types) - 1 - ev_types[::-1].index("PointRevised")
+        assert last_cpt_created < last_pt_rev
+
+        # Replay Arm 1: sequential apply() event-by-event.
+        p_apply = FalkorProjection(str(tmp_path / "replay_apply.db"), graph_name="apply_g")
+        with _replay_write_scope():
+            for ev in events:
+                p_apply.apply(ev)
+
+        # Replay Arm 2: rebuild(EventLog).
+        p_rlog = FalkorProjection(str(tmp_path / "replay_log.db"), graph_name="rlog_g")
+        p_rlog.rebuild(EventLog(str(events_path)), confirm_destructive=True)
+
+        # Replay Arm 3: rebuild_all(log_dir).
+        p_rall = FalkorProjection(str(tmp_path / "replay_all.db"), graph_name="rall_g")
+        p_rall.rebuild_all(str(log_dir), confirm_destructive=True)
+
+        for arm_name, rp_proj in (("apply", p_apply), ("rebuild(EventLog)", p_rlog), ("rebuild_all", p_rall)):
+            arm_concepts = {
+                (r[0], r[1], r[2])
+                for r in rp_proj.g.ro_query(
+                    "MATCH (c:Concept) RETURN c.id, c.slug, coalesce(c.status, 'live')"
+                ).result_set
+            }
+            arm_edges = {
+                (r[0], r[1])
+                for r in rp_proj.g.ro_query(
+                    "MATCH (p:Point)-[:TAGGED]->(c:Concept) RETURN p.id, c.id"
+                ).result_set
+            }
+            assert arm_concepts == live_concepts, f"{arm_name} diverged on Concepts: {arm_concepts} vs {live_concepts}"
+            assert arm_edges == live_edges, f"{arm_name} diverged on TAGGED edges: {arm_edges} vs {live_edges}"
+    finally:
+        sdk.close()

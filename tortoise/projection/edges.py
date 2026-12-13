@@ -2068,15 +2068,16 @@ class _EdgeHandlers:
                 status = rec.status
                 origin = rec.origin
             else:
-                # Replay / legacy fallback: reuse existing live Concept in core:topics by label/altLabel,
-                # or mint deterministic ID (#3590 D9).
+                # Replay / legacy fallback: reuse existing live or draft Concept in core:topics by
+                # label/altLabel (preferring live over draft), or mint deterministic ID (#3590 D9).
                 found = _ro_q(
                     "MATCH (c:Concept {schemeId:$scheme_id}) "
-                    "WHERE coalesce(c.status, 'live') = 'live' "
+                    "WHERE coalesce(c.status, 'live') IN ['live', 'draft'] "
                     "AND (c.slug = $norm OR toLower(c.prefLabel) = $norm "
                     "OR $norm IN [a IN coalesce(c.altLabels, []) | toLower(a)]) "
                     "RETURN c.id, c.slug, c.prefLabel, c.altLabels, c.status, c.origin "
-                    "ORDER BY c.id LIMIT 1",
+                    "ORDER BY CASE WHEN coalesce(c.status, 'live') = 'live' THEN 0 ELSE 1 END, c.id "
+                    "LIMIT 1",
                     params={"scheme_id": DEFAULT_TOPIC_SCHEME_ID, "norm": norm_slug},
                 ).result_set
                 if found:
