@@ -3236,9 +3236,13 @@ async def _resolve_graph_argument(ref: str | None,
     # same conflation `_await_under_mcp_wait_bound` guards for handler bodies).
     budget = None
     try:
-        # `to_thread` is this layer's existing idiom for a short blocking read
-        # (`mcp_auth` runs the geo check the same way); bounded above, so a slow
-        # control plane cannot hold a worker indefinitely.
+        # `to_thread` is this layer's existing idiom for a short blocking read,
+        # bounded above, so a slow control plane cannot hold a worker
+        # indefinitely. (This used to cite `mcp_auth`'s geo check as the same
+        # pattern; #10720 moved that hook to `monitoring.run_abuse_hook_off_loop`
+        # because a per-request hook must not ride the loop's SHARED default
+        # executor at all — `plan_graph_target` is a HANDLER read, already under
+        # the MCP wait bound, and is the remaining `to_thread` site here.)
         async with asyncio.timeout(lookup_budget) as budget:
             plan = await asyncio.to_thread(
                 _mcp_auth.plan_graph_target, ref)

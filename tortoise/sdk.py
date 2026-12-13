@@ -20862,7 +20862,8 @@ class TortoiseSDK:
                 "from the record until a replay folds it.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
         else:
-            if isinstance(props.get("kindConceptId") or _pt_kcid, str):
+            if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
+                    or props.get("extractedFrom")):
                 self._ensure_type_schemes_seeded()
             with _live_write_scope("create_point"):
                 self._graph_write_with_retry(
@@ -63688,7 +63689,6 @@ class TortoiseSDK:
                     #     overwrites the typed Vectorf32 the upsert created
                     #     (`properties(n)` returns a vector as a plain list;
                     #     re-applying it would demote it and break the vector leg).
-                    keys = list(props)
                     label_props = props
                     _mut_kind_keys = {
                         "Object": ("objectKind", "object_kind"),
@@ -63697,7 +63697,9 @@ class TortoiseSDK:
                         "Source": ("sourceKind", "source_kind"),
                     }.get(label, ())
                     for _mk in _mut_kind_keys:
-                        if _mk in label_props and "kindConceptId" not in label_props:
+                        if (_mk in label_props
+                                and "kindConceptId" not in label_props
+                                and "kind_concept_id" not in label_props):
                             _rk = label_props.get(_mk)
                             if isinstance(_rk, str) and _rk.strip():
                                 _rk_cid = self._resolve_sdk_kind_concept_id(
@@ -63710,7 +63712,8 @@ class TortoiseSDK:
                             break
                     if (label == "Source"
                             and ("documentKind" in label_props or "document_kind" in label_props)
-                            and "genreConceptId" not in label_props):
+                            and "genreConceptId" not in label_props
+                            and "genre_concept_id" not in label_props):
                         _dg = label_props.get("documentKind") or label_props.get("document_kind")
                         if isinstance(_dg, str) and _dg.strip():
                             _dg_cid = self._resolve_sdk_kind_concept_id(
@@ -63720,6 +63723,7 @@ class TortoiseSDK:
                                 if label_props is props:
                                     label_props = dict(props)
                                 label_props["genreConceptId"] = _dg_cid
+                    keys = list(label_props)
                     res = None
                     # #4649: OR-SET — primary identity key first, then the label's
                     # secondary key(s) only if the primary matched nothing.

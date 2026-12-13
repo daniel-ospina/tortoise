@@ -3955,3 +3955,318 @@ class TestHostedRecordingBoundary16026:
         out = ms.tortoise_graph_set_recording(recording=True)
         assert out["status"] == 404, out
         assert "Graph not found" in out["error"], out
+
+
+# ── #10720: the /mcp per-request abuse hook leaves the SHARED default executor ─
+# `/mcp` is mounted in the SAME hosted process and the SAME event loop as REST,
+# and it carried the exact per-request hop #10618 removed from the REST side:
+# `await asyncio.to_thread(_abuse.check_new_country, ...)` inside
+# `OrgResolutionMiddleware.dispatch`, awaited BEFORE `call_next`. The loop's
+# default executor is `min(32, cpu+4)` — **6** on prod's 2 vCPU — its queue is
+# UNBOUNDED, and ~180 other `to_thread` sites compete for it, so a saturated
+# pool parked every authenticated `/mcp` request before its handler ran at all.
+# That is what #10720's field record looks like from outside: `tools/list` — a
+# static catalog that reads no Points and runs no FTS/vector leg — breaching at
+# 13.4 s (`504 -32009`) in the same band as `query` and `search`.
+
+#: The bound an authenticated `/mcp` call must answer inside while every shared
+#: default-executor slot is occupied. Generous next to a healthy sub-second
+#: answer; the point is that it is FINITE on a shape where the pre-#10720 code
+#: never returns at all.
+_MCP_ANSWER_BOUND_S = 10.0
+#: How long the test waits for the stall to be PROVEN established before
+#: failing with that premise rather than with an assertion (a stall that never
+#: fills the pool proves nothing).
+_STALL_ESTABLISHED_S = 30.0
+
+
+class TestTheMcpAbuseHookLeavesTheSharedPool:
+    """#10720 acceptance: `/mcp` answers while the shared pool is stalled."""
+
+    @pytest.fixture
+    def geo_hooked_mcp_app(self, tmp_path, monkeypatch):
+        """The real mounted tenant-mode MCP app, with the R4 geo hook BLOCKING.
+
+        A real API key so `OrgResolutionMiddleware` resolves for real and runs
+        the geo hook for real — the hop is not stubbed out of existence.
+        `check_new_country` is swapped for a blocking stub because the
+        in-process seen-cache otherwise makes the hook microseconds of work:
+        the question here is which EXECUTOR the hop rides, not how slow a store
+        is on the day.
+        """
+        from tortoise import abuse as ab
+        from tortoise.mcp_server import create_http_app
+
+        db_path = str(tmp_path / "hook.db")
+        reg_sdk = TortoiseSDK(db_path=db_path, namespace="registry")
+        team = reg_sdk._org_create("hook-team")
+        key = reg_sdk._apikey_create(team["id"], "hook")["api_key"]
+
+        release = threading.Event()
+        entered = threading.Event()
+
+        def _blocking_check_new_country(org_id, country, store, now=None):
+            entered.set()
+            release.wait(_STALL_ESTABLISHED_S * 4)
+            return False
+
+        class _StubEngine:
+            store = object()
+
+        monkeypatch.setattr(ab, "get_engine", lambda: _StubEngine())
+        monkeypatch.setattr(ab, "check_new_country",
+                            _blocking_check_new_country)
+        app = create_http_app(allowed_origins=["https://app.premiselabs.co"],
+                              _registry_sdk=reg_sdk)
+        try:
+            yield app, key, entered, release
+        finally:
+            # The seam is DELIVERY-preserving (``cancel_on_timeout=False``), so
+            # the bound abandons only the AWAIT: the stub is still parked on an
+            # ``abuse``-pool worker. Release it, or it holds one of the pool's
+            # four process-lifetime workers for every later test.
+            release.set()
+
+    @staticmethod
+    def _mcp_headers(key: str) -> dict:
+        return {
+            "Authorization": f"Bearer {key}",
+            "CF-IPCountry": "US",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+
+    def test_an_authenticated_mcp_call_answers_while_the_shared_pool_is_stalled(
+            self, geo_hooked_mcp_app):
+        """⛔ RED on the pre-#10720 shape, and the RED is a TIMEOUT, not a wrong
+        number: with every shared-executor slot held, the geo hop is queued on
+        that pool before `call_next`, so the request never reaches its handler.
+
+        The verb is `tools/list` on purpose — it is the one call in #10720's
+        record that reads NO data and still breached, so it cannot be explained
+        by a slow data plane.
+        """
+        import contextlib as _contextlib
+
+        import httpx
+        from starlette.applications import Starlette
+        from starlette.routing import Mount
+
+        app, key, hook_entered, _release = geo_hooked_mcp_app
+        # ⛔ MATCH ASYNCIO'S OWN WIDTH, not ``os.cpu_count() + 4``. 3.13+ derives
+        # the default from ``os.process_cpu_count()`` (cpuset-aware) and 3.12
+        # from ``os.cpu_count()``; on a CPUSET-RESTRICTED host the real pool is
+        # SMALLER than a ``cpu_count()`` estimate, so the ``occupied`` barrier
+        # below would never reach this width and the test would RED on a
+        # CORRECT implementation. ``pyproject`` allows >=3.12, so both arms
+        # matter. (The ``getattr`` default is ``None`` so the ``or`` yields the
+        # FUNCTION and the call below is unconditional — defaulting the
+        # ``getattr`` to ``os.cpu_count`` returns an un-called function and
+        # raises TypeError.)
+        width = min(32, ((getattr(os, "process_cpu_count", None)
+                          or os.cpu_count)() or 1) + 4)
+        answer: dict = {}
+
+        async def _run() -> None:
+            parent = Starlette(routes=[Mount("/mcp", app=app)])
+            loop = asyncio.get_running_loop()
+            release = threading.Event()
+            occupied = threading.Event()
+            lock = threading.Lock()
+            state = {"running": 0}
+
+            def _block() -> None:
+                with lock:
+                    state["running"] += 1
+                    if state["running"] >= width:
+                        occupied.set()
+                release.wait(_STALL_ESTABLISHED_S * 4)
+
+            blockers = [loop.run_in_executor(None, _block)
+                        for _ in range(width)]
+            try:
+                deadline = time.monotonic() + _STALL_ESTABLISHED_S
+                while not occupied.is_set():
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(
+                            f"the shared default executor never reached {width} "
+                            "running blockers — the pool was never full, so this "
+                            "run proves nothing about the request path (#10720)")
+                    await asyncio.sleep(0.01)
+                async with app.lifespan(app):
+                    transport = httpx.ASGITransport(app=parent)
+                    async with httpx.AsyncClient(
+                            transport=transport, base_url="http://test",
+                            follow_redirects=True) as ac:
+                        started = time.monotonic()
+                        try:
+                            response = await asyncio.wait_for(
+                                ac.post("/mcp/",
+                                        json={"jsonrpc": "2.0",
+                                              "method": "tools/list", "id": 1},
+                                        headers=self._mcp_headers(key)),
+                                timeout=_MCP_ANSWER_BOUND_S)
+                        except TimeoutError:
+                            answer["failure"] = (
+                                f"POST /mcp (tools/list) did not answer within "
+                                f"{_MCP_ANSWER_BOUND_S}s while all {width} "
+                                "shared-executor slots were occupied — the "
+                                "per-request R4 geo hook is still awaited on "
+                                "the SHARED pool before its handler (#10720)")
+                            return
+                        answer["status"] = response.status_code
+                        answer["body"] = response.text[:300]
+                        answer["elapsed"] = time.monotonic() - started
+            finally:
+                release.set()
+                for blocker in blockers:
+                    with _contextlib.suppress(Exception):
+                        await asyncio.wait_for(blocker, timeout=5)
+
+        asyncio.run(_run())
+        assert "failure" not in answer, answer.get("failure")
+        assert answer["status"] == 200, (
+            f"POST /mcp answered {answer['status']}: {answer['body']}")
+        assert hook_entered.wait(5.0), (
+            "the R4 geo hook never ran, so this test measured the absence of a "
+            "hop rather than where the hop goes (#10720)")
+
+    def test_the_mcp_hook_rides_the_bounded_abuse_lane(self, tmp_path,
+                                                       monkeypatch):
+        """The call SITE is pinned by its SURFACE LABEL, not only by timing:
+        `dispatch` must submit through `monitoring.run_abuse_hook_off_loop`
+        under the `/mcp` op name.
+
+        A behavioural timing test alone cannot name the lane, and the refusal
+        floor needs to say WHICH surface lost a record — so the op is asserted
+        here, and it is the ONLY thing asserted. Restoring `asyncio.to_thread`
+        records nothing here and reds.
+
+        ⛔ The other knobs — the 1 s bound, `pool="abuse"`,
+        `cancel_on_timeout=False` — are deliberately NOT re-pinned here:
+        ``tests/test_abuse_integration.py`` pins all three on the shared seam,
+        and a second copy in this file is free to drift from it. What is
+        surface-specific is the OP LABEL, which no other test can see.
+        """
+        import tortoise.monitoring as mon
+        from tortoise import abuse as ab
+        from tortoise.mcp_server import create_http_app
+
+        db_path = str(tmp_path / "rig.db")
+        reg_sdk = TortoiseSDK(db_path=db_path, namespace="registry")
+        team = reg_sdk._org_create("rig-team")
+        key = reg_sdk._apikey_create(team["id"], "rig")["api_key"]
+
+        class _StubEngine:
+            store = object()
+
+        monkeypatch.setattr(ab, "get_engine", lambda: _StubEngine())
+        monkeypatch.setattr(ab, "check_new_country",
+                            lambda *a, **kw: False)
+        real = mon.run_control_plane_call
+        seen: list[dict] = []
+
+        async def _record(fn, **kwargs):
+            seen.append(kwargs)
+            return await real(fn, **kwargs)
+
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+        app = create_http_app(allowed_origins=["https://app.premiselabs.co"],
+                              _registry_sdk=reg_sdk)
+        with _mounted_test_client(app) as tc:
+            response, _body = _mcp_post(
+                tc, {"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+                headers=self._mcp_headers(key))
+            assert response.status_code == 200, response.text
+
+        hook_calls = [c for c in seen
+                      if c.get("op") == "abuse.mcp_post_auth"]
+        assert hook_calls, (
+            "the /mcp R4 geo hook did not go through the bounded control-plane "
+            f"seam at all (ops seen: {[c.get('op') for c in seen]}) — a hop "
+            "back on `asyncio.to_thread` rides the loop's SHARED default "
+            "executor before the handler (#10720)")
+        # The op LABEL above is the surface-specific assertion. The pool, the
+        # bound and delivery preservation are pinned on the shared seam in
+        # ``tests/test_abuse_integration.py`` — not duplicated here.
+
+    def test_the_auth_resolution_rides_the_bounded_auth_lane(self, monkeypatch):
+        """#10720/#16149: BOTH Supabase-hosted resolutions are off the loop and
+        off the shared default executor, in the same pre-`call_next` block as
+        the geo hook.
+
+        * `resolve_oauth_access_token` used to ride `asyncio.to_thread` — the
+          loop's SHARED pool, the mechanism this issue removes — and OAuth is a
+          first-class hosted path (`/mcp` is mounted with
+          `emit_oauth_challenge=True` under tenant auth, so a connector's `oat_`
+          token lands here).
+        * `resolve_api_key` used to be called INLINE, i.e. ON the event loop
+          (#16149): no worker and no bound at all, so one degraded control plane
+          stalled EVERY concurrent request in the process. REST already
+          offloaded the identical call through this same seam
+          (`hosted_api._cp_offload(op="resolve_api_key")`), so the two surfaces
+          now match instead of diverging one line apart.
+
+        Driven through `dispatch` directly: the tenant-mode Supabase branch is
+        not reachable from the mounted app in this suite (`is_supabase_enabled()`
+        is False there, so the app-level tests take the local registry path),
+        and a test that never enters the branch cannot pin it.
+
+        The LANE is asserted (`pool="auth"`) because that is the one thing the
+        shared seam's own pins cannot express: the same seam serves the
+        best-effort hooks on `abuse`, and an auth resolution that landed on THAT
+        pool would let a saturated geo hook consume the capacity authentication
+        needs — the split #10618 exists to keep.
+        """
+        from starlette.requests import Request
+
+        import tortoise.monitoring as mon
+        import tortoise.supabase_control as sc
+        from tortoise import mcp_auth as ma
+
+        org = {"org_id": "org-auth-lane", "key_id": None, "scopes": [],
+               "delegation_depth": None}
+        seen: list[tuple[str, str | None]] = []
+        real = mon.run_control_plane_call
+
+        async def _record(fn, **kwargs):
+            seen.append((kwargs.get("op"), kwargs.get("pool")))
+            return await real(fn, **kwargs)
+
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+        monkeypatch.setattr(sc, "resolve_api_key", lambda cp, tok: dict(org))
+        monkeypatch.setattr(mon, "run_control_plane_call", _record)
+
+        import tortoise.oauth as oauth_mod
+        monkeypatch.setattr(oauth_mod, "resolve_oauth_access_token",
+                            lambda cp, tok: dict(org))
+
+        async def _call_next(_request):
+            return "REACHED-HANDLER"
+
+        def _request(token: str) -> Request:
+            return Request({
+                "type": "http", "method": "POST", "path": "/mcp/",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+                "query_string": b"",
+            })
+
+        async def _run() -> list:
+            return [
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("tt_auth_lane_key"), _call_next),
+                await ma.OrgResolutionMiddleware(lambda s, r, snd: None)
+                    .dispatch(_request("oat_auth_lane_token"), _call_next),
+            ]
+
+        outcomes = asyncio.run(_run())
+        assert outcomes == ["REACHED-HANDLER", "REACHED-HANDLER"], outcomes
+        assert seen == [("resolve_api_key", "auth"),
+                        ("oauth.resolve_access_token", "auth")], (
+            "both hosted /mcp auth resolutions must ride the bounded control-"
+            f"plane seam on the AUTH lane; ops/pools seen: {seen}. A resolution "
+            "that runs inline blocks the loop; one on `asyncio.to_thread` rides "
+            "the SHARED executor before any handler; and one on the `abuse` "
+            "lane lets a saturated telemetry hook starve authentication "
+            "(#10720/#16149)")

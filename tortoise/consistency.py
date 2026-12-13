@@ -4316,6 +4316,34 @@ def recover_from_log(events_dir: str, projection) -> dict:
             collect_identity_skips() as _id_skips, \
             collect_malformed_envelopes() as _malformed, \
             _replay_log_scope():
+        _has_concept_events = any(
+            isinstance(_ev, dict)
+            and _ev.get("type") in (
+                "ConceptSchemeUpserted", "ConceptCreated",
+                "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+            )
+            for _ev in events
+        )
+        if _has_concept_events and callable(getattr(projection, "_fold_concept_linked", None)):
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(projection)
+                for _cev in events:
+                    if not isinstance(_cev, dict):
+                        continue
+                    _ct = _cev.get("type")
+                    if _ct == "ConceptSchemeUpserted" and callable(getattr(projection, "_upsert_concept_scheme", None)):
+                        projection._upsert_concept_scheme(_cev)
+                    elif _ct == "ConceptCreated" and callable(getattr(projection, "_upsert_concept", None)):
+                        projection._upsert_concept(_cev)
+                    elif _ct == "ConceptUpdated" and callable(getattr(projection, "_update_concept", None)):
+                        projection._update_concept(_cev)
+                    elif _ct == "ConceptSuperseded" and callable(getattr(projection, "_fold_concept_superseded", None)):
+                        projection._fold_concept_superseded(_cev)
+                for _cev in events:
+                    if isinstance(_cev, dict) and _cev.get("type") == "ConceptLinked":
+                        projection._fold_concept_linked(_cev)
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the

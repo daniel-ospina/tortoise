@@ -7997,10 +7997,10 @@ class _EntityHandlers:
             ).result_set
             if any(_is_real_source_url(row[0]) for row in existing):
                 return
-        from tortoise.skos_kind_resolver import resolve_kind_concept_id
-
         _conn_sk = sk or "document"
-        _conn_kcid = resolve_kind_concept_id(_conn_sk, table="source")
+        _conn_kcid = self._resolve_live_kind_concept_id(
+            _conn_sk, table="source", fallback_to_other=False,
+        )
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, s.title = $url, "

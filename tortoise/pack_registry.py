@@ -2427,14 +2427,6 @@ class PackRegistry:
             )
         return count
 
-    def _is_shipped_catalog(self) -> bool:
-        """True when loaded from the shipped repo ``packs/`` directory."""
-        repo_packs = (Path(__file__).resolve().parent.parent / "packs").resolve()
-        try:
-            return self.packs_dir.resolve() == repo_packs
-        except OSError:
-            return False
-
     @property
     def concept_cache(self):
         """#15783: compiled SKOS ``ConceptCache`` for Core + loaded packs."""

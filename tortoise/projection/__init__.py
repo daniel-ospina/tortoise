@@ -11214,6 +11214,18 @@ def _apply_one(points: dict[str, dict], ev: dict,
                      or not _store_holds_prop_value(ev["embeddingText"])))
             if _content_edit or _caller_vector_clear:
                 p.pop("embeddingText", None)
+            _rev_pk = ev.get("pointKind")
+            _rev_kcid = ev.get("kindConceptId") or ev.get("kind_concept_id")
+            _pk_changed = False
+            if (isinstance(_rev_pk, str) and _rev_pk.strip()
+                    and _store_holds_prop_value(_rev_pk)):
+                p["pointKind"] = _rev_pk
+                _pk_changed = True
+            if (isinstance(_rev_kcid, str) and _rev_kcid.strip()
+                    and _store_holds_prop_value(_rev_kcid)):
+                p["kindConceptId"] = _rev_kcid
+            elif _pk_changed:
+                p.pop("kindConceptId", None)
     elif t == "OperatorAnnotated":
         # #3689: the explicit annotation record — parity with apply() /
         # rebuild_all pass-1b. A plain property write on the operator's
@@ -15041,6 +15053,43 @@ class FalkorProjection(
         # Buffer the endpoints and re-apply them after the pass — the same
         # forward-reference treatment ``EntityLinked`` gets below.
         deferred_corrects: list[tuple[int, str, str]] = []
+        _has_concept_events = any(
+            isinstance(_ev, dict)
+            and (
+                _ev.get("type") in (
+                    "ConceptSchemeUpserted", "ConceptCreated",
+                    "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+                )
+                or _norm(_ev).get("type") in (
+                    "ConceptSchemeUpserted", "ConceptCreated",
+                    "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+                )
+            )
+            for _ev in events
+        )
+        if _has_concept_events:
+            from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+                for _cev in events:
+                    if not isinstance(_cev, dict):
+                        continue
+                    _cn = _norm(_cev)
+                    _ct = _cn.get("type")
+                    if _ct == "ConceptSchemeUpserted":
+                        self._upsert_concept_scheme(_cn)
+                    elif _ct == "ConceptCreated":
+                        self._upsert_concept(_cn)
+                    elif _ct == "ConceptUpdated":
+                        self._update_concept(_cn)
+                    elif _ct == "ConceptSuperseded":
+                        self._fold_concept_superseded(_cn)
+                for _cev in events:
+                    if isinstance(_cev, dict):
+                        _cn = _norm(_cev)
+                        if _cn.get("type") == "ConceptLinked":
+                            self._fold_concept_linked(_cn)
         self._in_replay_log = True
         try:
             for seq, ev in enumerate(events):
@@ -17270,6 +17319,41 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        # #15783: if the journal carries runtime SKOS Concepts or ConceptLinked
+        # edges, seed shipped Type Schemes and fold Concept* + ConceptLinked
+        # BEFORE Pass 1b so EventRecorded status/stage folds resolve runtime
+        # BROADER hierarchies identically to live writes.
+        _has_concept_events = any(
+            isinstance(_ev, dict)
+            and self._norm(_ev).get("type") in (
+                "ConceptSchemeUpserted", "ConceptCreated",
+                "ConceptUpdated", "ConceptSuperseded", "ConceptLinked",
+            )
+            for _ev in events
+        )
+        if _has_concept_events:
+            from ..skos_type_seeder import ensure_graph_type_schemes_seeded
+
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(self)
+                for _cev in events:
+                    if not isinstance(_cev, dict):
+                        continue
+                    _cn = self._norm(_cev)
+                    _ct = _cn.get("type")
+                    if _ct == "ConceptSchemeUpserted":
+                        self._upsert_concept_scheme(_cn)
+                    elif _ct == "ConceptCreated":
+                        self._upsert_concept(_cn)
+                    elif _ct == "ConceptUpdated":
+                        self._update_concept(_cn)
+                    elif _ct == "ConceptSuperseded":
+                        self._fold_concept_superseded(_cn)
+                for _cev in events:
+                    if isinstance(_cev, dict):
+                        _cn = self._norm(_cev)
+                        if _cn.get("type") == "ConceptLinked":
+                            self._fold_concept_linked(_cn)
         # Pass 1b: apply revisions + other non-edge events AFTER all nodes exist
         for seq, ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
@@ -19490,12 +19574,12 @@ class FalkorProjection(
         # `fold_deferred_entity_links`).
         self.fold_deferred_entity_links(
             entity_link_events, hard_delete_seqs)
-        for _seq, _cev in concept_link_events:
-            self._fold_concept_linked(_cev)
         from ..skos_type_seeder import ensure_graph_type_schemes_seeded
 
         with _replay_write_scope():
             ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        for _seq, _cev in concept_link_events:
+            self._fold_concept_linked(_cev)
         self._materialize_rebuild_kind_concept_edges()
 
         # Pass 2b (#2423): PointSuperseded EDGE re-point replay +

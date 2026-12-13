@@ -1476,3 +1476,146 @@ def test_f6_pack_registry_get_subclasses_matches_skos_rulings() -> None:
     assert "pm:sprint" not in work_subs
     assert "product-strategy:customer" in set(reg.get_subclasses("Subject"))
     assert "product-strategy:competitor" in set(reg.get_subclasses("Subject"))
+
+
+def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Path) -> None:
+    """[P2] 1/2/4: runtime BROADER across rebuild_all & recover_from_log,
+    PointRevised kindConceptId consistency parity, and _update_entity state emission."""
+    import json
+    from operator import methodcaller
+
+    from tortoise import consistency
+    from tortoise.log import EventLog
+    from tortoise.projection import FalkorProjection, _replay_write_scope
+
+    # [P2] 1: Runtime ConceptCreated + ConceptLinked BROADER -> venture:tranche
+    # + ObjectRegistered + EventRecorded stage fold match across live, rebuild_all, recover_from_log
+    log_dir = tmp_path / "p2_1_log"
+    log_dir.mkdir(parents=True)
+    log_path = str(log_dir / "events.jsonl")
+    sdk = TortoiseSDK(str(tmp_path / "p2_1_live.db"), event_log_path=log_path)
+    try:
+        sdk._ensure_type_schemes_seeded()
+        grant_cid = "cpt_p2_runtime_grant"
+        tranche_cid = _cid("core:objectTypes", "venture:tranche")
+        c_ev = {
+            "type": "ConceptCreated",
+            "id": grant_cid,
+            "scheme_id": SCHEME_IDS["core:objectTypes"],
+            "scheme_slug": "core:objectTypes",
+            "scheme_role": "kind",
+            "slug": "venture:grantTranche",
+            "pref_label": "grantTranche",
+            "alt_labels": ["grantTranche"],
+            "origin": "runtime",
+            "status": "live",
+        }
+        l_ev = {
+            "type": "ConceptLinked",
+            "src_id": grant_cid,
+            "tgt_id": tranche_cid,
+            "rel_type": "BROADER",
+        }
+        log = sdk._get_event_log()
+        log.append(c_ev)
+        log.append(l_ev)
+        with _replay_write_scope():
+            sdk._get_proj().apply(c_ev)
+            sdk._get_proj().apply(l_ev)
+
+        grant_obj = sdk.create_entity("object", "Beta Grant", objectKind="grantTranche")["node"]
+        sdk.create_entity(
+            "event",
+            "Disbursement P2",
+            eventKind="disbursement",
+            object="Beta Grant",
+        )
+        stage_q = (
+            "MATCH (o:Object {id: $id}) "
+            "RETURN o.pipelineStageId, o.pipelineStageKey, o.isClosed"
+        )
+        broader_q = (
+            "MATCH (s:Concept {id: $src})-[:BROADER]->(t:Concept {id: $tgt}) "
+            "RETURN count(*)"
+        )
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            sdk._get_proj().g
+        ).result_set == [["released", "venture:tranche", True]]
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+        )(sdk._get_proj().g).result_set == [[1]]
+
+        # [P2] 2: PointRevised updates pointKind -> check_consistency ok=True
+        pt = sdk.create_entity("point", "Revise kind check", pointKind="statement")["node"]
+        sdk._update_point(pt["id"], pointKind="observation")
+        rep = consistency.check_consistency(log_path, sdk._get_proj())
+        assert rep["ok"] is True, rep
+        assert rep["divergent_point_count"] == 0, rep
+
+        # [P2] 4: _update_entity(objectKind=...) / _update_entity(documentKind=...) emit derived IDs
+        upd_obj = sdk.create_entity("object", "Upd Entity Obj", objectKind="workflow")["node"]
+        sdk._update_entity(upd_obj["id"], objectKind="bug")
+        upd_src = sdk.register_source(
+            "https://example.com/p2-4-src", "document", documentKind="report", title="P2 4",
+        )
+        sdk._update_entity(upd_src["id"], documentKind="brief")
+        muts = [
+            json.loads(line)
+            for line in Path(log_path).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        obj_muts = [
+            e for e in muts if e.get("type") == "EntityMutated" and e.get("id") == upd_obj["id"]
+        ]
+        src_muts = [
+            e for e in muts if e.get("type") == "EntityMutated" and e.get("id") == upd_src["id"]
+        ]
+        assert obj_muts and obj_muts[-1]["state"]["kindConceptId"] == _cid(
+            "core:objectTypes", "dev:bug",
+        )
+        assert src_muts and src_muts[-1]["state"]["genreConceptId"] == _cid(
+            "core:documentGenres", "core:brief",
+        )
+    finally:
+        sdk.close()
+
+    # Verify rebuild_all reproduces runtime BROADER edge and folded stage
+    rebuilt_all = FalkorProjection(str(tmp_path / "p2_1_rebuilt_all.db"))
+    try:
+        rebuilt_all.rebuild_all(str(log_dir), confirm_destructive=True)
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+        )(rebuilt_all.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rebuilt_all.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rebuilt_all.close()
+
+    # Verify recover_from_log reproduces runtime BROADER edge and folded stage
+    rec_proj = FalkorProjection(str(tmp_path / "p2_1_recover.db"))
+    try:
+        rec_proj._wipe_all_nodes(confirm_destructive=True, operation="test recover")
+        rec = consistency.recover_from_log(str(log_dir), rec_proj)
+        assert rec["recovered"] is True, rec
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+        )(rec_proj.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rec_proj.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rec_proj.close()
+
+    # Verify rebuild() (_replay_log) reproduces runtime BROADER edge and folded stage
+    rebuilt_one = FalkorProjection(str(tmp_path / "p2_1_rebuild.db"))
+    try:
+        rebuilt_one.rebuild(EventLog(log_path), confirm_destructive=True)
+        assert methodcaller(
+            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+        )(rebuilt_one.g).result_set == [[1]]
+        assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
+            rebuilt_one.g
+        ).result_set == [["released", "venture:tranche", True]]
+    finally:
+        rebuilt_one.close()
