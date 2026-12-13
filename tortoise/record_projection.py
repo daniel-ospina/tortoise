@@ -8195,9 +8195,9 @@ def _narrative_statements(
 
     # A DELETED SESSION TAKES ITS NARRATIVE WITH IT. The record's own delete path
     # (`hosted_api._delete_session_sync`) emits, in one journal segment, one
-    # `EntityMutated` (`op=delete`) per removed turn Point PLUS one
-    # `SessionDeleted`; `SessionDeleted`'s declared mutation removes the session
-    # row and the `session:` Source stub (the turns go with their own records,
+    # `EntityMutated` (`op=delete`) per removed turn PLUS one `SessionDeleted`;
+    # `SessionDeleted`'s declared mutation removes the session row and the
+    # `session:` Source stub (the turns go with their own records,
     # `delete_ops={"delete"}`). This table is not a node table (no
     # `node_identity` parent), so it cannot ride `companion_deletes` and carries
     # its own statement — attached to `SessionDeleted` because that is the
@@ -8206,6 +8206,19 @@ def _narrative_statements(
     # has, and a same-id re-capture would inherit the deleted incarnation's
     # narrative. Journal order still decides: a narrative record arriving AFTER
     # the delete re-creates the row, which is the graph fold's own semantics.
+    #
+    # ⚠️ THOSE PER-TURN DELETES ARE ENUMERATED FROM THE RECORD, NOT THE GRAPH
+    # (#10297). This comment used to say "per removed turn Point", which was true
+    # only while the turns were graph nodes: since #10000 an armed capture writes
+    # no turn `:Point` (`sdk.py:4212`), so `_delete_session_sync`'s
+    # `MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p` walk finds none and
+    # the arm that owned these rows emitted nothing. The delete path now asks
+    # `record_read.turn_keys_at_or_above` for the session's turn keys and journals
+    # `EntityMutated op=delete` for each record-held turn the graph walk did not
+    # ALREADY name (the dedup: on a mixed lane a pre-#10000 turn is both a graph
+    # node and a record row, and one removal gets one record) — so the sentence
+    # above is true again, for the right reason. Nothing changes HERE: the
+    # narrative row's removal was never the broken half.
     if record.get("type") == "SessionDeleted":
         return [Statement(
             f"DELETE FROM public.{NARRATIVE_TABLE} "
