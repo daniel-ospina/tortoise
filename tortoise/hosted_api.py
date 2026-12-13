@@ -30904,9 +30904,14 @@ def _record_session_turn_ids(session_id: str,
     """
     if not session_id:
         return None
-    org_id, graph_id = tenant
     conn = None
     try:
+        # ⛔ THE UNPACK IS INSIDE THE GUARD: a tenant that is not a 2-sequence
+        # would raise `ValueError`/`TypeError` straight through the delete path
+        # otherwise, which is the 500-after-destruction this docstring forbids.
+        # "It never raises" now holds of the whole body, not of the part below
+        # (`hosted_api` step 3b already guards ITS call the same way).
+        org_id, graph_id = tenant
         conn = _open_record()
         return list(_record_read.turn_keys_at_or_above(
             conn, org_id=org_id, graph_id=graph_id, session_id=session_id,

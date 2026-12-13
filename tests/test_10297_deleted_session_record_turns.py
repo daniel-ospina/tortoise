@@ -131,10 +131,17 @@ class _Cursor:
             # `org_id` / `graph_id` / the `node_key >= .. < ..` range / the
             # session regex made "asked for THIS session" indistinguishable
             # from "asked for anything": a mutant that handed
-            # `turn_keys_at_or_above` the wrong `session_id` or `graph_id`
-            # stayed green (#10297 review P3, measured). The predicates below
-            # are the ones `record_read._session_turn_rows` sends, so the fake
-            # store now filters exactly where the real one does.
+            # `turn_keys_at_or_above` the wrong `graph_id` (or `org_id`) stayed
+            # green here (#10297 review P3, measured — the pre-fix fixture read
+            # 3 passed under it). ⛔ The `session_id` axis is NOT this fixture's
+            # blindspot: a wrong id reds even the pre-fix fixture, because
+            # `record_read._turn_index` refuses a key that does not start with
+            # `session_id + "_t"` — the reader itself is the check there, and
+            # saying otherwise would send the next lane to re-derive a
+            # blindspot that does not exist.
+            # The predicates below are the ones
+            # `record_read._session_turn_rows` sends, so the fake store now
+            # filters exactly where the real one does.
             org_id, graph_id, low, high, pattern = params
             if org_id != self._conn.org_id or graph_id != self._conn.graph_id:
                 self._rows = []
@@ -450,6 +457,14 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
             "a failed record read answered `[]` — it read 'no turn rows' where "
             "it must read 'could not look', which erases the only signal that "
             "the residue exists")
+    # ⛔ AND A MALFORMED TENANT ANSWERS `None`, NEVER A RAISE: the unpack sits
+    # inside the helper's guard, so "it never raises" holds of the WHOLE body.
+    # By the time this is asked the delete's graph half has already happened, so
+    # a `ValueError` here would be the 500-after-destruction the contract
+    # forbids. Verified: moving the unpack back outside the `try` reds this.
+    assert _ha._record_session_turn_ids(SID, (ORG_ID,)) is None, (
+        "a malformed tenant raised out of the helper — the unpack escaped the "
+        "fail-soft arm and would 500 a delete whose graph half is gone")
     assert body["deleted"] is True
     assert _absent(proj, "MATCH (s:Session {id:$sid}) RETURN s.id", sid=SID)
     # The graph half is still recorded, so a replay agrees with the live graph.
