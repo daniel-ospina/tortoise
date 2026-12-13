@@ -247,6 +247,13 @@ def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatc
     Postgres in CI), so the record's end state is proven through the journal
     record and the fold it feeds, asserted below.
 
+    ⛔ The record holds `LEGACY_TURN` TOO — the MIXED lane (a pre-#10000 session
+    re-captured after arming: graph turn nodes AND record rows at the same ids).
+    Holding only `ARMED_TURNS` made the dedup branch unreachable and the
+    `len(ids) == len(set(ids))` assertion vacuous: deleting the dedup from the
+    product left this suite green (#10297 review P2, measured). With the legacy
+    turn in both sets, dropping the dedup journals it TWICE and reds here.
+
     RED before the fix: the graph walk finds `LEGACY_TURN` and NOTHING of
     `ARMED_TURNS` (no node exists for them), so the armed session's transcript
     survives its own delete in `public.point` — and `record_read.session_text`
@@ -255,7 +262,7 @@ def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatc
     """
     tc, sdk = hosted
     proj = sdk._get_proj()
-    conn = _RecordConn(ORG_ID, ARMED_TURNS)
+    conn = _RecordConn(ORG_ID, (*ARMED_TURNS, LEGACY_TURN))
     _arm_record(monkeypatch, conn)
     _seed_session(proj, graph_turn=LEGACY_TURN)
 

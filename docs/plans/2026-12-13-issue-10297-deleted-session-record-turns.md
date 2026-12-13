@@ -94,8 +94,10 @@ here: the graph walk's empty set (`hosted_api.py:32507`, `sdk.py:4212`), the nar
    SDK with the record seam stubbed to hold the session's turn rows; assert (a) the journal carries
    an `EntityMutated` delete for every record-held turn id, (b) the fold of each such record removes
    the row **through the identity parent** for that exact key, and (c) the graph-side statements and
-   the sibling session are untouched (fidelity — a fix that "cleans" by dropping the whole record is
-   not a fix). RED before the fix at (a).
+   the legacy graph turn are handled exactly once each — the record holds the legacy turn too, so
+   the dedup is exercised rather than merely present. ⛔ Sibling-session fidelity is NOT asserted in
+   this file (it constructs no sibling session) and is not claimed here: it is covered by
+   `tests/test_7951_delete_resurrection.py`, cited under R1 below. RED before the fix at (a).
 
 ## 8. PLAN-VERIFY — not dispatched, stated rather than faked
 
