@@ -823,15 +823,17 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     * `plan_refused` — ⛔ whose cause set is the PROJECTOR's own classes, never a
       driver one: the plan build executes NO statement (`replay_plan`: "Every
       statement a full replay emits, in order, WITHOUT executing any"), so what
-      can be raised there is `RecordProjectionError` (a schema not on disk, an
-      undeclared record type), `TypeError` (`json.dumps` on an unserializable
-      payload), or another projector class — none carrying a SQLSTATE. A
-      `DatatypeMismatch` is a statement that RAN, which the runbook already
-      records as `write_failed`, and the schema-not-on-disk case is
-      `RecordProjectionError` from the migrations-file parse, not a
-      `ProgrammingError` from a server. The class separates the shapes (`TypeError`
-      is a payload fix, a missing schema is a redeploy); a driver class in this
-      chain would name a pair the arm cannot emit.
+      can be raised there is `RecordProjectionError` (a schema not on disk), its
+      subclasses under their OWN names (`UnknownJournalRecordType` for an
+      undeclared record type, `RefusedJournalOperation` — `_failure_cause` names
+      the concrete frame), `TypeError` (`json.dumps` on an unserializable
+      payload), or an `OSError`/`UnicodeDecodeError` from the migrations-file
+      read — none carrying a SQLSTATE. A `DatatypeMismatch` is a statement that
+      RAN, which the runbook already records as `write_failed`, and the
+      schema-not-on-disk case is `RecordProjectionError` from the migrations-file
+      parse, not a `ProgrammingError` from a server. The class separates the
+      shapes (a `TypeError` is a payload fix, a missing schema is a redeploy); a
+      driver class in this chain would name a pair the arm cannot emit.
     * the ALLOCATOR arm's `CursorNotActive` vs `PositionCollision` are likewise
       two different repairs that the bare token cannot separate.
 

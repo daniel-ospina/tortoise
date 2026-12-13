@@ -1419,10 +1419,12 @@ RECORD_FAILURE_CAUSE_CAP = 8
 #: ``RECORD_FAILURE_CAUSE_CAP`` real tokens PLUS ``other``. An arm that holds no
 #: exception — a position refusal, a refused tenant — contributes no bucket at
 #: all, and so does ``journal_collision``, whose silence is deliberate because
-#: its REASON token already names its class. ⚠️ Three more hold an exception and
+#: its REASON token already names its class. ⚠️ Two more hold an exception and
 #: still name no class: the SDK's own writer, and the door's ``malformed_dsn``
-#: arm — both GAPS rather than decisions — and the ``RecordWriteError`` sealed
-#: into them adds nothing over the reason token. Read the map BESIDE
+#: arm — both GAPS rather than decisions, and the ``RecordWriteError`` sealed
+#: into them adds nothing over the reason token. (``plan_refused`` is NOT one of
+#: them: it states the PROJECTOR's class — see
+#: :func:`record_write_failure_cause_counts`.) Read the map BESIDE
 #: ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
 
@@ -2906,14 +2908,18 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     the number of refusals that STATED a cause rather than silently dropping the
     rare class. ⚠️ An arm that holds no exception states none (a position
     refusal, a refused tenant), and ``journal_collision`` states none
-    deliberately — its REASON token already names its class. Three more hold an
+    deliberately — its REASON token already names its class. Two more hold an
     exception and name no class: the SDK's own writer and the door's
     ``malformed_dsn`` arm (both unrecorded GAPS, not decisions — the
-    ``RecordWriteError`` they seal adds nothing over the reason token), and the
-    ``plan_refused`` arm carries only the projector's OWN classes or a
-    ``TypeError``, never a driver one, because the plan build runs before any
-    statement. None of those contributes a bucket, so read this BESIDE
-    :func:`record_write_failure_counts`, which is the total.
+    ``RecordWriteError`` they seal adds nothing over the reason token). None of
+    those contributes a bucket, so read this BESIDE
+    :func:`record_write_failure_counts`, which is the total. ⚠️ The
+    ``plan_refused`` arm DOES state a class, but never a driver one: the plan
+    build runs before any statement, so its tokens are the PROJECTOR's own
+    (``RecordProjectionError``, ``UnknownJournalRecordType``,
+    ``RefusedJournalOperation``) or a ``TypeError`` — bare, with no SQLSTATE. A
+    bare class on this map means "the frame named itself and the driver had no
+    code to add", which is a different fact from a ``class/SQLSTATE`` pair.
 
     Read it as a RATIO over the lifetime counters (``record_write_failures`` /
     this / ``record_writes_applied``), never as a verdict: a class that stopped
