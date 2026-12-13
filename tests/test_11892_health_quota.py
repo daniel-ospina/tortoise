@@ -303,6 +303,85 @@ def test_an_armed_allowance_refusal_is_closed(tmp_path, monkeypatch):
     sdk.close()
 
 
+def test_the_refusals_own_attribution_travels_with_it(tmp_path, monkeypatch):
+    """#16104: a REFUSED report must not drop the per-graph attribution.
+
+    The one number an operator needs in order to decide an eviction is *which*
+    graph holds the bytes (#13989's arming decision turns on whether a single
+    graph is at least as large as the excess). `dimension_breakdown` was attached
+    only by `_finish()`, i.e. only on the arms that return NORMALLY — so the
+    report dropped the attribution EXACTLY when an org is over its cap, the one
+    state where it decides something. Measured live 2026-12-13:
+    `state=closed, dimension=graph_storage, dimension_used=171,
+    dimension_limit=153` and **no `dimension_breakdown` key**.
+
+    ⛔ And the honesty half, which is why the arms are asserted together: the
+    field must never be FABRICATED. A `QuotaCheckError` is a fault, not a
+    measured refusal (its payload's figures are `None`), and a meter that could
+    not attribute (`per_graph_mb is None`, the durable-ledger case) has nothing
+    to publish — absence, never an empty mapping passed off as "nothing" (#3253,
+    #13526).
+    """
+    from datetime import datetime, timezone
+
+    import tortoise.allowance_gate as ag
+
+    sdk = _sdk(tmp_path / "attr.db", "attr", points=1)
+    _pin_count(monkeypatch, 100)
+    per_graph = {"org_t_g_aaa": 121.0, "org_t_g_bbb": 50.0}
+    fresh = datetime.now(timezone.utc).isoformat()
+
+    def _meter(reading):
+        return lambda org_id: reading
+
+    def _refuses_dimension(*a, **k):
+        raise QuotaExceededError("Team graph_storage allowance reached",
+                                 resource="graph_storage", used=171,
+                                 limit=153, estimated=True)
+
+    def _faults(*a, **k):
+        raise QuotaCheckError("the team allowances could not be resolved")
+
+    limits = {"org_id": "t", "max_points": 25_000}
+
+    # 1. A MEASURED refusal on an attributable reading: the dimensions' figures
+    #    AND the per-graph split, from the one reading the gate refused on.
+    monkeypatch.setattr(ag, "make_cached_graph_storage_meter",
+                        lambda: _meter(ag.MeterReading(
+                            used=171.0, measured_at=fresh, estimated=True,
+                            per_graph_mb=per_graph)))
+    monkeypatch.setattr(ag, "enforce_allowances", _refuses_dimension)
+    state = org_quota_state(limits, "points", sdk=sdk)
+    assert state["state"] == "closed"
+    assert state["dimension"] == "graph_storage"
+    assert (state["dimension_used"], state["dimension_limit"]) == (171, 153)
+    assert state.get("dimension_breakdown") == {"graph_storage": per_graph}, (
+        "a refused report dropped the attribution that decides an eviction")
+
+    # 2. A reading that CANNOT attribute (the ledger fallback): no breakdown.
+    monkeypatch.setattr(ag, "make_cached_graph_storage_meter",
+                        lambda: _meter(ag.MeterReading(
+                            used=171.0, measured_at=fresh, estimated=True,
+                            per_graph_mb=None)))
+    state = org_quota_state(limits, "points", sdk=sdk)
+    assert state["state"] == "closed"
+    assert "dimension_breakdown" not in state, (
+        "an un-attributable reading must publish NO breakdown, not an empty one")
+
+    # 3. A FAULT (not a measured refusal): nothing to attribute, so nothing said.
+    monkeypatch.setattr(ag, "make_cached_graph_storage_meter",
+                        lambda: _meter(ag.MeterReading(
+                            used=171.0, measured_at=fresh, estimated=True,
+                            per_graph_mb=per_graph)))
+    monkeypatch.setattr(ag, "enforce_allowances", _faults)
+    state = org_quota_state(limits, "points", sdk=sdk)
+    assert state["state"] == "closed"
+    assert state["dimension"] is None
+    assert "dimension_breakdown" not in state, (
+        "a fault carries no measured dimension, so it must not name a graph")
+    sdk.close()
+
+
 def test_an_unreadable_allowance_gate_module_is_closed(tmp_path, monkeypatch):
     """The gate turns an ImportError at that seam into a refusal; so do we.
 
