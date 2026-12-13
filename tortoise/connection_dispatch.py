@@ -401,7 +401,8 @@ MAX_PAIRS_PER_FAMILY = 24
 #: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
-#: ``#15701``/``#15635``: the per-capture ceiling on PAID rung calls. ⛔ The default
+#: ``#15701``/``#15635``: the per-capture ceiling on the ESCALATE rung's calls
+#: (and, since ``#15834``, on Stage-2 confirmations — see below). ⛔ The default
 #: ladder is escalate-only, which is the MAXIMUM-network shape
 #: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
 #: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
@@ -414,6 +415,11 @@ MAX_STORE_PARENTS = 12
 #: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
 #: be non-zero while the escalate rung itself made zero calls — do not read it as
 #: "escalate calls". Reporting the two separately is tracked as `#16103`.
+#: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
+#: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
+#: armed pays one call per ambiguous pair with no ceiling from this constant — the
+#: measured ``jev`` rows in ``evals/claim-relations`` spend ~80 calls in one capture.
+#: Do not read this constant as the bound on a capture's paid calls.
 MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
 #: Function words excluded from every token comparison here — the same class
