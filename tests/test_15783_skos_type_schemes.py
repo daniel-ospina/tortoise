@@ -1644,18 +1644,23 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
             "origin": "runtime",
             "status": "live",
         }
-        l_ev = {
-            "type": "ConceptLinked",
-            "src_id": grant_cid,
-            "tgt_id": tranche_cid,
-            "rel_type": "BROADER",
+        # The pack parent has a deterministic ID even when omitted in the journal.
+        parent_slug = "venture:fundingTranche"
+        parent_cid = _cid("core:objectTypes", parent_slug)
+        parent_ev = {
+            "type": "ConceptCreated", "origin": "pack", "slug": parent_slug,
+            "scheme_id": SCHEME_IDS["core:objectTypes"],
+            "scheme_slug": "core:objectTypes", "scheme_role": "kind",
         }
+        links = [
+            {"type": "ConceptLinked", "src_id": src, "tgt_id": tgt, "rel_type": "BROADER"}
+            for src, tgt in ((parent_cid, tranche_cid), (grant_cid, parent_cid))
+        ]
         log = sdk._get_event_log()
-        log.append(c_ev)
-        log.append(l_ev)
         with _replay_write_scope():
-            sdk._get_proj().apply(c_ev)
-            sdk._get_proj().apply(l_ev)
+            for event in (parent_ev, c_ev, *links):
+                log.append(event)
+                sdk._get_proj().apply(event)
 
         grant_obj = sdk.create_entity("object", "Beta Grant", objectKind="grantTranche")["node"]
         sdk.create_entity(
@@ -1676,7 +1681,7 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
             sdk._get_proj().g
         ).result_set == [["released", "venture:tranche", True]]
         assert methodcaller(
-            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
         )(sdk._get_proj().g).result_set == [[1]]
 
         # [P2] 2: PointRevised updates pointKind -> check_consistency ok=True
@@ -1718,7 +1723,7 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
     try:
         rebuilt_all.rebuild_all(str(log_dir), confirm_destructive=True)
         assert methodcaller(
-            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
         )(rebuilt_all.g).result_set == [[1]]
         assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
             rebuilt_all.g
@@ -1733,7 +1738,7 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
         rec = consistency.recover_from_log(str(log_dir), rec_proj)
         assert rec["recovered"] is True, rec
         assert methodcaller(
-            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
         )(rec_proj.g).result_set == [[1]]
         assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
             rec_proj.g
@@ -1746,7 +1751,7 @@ def test_p2_rebuild_recover_point_revised_and_update_entity_parity(tmp_path: Pat
     try:
         rebuilt_one.rebuild(EventLog(log_path), confirm_destructive=True)
         assert methodcaller(
-            "query", broader_q, params={"src": grant_cid, "tgt": tranche_cid},
+            "query", broader_q, params={"src": grant_cid, "tgt": parent_cid},
         )(rebuilt_one.g).result_set == [[1]]
         assert methodcaller("query", stage_q, params={"id": grant_obj["id"]})(
             rebuilt_one.g

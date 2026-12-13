@@ -12821,23 +12821,9 @@ def _preview_delete_edges(sdk, internal_ids: list) -> list[dict]:
 
 
 def _preview_orphan_tags(sdk, internal_ids: list) -> list[str]:
-    """Tags the writer's orphan-GC would delete alongside the Points.
-
-    `delete_point` runs, when the deleted point had any TAGGED edge, a
-    graph-wide `MATCH (t:Tag) WHERE NOT (t)<-[:TAGGED]-() DELETE t`. A tag is
-    removed iff it has no TAGGED edge from a SURVIVING point — which also
-    catches pre-existing orphans. (Only `delete_point` does this;
-    `_delete_entity` does not.)
-    """
-    if not internal_ids:
-        return []
-    rows = sdk._get_proj().g.query(
-        "MATCH (t:Tag) OPTIONAL MATCH (t)<-[:TAGGED]-(q) "
-        "WITH t, [x IN collect(ID(q)) WHERE NOT x IN $nids] AS survivors "
-        "WHERE size(survivors) = 0 RETURN coalesce(t.name, t.id, t.tag)",
-        params={"nids": internal_ids},
-    ).result_set
-    return [r[0] for r in rows]
+    """OD-4 (#3856 / #15782): Topic Concepts are durable and never orphan-GC'd."""
+    _ = sdk, internal_ids
+    return []
 
 
 def _preview_delete_point(sdk, id: str) -> dict:

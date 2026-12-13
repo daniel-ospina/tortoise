@@ -274,6 +274,8 @@ _MINIMAL_RECORDS: dict[str, dict] = {
     "ConceptSuperseded": {"id": "cpt_claim", "superseded_by": "cpt_claim_v2"},
     "ConceptLinked": {"src_id": "cpt_sub", "rel_type": "BROADER", "tgt_id": "cpt_claim"},
     "EntityKindSet": {"id": "u1", "label": "Source", "kindConceptId": "cpt_src", "genreConceptId": "cpt_brief"},
+    "EntityTagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
+    "EntityUntagged": {"entity_label": "Point", "entity_id": "p1", "concept_id": "cpt_claim"},
 }
 
 

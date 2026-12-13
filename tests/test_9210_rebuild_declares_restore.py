@@ -990,7 +990,10 @@ def test_the_synthetic_fold_declares_its_own_lane(tmp_path, monkeypatch):
         journal = [(_norm(c), reason) for c, reason, params in seen
                    if _writes(c) and (_bound_ids(params) & journal_ids)
                    and not (_bound_ids(params) & _GRAPH_ONLY_IDS)]
-        assert any("MERGE (p)-[:TAGGED]->(t)" in c for c, _r in journal), (
+        assert any(
+            "MERGE (e)-[:TAGGED]->(c)" in c or "MERGE (p)-[:TAGGED]->(t)" in c
+            for c, _r in journal
+        ), (
             "no PASS-2 write bound a journaled id, so the over-claim half of "
             "this pin only reaches pass 1a and a blanket lane at pass 2's "
             f"call site would pass: observed={[c[:80] for c, _r in journal]!r}")
