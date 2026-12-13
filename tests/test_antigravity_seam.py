@@ -1545,6 +1545,22 @@ def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path
     assert (global_root / "hooks" / "tortoise-session-start.sh").is_file(), p_up.stdout
     assert not (global_root / ".agents").exists(), "the repair wrote outside the seam"
 
+    # Naming the GLOBAL root explicitly is a round trip too: `--dir` must not
+    # append `.agents` to the layout's own $HOME-scoped root and "upgrade" a
+    # seam it invented while the real one stays stale.
+    (global_root / "hooks" / "tortoise-session-end.sh").unlink()
+    p_explicit = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade",
+         "--harness", "antigravity", "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_explicit.returncode == 0, p_explicit.stderr + p_explicit.stdout
+    assert (global_root / "hooks" / "tortoise-session-end.sh").is_file(), (
+        p_explicit.stdout)
+    assert not (global_root / ".agents").exists(), (
+        "an explicit --dir naming the global root was re-rooted into a seam "
+        f"the client never reads: {p_explicit.stdout}")
+
 
 def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.

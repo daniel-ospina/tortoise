@@ -1432,8 +1432,12 @@ def workspace_scope_root(layout: HarnessLayout,
 
     A path that ALREADY ends in the subdirectory is accepted as-is, so pasting
     the resolved root from an install message back into ``--dir`` is not
-    double-nested. A layout with no workspace form returns ``directory``
-    unchanged. The result is ``~``-expanded and ABSOLUTE, like
+    double-nested — and so is the layout's OWN ``$HOME``-scoped root
+    (``~/.gemini/config``): before this guard, `hooks upgrade --harness
+    antigravity --dir ~/.gemini/config` wrote ``~/.gemini/config/.agents/…`` it
+    had just invented, printed the success line, and left the real global seam
+    stale (#16054 review round 5, P2). A layout with no workspace form returns
+    ``directory`` unchanged. The result is ``~``-expanded and ABSOLUTE, like
     :func:`default_root` — the registered hook command is an absolute path (the
     handler runs from the agent's cwd), so a relative root would register a
     relative command that never resolves.
@@ -1444,6 +1448,14 @@ def workspace_scope_root(layout: HarnessLayout,
         return path
     if path.name == subdir:
         return path
+    try:
+        if path == default_root(layout, Path.home()).resolve():
+            return path
+    except Exception:
+        # `default_root` raises on an unresolvable $HOME (a literal `~`, a
+        # relative one); that cannot happen for the HOME-scoped root this guard
+        # is about, and a failed comparison must not fail the resolution.
+        pass
     return path / subdir
 
 

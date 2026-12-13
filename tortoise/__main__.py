@@ -8346,23 +8346,43 @@ def _cmd_record(args) -> int:
             "--dir <project>` wrote is separate — remove it with `tortoise "
             "install hermes --dir <project> --uninstall`)")
     elif harness == "antigravity":
+        # ⛔ ONE PHRASE PER DIRECTION (#16054 review round 5, P2). Antigravity has
+        # two roots, so `off` must name the OTHER one as still live — while `on`
+        # must not claim a repo-only scope while a global pair survives. The
+        # OFF sentence previously carried the ON advice verbatim: the run that
+        # had just deleted the global pair told the user to delete it.
+        from tortoise.capture_install import antigravity_workspace_root as _ag_root
         if scope == "workspace":
-            from tortoise.capture_install import antigravity_workspace_root as _ag_root
             _ws_root = _ag_root(Path(getattr(args, "dir", ".")))
             scope_phrase = (
                 f" in {_ws_root} (scoped to this repository only; "
-                "global ~/.gemini/config/hooks.json untouched)"
+                "global ~/.gemini/config/hooks.json untouched — an "
+                "already-installed global pair, if any, still fires in every "
+                "workspace until `tortoise record off --harness antigravity`)"
+            )
+            scope_phrase_off = (
+                f" in {_ws_root} (this repository only; a global pair in "
+                "~/.gemini/config/hooks.json is separate — stop it with "
+                "`tortoise record off --harness antigravity`)"
             )
         else:
             scope_phrase = (
                 " in ~/.gemini/config/hooks.json (current OS user only, not "
-                "admin or other users; --scope workspace --dir <repo> writes a "
-                "repo-only pair INSTEAD — an already-installed global pair "
-                "keeps firing until `tortoise record off --harness "
-                "antigravity`)"
+                "admin or other users — a global pair fires in EVERY "
+                "workspace; `--scope workspace --dir <repo>` writes a "
+                "repo-only pair instead)"
+            )
+            scope_phrase_off = (
+                " in ~/.gemini/config/hooks.json (current OS user only; a "
+                "repo-only pair from `--scope workspace --dir <repo>` is "
+                "separate — stop it with `tortoise record off --harness "
+                "antigravity --scope workspace --dir <repo>`)"
             )
     else:
         scope_phrase = " on this machine"
+    # Every other harness has ONE root, so both directions carry the same
+    # phrase; antigravity's `off` names the other root as still live.
+    off_phrase = scope_phrase_off if harness == "antigravity" else scope_phrase
 
     if dry_run:
         print("(dry run — nothing was changed)")
@@ -8409,7 +8429,7 @@ def _cmd_record(args) -> int:
         # at that path still loads.
         still_loading = [a for a in result.actions if a.startswith("⚠️")]
         if result.changed and not still_loading:
-            print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
+            print(f"{harness} no longer records Tortoise sessions{off_phrase}.")
             if machine_wide_probe:
                 _post_install_probe(harness, active=False)
         elif result.changed:
