@@ -3231,13 +3231,19 @@ def real_analytics_counts(_analytics_alert_isolation):
 
 
 _REAL_OPERATOR_ALERT_STORE = None
+#: The captured REAL ``operator_alert.billing_email_config`` (#16025). The email leg
+#: of ``alert_provider_billing_exhausted`` reads the Resend credential through this
+#: seam on the CALLER's thread, so it must be isolated independently of the store:
+#: a test that restores the real alert store must still never reach Resend.
+_REAL_BILLING_EMAIL_CONFIG = None
 
 
 @pytest.fixture(autouse=True)
 def _operator_alert_isolation(monkeypatch):
-    """Never let a test build a real #3981 operator incident.
+    """Never let a test build a real #3981 operator incident OR send its email.
 
-    Patches the operator plane's OWN seam (``operator_alert.alert_store``) so it
+    Patches the operator plane's OWN seams (``operator_alert.alert_store`` and,
+    since #16025, ``operator_alert.billing_email_config``) so it
     is isolated INDEPENDENTLY of ``_analytics_alert_isolation`` — notably, a test
     that restores the real analytics builder (``real_analytics_alert_store``)
     must not thereby un-isolate this plane. Resets the throttle/latch/bound and
@@ -3245,15 +3251,35 @@ def _operator_alert_isolation(monkeypatch):
     write state into the next test). A test that needs the REAL builder requests
     ``real_operator_alert_store`` — a test that calls it under the autouse patch
     would silently get ``None`` and could never satisfy its own assertion.
+
+    ``billing_email_config`` is patched to ``lambda: None`` for the same reason
+    one layer out: the billing-exhausted EMAIL leg deliberately fires even when
+    ``alert_store()`` is ``None``, so isolating the store alone would leave every
+    test that touches a 402/key-limit path able to POST to Resend. A test that
+    wants the leg requests ``real_billing_email_config``.
     """
-    global _REAL_OPERATOR_ALERT_STORE
+    global _REAL_OPERATOR_ALERT_STORE, _REAL_BILLING_EMAIL_CONFIG
     import tortoise.operator_alert as oa
     from tortoise import alert_channel
 
     if _REAL_OPERATOR_ALERT_STORE is None:
         _REAL_OPERATOR_ALERT_STORE = oa.alert_store
+    if _REAL_BILLING_EMAIL_CONFIG is None:
+        _REAL_BILLING_EMAIL_CONFIG = oa.billing_email_config
     monkeypatch.setattr(oa, "alert_store", lambda: None)
+    monkeypatch.setattr(oa, "billing_email_config", lambda: None)
     oa.reset_operator_alert_state_for_tests()
+    # The Resend budget counters are PROCESS-wide module state: an email leg that
+    # reserved a slot in one test would shrink the allowance the next test sees,
+    # which reads as a mysterious budget-exhaustion failure rather than as
+    # leakage. Reset only when the module is already loaded — this fixture must
+    # not import it for every test (it pulls httpx and the whole notify chain).
+    _en = sys.modules.get("tortoise.email_notify")
+    if _en is not None:
+        _en._send_counts_day = 0
+        _en._send_counts_month = 0
+        _en._send_counts_day_period = ""
+        _en._send_counts_month_period = ""
     # The light leg's MemoryStorage is a PROCESS-wide singleton: a title filed
     # by one test stays "already filed" for the next, which is a latent DEDUP
     # collision rather than anything a test asked for. Reset it per test — and
@@ -3313,6 +3339,26 @@ def real_operator_alert_store(monkeypatch, _operator_alert_isolation):
     )
     monkeypatch.setattr(oa, "alert_store", _REAL_OPERATOR_ALERT_STORE)
     return _REAL_OPERATOR_ALERT_STORE
+
+
+@pytest.fixture
+def real_billing_email_config(monkeypatch, _operator_alert_isolation):
+    """OPT OUT of the ``billing_email_config`` isolation for the leg under test.
+
+    Restores the captured REAL resolver, so a test can drive
+    ``alert_provider_billing_exhausted``'s email leg. It does NOT itself patch the
+    EGRESS: the test must monkeypatch
+    ``tortoise.provider_balance.send_resend_email`` — and a requester that restores
+    this resolver without patching egress can reach real Resend, exactly as with
+    ``real_operator_alert_store``.
+    """
+    import tortoise.operator_alert as oa
+
+    assert _REAL_BILLING_EMAIL_CONFIG is not None, (
+        "real billing_email_config not captured — _operator_alert_isolation must "
+        "run first")
+    monkeypatch.setattr(oa, "billing_email_config", _REAL_BILLING_EMAIL_CONFIG)
+    return _REAL_BILLING_EMAIL_CONFIG
 
 
 @pytest.fixture
