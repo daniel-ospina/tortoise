@@ -1239,13 +1239,24 @@ def _position_gaps(payload: dict) -> list[str]:
             if "untrusted data" in element["text"]]
 
 
-def _both_payloads(seen: list) -> tuple[dict, dict]:
-    """One real VET request and one real CLASSIFY request, through the seams."""
+def _both_payloads(seen: list) -> tuple[dict, dict, dict]:
+    """One real VET, CLASSIFY and NLI request, through the seams.
+
+    `#15834` added a THIRD versioned question set (`nli-v1`, `nli_choose`), so the
+    framing guard below must cover it too: a framing constant that is defined and
+    spliced into the VET and CLASSIFY questions but not the NLI one is exactly the
+    inert-enforcer shape this test exists to red — and the NLI question is the one
+    that proposes the graph-mutating `contradiction`/`replacement` labels.
+    """
     arbiter = seam.vet_arbiter(transport=_transport({}, seen))
     vet_gate.vet_candidates(_vet_embed_list(), narrative="one decision", arbiter=arbiter)
     clf = _classifier(seam.classify_decider(transport=_transport({}, seen)))
     clf.classify_items([{"id": "i0", "type": "entity", "text": "the plan workflow"}])
-    return seen[0], seen[-1]
+    seam.nli_choose(
+        [("nli:0-1", "A: the lease says 1000.\nB: the lease now says 1200.",
+          ["contradiction", "supersedes", "entailment", "neutral"])],
+        transport=_transport({}, seen))
+    return seen[0], seen[1], seen[2]
 
 
 def test_every_question_frames_state_as_untrusted_data(monkeypatch):
@@ -1281,10 +1292,11 @@ def test_every_question_frames_state_as_untrusted_data(monkeypatch):
         is blind to where the clause lives, so the position needs its own mutant.
     """
     seen: list = []
-    vet_payload, classify_payload = _both_payloads(seen)
+    vet_payload, classify_payload, nli_payload = _both_payloads(seen)
 
     for payload, version in ((vet_payload, seam.VET_PROMPT),
-                             (classify_payload, seam.CLASSIFY_PROMPT)):
+                             (classify_payload, seam.CLASSIFY_PROMPT),
+                             (nli_payload, seam.NLI_PROMPT)):
         assert payload["questions"], version
         assert _framing_gaps(payload) == [], (
             f"{version}'s request leaves state unframed: {_framing_gaps(payload)}")
@@ -1295,8 +1307,9 @@ def test_every_question_frames_state_as_untrusted_data(monkeypatch):
 
     # The version is what an artifact stamps, so a wording change that keeps the
     # old version makes every stamped record lie about the question it answered.
-    assert (seam.VET_PROMPT, seam.CLASSIFY_PROMPT) == ("vet-v2", "classify-v2"), (
-        "the framing is a WORDING CHANGE — both prompt versions must move, or an "
+    assert (seam.VET_PROMPT, seam.CLASSIFY_PROMPT, seam.NLI_PROMPT) == (
+        "vet-v2", "classify-v2", "nli-v1"), (
+        "the framing is a WORDING CHANGE — every prompt version must move, or an "
         "armed run's record cannot say which question it answered")
 
     # ── non-vacuity: every mutant reds on the property it drops ─────────────
@@ -1311,7 +1324,7 @@ def test_every_question_frames_state_as_untrusted_data(monkeypatch):
          ["binds_the_answer_to_the_named_element"]),
     ):
         monkeypatch.setattr(seam, "UNTRUSTED_STATE_FRAMING", mutant)
-        mutant_payload, _ = _both_payloads([])
+        mutant_payload, _, _ = _both_payloads([])
         observed = {gap.split(": ", 1)[1] for gap in _framing_gaps(mutant_payload)}
         assert observed == set(expected), (
             f"mutant {mutant!r} must red exactly {expected}, observed {sorted(observed)}")

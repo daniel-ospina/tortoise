@@ -2763,7 +2763,14 @@ class TestDeciderRungStage2Confirm15834:
             "without it 61)")
         nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
         assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
-        assert "kind_c0" in seen[1]["questions"], "non-NLI item must still use classify_tail"
+        # ⛔ BEHAVIOUR, not the internal question-key naming. The fact this asserts is
+        # "the non-NLI item still went to classify_tail rather than nli_choose", and
+        # the seam reports that as the merged prompt version — which survives a rename
+        # of `kind_c0` (a name nothing about the product depends on) while still
+        # catching the routing regression.
+        assert st["prompt"] == (
+            f"{s2_decision_seam.NLI_PROMPT}+{s2_decision_seam.CLASSIFY_PROMPT}"
+        ), "non-NLI item must still use classify_tail"
 
     def test_eval_meter_and_extractor_arming_guardrails(self, monkeypatch) -> None:
         import importlib.util

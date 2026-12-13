@@ -1067,6 +1067,13 @@ def _ask(
          mutating answer rather than trusted. A callable carrying NO marker is
          trusted, because a hand-rolled rung cannot be asked to declare something it
          has never heard of — build the slot with ``as_escalate`` and it does.
+         ⛔ THE POLARITY DIFFERENCE FROM THE ``decider`` ARM IS DELIBERATE AND
+         TRACKED: ``decider`` treats an absent marker as UNCONFIRMED, this arm
+         treats it as TRUSTED, so a bare-callable ``escalate`` that answers a
+         mutating label writes it unconfirmed. Production cannot reach it (the only
+         arming site builds ``as_escalate``, which always declares), and the
+         contract flip would move ~49 test call sites — so the hardening is
+         ``#16103``, not a silent inversion here.
 
        Non-mutating answers (``neutral`` / ``entailment``), self-confirming
        deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
