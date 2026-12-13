@@ -1714,3 +1714,36 @@ def test_the_scope_sentences_track_what_each_run_actually_did(tmp_path):
         "the no-op named the global file a workspace-scoped run never "
         "inspected: " + none_line[0])
     assert not ws_dir.exists() or not (ws_dir / "hooks.json").exists()
+
+
+def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
+    """#16017/#16098: every Antigravity verb reports an unresolvable `$HOME`.
+
+    `Path.home()` / `expanduser()` raise on a literal or relative `$HOME`, and
+    the workspace-scope work added several resolution sites on that path — each
+    one, uncaught, turned a refusal into a traceback (the raise-set
+    `hook_install.default_root` documents and `capture_install`'s catch-all
+    exists for). `hooks status|upgrade` already pins this; the scope-aware verbs
+    are pinned here.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "HOME": "~"}
+    verbs = [
+        ("record", "on", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        ("record", "off", "--harness", "antigravity",
+         "--scope", "workspace", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "workspace", "--dir", str(repo)),
+        ("install", "antigravity", "--dir", str(repo)),
+        ("install", "antigravity", "--scope", "global", "--dir", str(repo)),
+        ("install", "antigravity", "--uninstall", "--scope", "workspace",
+         "--dir", str(repo)),
+    ]
+    for argv in verbs:
+        p = subprocess.run([sys.executable, "-m", "tortoise", *argv],
+                           env=env, capture_output=True, text=True, check=False)
+        assert "Traceback" not in (p.stdout + p.stderr), (
+            f"{argv} crashed on an unresolvable $HOME: "
+            + (p.stdout + p.stderr)[-400:])
+        assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)

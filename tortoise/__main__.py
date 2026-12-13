@@ -7277,8 +7277,17 @@ def _cmd_install_antigravity(args) -> int:
     # the hooks and printed that the tools were removed too, while
     # `<repo>/.agents/mcp_config.json` still listed them. Normalising HERE is
     # what keeps the hooks, the MCP entry and the summary naming one directory.
-    if Path(workspace).expanduser().resolve().name == ".agents":
-        workspace = str(Path(workspace).expanduser().resolve().parent)
+    try:
+        if Path(workspace).expanduser().resolve().name == ".agents":
+            workspace = str(Path(workspace).expanduser().resolve().parent)
+    except MemoryError:
+        raise
+    except Exception as e:
+        # A literal/relative `$HOME` makes `expanduser()` raise; every other
+        # verb reports that as a refusal, so this one must too (#16098 review).
+        print(f"install antigravity: {e.__class__.__name__}: {e}",
+              file=sys.stderr)
+        return 1
     scope = getattr(args, "scope", "both") or "both"
     api_key = getattr(args, "api_key", None)
     rc = 0
@@ -7290,8 +7299,17 @@ def _cmd_install_antigravity(args) -> int:
     # round 6, P2). Refused HERE, before either half writes: a later refusal
     # would still have left the phantom MCP file behind.
     if scope != "global":
-        _ag_layout = hook_install.get_layout("antigravity")
-        _ag_global_root = hook_install.default_root(_ag_layout, Path.home())
+        try:
+            _ag_layout = hook_install.get_layout("antigravity")
+            _ag_global_root = hook_install.default_root(_ag_layout, Path.home())
+        except MemoryError:
+            raise
+        except Exception as e:
+            # `Path.home()`/`default_root` raise on a literal/relative `$HOME`;
+            # without this the whole verb died with a traceback (#16098 review).
+            print(f"install antigravity: {e.__class__.__name__}: {e}",
+                  file=sys.stderr)
+            return 1
         if Path(workspace).expanduser().resolve() == _ag_global_root.resolve():
             print(
                 f"--dir {workspace} is Antigravity's GLOBAL config root "
@@ -7320,8 +7338,11 @@ def _cmd_install_antigravity(args) -> int:
         #: removed it (#16054 review round 4, P2).
         changed_hook_scopes: list[str] = []
         for h_scope in hook_scopes:
+            # `home` is deliberately NOT passed: `capture_install.remove_capture`
+            # resolves `$HOME` inside its own boundary, so an unresolvable one is
+            # an InstallResult, not a traceback raised here at the call site.
             result = remove_capture(
-                harness, root=Path(workspace), home=Path.home(),
+                harness, root=Path(workspace),
                 dry_run=dry_run, scope=h_scope)
             for action in result.actions:
                 print(action)
@@ -7332,8 +7353,16 @@ def _cmd_install_antigravity(args) -> int:
             elif result.changed:
                 capture_changed = True
                 changed_hook_scopes.append(h_scope)
-        entry = _ag.remove_mcp_entry(home=Path.home(), workspace=workspace,
-                                    scope=scope, dry_run=dry_run)
+        try:
+            entry = _ag.remove_mcp_entry(home=Path.home(),
+                                        workspace=workspace,
+                                        scope=scope, dry_run=dry_run)
+        except MemoryError:
+            raise
+        except Exception as e:
+            print(f"Uninstall FAILED for the Antigravity MCP entry: "
+                  f"{e.__class__.__name__}: {e}", file=sys.stderr)
+            return 1
         for action in entry.actions:
             print(action)
         if not entry.ok:
@@ -7401,9 +7430,18 @@ def _cmd_install_antigravity(args) -> int:
     # the half that refuses most often (a foreign entry at our key). Running
     # it before the capture write means a refusal leaves NOTHING behind
     # rather than a recorder filing sessions for a harness with no tools.
-    entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
-                                 scope=scope, api_key=api_key,
-                                 dry_run=dry_run)
+    try:
+        entry = _ag.install_mcp_entry(home=Path.home(), workspace=workspace,
+                                      scope=scope, api_key=api_key,
+                                      dry_run=dry_run)
+    except MemoryError:
+        raise
+    except Exception as e:
+        # `Path.home()` raises on a literal/relative `$HOME`; every sibling verb
+        # refuses rather than tracebacks (#16098 review).
+        print(f"Install FAILED for the Antigravity MCP entry: "
+              f"{e.__class__.__name__}: {e}", file=sys.stderr)
+        return 1
     if not entry.ok:
         for action in entry.actions:
             print(action)
