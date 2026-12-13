@@ -22,9 +22,21 @@ turn the record holds and leaves the graph half unchanged; (2) a lane whose
 turns are in the graph is byte-identically unaffected and pays no record read;
 (3) a record outage degrades to a warning instead of a 500 after the irreversible
 graph delete. The fold's own SQL shape is asserted once, inside test 1, because
-that is the half the endpoint cannot show: the record WRITE seam is stubbed here
-(no Postgres in CI), so this file proves the journal record and the fold's
-statements, not a populated row that later disappears.
+that is the half the endpoint cannot show.
+
+⛔ WHAT THIS FILE DOES NOT COVER, and the gap is stated rather than implied. The
+record WRITE seam is stubbed in every test here ("stubbed in this suite", not
+"no Postgres in CI" — it is NOT true that CI has none: `.github/workflows/
+`python-ci.yml` job `test-record-postgres` provisions a real `pgvector/pgvector:pg16`
+and exports `TEST_RECORD_DB_URI` on every PR, and `tests/test_9881_rename_reaches_
+the_record.py` is the established armed shape, #9551). So no `public.point` row is
+populated in this suite and the erasure's END STATE — #10297's own Verification
+("`record_read.session_text` must not answer …"; "no `public.point` row may
+survive its session's delete") — is proven here only as the journal record plus
+the fold that record feeds. The armed composition leg (real capture → real delete
+→ real fold → a real Postgres → the reader answers `None`) is NOT in this PR; it
+is tracked in #16144 and would join `test-record-postgres`'s leg list, reusing
+the `tests/test_9078_record_written_by_production_path.py` helpers.
 """
 
 from __future__ import annotations
@@ -243,9 +255,10 @@ def _delete(tc, sid: str = SID):
 def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatch):
     """The real route journals a hard-delete record per record-held turn.
 
-    The route and the graph half are real; the record write seam is stubbed (no
-    Postgres in CI), so the record's end state is proven through the journal
-    record and the fold it feeds, asserted below.
+    The route and the graph half are real. The record write seam is stubbed in
+    this suite, so the record's end state is asserted through the journal record
+    and the fold it feeds rather than through a populated row; the armed
+    composition leg is tracked in #16144 (see the module docstring).
 
     ⛔ The record holds `LEGACY_TURN` TOO — the MIXED lane (a pre-#10000 session
     re-captured after arming: graph turn nodes AND record rows at the same ids).

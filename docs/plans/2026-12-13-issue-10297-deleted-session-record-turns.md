@@ -51,7 +51,7 @@ added or removed).
 |---|---|---|
 | `hosted_api.delete_session` → `_delete_session_sync` | integration (real route, journal-backed SDK, embedded graph) | the journal carries one `EntityMutated op=delete` per record-held turn id, and the graph-side statements still run unchanged |
 | `record_projection.mutations_for` fold of those records | unit (DB-free, deterministic) | the fold emits `DELETE FROM public.node_identity …` + the `public.point` row removal for that key — i.e. the row really leaves the record |
-| `record_read.session_text` / `source_narrative` | unit (fake conn) | already proven to answer `None` with no narrative row and no turn rows; the delete test asserts the JOURNAL record and the fold statements it feeds — not a populated row, because the record write seam is stubbed in CI — rather than re-pinning the reader |
+| `record_read.session_text` / `source_narrative` | serve whatever turn rows exist | unchanged; the delete test asserts the JOURNAL record and the fold statements it feeds — not a populated row, because the record write seam is stubbed in this suite (the armed leg needs `test-record-postgres`'s Postgres and is tracked in #16144) — rather than re-pinning the reader |
 | replay (`rebuild` / `rebuild_all`) | integration | the delete is a record, so replay does not resurrect the turns (the #7951 pins already drive this door; my delete records ride the same fold) |
 
 ## 5. Research
@@ -73,7 +73,7 @@ here: the graph walk's empty set (`hosted_api.py:32507`, `sdk.py:4212`), the nar
 | `sdk._journal_entity_mutation("Point", id, "delete")` | the ONE `EntityMutated` builder; already used by the capture sweep for record-only turn ids | unchanged; the delete path calls it once per record-held turn id |
 | `record_projection.mutations_for` (`EntityMutated` delete fold) | removes `node_identity` then the row | unchanged; the pin asserts it addresses the turn key |
 | `record_projection._narrative_statements` (the `SessionDeleted` comment) | claims the delete path emits one delete record "per removed turn Point" — false since #10000 | corrected to describe the record-sourced enumeration |
-| `record_read.session_text` / `source_narrative` | serve whatever turn rows exist | unchanged; the delete test proves the rows are gone (no reader edit — see alternative D) |
+| `record_read.session_text` / `source_narrative` | serve whatever turn rows exist | unchanged; **the delete test proves the journal record and its fold, not that the rows are gone** — the write seam is stubbed here, so the row-level end state is #16144's armed leg (no reader edit — see alternative D) |
 
 ## 7. Implementation steps
 
