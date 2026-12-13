@@ -363,11 +363,14 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
     outage into a failed request would leave the caller believing the session
     survived while it is gone. The residue is reported at WARNING — the same
     posture `_reconcile_capture_receipts` takes in this lane — and the delete
-    answers 200 with the graph half done. ⛔ The WARNING is ASSERTED, not
-    described: it is the only channel that reports an incomplete erasure, so a
-    future edit that drops it (or downgrades it, or returns `[]` where `None`
-    belongs) must red this suite rather than leave it green over a user's
-    transcript still sitting in the system of record (#10297 review P2).
+    answers 200 with the graph half done. ⛔ Both halves are ASSERTED, not
+    described: the WARNING is the only channel that reports an incomplete
+    erasure, and `None`-vs-`[]` is the only thing separating "this session holds
+    no turn row" from "the delete could not look". A future edit that drops the
+    warning, downgrades it, or returns `[]` where `None` belongs must red this
+    suite rather than leave it green over a user's transcript still sitting in
+    the system of record (#10297 review P2, each mutant verified; the `[]`
+    clause was prose-only until the identity assertion below pinned it).
     """
     tc, sdk = hosted
     proj = sdk._get_proj()
@@ -394,6 +397,14 @@ def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
         "a failed record read left the turn rows in the system of record and "
         "reported NOTHING — the residue is unattributable from the logs "
         f"(captured: {[r.getMessage() for r in caplog.records]!r})")
+    # ⛔ BY IDENTITY, not by prose: the helper must answer `None` (could not
+    # look), never `[]` (this session holds no turn rows) — the delete path
+    # treats the two alike, so only this assertion can tell a lost residue from
+    # an empty one. Verified: `return []` in the helper's except arm reds here.
+    assert _ha._record_session_turn_ids(SID, (ORG_ID, GRAPH_ID)) is None, (
+        "a failed record read answered `[]` — it read 'no turn rows' where it "
+        "must read 'could not look', which erases the only signal that the "
+        "residue exists")
     assert body["deleted"] is True
     assert _absent(proj, "MATCH (s:Session {id:$sid}) RETURN s.id", sid=SID)
     # The graph half is still recorded, so a replay agrees with the live graph.
