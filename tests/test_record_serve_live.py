@@ -325,6 +325,24 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
             stalled.setattr(type(proj.g), "ro_query", timeout)
             assert first("quay", exclude_status=["draft"],
                          exclude_turn_echo_session="sess") == ["sess_t7"]
+        # A filter timeout still leaves the SDK able to hydrate current graph
+        # values. A newer draft turn must not leak through either exclusion.
+        with monkeypatch.context() as stalled:
+            graph_type = type(proj.g)
+            normal_query = graph_type.query
+
+            def fail_filter(graph, statement, *args, **kwargs):
+                if "statuses" in (kwargs.get("params") or {}) or "n.pointKind, n.content" in statement:
+                    raise TimeoutError("filter read unavailable")
+                return normal_query(graph, statement, *args, **kwargs)
+
+            stalled.setattr(graph_type, "query", fail_filter)
+            stalled.setattr("tortoise.search_engine.fetch_point_epistemic_state",
+                            lambda *args, **kwargs: {})
+            assert first("quay", exclude_status=["draft"],
+                         exclude_turn_echo_session="sess") == ["sess_t7"]
+            assert (first("harbor", exclude_status=["draft"]),
+                    first("harbor", exclude_turn_echo_session="sess")) == ([], [])
         assert {r["id"] for r in sdk.search_knowledge("charter")} == {"cold"}
         assert [r["id"] for r in sdk.search_knowledge("charter", limit=1)] == ["cold"]
         history = {r["id"]: r for r in sdk.search_knowledge("charter", scope="all")}

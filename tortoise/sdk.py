@@ -55147,10 +55147,13 @@ class TortoiseSDK:
             if not pt:
                 continue
             content, pt_kind = pt["content"], pt["kind"]
-            # A Point can be evicted between filtering and hydration. Check
-            # the actual fault-in too, including hits unique to the dense leg.
-            if entity_type == "point" and pt.get("residency") == "faulted-in":
-                if exclude_status and pt.get("status") in exclude_status:
+            # A filter read can time out, or a Point can change residency
+            # before hydration. Recheck the values we are about to serve.
+            state_status = point_state.get(pid, {}).get("status")
+            hit_status = state_status or pt.get("status", "")
+            if entity_type == "point":
+                if exclude_status and (state_status in exclude_status
+                                       or pt.get("status") in exclude_status):
                     continue
                 if exclude_turn_echo_session and is_turn_echo_row(exclude_turn_echo_session, {
                     "id": pid, "point_kind": pt_kind, "content": content,
@@ -55206,8 +55209,7 @@ class TortoiseSDK:
                 # read, not a sparse point — say so on every hit (the failure
                 # is a property of the batch decoration).
                 relationships_unavailable=relationships_unavailable,
-                status=point_state.get(pid, {}).get("status", "")
-                or pt.get("status", ""),
+                status=hit_status,
                 superseded_by=point_state.get(pid, {}).get("superseded_by")
                 or pt.get("superseded_by") or None,
                 supersedes=point_state.get(pid, {}).get("supersedes") or [],
