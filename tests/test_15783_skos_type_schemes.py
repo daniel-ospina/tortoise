@@ -1154,10 +1154,13 @@ def test_sql_backfill_case_insensitive_and_seeder_relation_backfill(tmp_path: Pa
         for k, target in pairs:
             assert k == k.lower(), f"non-lowercase SQL WHEN key {k!r} for {col}"
             sql_map[k] = "cpt_" + hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+        expected_map = {k.lower(): v for k, v in TABLE_KIND_MAPS[tbl].items()}
+        assert sql_map == expected_map, (
+            f"SQL WHEN map drifted from TABLE_KIND_MAPS[{tbl!r}]: "
+            f"sql_only={sorted(set(sql_map) - set(expected_map))}, "
+            f"py_only={sorted(set(expected_map) - set(sql_map))}"
+        )
         for raw_key, expected_cid in TABLE_KIND_MAPS[tbl].items():
-            assert sql_map.get(raw_key.lower()) == expected_cid, (
-                f"mismatch for {tbl}.{raw_key!r}"
-            )
             assert resolve_kind_concept_id(raw_key.upper(), table=tbl) == expected_cid
             assert resolve_kind_concept_id(raw_key.swapcase(), table=tbl) == expected_cid
 
