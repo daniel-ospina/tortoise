@@ -280,7 +280,7 @@ class TestVerdictTable:
             "the predicate must not be rewritten — that would be a semantic guess")
 
     def test_predicate_re_spelling_is_normalised(self):
-        v = relation_pair_verdict("grounded_in", "agent-ops:rule",
+        v = relation_pair_verdict("grounded_in", "core:rule",
                                  "agent-ops:rationale")
         assert v.outcome == NORMALISED
         assert v.predicate == "groundedIn", "the DECLARED spelling is what gets written"
@@ -559,7 +559,7 @@ class TestShippedDeclarations:
         # reading one namespace's relations is visible here
         assert ("dev:api", "dev:database") in declared["dependsOn"]
         assert ("product-strategy:product", "product-strategy:feature") in declared["contains"]
-        assert ("agent-ops:rule", "agent-ops:rationale") in declared["groundedIn"]
+        assert ("core:rule", "agent-ops:rationale") in declared["groundedIn"]
         assert ("venture:investment", "portfolio:mandate") in declared["constrainedBy"]
 
     def test_the_label_set_is_the_ontology_labels(self):

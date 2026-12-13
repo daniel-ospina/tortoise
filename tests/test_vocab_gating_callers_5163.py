@@ -636,12 +636,17 @@ class TestS5WritePathGateIsGraphScoped:
         from tortoise.extractor_v2 import _event_kind_forms, _object_kind_forms
 
         sections = {"objects": {}, "subjects": {}, "points": {}, "events": {}}
-        # agent-ops is INSTALLED (carried gate) but leaves no pack_kinds keys.
-        m = dict(sections, pack_kinds={}, _installed_namespaces={"agent-ops"})
+        # agent-ops is INSTALLED (carried gate) but leaves no pack_kinds keys —
+        # and since #14936 it declares NO object kind of its own (`rule` is CORE
+        # now), so the OBJECT leg uses marketing's `keyword` (a declared object
+        # kind with no kindDef), which is the same lossy-section shape this test
+        # pins. agent-ops still supplies the EVENT leg.
+        m = dict(sections, pack_kinds={},
+                 _installed_namespaces={"agent-ops", "marketing"})
 
         obj = {f.lower() for f in _object_kind_forms(m)}
         ev = {f.lower() for f in _event_kind_forms(m)}
-        assert "agent-ops:rule" in obj, (
+        assert "marketing:keyword" in obj, (
             "an installed namespace with no kindDefs must still have its "
             "declared object kinds admitted — the gate may not be re-inferred "
             "from the lossy pack_kinds section")

@@ -33,6 +33,74 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.45 (2026-12-12 — promote `rule` to `core:rule`, retire `agent-ops:rule` — #14936, comment `7661882675`):**
+>
+> **Owner approval of the exact changes:** Decision 1 **Option 1** was approved by Daniel Ospina on
+> **2026-12-12** (*"good"* + *"option 1"*) and relayed onto **#14936** as comment `7661882675`. That
+> comment is the decision and carries the approved kind description verbatim; this entry is the build
+> record, the §5 hunk is that text wrapped, and citing the comment is what lets a reader resolve the
+> approval rather than being told it is the text itself.
+>
+> **What the model now says.** `rule` is a core Object kind (§5) and a core `Object` subclass (§6):
+> *"an atomic, durable operational directive or invariant governing how people, teams, or systems act
+> (distinct from `core:standard`, which is a formalized specification or benchmark). Encompasses
+> principles and actionable policy clauses."* It is deliberately distinct from the three neighbours it
+> is most often confused with: `core:standard` (a formalized consensus specification or benchmark),
+> `policy` (a compound governance umbrella, not an atomic kind), `directive` (the abstract super-class),
+> and `norm` (an academic/legal social regularity). §8's negative-boundary row already sends `principle`
+> here; this promotion makes that row reachable from a core vocabulary that a pack need not install.
+>
+> **Why it is a promotion, and why the term.** The convergence survey of enterprise ontology
+> vocabularies — `OMG BMM` and `OMG SBVR` (`Business Rule`), `W3C ODRL` (`Rule`), `BFO/IAO/CCO`
+> (`Action Regulation`), `TOVE`, and `FIBO` — names `rule` as the standard term for an atomic, testable
+> operational directive or structural invariant. It was previously reachable only as `agent-ops:rule`, a
+> pack objectKind scoped to the agent-operations pack, so a business/operating-model source could not
+> reach the kind at all without installing the agent pack — the same inversion #7860 removed for
+> `indicator` and #15642 removed for `outcome`.
+>
+> **Why `agent-ops:rule` is retired rather than kept as a subclass.** A bare kind name belongs to exactly
+> one canonical identity (`#2786`): a pack that **declares** a core-owned name is refused by the
+> canonical-collision guard and the whole pack is dropped, and `store_as()` would otherwise resolve two
+> claimants to one word by silent precedence. So `packs/agent-ops/manifest.yaml` drops `objectKinds:
+> [rule]` and `kindDefs.rule`, and attaches its own lifecycle surface (`groundedIn`
+> `core:rule → agent-ops:rationale`, the `ruleLifecycle` chain, the `ruleRevised` event kind, and
+> `extraction.enforcement.kinds.rule: retry`) **directly onto `core:rule`**. An agent-specific rule links
+> to an `agent` Subject instead of minting a duplicate kind.
+>
+> **Stored rows stay readable, and are never rewritten.** Nodes already written as `agent-ops:rule` are
+> carried by `pack_registry.LEGACY_KIND_ALIASES` under both `rule` and `core:rule` (the #7848 / #15643
+> precedent), so `expand_kind("rule")` and `expand_kind("core:rule")` both see them and no read path
+> loses its population. This table is the READ path only; `migrate_kinds` remains an opt-in normaliser,
+> never a read precondition (#6146).
+>
+> **Two surfaces moved WITH the kind, and they are not optional.**
+>
+> 1. *The near-miss rubric.* The pack's `kindDefs.rule.nearMisses: [standard]` was the deterministic
+>    `rule`/`standard` discrimination, and it also gated the pack's
+>    `extraction.enforcement.kinds.rule: retry`: `KindClassifier` reranks only on a DECLARED pair and
+>    records `near_miss_retries` only on a rerank, so deleting the rubric without a new home would have
+>    left the retry level **declared-but-inert**. The pair therefore lives in
+>    `value_extractor.CORE_KIND_NEAR_MISSES` (`core:rule` ← `core:standard`) — the core-kind home a
+>    pack-independent rubric needs, because a pack may not declare anything on a core kind (#2786).
+> 2. *The pack's prompt surface.* `rule` was `agent-ops`' only `kindDef`, and a brief key is minted per
+>    kindDef, so the pack now contributes no `pack_kinds` row. Its remaining extractor surfaces are the
+>    core kind itself (always offered), its `kindDefs`-less declared event kind (`agent-ops:ruleRevised`,
+>    synthesised into the classifier index), and `memory_granularity` + its chain. The compact-render
+>    fallback was changed to match: "nothing matched" is now a statement about **namespaces**, not about
+>    the selection set, or the six `agent-ops` trigger words (`policy`, `standing rule`, `protocol`, …)
+>    would have widened to the whole catalog on exactly the corpus this promotion exists for.
+>
+> **SKOS note (owed to #15705 / #15781).** The target's `altLabel` synonyms are `policy`, `principle`,
+> `guideline`, `directive`, `invariant` — recorded here so the SKOS phase that follows the #15781
+> migration has the owned list rather than re-deriving it from the kind description.
+>
+> **Why the doc edit alone is not the change.** §5, `pack_registry.CANONICAL_OBJECT_KINDS`,
+> `extractor_v2.CORE_OBJECT_KEYS` and `extractor._OBJECT_KIND_VOCAB` are held to a three-way diff, so the
+> promotion lands in all four in one change; the §5 legacy-subset note moves 13 → 14 kinds and §6's Object
+> row carries `rule`, so a lane reading either alone still discovers the kind.
+
+---
+
 > **Changelog v3.44 (2026-12-10 — canonical table-driven refactor + provenance/identity additions — #15733, #15700, #15707):**
 >
 > **What changed.** Refactored `docs/ONTOLOGY.md` into a lean, table-driven canonical model specification (`1,863 → ~993` lines): added `§3.3a` (edge/operator properties) and `§4.0` (common entity fields), moved historical decision rationales and dated status notes verbatim into the migrated section at the bottom of `docs/ONTOLOGY-CHANGELOG.md`, and moved projection/replay/writer wiring verbatim into `docs/architecture/STORAGE-ARCHITECTURE.md`.

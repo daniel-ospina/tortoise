@@ -41,6 +41,23 @@ from tortoise.pack_registry import CORE_KINDS as _CORE_KINDS
 RESERVED_BRIEF_KEYS = frozenset({"memory_granularity", "pack_hints", "pack_refs",
                                 "pack_document_kinds"})
 
+#: #14936 — the near-miss partners of CORE kinds.
+#:
+#: A near-miss rubric used to be declarable only on a PACK `kindDef`, so when a kind is
+#: promoted to core the pack may no longer restate it (#2786 refuses a pack that declares a
+#: core-owned name) and the pair would vanish. That is not cosmetic: `KindClassifier`'s
+#: rerank fires only on a DECLARED pair (`kind_index.near_misses`) and the `near_miss_retries`
+#: enforcement signal fires only on a rerank, so dropping the pair makes a pack's
+#: `extraction.enforcement.kinds.<kind>: retry` **declared-but-inert**.
+#:
+#: `core:rule` ← `core:standard` is the pair `packs/agent-ops` declared before the promotion
+#: (its `kindDefs.rule.nearMisses: [standard]`) — the exact confusion the promotion exists to
+#: settle. Keys and values are the INDEX spellings (`core:` prefixed); `near_misses()` resolves
+#: either form. Add a row here when promoting a kind whose pack carried a near-miss rubric.
+CORE_KIND_NEAR_MISSES: dict[str, tuple[str, ...]] = {
+    "core:rule": ("core:standard",),
+}
+
 
 def _relation_endpoint_refs(raw: object, namespace: str | None = None) \
         -> dict[str, list[str]]:
@@ -398,9 +415,10 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 **_value_fields_entry(spec),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
-    # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
+    # Kind Vocabulary (18 kinds — Problem added by the #2238 problem-family
     # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
-    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `agent`
+    # 2026-12-03; `outcome` added by #15642, owner ruling 2026-12-09; `rule`
+    # added by #14936, owner ruling 2026-12-12; `agent`
     # REMOVED by #15707, owner ruling 2026-12-09 — it is a §5 SUBJECT kind now,
     # an actor identity rather than an Object) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
@@ -532,6 +550,13 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:outcome": "An outcome — the REALISED end state: what actually "
                         "changed and why, as distinct from the goal it was "
                         "intended to reach and the indicator that measures it",
+        # #14936 (owner ruling 2026-12-12): the operational directive/invariant.
+        # The gloss names the contrast with `core:standard` because that is the
+        # confusion the kind was promoted to settle (a standard is a formalized
+        # specification/benchmark; a rule governs how actors act).
+        "core:rule": "An atomic, durable operational directive or invariant "
+                     "governing how people, teams, or systems act (distinct from "
+                     "core:standard)",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
@@ -692,6 +717,15 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
     # `kind_index.cache_key_for` serializes with `sort_keys=True`, so key order
     # cannot reach the digest (#9964 review — the old "#2818 hashes the spec
     # JSON" rationale was measured false and is corrected, not repeated).
+    for k, section in core_sections().items():
+        desc = _declared_desc[section](k)
+        c_rec = _concept_for_slug(k)
+        c_syns = _extra_alt_labels(c_rec, k.split(":", 1)[-1])
+        # #14936: a core kind's near-miss partners ride here — see
+        # `CORE_KIND_NEAR_MISSES` for why this is not an optional nicety.
+        spec[k] = {"text": _surface(k, desc, c_syns, []), "section": section,
+                   "description": desc, "synonyms": c_syns, "examples": [],
+                   "nearMisses": list(CORE_KIND_NEAR_MISSES.get(k, ()))}
     from tortoise.pack_registry import PackRegistry
     reg = PackRegistry(packs_dir)
     reg.load_all()
@@ -708,7 +742,7 @@ def compile_kind_index_spec(packs_dir: Path | str | None = None,
         if rec is None:
             return []
         ignore = {rec.slug.lower(), bare_kind.lower(), rec.pref_label.lower()}
-        return [a for a in rec.alt_labels if a.lower() not in ignore]
+        return [a for a in rec.alt_labels if ":" not in a and a.lower() not in ignore]
 
     for k, section in core_sections().items():
         desc = _declared_desc[section](k)

@@ -118,9 +118,10 @@ SET kind_concept_id = 'cpt_' || left(encode(sha256(convert_to(
         WHEN 'product-strategy:customer' THEN 'core:subjectTypes:product-strategy:customer'
         WHEN 'competitor' THEN 'core:subjectTypes:product-strategy:competitor'
         WHEN 'product-strategy:competitor' THEN 'core:subjectTypes:product-strategy:competitor'
-        -- agent-ops
-        WHEN 'rule' THEN 'core:objectTypes:agent-ops:rule'
-        WHEN 'agent-ops:rule' THEN 'core:objectTypes:agent-ops:rule'
+        -- core:rule + retired agent-ops:rule alias (#14936)
+        WHEN 'rule' THEN 'core:objectTypes:core:rule'
+        WHEN 'core:rule' THEN 'core:objectTypes:core:rule'
+        WHEN 'agent-ops:rule' THEN 'core:objectTypes:core:rule'
         -- dev
         WHEN 'epic' THEN 'core:objectTypes:dev:epic'
         WHEN 'dev:epic' THEN 'core:objectTypes:dev:epic'

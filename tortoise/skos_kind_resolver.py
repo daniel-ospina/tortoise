@@ -57,13 +57,13 @@ def _cid(scheme_slug: str, concept_slug: str) -> str:
 OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "budget", "indicator", "target", "goal", "outcome", "plan", "strategy",
-        "skill", "tool", "user", "workflow", "other", "tag",
+        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     **{f"core:{k}": _cid(CORE_OBJECT_TYPES_SCHEME, f"core:{k}") for k in (
         "Object", "Problem", "WorkItem", "Project", "agreement", "standard",
-        "budget", "indicator", "target", "goal", "outcome", "plan", "strategy",
-        "skill", "tool", "user", "workflow", "other", "tag",
+        "rule", "budget", "indicator", "target", "goal", "outcome", "plan",
+        "strategy", "skill", "tool", "user", "workflow", "other", "tag",
     )},
     "product-strategy:workflow": _cid(CORE_OBJECT_TYPES_SCHEME, "core:workflow"),
     # Owner Ruling 3: customer / competitor live in core:subjectTypes
@@ -71,9 +71,8 @@ OBJECT_KIND_TO_CONCEPT_ID: dict[str, str] = {
     "product-strategy:customer": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:customer"),
     "competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
     "product-strategy:competitor": _cid(CORE_SUBJECT_TYPES_SCHEME, "product-strategy:competitor"),
-    # agent-ops
-    "rule": _cid(CORE_OBJECT_TYPES_SCHEME, "agent-ops:rule"),
-    "agent-ops:rule": _cid(CORE_OBJECT_TYPES_SCHEME, "agent-ops:rule"),
+    # agent-ops:rule retired into core:rule (#14936); keep read-path alias
+    "agent-ops:rule": _cid(CORE_OBJECT_TYPES_SCHEME, "core:rule"),
     # dev
     **{k: _cid(CORE_OBJECT_TYPES_SCHEME, f"dev:{k}") for k in (
         "epic", "issue", "pullRequest", "bug", "technicalDebt",

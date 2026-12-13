@@ -1956,7 +1956,7 @@ class TestCoreKindCategoryDeformation2786:
         """Positive control for the axis the guard widened onto.
 
         #122 left action kinds to packs (`CANONICAL_ACTION_KINDS` is DEPRECATED and
-        "packs declare their own"). Only the 17 retained names are core-owned, so a
+        "packs declare their own"). Only the 18 retained names are core-owned, so a
         pack-declared action kind must still load — otherwise the guard silently
         makes the whole axis undeclarable.
         """

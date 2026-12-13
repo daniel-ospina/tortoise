@@ -114,6 +114,7 @@ _SCHEME_FOR_CORE_PARENT_NAME: dict[str, str] = {
     "Project": CORE_OBJECT_TYPES_SCHEME,
     "agreement": CORE_OBJECT_TYPES_SCHEME,
     "standard": CORE_OBJECT_TYPES_SCHEME,
+    "rule": CORE_OBJECT_TYPES_SCHEME,
     "budget": CORE_OBJECT_TYPES_SCHEME,
     "indicator": CORE_OBJECT_TYPES_SCHEME,
     "target": CORE_OBJECT_TYPES_SCHEME,
@@ -158,11 +159,11 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "product-strategy:customerProblem": (CORE_OBJECT_TYPES_SCHEME, "core:Problem"),
     "dev:incident": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "dev:risk": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
-    # Ruling 2: feature/requirement detached to Object; condition -> requirement; rule -> standard
+    # Ruling 2: feature/requirement detached to Object; condition -> requirement;
+    # core:rule lives directly under core:Object (linked RELATED <-> core:standard, #14936)
     "product-strategy:feature": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "product-strategy:requirement": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     "venture:condition": (CORE_OBJECT_TYPES_SCHEME, "product-strategy:requirement"),
-    "agent-ops:rule": (CORE_OBJECT_TYPES_SCHEME, "core:standard"),
     # Ruling 3: customer/competitor moved to core:subjectTypes under core:Subject
     "product-strategy:customer": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
     "product-strategy:competitor": (CORE_SUBJECT_TYPES_SCHEME, "core:Subject"),
@@ -212,6 +213,12 @@ _SHIPPED_RELATED_LINKS: tuple[tuple[str, str, str], ...] = (
         CORE_OBJECT_TYPES_SCHEME,
         "marketing:audience",
         "product-strategy:customerSegment",
+    ),
+    # #14936 / Phase 3 reconciliation: core:rule RELATED <-> core:standard (distinct from BROADER)
+    (
+        CORE_OBJECT_TYPES_SCHEME,
+        "core:rule",
+        "core:standard",
     ),
 )
 
@@ -368,6 +375,15 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
     core_obj_alts: dict[str, tuple[str, ...]] = {
         "budget": ("budget", "spending envelope", "budget envelope", "cost budget"),
         "other": ("other", "Other"),
+        "rule": (
+            "rule",
+            "agent-ops:rule",
+            "policy",
+            "principle",
+            "guideline",
+            "directive",
+            "invariant",
+        ),
         "WorkItem": ("WorkItem", "work item"),
         "workflow": ("workflow", "product-strategy:workflow"),
     }
@@ -378,7 +394,12 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
         "WorkItem": "An actionable piece of work tracked to completion.",
         "Project": "A multi-item initiative, epic, program, or campaign.",
         "agreement": "A governing mandate, contract, or funding agreement.",
-        "standard": "A policy, standard, or operational rule.",
+        "rule": (
+            "An atomic, durable operational directive or invariant governing how "
+            "people, teams, or systems act (distinct from core:standard). "
+            "Encompasses principles and actionable policy clauses."
+        ),
+        "standard": "A formalized consensus specification or benchmark (distinct from core:rule).",
         "tag": "Retired legacy object tag kind (deprecated in Phase 3).",
     }
     for kind in sorted(core_object_kinds):

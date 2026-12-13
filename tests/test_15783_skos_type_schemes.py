@@ -113,13 +113,21 @@ def test_type_schemes_seeded_and_all_10_owner_rulings_applied() -> None:
         assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
         assert _cid(obj, detached) not in problem_narrower
 
-    # Ruling 2: feature & requirement detached under Object; condition -> requirement; rule -> standard
+    # Ruling 2: feature & requirement detached under Object; condition -> requirement;
+    # core:rule promoted to core:objectTypes directly under core:Object (RELATED <-> core:standard, #14936)
     for detached in ("product-strategy:feature", "product-strategy:requirement"):
         assert _cid(obj, "core:Object") in _broader_ids(cache, obj, detached)
     assert _cid(obj, "product-strategy:requirement") in _broader_ids(
         cache, obj, "venture:condition"
     )
-    assert _cid(obj, "core:standard") in _broader_ids(cache, obj, "agent-ops:rule")
+    assert _cid(obj, "core:Object") in _broader_ids(cache, obj, "core:rule")
+    assert _cid(obj, "core:standard") not in _broader_ids(cache, obj, "core:rule")
+    assert _cid(obj, "core:standard") in set(cache._related.get(_cid(obj, "core:rule"), ()))
+    for rule_label in ("rule", "agent-ops:rule", "policy", "principle"):
+        hits = cache.resolve_by_label(rule_label, scheme_id=SCHEME_IDS[obj])
+        assert hits and hits[0].id == _cid(obj, "core:rule")
+    assert cache.get_concept(_cid(obj, "agent-ops:rule")) is None
+    assert resolve_kind_concept_id("agent-ops:rule", table="object") == _cid(obj, "core:rule")
 
     # Ruling 3: customer & competitor in core:subjectTypes under core:Subject; audience RELATED customerSegment
     subj_narrower = _narrower_ids(cache, subj, "core:Subject")

@@ -333,7 +333,7 @@ class TestTheInventoryTheScopeCites:
     `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
     kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
     involved (that identity IS the shape, so `test_every_repeated_predicate_carries_kinds_on_distinct_pairs`
-    and `test_the_declarations_a_naive_binding_test_would_disable_are_fourteen` are shape assertions,
+    and `test_the_declarations_a_naive_binding_test_would_disable_are_fifteen` are shape assertions,
     not remembered totals) — while the aggregate figures
     live in the census artifact
     (`docs/evidence/11083/pack-relation-census.json`, held to a live re-derivation by
@@ -512,14 +512,16 @@ class TestTheInventoryTheScopeCites:
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
         assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 4
 
-    def test_the_declarations_a_naive_binding_test_would_disable_are_fourteen(self):
+    def test_the_declarations_a_naive_binding_test_would_disable_are_fifteen(self):
         """D3 must bind the vocabulary a declaration NAMES, not only the declaring pack's.
 
-        10 name a foreign namespace explicitly (7 before `#7860` declared the goal-measurement spine —
+        11 name a foreign namespace explicitly (7 before `#7860` declared the goal-measurement spine —
         `core:goal --measuredBy--> core:indicator` and `core:goal --hasTarget--> core:target`,
-        `core:indicator --hasTarget--> core:target` — and 5 before `#11001` declared the two `addresses`
-        rows that reach `core:goal` from `dev`); 4 rows over 3 predicates are layer-valued (`toKind: Subject` —
-        `assignedTo` twice, `holds`, `ownedBy`). Under the naive "both kinds in the declaring pack" test all 14 become
+        `core:indicator --hasTarget--> core:target` — 5 before `#11001` declared the two `addresses`
+        rows that reach `core:goal` from `dev`, and the 11th is `agent-ops`'s `groundedIn` after
+        `#14936` promoted `rule` to `core:rule`, so its from-end left the declaring namespace); 4 rows
+        over 3 predicates are layer-valued (`toKind: Subject` — `assignedTo` twice, `holds`,
+        `ownedBy`). Under the naive "both kinds in the declaring pack" test all 15 become
         permanently `unbound` — never enforced, never warned about — and `portfolio:marks` is load-bearing
         (`domain_validators._portfolio_mark_contract`).
 
@@ -538,7 +540,7 @@ class TestTheInventoryTheScopeCites:
             elif any(ns and ns != r["_ns"] for ns in declared):
                 cross.append(r["predicate"])
         assert sorted(cross) == ["addresses", "addresses", "constrainedBy", "deploysTo",
-                                 "hasTarget", "hasTarget", "implements", "manifests",
+                                 "groundedIn", "hasTarget", "hasTarget", "implements", "manifests",
                                  "marks", "measuredBy"], cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "ownedBy"], layer
         # ⛔ No `len(cross) + len(layer) == <N>` row here. The two exact sorted rows above FIX both lists, so
@@ -572,7 +574,19 @@ class TestTheInventoryTheScopeCites:
             )
             assert f"core:{kind}" in expanded, f"`core:{kind}` spelling missing from expand_kind('Subject')"
         assert "Subject" in expanded, "INVARIANT (#6146): the argument is always in its own expansion"
-        assert len(expanded) == 12, expanded
+        # The population is DERIVED from §6's subject vocabulary, not frozen as a count. It
+        # read `== 12` from `#11000`'s era, and `#15707` legitimately outgrew it when `agent`
+        # became a Subject kind — the literal has been RED on `main` since, reporting a lawful
+        # ontology addition as a regression of the very leg this pin guards. What the pin must
+        # falsify is a MISSING kind (or a missing `core:` spelling), and that is what it now
+        # compares: drop `core:role` from `SUBJECTS` in memory and this reds.
+        from tortoise.extractor_v2 import SUBJECTS
+        expected = {"Subject", "core:Subject"}
+        for kind in SUBJECTS:                       # the `core:<kind>` §6 rows
+            expected |= {kind, kind.split(":", 1)[1]}
+        assert set(expanded) == expected, (
+            "expand_kind('Subject') is not exactly §6's Subject vocabulary in both spellings — a "
+            f"MISSING kind re-`unbound`s every `toKind: Subject` declaration; measured {expanded}")
 
         # The direction D2 leans on, which #11000 Leg A added: a child carries its parent, transitively.
         issue = registry.expand_kind("dev:issue")
