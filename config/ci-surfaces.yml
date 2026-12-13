@@ -1314,6 +1314,15 @@ slow_shards: 5
 
 surfaces:
   api:
+  # #10297: a session DELETE must remove the RECORD's turn rows, not only the
+  # graph's. The file drives `DELETE /v1/sessions/{id}` and the record seam the
+  # delete path now asks, so its subject IS `tortoise/hosted_api.py` — an EXACT
+  # `api` SOURCE_PATTERNS match that REPLACES the `core` fallback in `select()`
+  # (measured: `--changed-files tortoise/hosted_api.py` -> surfaces
+  # ['api','onboarding']). Without this row a hosted_api-only diff ships with the
+  # #10297 erasure proof asleep. DUAL-REGISTERED with `core` (the row beside
+  # `test_7951_delete_resurrection.py`): the sdk/journal half resolves `core`.
+  - test_10297_deleted_session_record_turns.py
   # #14858: DUAL-REGISTERED with `core` (see that row) — the pins' subject lives in
   # `tortoise/hosted_api.py`, which selects `api`.
   - test_14858_hosted_teardown.py
@@ -6302,6 +6311,15 @@ surfaces:
   # without this entry the delete-resurrection guard would not run on the
   # change that can re-open the hole.
   - test_7951_delete_resurrection.py
+  # #10297: the delete path's RECORD half — a deleted session's turn rows in
+  # `public.point` (no FK to `public.session` to cascade them, and no graph turn
+  # node since #10000 to enumerate). The guarded surface is
+  # `tortoise/hosted_api.py` (EXACT `api` match, so the `api` row above is the
+  # arm that runs on a hosted_api-only diff) plus `tortoise/record_projection.py`
+  # and `tortoise/record_read.py`, which match no SOURCE_PATTERNS entry and fall
+  # through to `core`. DUAL-REGISTERED per the #2938/#7951 idiom; deleting either
+  # row leaves the erasure pin asleep on one of the two diff shapes.
+  - test_10297_deleted_session_record_turns.py
   - test_8171_claim_with_source.py
   # #7951 (remaining doors): the write-door INVENTORY — every projection
   # `.apply()` call site must be classified (chokepoint / closed / replay /
@@ -15134,6 +15152,7 @@ durations:
   test_11935_capstone_prereg_contract.py: 2.0  # new in #11935 (this PR) — the #3400/#4348 trap: a file a PR ADDS cannot carry a CI junit reading yet, and a local wall clock is not a shard-layout input (#2818/#3419), so it takes the header's flat `DEFAULT_FAST_WEIGHT`. The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose.
   test_11935_reasoning_loop_capstone.py: 2.0  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose.
   test_15597_index_placement.py: 0.2  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose.
+  test_10297_deleted_session_record_turns.py: 8.0  # new in #10297 (this PR), flat weight until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading (#3400/#4348), and this map forbids a LOCAL seconds figure as a shard-layout input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`. What the weight covers is three end-to-end items on a throwaway embedded DB + temp journal — the real `DELETE /v1/sessions/{id}` route with the record seam stubbed (turn-key enumeration, the fold's identity-parent + row delete, the dedup against a legacy graph turn node), the graph-store lane's no-record-read arm, and the record-outage arm — no Postgres, no FalkorDB server, no model. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round.
   test_13103_fault_in.py: 2.0  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row.
   test_11609_p12_query_destination.py: 0.3  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.2
   test_5058_provider_silent_cost.py: 0.4  # new in #5058 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0

@@ -30871,6 +30871,59 @@ def _open_record():
     return open_record()
 
 
+def _record_session_turn_ids(session_id: str,
+                             tenant: tuple[str, str]) -> list[str] | None:
+    """EVERY turn id the RECORD holds for this session — the delete path's set.
+
+    #10297: `_delete_session_sync` derived its delete set from a GRAPH walk
+    (`MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p`), and since
+    #10000 a record-armed capture writes NO turn node at all (`sdk.py:4212`,
+    `if not _record_first:` — the graph batch is the arm where the graph is the
+    store). So on an armed deployment that walk returns an empty set, no
+    `EntityMutated op=delete` was emitted for a turn, and the turn rows in
+    `public.point` (`cache_tier='record_only'`, written by
+    `record_projection._turn_row_statements`) survived their session's delete —
+    with no FK to `public.session` to cascade them. `record_read.session_text`
+    then still served the transcript of a session the user deleted, because it
+    answers `None` only when BOTH halves are empty.
+
+    ⛔ IT ASKS THE STORE THAT HOLDS THE ROWS. The ids come from the record's own
+    reader (:func:`record_read.turn_keys_at_or_above`), never from a stored
+    count or an id-space `range()`: that reader exists precisely because a bound
+    derived from a stored integer is an allocation sized by a number nothing
+    validates (#10021 review P2, CWE-407/CWE-770). ``first_index=0`` is the
+    whole session — a turn index is ``[0-9]+``, so 0 IS the floor.
+
+    ``None`` — not ``[]`` — when the record cannot be asked, on the same
+    distinction every other record read in this module keeps: ``[]`` is the
+    clean answer "this session holds no turn row", ``None`` means the delete
+    could not look, and the caller must report the residue rather than read a
+    failed read as an empty session. It never raises: the graph destruction the
+    caller has already performed is not reversible, so a record outage must not
+    turn a served delete into a 500.
+    """
+    if not session_id:
+        return None
+    org_id, graph_id = tenant
+    conn = None
+    try:
+        conn = _open_record()
+        return list(_record_read.turn_keys_at_or_above(
+            conn, org_id=org_id, graph_id=graph_id, session_id=session_id,
+            first_index=0))
+    except Exception:  # noqa: BLE001, RUF100
+        _logger.warning(
+            "could not read the record's turn rows for session %s — the delete "
+            "removed the session but its record turn rows may survive, and "
+            "the record is the system of record (#10297)",
+            session_id, exc_info=True)
+        return None
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
 @app.get("/v1/sessions/{session_id}")
 async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
@@ -32518,6 +32571,44 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         for _row in deleted_point_rows:
             if _row and _row[0]:
                 sdk._journal_entity_mutation("Point", _row[0], "delete")
+
+        # 3b) #10297: the turns the RECORD holds — the half the walk above can
+        #     no longer see. An armed capture writes no turn node (#10000), so
+        #     its transcript lives ONLY as `public.point` rows at
+        #     `cache_tier='record_only'`, and those rows have no FK to
+        #     `public.session` to cascade. Without a removal record they outlive
+        #     their session — and `record_read.session_text` / §9.4's
+        #     `source_narrative` keep answering with the raw turns of a session
+        #     the user deleted (the state `record_projection._narrative_statements`
+        #     says must not exist).
+        #
+        #     WHICH STORE, AND UNDER WHICH TENANT, IS NOT DECIDED HERE:
+        #     `_record_tenant_for_read` is the ONE declaration the capture writer
+        #     and the detail read already ask, and it answers `None` on a lane
+        #     whose turns are in the graph — where the statements above are
+        #     already the whole answer. Asking it inside this worker thread keeps
+        #     its reads off the event loop.
+        #
+        #     THE RECORD IS A HARD DELETE, NOT A DEMOTE (#10067): `cache_tier` is
+        #     deliberately not passed. `_journal_turn_removal` (the CAPTURE-side
+        #     surplus sweep) demotes, because there the graph copy is what goes
+        #     and the record keeps the row; here the session itself is gone, so
+        #     the row goes with it — the same `EntityMutated` op=delete the sweep
+        #     already emits for a record-held turn.
+        #
+        #     Deduped against the walk's own result: a PRE-#10000 session's turns
+        #     ARE graph nodes, so they were just journaled above, and a second
+        #     record for the same id would be a peer record for one removal.
+        _record_tenant = _record_tenant_for_read(org)
+        if _record_tenant is not None:
+            _named = {r[0] for r in deleted_point_rows if r and r[0]}
+            _record_turn_ids = _record_session_turn_ids(session_id,
+                                                        _record_tenant)
+            for _tid in _record_turn_ids or ():
+                if _tid in _named:
+                    continue
+                _named.add(_tid)
+                sdk._journal_entity_mutation("Point", _tid, "delete")
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:

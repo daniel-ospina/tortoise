@@ -1,0 +1,325 @@
+"""#10297 — a deleted session must take its RECORD turn rows with it.
+
+`hosted_api._delete_session_sync` enumerated the Points it removes by walking the
+**graph** (`MATCH (s:Session)-[:CONTAINS]->(p:Point) DETACH DELETE p`). Since
+#10000 a record-armed capture writes **no** turn node (`sdk.py`, `if not
+_record_first:` — the graph batch is the arm where the graph is the store), so on
+an armed deployment that walk returns nothing, **no** `EntityMutated op=delete`
+is journaled for a turn, and a capture's turn rows in `public.point`
+(`cache_tier='record_only'`) have no FK to `public.session` to cascade them. The
+narrative row IS removed, and `record_read.session_text` answers `None` only when
+BOTH halves are empty — so `session_text` / §9.4's `source_narrative` kept
+serving the raw turns of a session the user deleted.
+
+The fix asks the store that HOLDS the rows: the delete path enumerates the
+session's turn keys with `record_read.turn_keys_at_or_above` and journals the
+established #3299 hard-delete record per turn, whose fold removes the
+`node_identity` parent and (by cascade) the `public.point` row.
+
+Why three tests and not ten: each one is a FUNCTIONALITY, not a facet of this
+implementation. (1) the erasure really happens end-to-end through the real
+route; (2) a lane whose turns are in the graph is byte-identically unaffected and
+pays no record read; (3) a record outage degrades to a warning instead of a 500
+after the irreversible graph delete. The fold's own SQL shape is asserted once,
+inside test 1, because that is the half the endpoint cannot show.
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("TORTOISE_ENCRYPTION_KEY",
+                      "I2n-E3K857hF9ENLgrOZ8YBPkEB4tu4jyrb1aJMUtnI=")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tortoise import hosted_api as _ha
+from tortoise import record_projection as rp
+from tortoise.hosted_api import (
+    app,
+    get_current_org_gated,
+    get_current_org_session_ungated,
+)
+from tortoise.log import EventLog
+from tortoise.record_projection import TENANT_GUC_SQL, TENANT_SCOPE_SQL
+
+ORG_ID = "team-10297"
+GRAPH_ID = "g-10297"
+TEAM = {
+    "org_id": ORG_ID,
+    "key_id": None,
+    "legacy_full_access": True,
+    "tier": "free",
+    "max_users": 1,
+    "max_graphs": 1,
+    "max_points": 10000,
+    "max_api_keys": 2,
+    "max_sessions": None,
+    "scopes": [],
+}
+SID = "s-10297"
+#: A turn of a PRE-#10000 session: it is a graph node as well as a record row, so
+#: the delete's graph walk already names it. It is here to pin the DEDUP — one
+#: removal, one record — and to prove the legacy half still works.
+LEGACY_TURN = f"{SID}_t9"
+#: The armed lane's turns: record rows only, no node anywhere (#10000).
+ARMED_TURNS = (f"{SID}_t0", f"{SID}_t1")
+
+
+def _close_anchors() -> None:
+    """Deterministically close every keepalive anchor (tempdir teardown)."""
+    import contextlib
+
+    for ns in list(_ha._FALLBACK_KEEPALIVE):
+        anchor = _ha._FALLBACK_KEEPALIVE.pop(ns, None)
+        if anchor is not None:
+            with contextlib.suppress(Exception):
+                anchor.close()
+
+
+class _Cursor:
+    """A cursor over a record whose RLS policy FILTERS an unscoped connection.
+
+    Modelled rather than assumed (the same shape `tests/test_10000_turns_record_
+    only.py` uses): the production role sees zero rows from every `*_read_org`
+    policy until the tenant GUC is set, so a read that forgets to scope is
+    measurably empty instead of accidentally full.
+    """
+
+    def __init__(self, conn):
+        self._conn = conn
+        self._rows: list = []
+
+    def execute(self, sql, params=()):
+        flat = " ".join(sql.split())
+        self._conn.statements.append(flat)
+        if flat.startswith("SELECT set_config("):
+            self._conn.tenant = params[0]
+            self._rows = [("",)] if flat == " ".join(TENANT_GUC_SQL.split()) else []
+            return None
+        if flat == " ".join(TENANT_SCOPE_SQL.split()):
+            self._rows = [{"tenant": self._conn.tenant, "bypassing": False}]
+            return None
+        if self._conn.tenant != self._conn.org_id:
+            self._rows = []
+            return None
+        if ("SELECT node_key FROM public.point" in flat
+                and "is_episodic IS TRUE" in flat):
+            self._rows = [(key,) for key in self._conn.turn_keys]
+            return None
+        self._rows = []
+        return None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def close(self):
+        return None
+
+
+class _RecordConn:
+    """A record connection that answers what a test configures, and remembers."""
+
+    def __init__(self, org_id: str, turn_keys):
+        self.org_id = org_id
+        self.turn_keys = tuple(turn_keys)
+        self.tenant = None
+        self.statements: list[str] = []
+
+    def cursor(self):
+        return _Cursor(self)
+
+    def close(self):
+        pass
+
+
+def _arm_record(monkeypatch, record_conn) -> None:
+    """Make the record the turns' store, without a Postgres server.
+
+    The capability question is answered by the REAL declaration
+    (`hosted_api._record_tenant_for_read` → `record_holds_turns`), so the test
+    exercises the gate rather than replacing it: a DSN, the single-tenant
+    declaration and the env pair are what an armed self-host deployment sets.
+    Only the two sockets are stubbed — the record's connect door and the record
+    WRITE seam (the fold's SQL is asserted directly in test 1 instead).
+    """
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
+    monkeypatch.setenv("TORTOISE_RECORD_SINGLE_TENANT", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_ORG_ID", ORG_ID)
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_ID", GRAPH_ID)
+    monkeypatch.setattr("tortoise.record_serve.open_record",
+                        lambda: record_conn)
+    monkeypatch.setattr("tortoise.record_writer.write_live_record",
+                        lambda record, **kwargs: None)
+
+
+@pytest.fixture
+def hosted(tmp_path, monkeypatch):
+    """(TestClient, journaled SDK) on a temp embedded DB + temp journal."""
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "hosted.db"))
+    events = tmp_path / "events"
+    events.mkdir()
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(events))
+    # Deterministic embedded lane: an ambient docker URI would divert the graph.
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    _close_anchors()
+    app.dependency_overrides[get_current_org_gated] = lambda: dict(TEAM)
+    app.dependency_overrides[get_current_org_session_ungated] = lambda: dict(TEAM)
+    try:
+        with TestClient(app) as tc:
+            sdk = _ha._make_sdk(namespace=ORG_ID)
+            yield tc, sdk
+    finally:
+        app.dependency_overrides.clear()
+        _close_anchors()
+
+
+def _seed_session(proj, *, graph_turn: str | None = None) -> None:
+    """A captured session as the stores hold it: the Node, and — only on the
+    pre-#10000 lane — a turn Point wired to it."""
+    proj.g.query(
+        "CREATE (s:Session {id:$sid, turn_count:2, turn_max_index:1})",
+        params={"sid": SID})
+    if graph_turn:
+        proj.g.query(
+            "MATCH (s:Session {id:$sid}) "
+            "CREATE (s)-[:CONTAINS]->(p:Point {id:$tid, is_episodic:true})",
+            params={"sid": SID, "tid": graph_turn})
+
+
+def _records(sdk) -> list[dict]:
+    return EventLog(sdk._get_event_log().path).read_all()
+
+
+def _point_deletes(records) -> list[dict]:
+    return [r for r in records
+            if r.get("type") == "EntityMutated" and r.get("op") == "delete"
+            and r.get("label") == "Point"]
+
+
+def _delete(tc, sid: str = SID):
+    r = tc.delete(f"/v1/sessions/{sid}")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_deleted_session_takes_its_record_turn_rows_with_it(hosted, monkeypatch):
+    """The erasure, end-to-end through the real route.
+
+    RED before the fix: the graph walk finds `LEGACY_TURN` and NOTHING of
+    `ARMED_TURNS` (no node exists for them), so the armed session's transcript
+    survives its own delete in `public.point` — and `record_read.session_text`
+    then serves it, because it answers `None` only when the narrative row AND the
+    turns are both gone.
+    """
+    tc, sdk = hosted
+    proj = sdk._get_proj()
+    conn = _RecordConn(ORG_ID, ARMED_TURNS)
+    _arm_record(monkeypatch, conn)
+    _seed_session(proj, graph_turn=LEGACY_TURN)
+
+    _delete(tc)
+
+    records = _records(sdk)
+    deleted = _point_deletes(records)
+    ids = sorted(r["id"] for r in deleted)
+    assert ids == sorted((*ARMED_TURNS, LEGACY_TURN)), (
+        "a record-held turn got no hard-delete record, so its `public.point` "
+        f"row outlives the delete (journaled deletes: {ids!r})")
+    assert len(ids) == len(set(ids)), (
+        "a turn was journaled TWICE — the legacy graph node the walk already "
+        "named must not be re-emitted by the record enumeration")
+
+    # The read half the endpoint cannot show: the record's OWN fold of these
+    # records is a HARD delete (identity parent first, then the row), i.e. the
+    # #10017 R1 *demote* is deliberately not requested here.
+    for record in deleted:
+        statements = rp.mutations_for(record, org_id=ORG_ID, graph_id=GRAPH_ID)
+        sql = [s.sql for s in statements]
+        assert any("DELETE FROM public.node_identity" in s for s in sql), (
+            "the fold removes the row without its `node_identity` parent — the "
+            "record would keep an identity row (and its incident edges) for an "
+            f"entity it deleted ({record['id']})")
+        point_delete = [s for s in statements
+                        if "DELETE FROM public.point" in s.sql]
+        assert point_delete and record["id"] in point_delete[0].params, (
+            "the fold of the delete record does not address the turn's "
+            f"`public.point` row ({record['id']!r})")
+
+    # The graph half is unchanged: the Session and its contained Point are gone.
+    assert not proj.g.query(
+        "MATCH (s:Session {id:$sid}) RETURN s.id",
+        params={"sid": SID}).result_set
+    assert not proj.g.query(
+        "MATCH (p:Point {id:$tid}) RETURN p.id",
+        params={"tid": LEGACY_TURN}).result_set
+
+
+def test_a_graph_store_lane_pays_no_record_read_and_still_deletes(hosted):
+    """Where the GRAPH holds the turns, nothing changes — and nothing is asked.
+
+    An unarmed deployment (and every deployment before the record existed) keeps
+    reading the graph, so this must stay byte-identical: no record connect, the
+    turn node removed, its delete journaled. A `open_record` that raises is the
+    assertion — an unconditional record read on this lane would fail the delete.
+    """
+    tc, sdk = hosted
+    proj = sdk._get_proj()
+    _seed_session(proj, graph_turn=LEGACY_TURN)
+
+    def _must_not_be_asked():
+        raise AssertionError(
+            "the delete opened the record on a lane whose turns are in the "
+            "graph — `_record_tenant_for_read` was not asked, or its `None` "
+            "answer was ignored")
+
+    from tortoise import record_serve
+    # `record_serve.open_record` is the module's own door — patched here rather
+    # than through monkeypatch.setattr so the assertion message is this test's.
+    original = record_serve.open_record
+    record_serve.open_record = _must_not_be_asked
+    try:
+        _delete(tc)
+    finally:
+        record_serve.open_record = original
+
+    assert not proj.g.query(
+        "MATCH (p:Point {id:$tid}) RETURN p.id",
+        params={"tid": LEGACY_TURN}).result_set, "the graph turn survived"
+    assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]
+
+
+def test_a_record_outage_does_not_fail_a_delete_that_already_happened(
+        hosted, monkeypatch):
+    """A record that cannot be read WARNS; it never 500s a received delete.
+
+    The graph destruction is irreversible and happens first, so turning a record
+    outage into a failed request would leave the caller believing the session
+    survived while it is gone. The residue is reported at WARNING — the same
+    posture `_reconcile_capture_receipts` takes in this lane — and the delete
+    answers 200 with the graph half done.
+    """
+    tc, sdk = hosted
+    proj = sdk._get_proj()
+    _seed_session(proj, graph_turn=LEGACY_TURN)
+
+    def _unreachable():
+        raise RuntimeError("record connect timed out")
+
+    _arm_record(monkeypatch, None)
+    monkeypatch.setattr("tortoise.record_serve.open_record", _unreachable)
+
+    body = _delete(tc)
+
+    assert body["deleted"] is True
+    assert not proj.g.query(
+        "MATCH (s:Session {id:$sid}) RETURN s.id",
+        params={"sid": SID}).result_set
+    # The graph half is still recorded, so a replay agrees with the live graph.
+    assert [r["id"] for r in _point_deletes(_records(sdk))] == [LEGACY_TURN]
