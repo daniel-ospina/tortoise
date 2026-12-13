@@ -637,6 +637,7 @@ def _delete_nodes(
     key_prop: str,
     *,
     match_label: bool = False,
+    require_partial: bool = False,
     snapshot_graph: str | None = None,
     snapshot_out: dict[str, bool | None] | None = None,
 ) -> tuple[int, set[int], bool | None]:
@@ -715,9 +716,18 @@ def _delete_nodes(
             snapshot_out["invalidated"] = outcome
         return outcome
 
+    # Readback can race a reset. Check coverage in the mutation itself,
+    # including a second marker or a partial marker claiming any hot keys.
+    guard = ""
+    if require_partial:
+        guard = (
+            "MATCH (m:Meta {key:'residency'}) WITH collect(m) AS markers "
+            "WHERE size(markers)=1 WITH markers[0] AS marker "
+            "WHERE marker.coverage='partial' AND marker.hot_keys=[] "
+        )
     try:
         result = graph.query(
-            f"UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key {identity}"
+            f"{guard}UNWIND $rows AS r MATCH (n) WHERE id(n) = r.id AND n.{quote} = r.key {identity}"
             f"DETACH DELETE n RETURN count(n)",
             {"rows": payload},
         )
@@ -1719,6 +1729,7 @@ def evict_selected(
     dry_run: bool = True,
     deadline: float | None = None,
     before_delete: Callable[[], None] | None = None,
+    prepare_partial: Callable[[], None] | None = None,
 ) -> EvictionReport:
     """Evict an EXPLICITLY SELECTED batch. Gates 3/4/6 apply; 1/2 are not asked.
 
@@ -1749,6 +1760,10 @@ def evict_selected(
     from the LEDGER, which holds keys, not internal ids) to the id it has NOW.
     ⛔ It is asked per candidate, immediately before the probe, and a candidate it
     cannot resolve is HELD — never deleted on a guessed id.
+
+    ``prepare_partial`` is the projection's precondition for deletion. It
+    must raise if it cannot verify partial coverage. The statement checks
+    the marker again in case a competing declaration changed it.
 
     ``dry_run`` defaults to True, exactly as :func:`evict` does.
     """
@@ -1872,18 +1887,28 @@ def evict_selected(
     # last hop for the same reason ("a lease taken DURING the probe must still
     # win"). Without this, a batch planned over an unleased set deletes a node a
     # reader is now holding.
-    if planned:
-        check_time()
-        if before_delete is not None:
-            before_delete()
-            check_time()
-    holds = held_leased.held()
-    if holds:
+    def filter_leases() -> None:
+        nonlocal planned
+        holds = held_leased.held()
+        if not holds:
+            return
         still_planned = [c for c in planned if c.node_id not in holds]
         newly_held = [c for c in planned if c.node_id in holds]
         if newly_held:
             held_leased_out.extend(newly_held)
             planned = still_planned
+
+    if planned and prepare_partial is not None:
+        filter_leases()
+        if planned:
+            check_time()
+            prepare_partial()
+    if planned:
+        check_time()
+        if before_delete is not None:
+            before_delete()
+            check_time()
+        filter_leases()
     if not planned:
         return EvictionReport(
             verdict="HELD",
@@ -1911,6 +1936,7 @@ def evict_selected(
     try:
         removed, survivors, invalidated = _delete_nodes(
             graph, planned, key_prop, match_label=before_delete is not None,
+            require_partial=prepare_partial is not None,
         # ⛔ BOTH spellings of the handle's name, because the projection exposes
         # `graph_name` and NOT `name` (`FalkorProjection.graph_name`). With
         # `name` alone a door following this module's own example passes a handle

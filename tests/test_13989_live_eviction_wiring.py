@@ -105,6 +105,7 @@ class _FakeGraph:
         self.name = name
         self.deleted: list[str] = []
         self.meta: dict[str, object] = {}
+        self.lose_delete_reply = False
         self.statements: list[str] = []
 
     # ids are minted positionally over the whole resident set, like the engine
@@ -143,6 +144,9 @@ class _FakeGraph:
                 self.meta[_key] = _value
             _R.result_set = []
             return _R()
+        if ":Meta" in statement and "DETACH DELETE" not in statement:
+            _R.result_set = [[self.meta.get("coverage"), self.meta.get("hot_keys")]]
+            return _R()
         if "DETACH DELETE" in statement:
             ids = self._ids()
             removed = 0
@@ -156,6 +160,8 @@ class _FakeGraph:
                 self.nodes[label].remove(key)
                 self.deleted.append(key)
                 removed += 1
+            if self.lose_delete_reply:
+                raise TimeoutError
             _R.result_set = [[removed]]
             return _R()
         if "RETURN id(n)" in statement:
@@ -837,7 +843,146 @@ def test_the_pass_stops_on_a_PLATEAU_and_on_its_wall_time_budget():
     assert timed.ok is False, timed.as_dict()
 
 
-def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch, wiring):
+def test_eviction_requires_verified_partial_before_losing_a_point(monkeypatch):
+    """Inject transport failures and competing declarations on a disposable graph."""
+    from types import SimpleNamespace
+
+    from tests._live_utils import _skip_unless_live_uri
+    from tortoise import cache_evictor
+    from tortoise.cache_projection import declared_key
+    from tortoise.projection import FalkorProjection
+    from tortoise.projection_eviction import make_room
+    from tortoise.record_serve import point_residency
+    from tortoise.residency import (
+        ResidencyDeclaration,
+        declare_residency,
+        read_declaration,
+    )
+
+    _skip_unless_live_uri()
+    name = f"test_16165_{os.urandom(8).hex()}"
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    hot_key = declared_key("Point", "cold")
+    proj = FalkorProjection.from_uri(os.environ["TORTOISE_DB_URI"], graph_name=name)
+    graph = proj.g
+    leases = cache_evictor.ReadLeases()
+    monkeypatch.setattr(cache_evictor, "ReadLeases", lambda: leases)
+    marker = "MATCH (m:Meta {key:'residency'}) "
+    original = graph._query
+    candidate = "MATCH (n:Point {id:'cold'}) RETURN id(n)"
+
+    def present():
+        return bool(graph._query(candidate).result_set)
+
+    def measure():
+        return _FakeGraph({"Point": ["cold"] if present() else []}, name=name).reading()
+
+    def run(handle=graph, **kwargs):
+        return make_room(handle, target_mb=0, measure=measure, folded=_fold_of("cold"),
+                         record_probe=kwargs.pop("record_probe", lambda c: True),
+                         dry_run=kwargs.pop("dry_run", False), **kwargs)
+
+    class WorkerInterrupted(BaseException):
+        pass
+
+    def inject(statement, params=None, **kw):
+        if "MERGE (n:Meta" in statement:
+            if fault == "write":
+                raise TimeoutError
+            result = original(statement, params, **kw)
+            if fault == "lost-write-reply":
+                raise TimeoutError
+            if fault == "lease":
+                leases.acquire(node_id)
+            if fault == "deadline":
+                clock.monotonic = lambda: 11.0
+            if fault == "lost-lock":
+                clock.locked = False
+            if fault == "bad-keys":
+                graph._query(marker + "SET m.hot_keys=[$key]", {"key": hot_key})
+            if fault == "bad-coverage":
+                graph._query(marker + "SET m.coverage='complete'")
+            if fault == "duplicate":
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+            return result
+        if "DETACH DELETE" in statement:
+            if fault == "late-keys":
+                graph._query(marker + "SET m.hot_keys=[$key]", {"key": hot_key})
+            if fault == "late-complete":
+                graph._query(marker + "SET m.coverage='complete'")
+            if fault == "late-duplicate":
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+            if fault == "interrupt":
+                original(statement, params, **kw)
+                raise WorkerInterrupted
+        elif ":Meta" in statement:
+            if fault == "readback":
+                raise TimeoutError
+            if fault in ("bad-keys", "bad-coverage", "duplicate"):
+                # A competing repair after a bad read cannot make that read
+                # evidence. Isolate readback refusal from the DELETE predicate.
+                reply = original(statement, params, **kw)
+                graph._query(marker + "DELETE m")
+                graph._query("CREATE (:Meta {key:'residency',coverage:'partial',hot_keys:[]})")
+                return reply
+        return original(statement, params, **kw)
+
+    def verify_lock():
+        if not clock.locked:
+            raise RuntimeError("transaction lost")
+
+    def lease_during_probe(candidate):
+        leases.acquire(candidate.node_id)
+        return True
+
+    transport = SimpleNamespace(query=inject, name=name)
+    try:
+        node_id = graph._query("CREATE (n:Point {id:'cold'}) RETURN id(n)").result_set[0][0]
+        for initial in (ResidencyDeclaration(), ResidencyDeclaration(
+                coverage="partial", hot_keys=frozenset({hot_key}))):
+            declare_residency(graph, initial)
+            before = read_declaration(graph)
+            assert before.source == "meta:residency" and before.hot_keys == initial.hot_keys
+            for options in ({"dry_run": True}, {"record_probe": lambda c: False},
+                            {"pinned": lambda c: True}, {"record_probe": lease_during_probe}):
+                run(**options)
+                assert present() and read_declaration(graph) == before
+            leases.release(node_id)
+        for fault in ("write", "lost-write-reply", "readback", "bad-keys", "bad-coverage", "duplicate",
+                      "lease", "late-complete", "late-keys", "late-duplicate"):
+            graph._query(marker + "DELETE m")
+            declare_residency(graph, ResidencyDeclaration())
+            report = run(transport)
+            assert present() and not report.ok and not report.removed, fault
+            if fault == "lease":
+                leases.release(node_id)
+
+        for fault, error in (("deadline", TimeoutError), ("lost-lock", RuntimeError)):
+            clock = SimpleNamespace(monotonic=lambda: 1.0, locked=True)
+            graph._query(marker + "DELETE m")
+            declare_residency(graph, ResidencyDeclaration())
+            with monkeypatch.context() as m:
+                m.setattr(cache_evictor, "time", clock)
+                try:
+                    report = run(transport, before_delete=verify_lock, deletion_deadline=10.0)
+                except error:
+                    pass  # The production hook contains transaction and deadline failures.
+                else:
+                    assert not report.removed and not report.ok
+            assert present(), fault
+
+        graph._query(marker + "DELETE m")
+        declare_residency(graph, ResidencyDeclaration())
+        fault = "interrupt"
+        with pytest.raises(WorkerInterrupted):
+            run(transport)
+        assert not present()
+        assert point_residency(graph, found=False, key="cold") == "not-hot"
+    finally:
+        proj.close()
+
+
+def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(wiring):
     """⛔ An UNVERIFIED delete may have removed rows — declare `partial` (#15546).
 
     `cache_evictor` reports ``delete_unverified=True`` with an EMPTY ``deleted``
@@ -847,20 +992,11 @@ def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch, wirin
     left the marker claiming COMPLETE coverage over a store that may have lost
     nodes, so a later read could serve `absent` for a node the record holds.
     """
-    from tortoise.cache_evictor import EvictionReport
     from tortoise.projection_eviction import make_room
 
     graph = _FakeGraph({"Point": ["a", "b"]})
-    unverified = EvictionReport(
-        verdict="UNVERIFIED",
-        reason=("the delete raised (RuntimeError: boom) — the statement may "
-                "have removed rows and its effect is UNVERIFIED"),
-        delete_unverified=True,
-        dry_run=False,
-    )
-    monkeypatch.setattr(
-        "tortoise.projection_eviction.evict_selected",
-        lambda *_args, **_kwargs: unverified)
+    graph.lose_delete_reply = True
+    wiring["graph"].lose_delete_reply = True
 
     out = make_room(
         graph, target_mb=0.0, measure=graph.reading,
@@ -868,6 +1004,7 @@ def test_an_UNVERIFIED_delete_still_declares_PARTIAL_coverage(monkeypatch, wirin
         batch=1, max_passes=1, dry_run=False)
 
     assert out.removed == 0, out.as_dict()   # no VERIFIED delete was counted
+    assert out.delete_unverified and graph.deleted
     assert out.ok is False, out.as_dict()
     assert graph.meta.get("coverage") == "partial", graph.meta
     # A lost response leaves the byte count unknown. Ask for the gate's

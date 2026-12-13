@@ -642,17 +642,16 @@ def _eviction_write_scope(reason: str):
     return _scope(reason)
 
 
+class _ResidencyUnavailable(Exception):
+    """A projection batch could not establish safe miss routing."""
+
+
 def _declare_partial_residency(graph: Any) -> None:
-    """Re-declare the `:Meta` marker PARTIAL after an eviction deleted nodes.
+    """Prepare safe misses before the first eligible deletion (#16165).
 
-    `#15546`: a node missing from the projection must FAULT IN from the record
-    instead of being served as absent. That conversion is keyed on the
-    declaration, so a pass that removed nodes without re-declaring leaves the
-    marker claiming COMPLETE coverage over a store that no longer is — the
-    read-side defect `#15546` exists to prevent, reached from the write side.
-
-    Best-effort: a failed declaration is logged (the pass's deletions already
-    happened and cannot be un-done by it), never raised into the write door.
+    A crash after preparation is conservative. There may be an extra record
+    lookup, but a missing cache key will never prove absence on this account.
+    Never infer success from read_declaration's permissive defaults.
 
     ⚠️ THE DECLARED CONSEQUENCE, because it outlives the pass: ``hot_keys=None``
     claims NO key (`ResidencyDeclaration.covers` is False for every key once the
@@ -685,25 +684,24 @@ def _declare_partial_residency(graph: Any) -> None:
     revision of this docstring named the rebuild as a restore path, which is
     exactly the repair that leaves the store PARTIAL.
     """
-    try:
-        from .residency import (
-            COVERAGE_PARTIAL,
-            ResidencyDeclaration,
-            declare_residency,
-        )
+    from .residency import (
+        COVERAGE_PARTIAL,
+        DECLARATION_META_KEY,
+        ResidencyDeclaration,
+        declare_residency,
+    )
 
+    try:
         declare_residency(graph, ResidencyDeclaration(
-            coverage=COVERAGE_PARTIAL,
-            hot_keys=None,
-            source="eviction:make_room",
-        ))
-    except Exception:
-        _logger.warning(
-            "projection eviction: failed to re-declare the :Meta residency "
-            "marker PARTIAL after deleting nodes — a read may now serve a "
-            "false 'absent' instead of faulting the node in (#15546)",
-            exc_info=True,
-        )
+            coverage=COVERAGE_PARTIAL, source="eviction:make_room"))
+        rows = _graph_query(
+            graph, "MATCH (n:Meta {key:$key}) RETURN n.coverage, n.hot_keys LIMIT 2",
+            {"key": DECLARATION_META_KEY},
+        ).result_set
+    except Exception as exc:
+        raise _ResidencyUnavailable(type(exc).__name__) from exc
+    if rows != [[COVERAGE_PARTIAL, []]]:
+        raise _ResidencyUnavailable("missing, ambiguous or inconsistent marker")
 
 
 #: The default per-pass batch. Small on purpose: this runs on a WRITE door, and a
@@ -831,31 +829,17 @@ def make_room(
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
-    #: ⛔ A DELETE THAT RAISED MAY ALREADY HAVE REMOVED ROWS (#15546, review P1).
-    #: `report.removed` is built from `outcome.deleted`, which is EMPTY on the
-    #: `UNVERIFIED` verdict (`cache_evictor` says so in its own comment: "a
-    #: raising delete may already have removed rows"), while `#13123`'s snapshot
-    #: invalidation DOES fire on that path. Gating the PARTIAL declaration on
-    #: `removed > 0` alone therefore left the two halves of a recorded MUST
-    #: diverging: the snapshot was invalidated, the `:Meta` marker still claimed
-    #: COMPLETE coverage, and a later read could serve `absent` for a node the
-    #: record holds. Tracked separately and declared from a `finally` so an
-    #: exception thrown AFTER a pass that already deleted cannot skip it either.
     unverified_delete = False
-    #: ⛔ THE MARKER IS DECLARED THE MOMENT A PASS HAS DELETED, not only after the
-    #: last one (review P2). The `finally` below is the SAFETY NET — it covers an
-    #: exception raised after a delete, which is why it must stay — but it is not
-    #: the declaration's moment: `measure()` between passes is a 100-sample
-    #: `GRAPH.MEMORY USAGE` fold and each pass is followed by another batch, so a
-    #: `finally`-only declaration left a window in which the graph had lost nodes
-    #: while `:Meta` still claimed COMPLETE coverage. A concurrent reader in that
-    #: window is served `absent` for a node the RECORD holds — the `#15546`
-    #: read-side defect this declaration exists to prevent. `partial_declared`
-    #: makes the two sites ONE declaration, so the marker is written once and the
-    #: `finally` stays the net for the paths that never reach the in-loop site.
     partial_declared = False
+
+    def prepare_partial() -> None:
+        nonlocal partial_declared
+        if not partial_declared:
+            _declare_partial_residency(raw_graph)
+            partial_declared = True
+
     try:
-          for pass_no in range(1, max_passes + 1):
+        for pass_no in range(1, max_passes + 1):
             # ⛔ THE WALL-TIME BOUND IS CHECKED BETWEEN PASSES, and pass 1 always runs
             # (it is the pass whose measurement the caller is waiting for).
             if pass_no > 1 and time.monotonic() >= deadline:
@@ -880,7 +864,7 @@ def make_room(
                 by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
             removed_before_pass = report.removed
             # ⛔ THE DECLARED WRITE LANE (#9124/#15822) surrounds BOTH the executor's
-            # DELETEs and the `:Meta` re-declaration below: a journal-backed graph
+            # DELETEs and the `:Meta` preparation: a journal-backed graph
             # refuses an undeclared mutating statement at the handle, so a pass
             # without this scope deletes NOTHING and reports "still over target".
             with _eviction_write_scope(f"make_room pass {pass_no}"):
@@ -902,6 +886,7 @@ def make_room(
                         pinned=pinned,
                         resolve=_resolver(raw_graph, group, strict=before_delete is not None),
                         before_delete=before_delete,
+                        prepare_partial=prepare_partial,
                         deadline=deletion_deadline,
                         dry_run=dry_run,
                     )
@@ -930,11 +915,6 @@ def make_room(
                         break
             for item in chosen:
                 attempted.add((item.label, item.key))
-            if not dry_run and not partial_declared and (
-                    report.removed > removed_before_pass or unverified_delete):
-                with _eviction_write_scope(f"make_room residency (pass {pass_no})"):
-                    _declare_partial_residency(raw_graph)
-                partial_declared = True
             if dry_run:
                 report.reason = "dry run: candidates selected, nothing deleted"
                 break
@@ -974,22 +954,12 @@ def make_room(
             if current.total_mb is not None:
                 prev_mb = current.total_mb
 
-    finally:
-        # ⛔ THE PARTIAL RESIDENCY MARKER (#15546), written ONCE — at the first pass
-        # that removed anything (or whose delete was UNVERIFIED), and otherwise
-        # here, however the loop exited. A `finally` because an exception raised
-        # after a pass that already deleted must not skip the declaration. Without
-        # it a journal-backed projection still claims COMPLETE coverage over a
-        # store that no longer is, so a later read serves "absent" for a node the
-        # RECORD holds instead of faulting it in. `partial_declared` is what keeps
-        # this single: the in-loop site writes the marker the moment the pass that
-        # deleted completes, and this one covers every path that never got there.
-        # Best-effort: a failure here is logged by the helper and never aborts
-        # the pass (the deletions already happened).
-        if not dry_run and not partial_declared and (
-                report.removed > 0 or unverified_delete):
-            with _eviction_write_scope("make_room residency"):
-                _declare_partial_residency(raw_graph)
+    except _ResidencyUnavailable as exc:
+        # No delete was issued for this batch. Do not retry it on this pass.
+        after_ok = False
+        report.reason = f"partial residency could not be verified ({exc})"
+        report.errors.append(report.reason)
+        _logger.warning("projection eviction: %s", report.reason)
 
     #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
     #: must not be able to report "freed N MB" and have a door act on it.
