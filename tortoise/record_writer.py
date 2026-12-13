@@ -2296,11 +2296,35 @@ class RecordWriter:
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
             if conn is None and self.connect is None:
+                # ⛔ NON-FATAL, ON PURPOSE (#15783). Seeding the SKOS Type Scheme
+                # vocabulary is TENANT PROVISIONING, not this record: a seed that
+                # cannot run (a store that refuses it, a handle that cannot serve a
+                # cursor) must never turn a valid record into a refused write, and
+                # it must never decide a record's outcome BEFORE the plan is built
+                # — a record the projection refuses must still be reported as
+                # `plan_refused`, not as a store failure (measured: a fake handle
+                # without a cursor made three `plan_refused` pins read
+                # `write_failed`).
+                # The seed is idempotent and retried on the NEXT write when it
+                # fails (`_SEEDED_RECORD_TENANTS` is only marked on success), so a
+                # skip costs one deferred vocabulary, not a lost write. A failure
+                # that left the caller's transaction ABORTED is still bounded: the
+                # statements that follow it fail too, and the write is reported as
+                # `write_failed` — the honest classification for a store fault.
                 from .skos_type_seeder import ensure_record_type_schemes_seeded
 
-                ensure_record_type_schemes_seeded(
-                    target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
-                )
+                try:
+                    ensure_record_type_schemes_seeded(
+                        target, org_id=org_id, graph_id=graph_id, cache_key=dsn,
+                    )
+                except Exception as seed_exc:  # noqa: BLE001 - provisioning is
+                    # best-effort; the write below is what this call is FOR.
+                    _logger.warning(
+                        "SKOS Type Scheme seeding did not run for %s/%s (%s: %s) "
+                        "— the record write proceeds, and the vocabulary is "
+                        "retried on the next write",
+                        org_id, graph_id, type(seed_exc).__name__, seed_exc,
+                    )
             report = record_projection.replay(
                 records, target, org_id=org_id, graph_id=graph_id,
                 start_seq=first_seq, position=position, allocate=allocate,
