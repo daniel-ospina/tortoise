@@ -8850,6 +8850,39 @@ class _EntityHandlers:
             "RETURN count(e)",
             {"cid": source_id, "tid": target_id},
         )
+        # Re-point SKOS hierarchy/association edges (BROADER, RELATED, EXACT_MATCH)
+        # in both directions, avoiding self-loops and duplicates.
+        for rel in ("BROADER", "RELATED", "EXACT_MATCH"):
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (c2:Concept)-[r:{rel}]->(c:Concept {{id:$cid}}), (t:Concept {{id:$tid}}) "
+                "WHERE c2.id <> $tid "
+                f"MERGE (c2)-[:{rel}]->(t) "
+                "DELETE r "
+                "RETURN count(c2)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (c2:Concept {{id:$tid}})-[r:{rel}]->(c:Concept {{id:$cid}}) "
+                "DELETE r RETURN count(r)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept), (t:Concept {{id:$tid}}) "
+                "WHERE c2.id <> $tid "
+                f"MERGE (t)-[:{rel}]->(c2) "
+                "DELETE r "
+                "RETURN count(c2)",
+                {"cid": source_id, "tid": target_id},
+            )
+            self._exec_skos_cypher(
+                self.g,
+                f"MATCH (c:Concept {{id:$cid}})-[r:{rel}]->(c2:Concept {{id:$tid}}) "
+                "DELETE r RETURN count(r)",
+                {"cid": source_id, "tid": target_id},
+            )
 
     def _fold_concept_superseded(self, ev: dict, *, repoint_edges: bool = True) -> int:
         """Fold ``ConceptSuperseded`` onto an existing ``:Concept`` node."""

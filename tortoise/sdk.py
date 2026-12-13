@@ -27448,6 +27448,17 @@ class TortoiseSDK:
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
         if _has_tags_update:
+            from .concept_cache import _ro_query
+
+            _pre_rows = _ro_query(proj.g)(
+                "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept) RETURN collect(c.id)",
+                params={"pid": id},
+            ).result_set
+            _pre_cids = {
+                cid for cid in (_pre_rows[0][0] if _pre_rows and _pre_rows[0] else ())
+                if isinstance(cid, str) and cid
+            }
+
             def _sync() -> None:
                 _sync_state["res"] = self._sync_tags(
                     proj, id, _sync_raw_tags,
@@ -27470,10 +27481,19 @@ class TortoiseSDK:
             self._graph_write_with_retry(
                 _sync, what="update_point TAGGED edges",
                 witness=_sync_witness)
+            _sync_res = _sync_state.get("res") or {}
+            if _sync_res.get("matched"):
+                _wanted_cids = list(_sync_res.get("wanted_cids") or ())
+                _wanted_set = set(_wanted_cids)
+                _sync_res = {
+                    **_sync_res,
+                    "added_cids": [cid for cid in _wanted_cids if cid not in _pre_cids],
+                    "removed_cids": sorted(_pre_cids - _wanted_set),
+                }
             self._emit_entity_tag_edge_events(
                 "Point",
                 id,
-                _sync_state.get("res") or {},
+                _sync_res,
             )
         # Dreaming (#85): property mutations can affect confidence.
         self._mark_dirty([id])

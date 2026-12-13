@@ -471,7 +471,7 @@ def test_dream_consolidate_topics_merges_runtime_and_protects_governed_and_core(
         plan = rp.replay_plan(sup_events, org_id="o", graph_id="g", position=False)
         sqls = [s.sql for s in plan]
         assert any("UPDATE public.concept SET status = 'superseded'" in s for s in sqls)
-        assert any("UPDATE public.relation SET tgt_key" in s and "rel_type = 'TAGGED'" in s for s in sqls)
+        assert any("UPDATE public.relation SET tgt_key" in s and "'TAGGED'" in s for s in sqls)
 
         # Governed mode emits proposals only and never mutates live Concepts.
         with _replay_write_scope():
@@ -671,13 +671,14 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
     p_restore = _proj("restore.db")
     p_restore.rebuild_from_record(rec_view, confirm_destructive=True)
     restored_tags = p_restore.g.ro_query(
-        "MATCH (e)-[:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c)",
+        "MATCH (e)-[r:TAGGED]->(c:Concept {id:$cid}) RETURN labels(e), c.scopeNote, keys(c), properties(r)",
         params={"cid": c_topic},
     ).result_set
     restored_labels = {lbl for row in restored_tags for lbl in row[0] if lbl in {"Point", "Object"}}
     assert restored_labels == {"Point", "Object"}
     assert restored_tags[0][1] == "Use for X"
     assert "embedding" not in restored_tags[0][2]
+    assert all(row[3] == {} for row in restored_tags)
 
 
 # ── 6. EP inertness ──────────────────────────────────────────────────────────
@@ -1028,5 +1029,170 @@ def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplic
             if isinstance(ev, dict) and ev.get("type") == "ConceptCreated" and ev.get("slug") == "alpha"
         )
         assert alpha_idx < obj_reg_idx
+    finally:
+        sdk.close()
+
+
+def test_merge_repoints_skos_edges_scope_note_retry_events_and_dream_error(tmp_path: Path, monkeypatch) -> None:
+    """Verify P2/P3 fixes: SKOS rel repoint on merge, ConceptCreated scope_note, retry delta, dream reset."""
+    sdk, log_dir = _make_sdk(tmp_path, "p2_skos_repoint")
+    try:
+        proj = sdk._get_proj()
+        # Seed survivor, victim, child (BROADER -> victim), and peer (victim -RELATED-> peer).
+        c_surv = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "surv")
+        c_vict = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "vict")
+        c_child = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "child")
+        c_peer = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "peer")
+        # Emit and apply SKOS events to both journal and live graph.
+        def _emit_and_apply(ev: dict) -> None:
+            ev_type = ev["type"]
+            payload = {k: v for k, v in ev.items() if k != "type"}
+            ev_id = payload.pop("id", None)
+            if ev_id is not None:
+                sdk._emit_event(ev_type, id=ev_id, **payload)
+            else:
+                sdk._emit_event(ev_type, **payload)
+            sdk._apply_and_journal(proj, ev, journal=False)
+
+        _emit_and_apply({
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        })
+        for cid, slug, lbl in (
+            (c_surv, "surv", "Survivor"),
+            (c_vict, "vict", "Victim"),
+            (c_child, "child", "ChildTopic"),
+            (c_peer, "peer", "PeerTopic"),
+        ):
+            _emit_and_apply({
+                "type": "ConceptCreated",
+                "id": cid,
+                "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                "scheme_role": "topic",
+                "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "slug": slug,
+                "pref_label": lbl,
+                "origin": "runtime",
+                "scope_note": f"note for {slug}",
+            })
+        _emit_and_apply({
+            "type": "ConceptLinked",
+            "src_id": c_child,
+            "rel_type": "BROADER",
+            "tgt_id": c_vict,
+        })
+        _emit_and_apply({
+            "type": "ConceptLinked",
+            "src_id": c_vict,
+            "rel_type": "RELATED",
+            "tgt_id": c_peer,
+        })
+        # Merge victim -> survivor.
+        _emit_and_apply({
+            "type": "ConceptSuperseded",
+            "id": c_vict,
+            "superseded_by": c_surv,
+            "merged_into": c_surv,
+            "absorbed_alt_labels": ["Victim"],
+        })
+
+        # Downward filter on Survivor via ConceptCache.load_from_graph must include ChildTopic.
+        loaded = ConceptCache.load_from_graph(proj.g)
+        assert loaded.read_filter_concepts(c_surv) == frozenset({c_surv, c_child})
+        assert c_peer in loaded._related.get(c_surv, set())
+
+        # rebuild_all must reproduce the exact same repointed BROADER + RELATED edges.
+        p_rall = FalkorProjection(str(tmp_path / "rall_repoint.db"), graph_name="rall_repoint")
+        p_rall.rebuild_all(str(log_dir), confirm_destructive=True)
+        rebuilt_cache = ConceptCache.load_from_graph(p_rall.g)
+        assert rebuilt_cache.read_filter_concepts(c_surv) == frozenset({c_surv, c_child})
+        assert c_peer in rebuilt_cache._related.get(c_surv, set())
+
+        # Postgres record_projection plan: ConceptCreated persists scope_note in props;
+        # ConceptSuperseded repoints BROADER/RELATED/EXACT_MATCH/TAGGED in public.relation.
+        plan_create = rp.replay_plan([{
+            "seq": 1,
+            "ts": "2026-12-13T00:00:00Z",
+            "type": "ConceptCreated",
+            "id": c_surv,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "slug": "surv",
+            "pref_label": "Survivor",
+            "origin": "runtime",
+            "scopeNote": "Created with camelCase note",
+        }], org_id="o", graph_id="g", position=False)
+        create_stmt = next(s for s in plan_create if "INSERT INTO public.concept" in s.sql)
+        assert '"scope_note": "Created with camelCase note"' in create_stmt.params[-1]
+
+        plan_sup = rp.replay_plan([{
+            "seq": 2,
+            "ts": "2026-12-13T00:01:00Z",
+            "type": "ConceptSuperseded",
+            "id": c_vict,
+            "superseded_by": c_surv,
+            "merged_into": c_surv,
+            "absorbed_alt_labels": ["Victim"],
+        }], org_id="o", graph_id="g", position=False)
+        sup_sqls = [s.sql for s in plan_sup]
+        assert any("UPDATE public.relation SET tgt_key" in s and "'BROADER'" in s for s in sup_sqls)
+        assert any("UPDATE public.relation SET src_key" in s and "'RELATED'" in s for s in sup_sqls)
+
+        # [P3] _update_point tag retry after partial landing still emits full EntityTagged/Untagged delta.
+        pt = sdk._create_point("statement", "Retry delta claim", tags=["KeepMe", "DropMe"])
+        log_reader = EventLog(str(log_dir / "events.jsonl"))
+        pre_events_len = len(log_reader.read_all())
+        real_g = proj.g
+        state = {"aborted": False}
+
+        import redis.exceptions as redis_exc
+
+        class _PartialAbortGraph:
+            def __getattr__(self, name):
+                return getattr(real_g, name)
+
+            def query(self, cypher, params=None, timeout=None):
+                res = real_g.query(cypher, params=params, timeout=timeout)
+                if not state["aborted"] and "MERGE (e)-[:TAGGED]->(c)" in cypher:
+                    state["aborted"] = True
+                    raise redis_exc.ResponseError(
+                        "graph was deleted or replaced while the query was running, aborting"
+                    )
+                return res
+
+            def execute_command(self, *a, **k):
+                if a and a[0] == "EXISTS":
+                    return 1
+                return real_g.execute_command(*a, **k)
+
+        proj.g = _PartialAbortGraph()
+        try:
+            sdk._update_point(pt["id"], tags=["KeepMe", "AddedAfterRetry"])
+        finally:
+            proj.g = real_g
+        assert state["aborted"] is True
+        new_events = log_reader.read_all()[pre_events_len:]
+        tagged_types = [
+            (e.get("type"), e.get("concept_id") or e.get("conceptId"))
+            for e in new_events
+            if isinstance(e, dict) and e.get("type") in ("EntityTagged", "EntityUntagged")
+        ]
+        keep_id = proj.g.ro_query("MATCH (c:Concept {prefLabel:'KeepMe'}) RETURN c.id").result_set[0][0]
+        drop_id = proj.g.ro_query("MATCH (c:Concept {prefLabel:'DropMe'}) RETURN c.id").result_set[0][0]
+        add_id = proj.g.ro_query("MATCH (c:Concept {prefLabel:'AddedAfterRetry'}) RETURN c.id").result_set[0][0]
+        assert ("EntityTagged", add_id) in tagged_types
+        assert ("EntityUntagged", drop_id) in tagged_types
+        assert ("EntityTagged", keep_id) not in tagged_types
+
+        # [P3] _run_topic_consolidation_safely resets _last_topic_consolidation on failure.
+        dreamer = sdk._get_dreamer()
+        dreamer._last_topic_consolidation = {"merged": [{"source_id": "stale", "target_id": "stale"}]}
+        monkeypatch.setattr(dreamer, "consolidate_topics", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+        assert dreamer._run_topic_consolidation_safely() is None
+        assert dreamer._last_topic_consolidation == {"error": "boom", "candidates": 0, "merged": 0}
     finally:
         sdk.close()

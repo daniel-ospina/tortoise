@@ -7482,17 +7482,20 @@ def _skos_mutation_statements(
         beh = raw_beh if isinstance(raw_beh, Mapping) else {}
         emb = record.get("embedding")
         emb_json = json.dumps(list(emb)) if isinstance(emb, Sequence) and not isinstance(emb, (str, bytes)) else None
+        scope_note = record.get("scope_note", record.get("scopeNote"))
         sup_by = record.get("superseded_by") or record.get("supersededBy")
         sup_at = record.get("superseded_at") or record.get("supersededAt")
         known_keys = {
             "type", "ts", "event_id", "seq", "initiated_by", "projection_version",
             "id", "scheme_id", "schemeId", "scheme_role", "schemeRole",
             "scheme_slug", "schemeSlug", "slug", "pref_label", "prefLabel",
-            "alt_labels", "altLabels", "definition", "status", "origin",
-            "pack_id", "packId", "behavior", "embedding", "superseded_by",
-            "supersededBy", "superseded_at", "supersededAt",
+            "alt_labels", "altLabels", "definition", "scope_note", "scopeNote",
+            "status", "origin", "pack_id", "packId", "behavior", "embedding",
+            "superseded_by", "supersededBy", "superseded_at", "supersededAt",
         }
         tail = {k: v for k, v in record.items() if k not in known_keys}
+        if isinstance(scope_note, str):
+            tail["scope_note"] = scope_note
         _coalesce_assigns = ", ".join(
             f"{col} = COALESCE(EXCLUDED.{col}, public.concept.{col})"
             for col in ("definition", "pack_id", "embedding", "superseded_by", "superseded_at")
@@ -7642,27 +7645,64 @@ def _skos_mutation_statements(
                     "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
                     (json.dumps(absorbed), org_id, graph_id, sup_by),
                 ))
-            # Drop TAGGED edges on old concept that would duplicate an existing TAGGED on target.
+            # Drop incoming TAGGED + SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge onto target.
             stmts.append(Statement(
                 "DELETE FROM public.relation r "
                 "WHERE r.org_id = %s AND r.graph_id = %s "
-                "AND r.rel_type = 'TAGGED' "
+                "AND r.rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
                 "AND r.tgt_label = 'Concept' AND r.tgt_key = %s "
-                "AND EXISTS ("
+                "AND ("
+                "(r.src_label = 'Concept' AND r.src_key = %s) "
+                "OR EXISTS ("
                 "SELECT 1 FROM public.relation dup "
                 "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
                 "AND dup.rel_type = r.rel_type "
                 "AND dup.src_label = r.src_label AND dup.src_key = r.src_key "
                 "AND dup.tgt_label = 'Concept' AND dup.tgt_key = %s "
                 "AND dup.idx = r.idx"
+                ")"
                 ")",
-                (org_id, graph_id, cid, sup_by),
+                (org_id, graph_id, cid, sup_by, sup_by),
             ))
             stmts.append(Statement(
                 "UPDATE public.relation SET tgt_key = %s "
                 "WHERE org_id = %s AND graph_id = %s "
-                "AND rel_type = 'TAGGED' "
+                "AND rel_type IN ('TAGGED', 'BROADER', 'RELATED', 'EXACT_MATCH') "
                 "AND tgt_label = 'Concept' AND tgt_key = %s "
+                "AND EXISTS ("
+                "SELECT 1 FROM public.concept c "
+                "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"
+                ")",
+                (sup_by, org_id, graph_id, cid, org_id, graph_id, sup_by),
+            ))
+            # Drop outgoing SKOS edges on old concept that would become self-loops
+            # or duplicate an existing edge from target, then re-point remaining outgoing SKOS edges.
+            stmts.append(Statement(
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND r.src_label = 'Concept' AND r.src_key = %s "
+                "AND r.tgt_label = 'Concept' "
+                "AND ("
+                "r.tgt_key = %s "
+                "OR EXISTS ("
+                "SELECT 1 FROM public.relation dup "
+                "WHERE dup.org_id = r.org_id AND dup.graph_id = r.graph_id "
+                "AND dup.rel_type = r.rel_type "
+                "AND dup.src_label = 'Concept' AND dup.src_key = %s "
+                "AND dup.tgt_label = r.tgt_label AND dup.tgt_key = r.tgt_key "
+                "AND dup.idx = r.idx"
+                ")"
+                ")",
+                (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            stmts.append(Statement(
+                "UPDATE public.relation SET src_key = %s "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
+                "AND src_label = 'Concept' AND src_key = %s "
+                "AND tgt_label = 'Concept' "
                 "AND EXISTS ("
                 "SELECT 1 FROM public.concept c "
                 "WHERE c.org_id = %s AND c.graph_id = %s AND c.node_key = %s"

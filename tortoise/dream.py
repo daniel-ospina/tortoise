@@ -979,9 +979,10 @@ class Dreamer:
         """Best-effort topic consolidation run from ``dream_all`` without altering EP return shape."""
         try:
             res = self.consolidate_topics()
-        except Exception:
+        except Exception as exc:
             # Non-EP topic pass must never fail EP stabilization.
-            _log.debug("dream_all consolidate_topics failed; continuing", exc_info=True)
+            _log.warning("dream_all consolidate_topics failed; continuing", exc_info=True)
+            self._last_topic_consolidation = {"error": str(exc), "candidates": 0, "merged": 0}
             return None
         self._last_topic_consolidation = res
         return res

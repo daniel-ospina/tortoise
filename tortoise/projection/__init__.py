@@ -21052,19 +21052,32 @@ class FalkorProjection(
                         props = {}
                 props_dict = dict(props) if isinstance(props, dict) else {}
                 props_dict.pop("embedding", None)
-                self._exec_skos_cypher(
-                    self.g,
-                    f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
-                    "(tgt:Concept {id:$tgt_key}) "
-                    f"MERGE (src)-[r:{rel_type} {{idx:$idx}}]->(tgt) "
-                    "SET r += $props",
-                    {
+                if rel_type == "TAGGED":
+                    cypher = (
+                        f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
+                        "(tgt:Concept {id:$tgt_key}) "
+                        "MERGE (src)-[r:TAGGED]->(tgt) "
+                        "SET r += $props"
+                    )
+                    cypher_params = {
+                        "src_key": src_key,
+                        "tgt_key": tgt_key,
+                        "props": props_dict,
+                    }
+                else:
+                    cypher = (
+                        f"MATCH (src:{src_label} {{{src_kp}:$src_key}}), "
+                        "(tgt:Concept {id:$tgt_key}) "
+                        f"MERGE (src)-[r:{rel_type} {{idx:$idx}}]->(tgt) "
+                        "SET r += $props"
+                    )
+                    cypher_params = {
                         "src_key": src_key,
                         "tgt_key": tgt_key,
                         "idx": idx,
                         "props": props_dict,
-                    },
-                )
+                    }
+                self._exec_skos_cypher(self.g, cypher, cypher_params)
 
     def _project_record_view(self, view, *, confirm_destructive: bool = False,
                             declare: bool = True, scope: str = "",
