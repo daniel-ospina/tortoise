@@ -52,8 +52,52 @@ def _dispatch_sdk(monkeypatch, sdk):
     return ms
 
 
+def _seed_imported_issues(sdk: TortoiseSDK, repo: str, issues: list[dict]) -> None:
+    """Seed the ISSUE RECORDS the GitHub indexer writes (#16155).
+
+    The repo stage reads `Object(objectKind='pm:issue')` rows named
+    `{repo}#{n}`, whose lifecycle state lives on the POSITION axis — so both
+    records the producer emits are applied, through the producer's own mapper:
+    `issue_to_object` (`github_map.py:270`) and `issue_to_event`, whose fold
+    writes `pipelineSlot`/`isClosed` (`projection/entities.py:7210`).  An
+    Object-only seed cannot represent a CLOSED issue at all.
+    """
+    from tortoise import github_map
+    proj = sdk._get_proj()
+    for issue in issues:
+        obj = github_map.issue_to_object(issue, repo)
+        if obj is None:
+            continue
+        proj.apply(obj)
+        ev = github_map.issue_to_event(issue, repo, previous_state=None)
+        if ev is not None:
+            proj.apply(ev)
+
+
+def _gh_issue(number: int, title: str, *, repo: str,
+              state: str = "open", closed_at: str | None = None) -> dict:
+    """A REST-shaped issue (the shape both producers normalize)."""
+    return {
+        "number": number, "title": title, "state": state,
+        "created_at": "2026-07-10T10:00:00Z", "closed_at": closed_at,
+        "html_url": f"https://github.com/{repo}/issues/{number}",
+        "labels": [], "assignees": [], "user": {"login": "reporter"},
+        "body": "",
+    }
+
+
 def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
-    """Seed prior knowledge the github indexer would have written."""
+    """Seed prior knowledge the way each PRODUCER writes it.
+
+    Two layers, because two producers own them (#16155):
+      * the repo stage reads the indexer's issue **Objects** — `pm:issue` named
+        `owner/a#101` etc., with the close folded onto the POSITION axis;
+      * the semantic stage reads **Points** (pre-existing `observation` rows, the
+        shape a graph built by an older SDK holds), which are also the source of
+        the `IMPL` edge the #3277 ranking predicate keys on — replacing them with
+        Objects would silently empty that edge and stop the rank tests
+        discriminating.
+    """
     obs_101 = None
     if include_repo_a:
         obs_101 = sdk._create_point(
@@ -72,6 +116,18 @@ def _seed_graph(sdk: TortoiseSDK, *, include_repo_a: bool = True) -> None:
         content="owner/b #7: unrelated payment retry backoff tuning",
         source="github", github_repo="owner/b", github_number=7, github_state="open",
     )
+    # the issue RECORDS the indexer writes (#16155) — owner/a: 2 issues, 1 open
+    if include_repo_a:
+        _seed_imported_issues(sdk, "owner/a", [
+            _gh_issue(101, "auth refresh token rotation failed in prod",
+                      repo="owner/a", state="closed",
+                      closed_at="2026-07-12T09:00:00Z"),
+            _gh_issue(102, "plan JWT rotation rollout to all services",
+                      repo="owner/a"),
+        ])
+    _seed_imported_issues(sdk, "owner/b", [
+        _gh_issue(7, "unrelated payment retry backoff tuning", repo="owner/b"),
+    ])
     # cross-session decision (the semantic "aha" — non-GitHub-covered space)
     decision = sdk._create_point(
         kind="decision",

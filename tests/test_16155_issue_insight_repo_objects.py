@@ -1,0 +1,260 @@
+"""#16155 — `issue_insight` recognizes the issue Objects the indexer writes.
+
+The defect (owner-approved read-side fix): `_issue_insight`'s repo stage read
+`_query(kind="observation", source="github", github_repo=repo)`, a Point-shaped
+query for a kind ONTOLOGY §5 removed, while since **#1844** the GitHub indexer
+writes **no Point** — an issue is `Object(pm:issue)` + lifecycle Events + a
+Source.  The stage therefore never matched a real write: an ingested repository
+answered `repo_not_indexed: true` (populated graph) or `no_prior_knowledge: true`
+(zero Points), with "run tortoise_manage_sources(enable)" advice that was already
+satisfied — a positive absence claim derived from a dead read.
+
+This module drives the REAL write path (`GitHubIndexer` over a mock REST
+transport) and asserts the READ contract, not the query text:
+
+* a known imported issue is recognized in BOTH graph states (zero Points, and a
+  graph with unrelated Points),
+* the repository's own `prior_issues`/`open` counts are right, and a closed issue
+  is not counted open (the close folds onto the POSITION axis),
+* no cross-repo bleed — the two imported repos are deliberately `acme/widget` and
+  `acme/widgets`, the adjacency a prefix missing its `#` terminator would merge,
+* a genuinely unindexed repo still fails closed, and a graph FAULT in the repo
+  read surfaces as an error, never as an absence claim (#8447/#12378),
+* the response contract is unchanged (no new top-level field, `data_points`
+  never exceeds `limit`).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+import httpx
+import pytest
+
+from tests._github_mock import MockGitHubTransport, gh_issue
+from tortoise.indexer.github_indexer import GitHubIndexer
+from tortoise.sdk import TortoiseSDK
+
+WIDGET_TITLE = "Login crashes on refresh"
+WIDGETS_TITLE = "Stylesheet overflow in the widget panel"
+
+#: The response keys a caller may receive on the zero-semantic-hit route
+#: (`mcp_server.py:6980`'s promise + the #8447 marker).  Pinned EXACTLY so a new
+#: field cannot ride in unnoticed.
+RESPONSE_KEYS = {
+    "has_prior", "no_prior_knowledge", "repo_not_indexed",
+    "data_points", "insight", "more_in_graph", "repo_stats", "truncated",
+}
+
+
+@pytest.fixture(autouse=True)
+def _transport_context(monkeypatch):
+    """The MCP handler needs an initialized transport mode (#236)."""
+    from tortoise.mcp_auth import (  # noqa: I001
+        _current_org_id, _current_org_limits, _transport_mode,
+    )
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    _transport_mode.set("stdio")
+    _current_org_id.set(None)
+    _current_org_limits.set(None)
+    yield
+    _transport_mode.set(None)
+    _current_org_id.set(None)
+    _current_org_limits.set(None)
+
+
+def _sdk(tmp_path) -> TortoiseSDK:
+    return TortoiseSDK(os.path.join(str(tmp_path), "t.db"),
+                       namespace=f"test_16155_{os.urandom(4).hex()}")
+
+
+def _import_issues(sdk: TortoiseSDK, repo: str, issues: list[dict]) -> dict:
+    """Run the REAL indexer for one repo against a mock GitHub REST transport."""
+    transport = MockGitHubTransport(
+        issues_by_repo={repo: issues}, repos=[repo])
+    indexer = GitHubIndexer(
+        "fake-token", httpx_client=httpx.AsyncClient(transport=transport))
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(indexer.index_repo(sdk, repo))
+    finally:
+        loop.close()
+
+
+@pytest.fixture()
+def imported(sdk):
+    """Two repos imported through the real write path; no Points anywhere."""
+    _import_issues(sdk, "acme/widget", [
+        gh_issue(1, state="open", title=WIDGET_TITLE, repo="acme/widget"),
+        gh_issue(2, state="closed", title="Login button misaligned",
+                 repo="acme/widget", closed_at="2026-07-12T09:00:00Z"),
+    ])
+    _import_issues(sdk, "acme/widgets", [
+        gh_issue(1, state="open", title=WIDGETS_TITLE, repo="acme/widgets"),
+    ])
+    return sdk
+
+
+@pytest.fixture()
+def sdk(tmp_path):
+    return _sdk(tmp_path)
+
+
+def _assert_recognized(result: dict, repo: str, *, prior: int, open_: int) -> None:
+    """The recognition contract, asserted from the CALLER's side."""
+    assert result["repo_stats"] == {
+        "repo": repo, "prior_issues": prior, "open": open_}, (
+        f"{repo} must be reported from the imported issue records, got "
+        f"{result['repo_stats']!r}")
+    assert result["repo_not_indexed"] is False, (
+        f"{repo} IS indexed — the reply must not tell the agent to index it again")
+    assert result["no_prior_knowledge"] is False
+    assert result["has_prior"] is True, (
+        "imported issue records ARE prior knowledge")
+    # the remedy that was already satisfied must not be offered
+    assert "no indexed issues" not in result["insight"]
+    assert "tortoise_manage_sources" not in result["insight"], (
+        "the reply must not recommend re-running whole-source setup")
+    assert "no prior knowledge" not in result["insight"]
+    # the repo record itself is served as a data point
+    repo_rows = [dp for dp in result["data_points"] if dp["kind"] == "repo"]
+    assert repo_rows, f"the repo stage must serve its evidence: {result['data_points']!r}"
+    assert repo in repo_rows[0]["content"]
+    # bounded contract: the repo row does not push data_points past `limit`
+    assert len(result["data_points"]) <= 2
+
+
+class TestImportedIssuesAreRecognized:
+    def test_zero_points_graph_state(self, imported):
+        """The field-report state: 126 Objects, zero claims, nothing to find."""
+        sdk = imported
+        assert sdk._get_proj().g.query(
+            "MATCH (n:Point) RETURN count(n)").result_set[0][0] == 0, (
+            "precondition: the import must mint NO Point (#1844)")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+
+        _assert_recognized(result, "acme/widget", prior=2, open_=1)
+        # no new top-level field, and no invented truncation
+        assert set(result) == RESPONSE_KEYS, sorted(set(result) ^ RESPONSE_KEYS)
+        assert result["truncated"] is False
+
+    def test_populated_graph_state(self, imported):
+        """Same repo, a graph that already holds unrelated claims."""
+        sdk = imported
+        sdk._create_point(kind="decision",
+                          content="decision: ship the onboarding rework first")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                    repo="acme/widget")
+
+        _assert_recognized(result, "acme/widget", prior=2, open_=1)
+
+    def test_a_semantic_hit_and_the_repo_row_respect_the_limit(self, imported):
+        """The append arm: one semantic hit + the repo row at the shipped limit.
+
+        `limit=2` is the shipped default; one gate-passing Point plus the repo row
+        fills it exactly, which is the ONLY shape where the cap can bite (a repo
+        read whose semantic hits already fill `limit` never appends the row).
+        """
+        sdk = imported
+        sdk._create_point(
+            kind="decision",
+            content="decision: login crashes come from stale refresh tokens")
+
+        result = sdk._issue_insight(title="Login crashes after refresh",
+                                   repo="acme/widget")
+
+        assert result["has_prior"] is True
+        assert len(result["data_points"]) == 2, result["data_points"]
+        assert [dp["kind"] for dp in result["data_points"]] == ["decision", "repo"]
+        assert result["insight"].startswith("at least 1") or \
+            result["insight"].startswith("1 "), result["insight"]
+
+    def test_closed_issues_are_not_counted_open(self, imported):
+        """A GitHub close folds onto the POSITION axis, not `github_state`."""
+        sdk = imported
+        row = sdk._get_proj().g.query(
+            "MATCH (o:Object {id:'github-issue-acme/widget-2'}) "
+            "RETURN o.pipelineSlot, o.isClosed, o.status").result_set[0]
+        assert row[0] == "terminal", (
+            f"the close must fold to the terminal slot, got {row!r}")
+        assert bool(row[1]) is True, f"isClosed must be true, got {row!r}"
+
+        for title in ("anything at all", "Login button misaligned"):
+            result = sdk._issue_insight(title=title, repo="acme/widget")
+            assert result["repo_stats"]["open"] == 1, (
+                f"the closed issue was counted open: {result['repo_stats']!r}")
+
+    def test_a_legacy_position_less_closed_row_is_not_counted_open(self, imported):
+        """A pre-S0 row carries `status='completed'` and no position at all."""
+        from tortoise import github_map
+        sdk = imported
+        proj = sdk._get_proj()
+        obj = github_map.issue_to_object(
+            gh_issue(7, title="Old closed issue", repo="acme/legacy"),
+            "acme/legacy")
+        obj["status"] = "completed"      # the pre-#11824-S0 shape
+        proj.apply(obj)
+        assert proj.g.query(
+            "MATCH (o:Object {id:'github-issue-acme/legacy-7'}) "
+            "RETURN o.pipelineSlot").result_set[0][0] is None, (
+            "precondition: a legacy row carries NO position")
+
+        result = sdk._issue_insight(title="Old closed issue", repo="acme/legacy")
+
+        assert result["repo_stats"] == {
+            "repo": "acme/legacy", "prior_issues": 1, "open": 0}, (
+            "a `status='completed'` row with no position is CLOSED")
+
+
+class TestScoping:
+    def test_no_cross_repo_bleed(self, imported):
+        """`acme/widget` must not match `acme/widgets` (the prefix terminator)."""
+        sdk = imported
+
+        widget = sdk._issue_insight(title="anything", repo="acme/widget")
+        widgets = sdk._issue_insight(title="anything", repo="acme/widgets")
+
+        _assert_recognized(widget, "acme/widget", prior=2, open_=1)
+        _assert_recognized(widgets, "acme/widgets", prior=1, open_=1)
+
+    def test_an_unindexed_repo_still_fails_closed(self, imported):
+        result = imported._issue_insight(title="anything", repo="acme/nothing")
+
+        assert result["repo_not_indexed"] is True
+        assert result["repo_stats"] is None
+        assert result["no_prior_knowledge"] is False   # the graph is not empty
+
+    def test_an_empty_graph_still_says_so(self, sdk):
+        result = sdk._issue_insight(title="anything", repo="acme/widget")
+
+        assert result["no_prior_knowledge"] is True
+        assert result["has_prior"] is False
+        assert "no prior knowledge" in result["insight"]
+
+    def test_a_fault_in_the_repo_read_is_not_an_absence_claim(
+            self, imported, monkeypatch):
+        """#8447/#12378 — an unread store is never reported as "no issues"."""
+        sdk = imported
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("graph down")
+
+        monkeypatch.setattr(sdk, "_issue_insight_repo_issues", _boom)
+
+        with pytest.raises(RuntimeError):
+            sdk._issue_insight(title="anything", repo="acme/widget")
+
+        import tortoise.mcp_server as ms
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+        result = ms.tortoise_issue_insight(title="anything", repo="acme/widget")
+
+        assert isinstance(result, dict)
+        assert result.get("error"), (
+            f"a failed read must surface as an error, not an absence claim: {result!r}")
+        assert "repo_not_indexed" not in result
+        assert "no_prior_knowledge" not in result
