@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tortoise import provider_balance as pb
 
@@ -1380,9 +1381,11 @@ _OPENROUTER_KEY = {"data": {
 }}
 
 
-def _openrouter_reading(amount, *, unlimited=False):
+def _openrouter_reading(amount, *, unlimited=False, cap=None):
     return pb.ProviderBalance("openrouter", "USD", Decimal(str(amount)), True,
-                              unlimited=unlimited)
+                              unlimited=unlimited,
+                              allowance_cap=None if cap is None
+                              else Decimal(str(cap)))
 
 
 def _openrouter_monitor(*, reading=None, error=None, storage=None,
@@ -1407,11 +1410,21 @@ def test_openrouter_reads_remaining_allowance_and_never_invents_a_cap():
     finite = pb.parse_openrouter_key_payload(_OPENROUTER_KEY)
     assert (finite.provider, finite.total_balance, finite.currency,
             finite.unlimited) == ("openrouter", Decimal("99.5"), "USD", False)
+    assert finite.allowance_cap == Decimal("500")
 
-    # `limit_remaining` is the reading even when the cap field is absent.
+    # `limit_remaining` is the reading even when the cap is explicitly null, and
+    # when the cap field is ABSENT altogether (the `_MISSING` sentinel).
+    null_cap = pb.parse_openrouter_key_payload(
+        {"data": {"limit": None, "limit_remaining": 42}})
+    assert (null_cap.total_balance, null_cap.allowance_cap) == (
+        Decimal("42"), None)
+    absent_cap = pb.parse_openrouter_key_payload(
+        {"data": {"limit_remaining": 42}})
+    assert (absent_cap.total_balance, absent_cap.allowance_cap) == (
+        Decimal("42"), None)
+    # …and with the remainder null too, the pair is the documented unlimited one.
     assert pb.parse_openrouter_key_payload(
-        {"data": {"limit": None, "limit_remaining": 42}}).total_balance == \
-        Decimal("42")
+        {"data": {"limit_remaining": None}}).unlimited is True
     # A negative remainder is a real (overspent) reading, not a parse error.
     assert pb.parse_openrouter_key_payload(
         {"data": {"limit": 500, "limit_remaining": -3}}).total_balance == \
@@ -1423,6 +1436,20 @@ def test_openrouter_reads_remaining_allowance_and_never_invents_a_cap():
     assert [tier for tier in pb.TIER_ORDER
             if pb.tier_breached(tier, unlimited,
                                 pb.Thresholds.from_env("openrouter"))] == []
+    # …but a reading that ALSO says the provider cannot serve is still critical:
+    # `is_available` is authoritative, so `unlimited` cannot mask a serving stop.
+    stopped = pb.ProviderBalance("openrouter", "USD", Decimal("0"), False,
+                                 unlimited=True)
+    assert pb.tier_breached(pb.TIER_CRITICAL, stopped,
+                            pb.Thresholds.from_env("openrouter")) is True
+
+    # The endpoint is documented as USD only; a different label would mislabel the
+    # figure instead of selecting anything (the DeepSeek leg refuses the same way).
+    with pytest.raises(pb.BalanceFetchError):
+        pb.parse_openrouter_key_payload(_OPENROUTER_KEY, currency="EUR")
+    with pytest.raises(pb.ConfigurationError), pytest.MonkeyPatch.context() as patch:
+        patch.setenv(pb.OPENROUTER_CURRENCY_ENV, "EUR")
+        pb.Thresholds.from_env("openrouter")
 
     # A finite cap with a null remainder is INCONSISTENT: the two documented null
     # cases are together, so this one cannot be read as unlimited.
@@ -1506,15 +1533,22 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(150)
     assert result.summary["tier"] is None and calls == []
+    assert result.summary["unlimited"] is False     # the healthy path reports it
+
+    result, calls = poll(100)                   # the line is "BELOW $100", strictly
+    assert result.summary["tier"] is None and calls == []
 
     result, calls = poll(99)
     assert result.summary["tier"] == "warn_100"
     assert [call[0] for call in calls] == ["telegram", "email"]
     # The TIER LABEL itself must name the key allowance: the owner decision forbids
-    # an operator mistaking this for the prepaid account balance.
-    assert calls[0][1].splitlines()[0] == (
-        "[provider-balance] WARNING — OpenRouter backup key allowance below the "
-        "warning threshold")
+    # an operator mistaking this for the prepaid account balance. Asserted as the
+    # property (which figure, which severity), not a sentence that a legitimate
+    # rewording would redden.
+    warn_line = calls[0][1].splitlines()[0]
+    assert warn_line.startswith("[provider-balance] WARNING")
+    assert "OpenRouter backup key allowance" in warn_line
+    assert "hosted LLM credits" not in warn_line
     assert "remaining: USD" not in calls[0][1]
     assert "not the prepaid account balance" in calls[0][1]
     first_key = calls[1][3]
@@ -1525,9 +1559,10 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(45)                    # jump-skip to urgent
     assert result.summary["tier"] == "urgent_50"
-    assert calls[0][1].splitlines()[0] == (
-        "[provider-balance] URGENT — OpenRouter backup key allowance below the "
-        "urgent threshold")
+    urgent_line = calls[0][1].splitlines()[0]
+    assert urgent_line.startswith("[provider-balance] URGENT")
+    assert "OpenRouter backup key allowance" in urgent_line
+    assert "hosted LLM credits" not in urgent_line
     assert [call[0] for call in calls] == ["telegram", "email"]
 
     result, calls = poll(30)                    # still inside urgent: silent
@@ -1535,7 +1570,9 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(120)                   # monthly top-up: re-arms both
     assert result.summary["tier"] is None and calls == []
-    assert result.summary["state"]["cleared"] == ["urgent_50", "warn_100"]
+    # The SET of re-armed tiers is the behaviour; the clear loop's iteration order
+    # is not contractual.
+    assert sorted(result.summary["state"]["cleared"]) == ["urgent_50", "warn_100"]
 
     result, calls = poll(95)                    # next descent pages again
     assert result.summary["tier"] == "warn_100"
@@ -1543,8 +1580,17 @@ def test_openrouter_allowance_pages_at_100_and_50_once_then_rearms():
 
     result, calls = poll(0)                     # allowance exhausted
     assert result.summary["tier"] == "critical_0"
-    assert calls[0][1].splitlines()[0] == (
-        "[provider-balance] CRITICAL — OpenRouter backup key allowance EXHAUSTED")
+    critical_line = calls[0][1].splitlines()[0]
+    assert critical_line.startswith("[provider-balance] CRITICAL")
+    assert "OpenRouter backup key allowance" in critical_line
+
+    # A cap removed (or a key swapped) reports UNLIMITED, and every stale latch is
+    # cleared: leaving one latched would dedupe the next real descent into silence.
+    result, calls = poll(0, unlimited=True)
+    assert result.summary["unlimited"] is True
+    assert result.summary["state"]["latched"] == []
+    assert "critical_0" in result.summary["state"]["cleared"]
+    assert calls == []
 
     # Its own private state object; the DeepSeek object is untouched and absent.
     assert storage.list("ops/provider-balance/") == [
@@ -1608,6 +1654,29 @@ def test_provider_polls_are_isolated_and_one_failure_cannot_suppress_the_other()
     assert pb.read_balance_status(
         storage, "deepseek")["tiers"]["urgent_50"]["latched"] is True
 
+    # The SAME one-sided failure from the other side: an OpenRouter credential
+    # failure must leave DeepSeek's latch and failure count untouched.
+    deepseek_failures = pb.read_balance_status(
+        storage, "deepseek")["consecutive_failures"]
+    broken_openrouter = _openrouter_monitor(
+        error=pb.BalanceAuthError("OPENROUTER_API_KEY refused"),
+        storage=storage, telegram=openrouter.telegram,
+        email=openrouter.email).run()
+    assert broken_openrouter.exit_code == 1
+    assert broken_openrouter.summary["status"] == "auth_failed"
+    assert pb.read_balance_status(
+        storage, "deepseek")["tiers"]["urgent_50"]["latched"] is True
+    assert pb.read_balance_status(
+        storage, "deepseek")["consecutive_failures"] == deepseek_failures
+
+    # A fetcher that reports the OTHER provider is refused, not written under this
+    # provider's name: the state key, copy and ids all come from the poll.
+    mixed = _openrouter_monitor(reading=_balance(40), storage=storage,
+                                telegram=openrouter.telegram,
+                                email=openrouter.email).run()
+    assert mixed.exit_code == 1 and mixed.summary["status"] == "fetch_failed"
+    assert mixed.summary["provider"] == "openrouter"
+
 
 def test_cli_selects_the_provider_and_keeps_deepseek_as_the_default(
         capsys, monkeypatch):
@@ -1649,6 +1718,14 @@ def test_cli_selects_the_provider_and_keeps_deepseek_as_the_default(
     with pytest.raises(SystemExit):
         pb.main(["--provider", "gemini", "--dry-run"])
 
+    # The key endpoint reports USD only: a non-USD label is refused (exit 2), it
+    # never relabels a dollar figure on an operator page.
+    monkeypatch.setenv(pb.OPENROUTER_CURRENCY_ENV, "EUR")
+    assert pb.main(["--provider", "openrouter", "--dry-run"]) == 2
+    refused = json.loads(capsys.readouterr().out.strip())
+    assert (refused["provider"], refused["status"]) == ("openrouter",
+                                                         "config_error")
+
 
 def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
     """R2/R4 — separate jobs, so neither poll can suppress the other.
@@ -1658,7 +1735,6 @@ def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
     bind ONLY its own provider key: the backup key has no business in the DeepSeek
     step's environment.
     """
-    yaml = pytest.importorskip("yaml")
     workflow = (REPO_ROOT / ".github/workflows/provider-balance-watch.yml")
     doc = yaml.safe_load(workflow.read_text())
     assert doc["concurrency"] == {"group": "provider-balance-watch",
@@ -1671,8 +1747,12 @@ def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
     assert set(jobs) == {"deepseek", "openrouter"}
     own = {"deepseek": "DEEPSEEK_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     other = {"deepseek": "OPENROUTER_API_KEY", "openrouter": "DEEPSEEK_API_KEY"}
+    dispatch = doc.get("on", doc.get(True))["workflow_dispatch"]
+    assert dispatch["inputs"]["dry_run"]["type"] == "boolean"
     for provider, job in jobs.items():
         assert "needs" not in job                     # independent failure outcomes
+        assert job["if"] == "github.repository == 'daniel-ospina/tortoise'"
+        assert "env" not in job            # credentials are STEP-scoped, not job
         assert job["timeout-minutes"] <= 5
         env: dict = {}
         for step in job["steps"]:
@@ -1680,9 +1760,17 @@ def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
             if "run" in step:
                 assert "${{" not in step["run"]         # literal command only
         assert own[provider] in env and other[provider] not in env
-        assert "PROVIDER_BALANCE_DRY_RUN" in env
+        # The drill's VALUE is its safety: binding "false" would make a drill send
+        # real pages and write state.
+        assert env["PROVIDER_BALANCE_DRY_RUN"] == "${{ inputs.dry_run }}"
         for shared in ("TELEGRAM_BOT_TOKEN", "RESEND_API_KEY", "R2_BUCKET"):
             assert shared in env
+        # Each job binds EXACTLY its own provider's five knobs, by the names the
+        # module reads — a drifted name ships an inert knob.
+        mine = set(pb.PROVIDER_THRESHOLD_ENVS[provider].values())
+        other_provider = ("openrouter" if provider == "deepseek" else "deepseek")
+        theirs = set(pb.PROVIDER_THRESHOLD_ENVS[other_provider].values())
+        assert mine <= set(env) and not (theirs & set(env))
         runs = [step["run"] for step in job["steps"] if "run" in step]
         assert runs == [f"python3 -m tortoise.provider_balance --provider {provider}"]
 
@@ -1721,8 +1809,13 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(monkeypatch):
     assert blind.exit_code == 1 and blind.summary["status"] == "auth_failed"
     assert len(recorder.calls) == 2
     telegram_text = recorder.calls[0][1]
-    assert "OpenRouter" in telegram_text and "key allowance" in telegram_text
+    # The blindness page must name the KEY ALLOWANCE arm (not the DeepSeek balance),
+    # and it must not lowercase the provider's name.
+    assert ("the OpenRouter backup key allowance monitor is BLIND"
+            in telegram_text)
+    assert "hosted llm credits" not in telegram_text
     assert "zk-sentinel-allowance-cred" not in telegram_text
+    assert "OpenRouter" in recorder.calls[1][1]      # the email subject
     email_body = recorder.calls[1][2]
     assert "OPENROUTER_API_KEY" in email_body
     assert "zk-sentinel-allowance-cred" not in email_body
@@ -1736,7 +1829,17 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(monkeypatch):
     assert "zk-sentinel-allowance-cred" not in pb.scrub(
         "upstream echoed zk-sentinel-allowance-cred")
 
-    # An unlimited key is healthy: no tier, no page, even with no state store.
+    # An unlimited key is healthy on the WORKING path: no tier, no page, green,
+    # and the summary says so (that is the field an operator reads in the log).
+    healthy_unlimited = _openrouter_monitor(
+        reading=_openrouter_reading(0, unlimited=True),
+        storage=_memory_storage(), telegram=explode, email=explode).run()
+    assert healthy_unlimited.summary["tier"] is None
+    assert healthy_unlimited.summary["unlimited"] is True
+    assert healthy_unlimited.exit_code == 0
+
+    # …and with no state store either: no page (there is nothing to page about),
+    # but the broken store still reds the run.
     unlimited = _openrouter_monitor(
         reading=_openrouter_reading(0, unlimited=True),
         storage_error=pb.StorageFetchError("R2 down"),
@@ -1744,3 +1847,61 @@ def test_openrouter_dry_run_and_public_output_leak_nothing(monkeypatch):
     assert unlimited.summary["tier"] is None
     assert unlimited.summary["unlimited"] is True
     assert unlimited.exit_code == 1        # a broken state store is never green
+
+
+def test_openrouter_rearms_at_the_key_cap_and_retries_the_same_wording():
+    """R1/R2/R3 — a capped allowance re-arms at its own ceiling, and a retry keeps
+    the allowance wording.
+
+    A key whose cap sits inside the re-arm cushion ($104 against $100 + $5) can
+    never reach $105, so a plain hysteresis latch would turn the $100 warning into
+    a once-ever page and dedupe the next descent into silence. Reaching the cap IS
+    the recovery. Separately: a half-delivered page is retried on the failed
+    channel with "remaining key allowance when first detected", never a bare
+    "remaining: USD" present-tense figure that may already be false.
+    """
+    storage = _memory_storage()
+    recorder = _Recorder()
+
+    def poll(amount, *, cap=None):
+        before = len(recorder.calls)
+        result = _openrouter_monitor(
+            reading=_openrouter_reading(amount, cap=cap), storage=storage,
+            telegram=recorder.telegram, email=recorder.email).run()
+        return result, recorder.calls[before:]
+
+    result, calls = poll(99, cap=104)
+    assert result.summary["tier"] == "warn_100" and len(calls) == 2
+    result, calls = poll(104, cap=104)          # reset to the cap: full recovery
+    assert result.summary["tier"] is None and calls == []
+    assert result.summary["state"]["cleared"] == ["warn_100"]
+    result, calls = poll(90, cap=104)           # the next descent must page
+    assert result.summary["tier"] == "warn_100" and len(calls) == 2
+
+    # A cap at or below the threshold is permanently inside the tier: the latch
+    # stays put rather than paging every reset.
+    capped_below = _openrouter_monitor(
+        reading=_openrouter_reading(95, cap=95), storage=_memory_storage(),
+        telegram=recorder.telegram, email=recorder.email).run()
+    assert capped_below.summary["tier"] == "warn_100"
+
+    # Partial delivery: the email leg fails on the first page, and the retry (same
+    # tier, same frozen amount) must keep the allowance wording.
+    partial = _memory_storage()
+    telegram = _Recorder()
+    email = _Recorder(email_ok=False)
+    first = _openrouter_monitor(
+        reading=_openrouter_reading(99), storage=partial,
+        telegram=telegram.telegram, email=email.email).run()
+    assert first.exit_code == 1
+    assert first.summary["channels"] == {"telegram": "sent", "email": "failed"}
+    assert "remaining key allowance: USD 99" in telegram.calls[0][1]
+
+    email.email_ok = True
+    retry = _openrouter_monitor(
+        reading=_openrouter_reading(97), storage=partial,
+        telegram=telegram.telegram, email=email.email).run()
+    assert retry.summary["tier"] == "warn_100"
+    retry_body = email.calls[-1][2]
+    assert "remaining key allowance when first detected: USD 99" in retry_body
+    assert "remaining: USD" not in retry_body

@@ -1300,7 +1300,9 @@ revoked DeepSeek credential must not skip the OpenRouter poll.
   (USD), with `OPENROUTER_API_KEY`; `data.limit` and `data.limit_reset` describe
   the key's cap and window. This is the **key allowance**, not the account's
   prepaid balance — an empty key limit does not mean an empty account, and the
-  alerts say "remaining key allowance" for exactly that reason.
+  alerts say "remaining key allowance" for exactly that reason. The endpoint
+  reports USD only, so `OPENROUTER_BALANCE_CURRENCY` accepts `USD` and REFUSES
+  anything else (exit 2) rather than relabelling a dollar figure.
 - **Out of scope, deliberately:** account-wide credits
   (`GET /api/v1/credits`, which needs a Management API key — a NEW credential), and
   any change to the spend cap or to the `PROVIDER_BILLING_EXHAUSTED` runtime
@@ -1309,16 +1311,25 @@ revoked DeepSeek credential must not skip the OpenRouter poll.
   `OPENROUTER_THRESHOLD_URGENT_USD` = 50, `OPENROUTER_THRESHOLD_CRITICAL_USD` = 0,
   `OPENROUTER_REARM_HYSTERESIS_USD` = 5. Provider-scoped repository variables, so
   tuning the backup's line cannot move DeepSeek's.
-- **Unlimited keys:** `limit` and `limit_remaining` are BOTH null on a key with no
-  cap. That is healthy and reported as `"unlimited": true`; it never pages a
-  low-allowance tier. A finite `limit` with a null `limit_remaining` is NOT read as
-  unlimited — it is an inconsistent body and fails loudly, because a missing cap
-  must not silently disarm the monitor.
-- **Monthly recovery:** a key-level limit resets on its own window (`limit_reset`;
-  monthly for the hosted key). The ratchet re-arms when the new allowance is back
-  above `threshold + hysteresis`, with no manual state edit — the first poll of the
-  new window clears the latches, and the next descent pages again under a NEW
-  delivery identifier.
+- **Unlimited keys — and the PREREQUISITE this monitor depends on:** `limit` and
+  `limit_remaining` are BOTH null on a key with no per-key cap. That is healthy
+  and reported as `"unlimited": true`; it never pages a low-allowance tier. But it
+  also means the allowance arm can never page at all, so a green `openrouter` job
+  is only meaningful for a key that CARRIES a finite limit: one
+  `workflow_dispatch` with `dry_run: true` prints `"unlimited": true|false` for
+  the hosted key, and the remedy for `true` is a per-key limit on OpenRouter (no
+  new credential). Every unlimited poll also logs a WARNING saying the allowance
+  is unwatched, so the green line is not the only trace. A finite `limit` with a
+  null `limit_remaining` is NOT read as unlimited — it is an inconsistent body and
+  fails loudly, because a missing cap must not silently disarm the monitor.
+- **Window reset — recovery:** a key-level limit resets on the key's OWN
+  `limit_reset` window; the monitor never reads the cadence, it is level-triggered
+  on the number. The ratchet re-arms when the new allowance is back above
+  `threshold + hysteresis` — or at the key's own cap when that cap sits inside the
+  cushion (a $104 cap against $100 + $5 can never reach $105, and waiting for it
+  would make the warning a once-ever page), with no manual state edit. The first
+  poll of the new window clears the latches, and the next descent pages again
+  under a NEW delivery identifier.
 - **State:** `ops/provider-balance/openrouter.json`, private and separate from
   `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
 - **Dedup, channels, blindness and the drill** behave exactly as documented above;

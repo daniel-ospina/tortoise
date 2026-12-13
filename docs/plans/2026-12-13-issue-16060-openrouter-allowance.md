@@ -13,7 +13,7 @@ OpenRouter invocation reads only its own key metadata. Keep the existing DeepSee
 defaults, runtime billing incidents and spending limits unchanged. Account credits
 remain outside the scope of this check.
 
-### Integration Surface Map
+## Integration Surface Map
 
 | Boundary | Flow | Verification | Failure cases |
 |---|---|---|---|
@@ -22,14 +22,14 @@ remain outside the scope of this check.
 | Telegram and Resend | Outbound private alerts | Capture both requests at the transport boundary | Partial delivery, replay, misleading account wording |
 | GitHub Actions | Scheduled and manual invocations | Validate workflow and run both commands with simulated endpoints | Failed first poll, public disclosure, dry-run writes |
 
-### Verification Plan
+## Verification Plan
 
 Use Python 3.12 in the private test lane. First run the new behavior test against
 the unchanged code. Then run `python tools/test_lane.py run -- tests/test_provider_balance.py -q`
 and check bare-interpreter imports, workflow validation and dry-run output.
 No browser, SQL, or live notification delivery is involved.
 
-### Wiring
+## Wiring
 
 | Consumer | Change |
 |---|---|
@@ -38,7 +38,7 @@ No browser, SQL, or live notification delivery is involved.
 | `tortoise/email_notify.py`, `tortoise/notify.py`, `tortoise/operator_alert.py` | Preserve the shared mail functions and constants. |
 | `docs/ops/registry-backup-dr.md` | Explain key allowance, monthly recovery, and missing-cap handling. |
 
-### Task 1 — Monitor the backup key
+## Task 1 — Monitor the backup key
 
 **Intent** — Warn operators before the backup reaches its spending limit.
 
@@ -51,7 +51,8 @@ contains no balances, recipient addresses or credentials.
 in `tests/test_provider_balance.py`. Write the behavior test first, implement the
 provider selection and failure handling, wire the schedule, then run the checks.
 
-### Review Scope Contract
+## Review Scope Contract
+
 **Class:** ops-infra
 
 - R1 — Incorrect units or missing cap creates a false alert. Verify exact thresholds, zero, explicit null and malformed responses separately.
