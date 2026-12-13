@@ -1239,6 +1239,24 @@ def _position_gaps(payload: dict) -> list[str]:
             if "untrusted data" in element["text"]]
 
 
+def _payload_matching(seen: list, prefix: str) -> dict:
+    """The ONE real request in `seen` whose first question key starts with `prefix`.
+
+    ⛔ Selected by QUESTION-KEY PREFIX, never by index (`seen[0]`, `seen[1]`, …).
+    `_framing_gaps`/`_position_gaps` cannot tell payloads apart, so an index would
+    silently assert on the wrong request the day any seam issues one extra round
+    trip — it would check the same payload twice under two labels and report clean
+    while never reading the real one. The key prefixes are the seams' own
+    (`keep_c*`/`atomic_c*` VET, `kind_c*` CLASSIFY, `rel_c*` NLI).
+    """
+    hits = [p for p in seen
+            if p.get("questions") and next(iter(p["questions"])).startswith(prefix)]
+    assert len(hits) == 1, (
+        f"expected exactly one {prefix}* request among {len(seen)} payload(s); "
+        f"got {len(hits)} — the framing guard would otherwise assert on the wrong one")
+    return hits[0]
+
+
 def _both_payloads(seen: list) -> tuple[dict, dict, dict]:
     """One real VET, CLASSIFY and NLI request, through the seams.
 
@@ -1256,7 +1274,9 @@ def _both_payloads(seen: list) -> tuple[dict, dict, dict]:
         [("nli:0-1", "A: the lease says 1000.\nB: the lease now says 1200.",
           ["contradiction", "supersedes", "entailment", "neutral"])],
         transport=_transport({}, seen))
-    return seen[0], seen[1], seen[2]
+    return (_payload_matching(seen, "keep_"),
+            _payload_matching(seen, "kind_"),
+            _payload_matching(seen, "rel_"))
 
 
 def test_every_question_frames_state_as_untrusted_data(monkeypatch):

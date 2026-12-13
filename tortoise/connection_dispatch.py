@@ -401,13 +401,19 @@ MAX_PAIRS_PER_FAMILY = 24
 #: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
-#: ``#15701``/``#15635``: the per-capture ceiling on ESCALATE decisions (the
-#: caller's own chat model). ⛔ The default ladder is escalate-only, which is the
-#: MAXIMUM-network shape (``llm_choice.as_escalate`` — one call per ambiguous pair),
-#: so a batch with many ambiguous pairs would otherwise spend an unbounded number of
-#: paid calls on one capture. A refused escalation is ``held`` (writes nothing), never
-#: a guessed answer and never a silent drop: ``stats["escalate_budget_exhausted"]``
-#: says the ceiling was reached.
+#: ``#15701``/``#15635``: the per-capture ceiling on PAID rung calls. ⛔ The default
+#: ladder is escalate-only, which is the MAXIMUM-network shape
+#: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
+#: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
+#: capture. A refused escalation is ``held`` (writes nothing), never a guessed answer
+#: and never a silent drop: ``stats["escalate_budget_exhausted"]`` says the ceiling
+#: was reached.
+#: ⛔ IT IS SHARED, and the name understates it: `#15834` routes Stage-2 confirmations
+#: through :func:`_bounded_confirm` on the SAME budget dict, so this ceiling bounds
+#: escalate invocations AND confirm calls TOGETHER. The receipt's
+#: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
+#: be non-zero while the escalate rung itself made zero calls — do not read it as
+#: "escalate calls". Reporting the two separately is tracked as `#16103`.
 MAX_ESCALATE_CALLS_PER_CAPTURE = 16
 
 #: Function words excluded from every token comparison here — the same class
@@ -2610,6 +2616,11 @@ def triage_pairs(
        (including ``#15835``'s ``NEWER:`` direction gate) on every graph-mutating
        label (``contradiction`` / ``replacement``); an unconfirmed proposal from
        ``decider`` with no confirm callable wired fails closed to ``held`` (``#15834``).
+       ⛔ SCOPED: the ``escalated`` half holds *when the slot is built by*
+       :func:`llm_choice.as_escalate`, which is how production builds it. A
+       hand-rolled bare callable is the documented caller contract and is trusted —
+       see ``_ask``'s rung docstring and ``#16103``. Do not read this paragraph as
+       unconditional coverage for an arbitrary callable.
        A seam that answers nothing lands back in ``held`` — an inconclusive pair is
        NOT a clean negative and says so (``verdict: "held"``), and with no model
        supplied EVERY ambiguous pair lands here.
@@ -3321,7 +3332,10 @@ def _triage_one(
        caller's ``escalate`` model (:func:`llm_choice.ask`) enforce ``#14198``'s Stage-2
        reasoned confirmation (and ``#15835``'s ``NEWER:`` direction gate) on every
        proposed graph-mutating label; an unconfirmed ``decider`` with no confirm callable
-       fails closed to ``held`` (``#15834``).
+       fails closed to ``held`` (``#15834``). ⛔ SCOPED to the ``escalated`` half: it
+       holds *when the slot is built by* :func:`llm_choice.as_escalate` (how production
+       builds it); a hand-rolled bare callable is the documented caller contract and is
+       trusted — see ``_ask``'s rung docstring and ``#16103``.
     5. **Guard 5 — the provenance invariant, in code** — a ``replacement`` across two
        different sources is DOWNGRADED to ``contradiction``. Different sources never
        replace each other (#14924): the prompt is told, and the gate enforces it anyway.
