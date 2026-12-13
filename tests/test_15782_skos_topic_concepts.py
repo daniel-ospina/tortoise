@@ -677,3 +677,205 @@ def test_tagged_is_ep_inert(tmp_path: Path) -> None:
         assert proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.confidence", params={"id": b["id"]}).result_set[0][0] == pytest.approx(before_b, abs=1e-6)
     finally:
         sdk.close()
+
+
+# ── 7. Review regressions (#16067) ───────────────────────────────────────────
+
+def test_review_regressions_savepoint_sdk_hydration_and_conn_factory(tmp_path: Path, monkeypatch) -> None:
+    # [P2] SAVEPOINT recovery when pgvector < 0.8.0 rejects hnsw.iterative_scan.
+    cache = ConceptCache()
+    scheme = cache.upsert_scheme(
+        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+        slug=DEFAULT_TOPIC_SCHEME_SLUG,
+        role="topic",
+        governance_mode="open",
+        title="Topics",
+    )
+    rt_id = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "machine-learning")
+    rt_cpt = cache.upsert_concept(
+        concept_id=rt_id,
+        scheme_id=scheme.id,
+        slug="machine-learning",
+        pref_label="Machine Learning",
+        origin="runtime",
+    )
+    v_ml = _unit_vec(0)
+    v_near = _unit_vec(0, mix=(1, 0.12))
+
+    tx_state = {"in_tx": False, "aborted": False, "savepoints": []}
+    executed: list[str] = []
+
+    class _TxCur:
+        def execute(self, sql, params=None):
+            executed.append(sql)
+            if sql == "SAVEPOINT sp_hnsw_scan":
+                tx_state["in_tx"] = True
+                tx_state["savepoints"].append("sp_hnsw_scan")
+                return
+            if sql == "ROLLBACK TO SAVEPOINT sp_hnsw_scan":
+                if tx_state["savepoints"] and tx_state["savepoints"][-1] == "sp_hnsw_scan":
+                    tx_state["aborted"] = False
+                return
+            if sql == "RELEASE SAVEPOINT sp_hnsw_scan":
+                tx_state["savepoints"].pop()
+                return
+            if tx_state["aborted"]:
+                raise RuntimeError("InFailedSqlTransaction")
+            if "hnsw.iterative_scan" in sql:
+                tx_state["aborted"] = True
+                raise RuntimeError('unrecognized configuration parameter "hnsw.iterative_scan"')
+
+        def fetchall(self):
+            return [(rt_cpt.id, 0.97)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _TxConn:
+        autocommit = False
+
+        def cursor(self):
+            return _TxCur()
+
+    res_sp = ConceptResolver(
+        cache,
+        embed_fn=lambda _t: v_near,
+        reader_model_fn=lambda: None,
+    ).resolve_or_create_topic("ML Near", conn=_TxConn())
+    assert not tx_state["aborted"]
+    assert res_sp.outcome == "auto_alias"
+    assert res_sp.concept.id == rt_cpt.id
+    assert any("ROLLBACK TO SAVEPOINT sp_hnsw_scan" in s for s in executed)
+
+    # [P1] In-memory hydration on DSN-less SDK + conn_factory wiring when record DSN armed.
+    sdk, _ = _make_sdk(tmp_path, "p1_hydration")
+    try:
+        v_map = {"Authentication": v_ml, "AuthN": v_near, "Brand New Concept": _unit_vec(4)}
+        embed_calls: list[str] = []
+
+        def _mock_embed(text: str):
+            embed_calls.append(text)
+            return v_map.get(text)
+
+        monkeypatch.setattr("tortoise.embeddings.compute_embedding", _mock_embed)
+        # Seed concept via normal write path, then clear sdk._concept_vectors to simulate cold cache.
+        proj = sdk._get_proj()
+        sdk._create_point("statement", "First auth claim", tags=["Authentication"])
+        c_auth_id = proj.g.ro_query(
+            "MATCH (c:Concept {prefLabel:'Authentication'}) RETURN c.id",
+        ).result_set[0][0]
+        sdk._concept_vectors.clear()
+        embed_calls.clear()
+        p = sdk._create_point("statement", "Auth claim", confidence=0.8, tags=["AuthN"])
+        assert "Authentication" in embed_calls
+        assert c_auth_id in sdk._concept_vectors
+        tagged_ids = [
+            r[0]
+            for r in proj.g.ro_query(
+                "MATCH (:Point {id:$id})-[:TAGGED]->(c:Concept) RETURN c.id",
+                params={"id": p["id"]},
+            ).result_set
+        ]
+        assert tagged_ids == [c_auth_id]
+
+        # Armed record DSN wires org_id, graph_id, and conn_factory (closed before arbiter).
+        lifecycle: list[str] = []
+
+        class _ArmedCur:
+            def execute(self, sql, params=None):
+                lifecycle.append("exec:" + sql.split()[0])
+
+            def fetchall(self):
+                return []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class _ArmedConn:
+            def cursor(self):
+                return _ArmedCur()
+
+            def close(self):
+                lifecycle.append("closed")
+
+        sdk._record_tenant = ("org-p1", "graph-p1")
+        monkeypatch.setattr("tortoise.record_writer.record_dsn", lambda *a, **k: "postgresql://fake/db")
+        monkeypatch.setattr("tortoise.record_serve.open_record", lambda *a, **k: _ArmedConn())
+        monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, o: lifecycle.append(f"scoped:{o}"))
+
+        rslv = sdk._get_concept_resolver(proj)
+        assert rslv.org_id == "org-p1"
+        assert rslv.graph_id == "graph-p1"
+        assert rslv._conn_factory is not None
+        rslv.resolve_or_create_topic("Brand New Concept", allow_llm=False)
+        assert lifecycle[0] == "scoped:org-p1"
+        assert lifecycle[-1] == "closed"
+    finally:
+        sdk.close()
+
+
+def test_review_regressions_point_secondary_key_legacy_tag_gc_and_search(tmp_path: Path) -> None:
+    sdk, _ = _make_sdk(tmp_path, "p2_p3_fixes")
+    try:
+        proj = sdk._get_proj()
+        # [P2] update_entity addressed by secondary key (`url` on Source, `eventId` on Event)
+        # resolves canonical id when tagging so live graph and rebuild match.
+        src_url = "https://example.com/p2-sec-key"
+        src = sdk.register_source(src_url, "document")
+        src_id = src["id"]
+        sdk._update_entity(src_url, tags=["TopicAlpha"])
+        src_live_tags = [
+            r[0]
+            for r in proj.g.ro_query(
+                "MATCH (:Source {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel",
+                params={"id": src_id},
+            ).result_set
+        ]
+        assert src_live_tags == ["TopicAlpha"]
+
+        ev = sdk.create_entity("event", "Release Event", eventKind="decision")["node"]
+        proj.g.query(
+            "MATCH (e:Event {id:$id}) SET e.eventId = 'ev-sec-key'",
+            params={"id": ev["id"]},
+        )
+        sdk._update_entity("ev-sec-key", tags=["TopicAlpha"])
+        ev_live_tags = [
+            r[0]
+            for r in proj.g.ro_query(
+                "MATCH (:Event {id:$id})-[:TAGGED]->(c:Concept) RETURN c.prefLabel",
+                params={"id": ev["id"]},
+            ).result_set
+        ]
+        assert ev_live_tags == ["TopicAlpha"]
+
+        # [P2] Legacy (:Tag) edge cleanup GCs orphaned :Tag nodes without touching :Concept nodes.
+        p2 = sdk._create_point("statement", "Legacy shared", confidence=0.7)
+        p3 = sdk._create_point("statement", "Legacy un-migrated", confidence=0.7)
+        proj.g.query(
+            "MATCH (p2:Point {id:$p2}), (p3:Point {id:$p3}) "
+            "MERGE (tShared:Tag {name:'SharedLegacy'}) "
+            "MERGE (tOrphan:Tag {name:'OrphanLegacy'}) "
+            "MERGE (p2)-[:TAGGED]->(tShared) "
+            "MERGE (p3)-[:TAGGED]->(tShared) "
+            "MERGE (p2)-[:TAGGED]->(tOrphan)",
+            params={"p2": p2["id"], "p3": p3["id"]},
+        )
+        # [P3] Case-insensitive legacy :Tag search fallback when no Concept matches.
+        legacy_hits = sdk._query_points_by_tag("orphanlegacy", entity_type="point")
+        assert {h["id"] for h in legacy_hits} == {p2["id"]}
+
+        # Re-syncing p2 drops OrphanLegacy node (0 remaining readers) and keeps SharedLegacy (p3 remains)
+        # and keeps Concept TopicAlpha intact on untag (OD-4).
+        sdk._update_point(p2["id"], tags=["TopicAlpha"])
+        assert proj.g.ro_query("MATCH (t:Tag {name:'OrphanLegacy'}) RETURN count(t)").result_set[0][0] == 0
+        assert proj.g.ro_query("MATCH (t:Tag {name:'SharedLegacy'}) RETURN count(t)").result_set[0][0] == 1
+        sdk._update_point(p2["id"], tags=[])
+        assert proj.g.ro_query("MATCH (c:Concept {prefLabel:'TopicAlpha'}) RETURN count(c)").result_set[0][0] == 1
+    finally:
+        sdk.close()

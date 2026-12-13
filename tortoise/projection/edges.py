@@ -2136,17 +2136,19 @@ class _EdgeHandlers:
             )
             removed_cids.append(old_cid)
 
-        # Clean up any legacy (:Tag) TAGGED edges on this entity when tags are re-synced.
+        # Clean up any legacy (:Tag) TAGGED edges on this entity when tags are re-synced,
+        # and garbage-collect orphaned (:Tag) nodes without touching :Concept nodes (OD-4).
         stale_legacy = _ro_q(
             entity_match + "MATCH (e)-[:TAGGED]->(t:Tag) RETURN t.name",
             params={"eid": entity_id},
         ).result_set
         for row in stale_legacy:
-            if row[0] not in wanted_raw_labels:
-                self.g.query(
-                    entity_match + "MATCH (e)-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r",
-                    params={"eid": entity_id, "tag": row[0]},
-                )
+            self.g.query(
+                entity_match
+                + "MATCH (e)-[r:TAGGED]->(t:Tag {name:$tag}) DELETE r "
+                + "WITH t WHERE NOT (t)<-[:TAGGED]-() DELETE t",
+                params={"eid": entity_id, "tag": row[0]},
+            )
 
         added_cids = [cid for cid in wanted_cids if cid not in existing_cids]
         return {

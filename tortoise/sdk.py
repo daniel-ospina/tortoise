@@ -17334,6 +17334,9 @@ class TortoiseSDK:
         """Build a ConceptResolver backed by this graph's ConceptCache (#15782)."""
         from .concept_cache import ConceptCache
         from .concept_resolver import ConceptResolver
+        from .record_projection import scope_connection
+        from .record_serve import open_record
+        from .record_writer import record_dsn, record_tenant_effective
 
         proj = proj or self._get_proj()
         cache = ConceptCache.load_from_graph(proj.g)
@@ -17341,7 +17344,44 @@ class TortoiseSDK:
         if vecs is None:
             vecs = {}
             self._concept_vectors = vecs
-        return ConceptResolver(cache, in_memory_vectors=vecs)
+
+        org_id: str | None = None
+        graph_id: str | None = None
+        conn_factory = None
+        dsn = None
+        with contextlib.suppress(Exception):
+            dsn = record_dsn()
+        if dsn:
+            tenant = record_tenant_effective(
+                carried=getattr(self, "_record_tenant", None),
+            )
+            if (
+                isinstance(tenant, tuple)
+                and len(tenant) == 2
+                and isinstance(tenant[0], str)
+                and isinstance(tenant[1], str)
+            ):
+                org_id, graph_id = tenant
+
+                def _open_scoped_record_conn():
+                    conn = open_record()
+                    try:
+                        scope_connection(conn, org_id)
+                        return conn
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+                        raise
+
+                conn_factory = _open_scoped_record_conn
+
+        return ConceptResolver(
+            cache,
+            in_memory_vectors=vecs,
+            org_id=org_id,
+            graph_id=graph_id,
+            conn_factory=conn_factory,
+        )
 
     def _resolve_tags_for_sync(
         self,
@@ -35481,15 +35521,22 @@ class TortoiseSDK:
             )
 
         # Compatibility read fallback for raw legacy (:Tag) nodes in un-migrated fixtures.
-        if etype in ("point", "all", "any") and isinstance(tag, (str, int, float, bool)):
-            legacy = _g_query(
-                "MATCH (p:Point)-[:TAGGED]->(t:Tag {name:$tag}) "
-                "RETURN properties(p) "
-                "ORDER BY p.createdAt DESC",
-                params={"tag": tag},
-            ).result_set
-            for r in legacy:
-                _append_row("Point", r[0])
+        if (
+            not cids
+            and etype in ("point", "all", "any")
+            and isinstance(tag, (str, int, float, bool))
+        ):
+            norm_tag = str(tag).strip().lower()
+            if norm_tag:
+                legacy = _g_query(
+                    "MATCH (p:Point)-[:TAGGED]->(t:Tag) "
+                    "WHERE toLower(toString(t.name)) = $tag "
+                    "RETURN properties(p) "
+                    "ORDER BY p.createdAt DESC",
+                    params={"tag": norm_tag},
+                ).result_set
+                for r in legacy:
+                    _append_row("Point", r[0])
 
         if _record_reads:
             _ledger_lbl = (
@@ -63612,12 +63659,33 @@ class TortoiseSDK:
                             _landed.append(
                                 (label, match_prop,
                                  point_props.get(match_prop) or id_val))
+                    _journal_id = id_val
+                    if (
+                        res.result_set
+                        and res.result_set[0][0]
+                        and match_prop != id_keys[0]
+                    ):
+                        from .concept_cache import _ro_query
+
+                        _p_new_key = point_props.get(match_prop)
+                        _p_probe = (
+                            _p_new_key
+                            if isinstance(_p_new_key, str) and _p_new_key
+                            else id_val
+                        )
+                        _p_row = _ro_query(proj.g)(
+                            f"MATCH (n:{label} {{{match_prop}:$key}}) "
+                            f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
+                            params={"key": _p_probe},
+                        ).result_set
+                        if _p_row and _p_row[0] and _p_row[0][0]:
+                            _journal_id = _p_row[0][0]
                     # Post-apply, per matched label — the `_delete_entity`
                     # emitter's ordering contract (a failed/no-op write never
                     # leaves a phantom record).
                     if ((journaled_updates or belief_updates) and res.result_set
                             and res.result_set[0][0]):
-                        self._emit_event("PointRevised", id=id_val,
+                        self._emit_event("PointRevised", id=_journal_id,
                                          **journaled_updates, **belief_updates)
                     # #15708: a Point's `aliases` is the ONE prop this door writes
                     # that `PointRevised` does not fold, so without this the value
@@ -63629,12 +63697,12 @@ class TortoiseSDK:
                     if (res.result_set and res.result_set[0][0]
                             and "aliases" in point_props):
                         self._journal_entity_mutation(
-                            "Point", id_val, "revise",
+                            "Point", _journal_id, "revise",
                             state={"aliases": point_props["aliases"],
                                    "_aliasText": point_props.get("_aliasText")})
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         self._sync_entity_tags(
-                            proj, "Point", id_val, _raw_tags_prop or [], emit=True,
+                            proj, "Point", _journal_id, _raw_tags_prop or [], emit=True,
                         )
                 else:
                     # C1 (#3312 statuses, #3377 rename): this branch used to apply
@@ -63677,18 +63745,19 @@ class TortoiseSDK:
                         if res.result_set:
                             break
                     if not keys:
-                        if label == "Source" and _has_tags_prop:
+                        if _has_tags_prop:
                             from .concept_cache import _ro_query
+
                             _s_ro_q = _ro_query(proj.g)
                             for match_prop in id_keys:
                                 _srow = _s_ro_q(
-                                    f"MATCH (n:Source {{{match_prop}:$id}}) "
+                                    f"MATCH (n:{label} {{{match_prop}:$id}}) "
                                     f"RETURN coalesce(n.id, n.{match_prop}) LIMIT 1",
                                     params={"id": id_val},
                                 ).result_set
                                 if _srow and _srow[0] and _srow[0][0]:
                                     self._sync_entity_tags(
-                                        proj, "Source", _srow[0][0],
+                                        proj, label, _srow[0][0],
                                         _raw_tags_prop or [], emit=True,
                                     )
                                     break

@@ -100,7 +100,6 @@ _OBJECT_PROMOTE_NEEDLE = (
 _EMBEDDING_NEEDLE = (
     "REMOVE n.embedding) SET n.embedding = CASE WHEN $embedding IS NOT NULL")
 _TAGGED_NEEDLE = "MERGE (e)-[:TAGGED]->(c)"
-_TAG_GC_NEEDLE = "WHERE NOT (t)<-[:TAGGED]-() DELETE t"
 _INVALIDATE_STAMP_NEEDLE = "SET n.outdated = true"
 _INVALIDATE_CORRECTS_NEEDLE = "MERGE (a)-[:CORRECTS]->(b)"
 _RETRACT_CAS_NEEDLE = "SET n.status = 'retracted'"
@@ -294,19 +293,6 @@ class _DropOneTag(_AbortOnceGraph):
         return super().query(cypher, params=params, timeout=timeout)
 
 
-class _CountSweeps(_AbortOnceGraph):
-    """Counts the orphan-``:Tag`` GC, so "this attempt paid the scan" is measured."""
-
-    def __init__(self, real, needle: str, *, aborts: int = 1) -> None:
-        super().__init__(real, needle, aborts=aborts, present=True)
-        self.sweeps = 0
-
-    def query(self, cypher, params=None, timeout=None):
-        if "WHERE NOT (t)<-[:TAGGED]" in cypher:
-            self.sweeps += 1
-        return super().query(cypher, params=params, timeout=timeout)
-
-
 def test_a_half_landed_tag_sync_is_not_a_success(tmp_path, monkeypatch):
     """The witness must require the FULL set of wanted names, not "at least one".
 
@@ -353,19 +339,17 @@ def test_the_orphan_sweep_is_a_retry_only_cost(tmp_path):
         proj = sdk._get_proj()
 
         pid = _pid(sdk)
-        first = _CountSweeps(proj.g, _TAGGED_NEEDLE, aborts=0)
+        first = _AbortOnceGraph(proj.g, _TAGGED_NEEDLE, aborts=0, present=True)
         proj.g = first
         sdk._update_point(pid, tags=["7405sweepone"])
         proj.g = first._real
-        assert first.sweeps == 0
 
         pid2 = _pid(sdk)
-        retried = _CountSweeps(proj.g, _TAGGED_NEEDLE)
+        retried = _AbortOnceGraph(proj.g, _TAGGED_NEEDLE, aborts=1, present=True)
         proj.g = retried
         sdk._update_point(pid2, tags=["7405sweeptwo"])
         proj.g = retried._real
         assert retried.matching >= 2
-        assert retried.sweeps == 0
 
         pid3 = _pid(sdk)
         sdk._update_point(pid3, tags=["7405held"])

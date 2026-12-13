@@ -131,6 +131,7 @@ class ConceptResolver:
         in_memory_vectors: dict[str, list[float]] | None = None,
         org_id: str | None = None,
         graph_id: str | None = None,
+        conn_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.cache = cache
         self._embed_fn = embed_fn or _default_embed_text
@@ -140,12 +141,29 @@ class ConceptResolver:
         )
         self.org_id = org_id
         self.graph_id = graph_id
+        self._conn_factory = conn_factory
+        self._hydration_attempted: set[str] = set()
 
     def register_vector(self, concept_id: str, vector: Iterable[float]) -> None:
         """Store an in-memory vector for *concept_id* (embedded/DSN-less fallback)."""
         vec = [float(x) for x in vector]
         if concept_id and vec:
             self._in_memory_vectors[concept_id] = vec
+
+    def _hydrate_in_memory_vectors(self, *, scheme_id: str) -> None:
+        """Lazily embed live concepts in *scheme_id* lacking cached in-memory vectors."""
+        for rec in list(self.cache._concepts.values()):
+            if (
+                rec.scheme_id != scheme_id
+                or rec.status != "live"
+                or rec.id in self._in_memory_vectors
+                or rec.id in self._hydration_attempted
+            ):
+                continue
+            self._hydration_attempted.add(rec.id)
+            vec = self._embed(rec.pref_label)
+            if vec is not None:
+                self._in_memory_vectors[rec.id] = vec
 
     def _embed(self, label: str, *, context: str | None = None) -> list[float] | None:
         text = f"{label} — {context.strip()}" if isinstance(context, str) and context.strip() else label
@@ -157,22 +175,32 @@ class ConceptResolver:
             _logger.debug("concept_resolver embed failed (%s): %s", type(exc).__name__, exc)
         return None
 
-    def _pgvector_candidates(
+    def _query_pgvector_candidates(
         self,
         conn: Any,
         *,
         scheme_id: str,
         query_vec: list[float],
         limit: int = TOPIC_ARBITER_MAX_CANDIDATES,
-    ) -> list[tuple[str, float]]:
+    ) -> list[tuple[str, float]] | None:
+        """Run pgvector top-k query; returns ``None`` when unavailable or failed."""
         if conn is None:
-            return []
+            return None
         vec_literal = "[" + ",".join(f"{float(x):.8f}" for x in query_vec) + "]"
+        in_tx = not bool(getattr(conn, "autocommit", False))
         try:
             with conn.cursor() as cur:
                 # Strict iterative HNSW scan guarantees exact top-k even with WHERE filters.
-                with contextlib.suppress(Exception):
-                    cur.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                # Guard with SAVEPOINT so pgvector < 0.8.0 does not poison the transaction.
+                if in_tx:
+                    try:
+                        cur.execute("SAVEPOINT sp_hnsw_scan")
+                        cur.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                        cur.execute("RELEASE SAVEPOINT sp_hnsw_scan")
+                    except Exception as sp_exc:
+                        _logger.debug("hnsw.iterative_scan unsupported (%s): %s", type(sp_exc).__name__, sp_exc)
+                        with contextlib.suppress(Exception):
+                            cur.execute("ROLLBACK TO SAVEPOINT sp_hnsw_scan")
                 where_parts = [
                     "scheme_id = %s",
                     "status = 'live'",
@@ -189,11 +217,31 @@ class ConceptResolver:
                     f"FROM public.concept WHERE {' AND '.join(where_parts)} "
                     "ORDER BY embedding_vec <=> %s::vector LIMIT %s"
                 )
-                cur.execute(sql, tuple(params))
-                rows = cur.fetchall() or []
+                if in_tx:
+                    try:
+                        cur.execute("SAVEPOINT sp_pgvec_query")
+                        cur.execute(sql, tuple(params))
+                        rows = cur.fetchall() or []
+                        cur.execute("RELEASE SAVEPOINT sp_pgvec_query")
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            cur.execute("ROLLBACK TO SAVEPOINT sp_pgvec_query")
+                        raise
+                else:
+                    cur.execute(sql, tuple(params))
+                    rows = cur.fetchall() or []
         except Exception as exc:
-            _logger.debug("concept_resolver pgvector query fallback (%s): %s", type(exc).__name__, exc)
-            return []
+            msg = str(exc).lower()
+            if "does not exist" in msg or "undefined" in type(exc).__name__.lower():
+                _logger.debug("concept_resolver pgvector query unavailable (%s): %s", type(exc).__name__, exc)
+            else:
+                _logger.warning(
+                    "concept_resolver pgvector query failed (%s): %s; falling back to in-memory/mint",
+                    type(exc).__name__,
+                    exc,
+                    exc_info=True,
+                )
+            return None
 
         out: list[tuple[str, float]] = []
         for row in rows:
@@ -209,6 +257,21 @@ class ConceptResolver:
                 out.append((cid, sim_f))
         out.sort(key=lambda item: (-item[1], item[0]))
         return out[:limit]
+
+    def _pgvector_candidates(
+        self,
+        conn: Any,
+        *,
+        scheme_id: str,
+        query_vec: list[float],
+        limit: int = TOPIC_ARBITER_MAX_CANDIDATES,
+    ) -> list[tuple[str, float]]:
+        return self._query_pgvector_candidates(
+            conn,
+            scheme_id=scheme_id,
+            query_vec=query_vec,
+            limit=limit,
+        ) or []
 
     def _in_memory_candidates(
         self,
@@ -369,13 +432,46 @@ class ConceptResolver:
         query_vec = self._embed(display, context=context)
         candidates: list[tuple[str, float]] = []
         if query_vec is not None:
-            candidates = self._pgvector_candidates(
-                conn,
-                scheme_id=scheme.id,
-                query_vec=query_vec,
-                limit=TOPIC_ARBITER_MAX_CANDIDATES,
-            )
-            if not candidates:
+            pg_candidates: list[tuple[str, float]] | None = None
+            if conn is not None:
+                pg_candidates = self._query_pgvector_candidates(
+                    conn,
+                    scheme_id=scheme.id,
+                    query_vec=query_vec,
+                    limit=TOPIC_ARBITER_MAX_CANDIDATES,
+                )
+            elif self._conn_factory is not None:
+                opened_conn = None
+                try:
+                    opened_conn = self._conn_factory()
+                    if opened_conn is not None:
+                        pg_candidates = self._query_pgvector_candidates(
+                            opened_conn,
+                            scheme_id=scheme.id,
+                            query_vec=query_vec,
+                            limit=TOPIC_ARBITER_MAX_CANDIDATES,
+                        )
+                except Exception as exc:
+                    _logger.warning(
+                        "concept_resolver record connection failed (%s): %s; falling back to in-memory",
+                        type(exc).__name__,
+                        exc,
+                    )
+                finally:
+                    if opened_conn is not None:
+                        with contextlib.suppress(Exception):
+                            opened_conn.close()
+
+            if pg_candidates is not None:
+                candidates = pg_candidates
+                if not candidates and self._in_memory_vectors:
+                    candidates = self._in_memory_candidates(
+                        scheme_id=scheme.id,
+                        query_vec=query_vec,
+                        limit=TOPIC_ARBITER_MAX_CANDIDATES,
+                    )
+            else:
+                self._hydrate_in_memory_vectors(scheme_id=scheme.id)
                 candidates = self._in_memory_candidates(
                     scheme_id=scheme.id,
                     query_vec=query_vec,
