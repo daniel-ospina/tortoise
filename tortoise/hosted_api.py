@@ -9082,6 +9082,7 @@ def _record_health() -> dict:
             record_position_unproven_count,
             record_refusing,
             record_write_applied_count,
+            record_write_failure_cause_counts,
             record_write_failure_counts,
             record_write_failure_durability_counts,
             record_write_retry_outcome_counts,
@@ -9098,6 +9099,12 @@ def _record_health() -> dict:
                 # #14860: present-and-null for the same reason as every key
                 # above — a missing key must not read as "nothing was lost".
                 "record_write_failures_durability": None,
+                # #12822 review P2-2: the cause map is a SIBLING of the split
+                # above and is seeded on this arm for the same reason — a key
+                # present in one arm and absent in the other reads as "no class
+                # of failure has happened", which is the one reading a failed
+                # snapshot must never make (#9548's missing-key class).
+                "record_write_failure_causes": None,
                 "record_write_retries": None,
                 "record_non_journal_skips": None,
                 "record_position_unproven": None,
@@ -9131,6 +9138,12 @@ def _record_health() -> dict:
                 # ``null`` meaning — so a consumer keying on
                 # ``b["degraded_durability"]`` must not raise here.
                 "degraded_durability": None,
+                # #12822 review P2-2: ``degraded_cause`` rides ``degraded`` and
+                # ``degraded_durability`` on this arm too, for the same reason
+                # the durability class is seeded here — a consumer keying on
+                # ``b["degraded_cause"]`` must not raise, and ``.get()`` must
+                # not read absence as "the site named no cause".
+                "degraded_cause": None,
                 # No ``refusing``: nothing was evaluated, so the key is ABSENT
                 # rather than ``None`` (#10648 review P3).
                 "counters_error": reason, "tenancy_error": reason,
@@ -9166,6 +9179,12 @@ def _record_health() -> dict:
         # the ``else`` arm is ABSENT exactly when the snapshot failed, and an
         # absent key reads as "nothing was lost".
         "record_write_failures_durability": None,
+        # #12822: WHY the refused writes failed — the failing driver class plus its
+        # SQLSTATE (`OperationalError/57P01`, `QueryCanceled/57014`), keyed over
+        # the life of the process. Seeded ``None`` for the #9548 missing-key class
+        # above: an absent key reads as "no class of failure has happened", which
+        # is the one reading a failed snapshot must never make.
+        "record_write_failure_causes": None,
         # #14860 ask 2: the BOUNDED RETRY's own channel. `recovered` is writes the
         # bound SAVED from the map above; `exhausted` is writes that spent it and
         # are counted as lost/lagging like any other refusal.
@@ -9242,6 +9261,11 @@ def _record_health() -> dict:
         # the success arm only when the verdict could be read (``refusal_error``
         # names the other case).
         "degraded_durability": None,
+        # #12822: the newest refusal's CAUSE, beside its durability class. Seeded
+        # ``None`` on the same rule — and it stays ``None`` when the arm that
+        # refused holds no exception (a position refusal, a refused tenant), so
+        # ``None`` here means "the site named no cause", never "healthy".
+        "degraded_cause": None,
         # ⛔ NOT SEEDED HERE (#10648 review P3). WHAT is refusing and HOW LONG
         # AGO is set on the SUCCESS path only — ``{"reason", "age_s"}`` or
         # ``None``. ``degraded`` is this block's boolean; ``refusing`` is its
@@ -9280,6 +9304,12 @@ def _record_health() -> dict:
         # zero-padded set (`{"lost": {}, "lagging": {}, "unstated": {}}`), so a
         # class with no refusals is a real empty dict and never an absent key.
         failures_by_durability = record_write_failure_durability_counts()
+        # #12822: WHY, read in the SAME snapshot (all-or-nothing, like every key
+        # beside it). One token (`write_failed`) covers a connect fault, a
+        # statement fault and a failed commit, whose remedies are three different
+        # things; the class existed only in the platform's log, so the counter
+        # could not be asked — the datum six turns of that issue were blocked on.
+        failure_causes = record_write_failure_cause_counts()
         # #14860: the bounded retry's outcomes, same snapshot.
         retries = record_write_retry_outcome_counts()
         # The sibling keys, not folded into the counter above: a
@@ -9328,6 +9358,7 @@ def _record_health() -> dict:
         # arm — a split published on a different arm than its total is exactly
         # the half-read snapshot this block refuses (#9548 cycles 3-4).
         block["record_write_failures_durability"] = failures_by_durability
+        block["record_write_failure_causes"] = failure_causes
         block["record_write_retries"] = retries
         block["record_non_journal_skips"] = skips
         block["record_position_unproven"] = unproven
@@ -9471,6 +9502,10 @@ def _record_health() -> dict:
             # answer, always" contract every sibling read here keeps.
             block["degraded_durability"] = (
                 refusing.get("durability") if refusing else None)
+            # #12822: the same rule one field over — `.get`, never indexed, so a
+            # stand-in that answers the pre-#12822 shape keeps this read alive.
+            block["degraded_cause"] = (
+                refusing.get("cause") if refusing else None)
             block["degraded_reasons"] = (
                 {reason: failures.get(reason, 0)}
                 if isinstance(reason, str) else {})
