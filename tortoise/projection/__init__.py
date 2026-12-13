@@ -13769,7 +13769,6 @@ class FalkorProjection(
             return {**ev, **ev["point"]}
         return ev
 
-    @tolerates_altered_numbers
     def _ensure_entity_type_schemes_for_apply(self) -> None:
         """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
         if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
@@ -13780,6 +13779,7 @@ class FalkorProjection(
             ensure_graph_type_schemes_seeded(self)
         self._type_schemes_seeded = True
 
+    @tolerates_altered_numbers
     def apply(self, event: dict, *, journal_object_surviving=None,
               journal_object_deleted=None, journal_first_materialized=None,
               journal_seq: int | None = None,

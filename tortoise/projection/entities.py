@@ -8265,6 +8265,16 @@ class _EntityHandlers:
         # MERGE above is a no-op and no props were written anywhere).
         return (candidate, True)
 
+    def _resolve_source_event_genre_concept_id(self, ev: dict) -> str | None:
+        """Resolve an optional document genre concept id for ``_upsert_source``."""
+        src_genre = ev.get("documentKind") or ev.get("document_kind")
+        return self._resolve_live_kind_concept_id(
+            src_genre,
+            table="document",
+            explicit_id=ev.get("genreConceptId") or ev.get("genre_concept_id"),
+            fallback_to_other=False,
+        )
+
     def _upsert_source(self, ev: dict, *, merge_run_id: str | None = None) -> "QueryResult | None":  # noqa: F821, UP037
         """MERGE Source node for layered provenance (Ontology v2.1).
 
@@ -8389,13 +8399,7 @@ class _EntityHandlers:
             explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
             fallback_to_other=False,
         )
-        _src_genre = ev.get("documentKind") or ev.get("document_kind")
-        _src_gcid = self._resolve_live_kind_concept_id(
-            _src_genre,
-            table="document",
-            explicit_id=ev.get("genreConceptId") or ev.get("genre_concept_id"),
-            fallback_to_other=False,
-        )
+        _src_gcid = self._resolve_source_event_genre_concept_id(ev)
         r = self.g.query(
             "OPTIONAL MATCH (_prev:Source {id: $id}) "
             "WITH _prev, properties(_prev) AS _prev_props "
