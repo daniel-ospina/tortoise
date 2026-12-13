@@ -482,6 +482,7 @@ class TestModeSelection:
                                     session_id="sess-14936")
         assert len(model.stage_calls("STORY SUMMARIZER")) == 1
         assert len(model.stage_calls("GRAPH MAPPER")) == 1
+        assert len(model.stage_calls("GAP REVIEWER")) == 1
         assert out["stats"]["extract_mode"] == "session"
         assert out["stats"]["document_pieces"] == 0
         assert out["stats"]["document_pieces_failed"] == 0

@@ -18,8 +18,9 @@ The surviving behavioural and contract claims resolved cleanly against the tree
 (AST shape pins that enforced pre-document-mode S4 call topology were retired
 under the #14948 / AGENTS.md coarse-grain test rule):
 
-  * `_s4_delta_enabled()` defaults True, and its value is threaded as the call's
-    `delta` OUTPUT-contract kwarg — not used as a call gate;
+  * `_s4_delta_enabled()` defaults True, selects the `delta` OUTPUT-contract
+    kwarg, and never acts as a call gate (`test_session_s4_runs_even_when_delta_flag_is_zero`
+    proves S4 runs in session mode under both `TORTOISE_S4_DELTA=0` and `1`);
   * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when it
     reaches `result["embed_list"]` — no bare rebinding of the merge target, and no
     clearing of the S4 result, in between (assignment to a name with a matching
@@ -309,8 +310,67 @@ def _own_ifs(body: list[ast.stmt]) -> list[ast.If]:
 
 # AST call-gate and source-order early-exit shape pins retired (#14936/#14948):
 # pinning literal `if story:` syntax and forbidding early input validation before S4
-# fails on legitimate `extract_mode` validation/branching; behavioural S4 session vs.
-# document coverage lives in `tests/test_14936_document_extraction.py`.
+# fails on legitimate `extract_mode` validation/branching; behavioural coverage is
+# enforced by `test_session_s4_runs_even_when_delta_flag_is_zero` below and
+# `test_session_mode_still_runs_s1_then_s2_and_cuts_no_pieces` in
+# `tests/test_14936_document_extraction.py`.
+
+def test_session_s4_runs_even_when_delta_flag_is_zero(monkeypatch):
+    """Behavioural S4 non-gating pin: `TORTOISE_S4_DELTA=0` changes only the
+    S4 output contract — S4 (`GAP REVIEWER`) must still execute whenever a story
+    exists in session mode (`#14936` replacement for AST `if story:` pin)."""
+    import json
+
+    from tortoise import extractor_v2 as v2
+
+    story = "We shipped the ticket fix."
+    s2_body = {
+        "entities": [{"name": "the ticket fix", "kind": "core:plan",
+                      "lifecycle": "created", "note": None}],
+        "events": [], "points": [], "operators": [], "relations": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+    s4_body = {
+        "entities": [], "events": [], "points": [], "operators": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+
+    class _Model:
+        def __init__(self) -> None:
+            self.stage_calls: list[str] = []
+            self.last_prompt_tokens = 0
+            self.last_completion_tokens = 0
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            if "STORY SUMMARIZER" in system:
+                self.stage_calls.append("S1")
+                return story
+            if "GRAPH MAPPER" in system:
+                self.stage_calls.append("S2")
+                return json.dumps(s2_body)
+            if "GAP REVIEWER" in system:
+                self.stage_calls.append("S4")
+                return json.dumps(s4_body)
+            raise AssertionError(f"unexpected stage prompt: {system[:120]}")
+
+    for delta_flag in ("0", "1"):
+        for key in ("TORTOISE_DB_URI", "TORTOISE_API_URL", "TORTOISE_CLASSIFY_LATER",
+                    "TORTOISE_S2_DECISION_SEAM", "TORTOISE_REFERENTIALITY",
+                    "TORTOISE_EXTRACTOR_PROMPT"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("TORTOISE_VET", "0")
+        monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+        monkeypatch.setenv("TORTOISE_S4_DELTA", delta_flag)
+
+        model = _Model()
+        v2.extract_session_v2(model, [{"role": "user", "content": story}],
+                              extract_mode="session",
+                              session_id=f"s4-non-gate-{delta_flag}")
+        assert model.stage_calls.count("S4") == 1, (
+            f"TORTOISE_S4_DELTA={delta_flag} prevented S4 from running: {model.stage_calls}"
+        )
+
 
 def test_the_s4_flag_selects_the_output_contract_not_whether_s4_runs():
     """`TORTOISE_S4_DELTA=0` is the misreading this pins: it is NOT an off switch."""
