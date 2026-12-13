@@ -535,14 +535,16 @@ def _majority_choice(
     rounds: int = CHOICE_ROUNDS,
     agree: int = CHOICE_AGREE,
 ) -> tuple[str | None, dict]:
-    """Ask a closed ``choice`` :data:`CHOICE_ROUNDS` times and take the
-    agreement, or nothing.
+    """Ask a closed ``choice`` ``rounds`` times and take ``agree`` of them, or nothing.
 
-    ``decider`` is the seam's ``classify_decider`` callable — ``(items) ->
-    (assignments, stats)`` — so the model can only return a member of
-    ``offered``. A result without :data:`CHOICE_AGREE` agreeing rounds is NOT a
-    decision: :func:`decide_existing_id` escalates instead of averaging, because
-    a choice has no mean.
+    ``decider`` is the seam's closed-choice callable — ``(items) -> (assignments,
+    stats)`` — so the model can only return a member of ``offered``. ``rounds`` /
+    ``agree`` default to :data:`CHOICE_ROUNDS` / :data:`CHOICE_AGREE`; the four-way
+    NLI rung passes ``rounds=1, agree=1`` (``#15834``), so "a result without
+    :data:`CHOICE_AGREE` agreeing rounds is NOT a decision" describes the DEFAULT
+    path only — at ``agree=1`` there is nothing to agree on.
+    :func:`decide_existing_id` escalates instead of averaging, because a choice has
+    no mean.
     """
     stats: dict = {"rounds": 0, "calls": 0, "agreed": None, "cost_usd": 0.0,
                    # `#15834`: a self-confirming decider (``as_decider``) spends its

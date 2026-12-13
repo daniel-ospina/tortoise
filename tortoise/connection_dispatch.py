@@ -79,12 +79,19 @@ type                    candidate search / constraint / decision
    consumes. No second write path is created, so nothing here can reach the graph
    by a door the guards do not already grade.
 
-**The decision ladder is ``#14398``'s, reusing the stage-1 rung verbatim.** The two
+**The decision ladder is ``#14398``'s, and for the FOUR-WAY NLI question the
+stage-1 rung it reuses is the ``#15834`` one — not ``classify_tail``.** The two
 deterministic guards settle only the PROVABLE minority — a restatement (exact ordered
 identity) and an incompatibility the numbers prove (the arithmetic leg); everything else
 is ambiguous and asks a **closed ``choice``** through the existing seam
-(:func:`batch_normalise.closed_choice` → ``s2_decision_seam.classify_tail``);
-no self-consistent answer escalates to the caller's ``escalate`` callable (the
+(:func:`batch_normalise.closed_choice`): the four-way question runs
+``s2_decision_seam.dispatch_decider`` → ``nli_choose`` (1-shot, NLI relation criteria),
+while the non-NLI shapes (``part_of``, ``declared``, ``impl``) still reach
+``s2_decision_seam.classify_tail``. ⛔ Asking ``classify_tail`` the four-way question is
+the wrong-question defect this seam exists to close: it measured 0/11 replacements and
+32/55 false alarms (``#15834``). Every graph-mutating label (``contradiction`` /
+``replacement``) is Stage-2-confirmed or held before it writes (``#14198``); no
+self-consistent answer escalates to the caller's ``escalate`` callable (the
 LLM rung); still nothing → the decision is ``held`` and REPORTED, never guessed.
 Every decision carries ``band`` and ``rung`` so "which decisions need the LLM"
 is a record, not an opinion (``#14911``'s per-decision reliability row).
@@ -1095,6 +1102,18 @@ def _ask(
                     else getattr(escalate, "confirm_write", None)
                 )
                 if confirm_fn is None:
+                    # ⛔ NAME THE REAL CAUSE. `as_escalate(confirm_on_write=False)`
+                    # also leaves `confirm_write` None, but a model IS wired — the
+                    # SLOT declined to confirm. Reporting "no Stage-2 confirm model
+                    # was wired" there sends an operator to wire one that already
+                    # exists; it is the sibling of the escalate-arm defect fixed
+                    # alongside this one.
+                    if getattr(escalate, "confirms_on_write", None) is False:
+                        return None, "held", {
+                            **stats,
+                            "escalate_declined_confirm": True,
+                            "proposed_unconfirmed": answer,
+                        }
                     return None, "held", {
                         **stats,
                         "unconfirmed_write_held": True,
@@ -3469,6 +3488,13 @@ def _triage_one(
                 "the graph, and the slot DECLARED it does not confirm writes "
                 "(``confirms_on_write=False``) — held rather than writing "
                 "unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("escalate_declined_confirm"):
+            held_evidence = (
+                f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
+                "which mutates the graph, and the wired escalate slot DECLARED it "
+                "does not confirm writes (``confirms_on_write=False``) — held "
+                "rather than writing unconfirmed (#14198/#15834)"
             )
         elif choice.get("confirm_held"):
             held_evidence = (
