@@ -65,10 +65,12 @@ the three behavioural VET/classify properties), while the
     disable S4. There is no S4-specific off switch.
   * Outside document mode and entry validation (``ValueError`` on invalid
     ``extract_mode`` / ``piece_chars`` before S1), ``extract_session_v2`` skips
-    S4 only via the empty-conversation early return before S1. On the caller
-    side, other lanes bypass this module altogether — the keyless/no-provider
-    branch, the already-captured replay branch, and the
-    ``TORTOISE_SESSION_EXTRACTOR=m2`` branch (``_extract_session_llm``).
+    S4 on empty conversations (`test_the_three_side_effect_bypass_paths_exist`
+    pins that `not edus` return with `degraded: True`; the AST source-order scan
+    was retired in `#14936`). On the caller side, other lanes bypass this module
+    altogether — the keyless/no-provider branch, the already-captured replay
+    branch, and the ``TORTOISE_SESSION_EXTRACTOR=m2`` branch
+    (``_extract_session_llm``).
   * ``merge_embed_lists``'s union IS consumed: S2 items S4 omitted are
     preserved, and S4 wins on identity-key collision. Dropping it without a
     successor loses the E4 property, not merely a function.
@@ -2362,7 +2364,8 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
 - CONNECTIVITY (BOTH relations AND operators):
   1. Connect entities to each other via `relations[]` using declared verbs (`serves`,
      `access`, `dependsOn`, `addresses`, `hasPart`, `ownedBy`, `produces`, `realises`,
-     `causes`, `supports`, `refutes`, `related`) — each verb's meaning, and any
+     `causes`, `supports`, `refutes`, `related`, `transacts`, `managedBy`,
+     `mutuallySupportive`, `mutuallyExclusive`) — each verb's meaning, and any
      `qualifier` it requires, are declared in the OUTPUT CONTRACT below (a bare
      `access` is refused without one; `dependsOn` means PREREQUISITE only).
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or

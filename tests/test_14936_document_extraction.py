@@ -526,15 +526,20 @@ class TestModeSelection:
         sdk = TortoiseSDK(str(tmp_path / "sdk14936.db"), namespace="test_14936")
 
         long_doc = "R" * 7200
+        oversized_non_str_role = ["x" * 6000]
         sdk._extract_session_v2(
-            [{"role": "user", "content": long_doc}], "sess-sdk-14936-doc",
+            [{"role": oversized_non_str_role, "content": long_doc}],
+            "sess-sdk-14936-doc",
             "2026-12-12T00:00:00+00:00",
             extract_mode="document", piece_chars=2500)
         assert seen["kwargs"]["extract_mode"] == "document"
         assert seen["kwargs"]["piece_chars"] == 2500
-        # Document mode must NOT clip at the 5,000-char session turn window.
+        # Document mode must NOT clip content at the 5,000-char turn window,
+        # while role coercion+capping (#5445/#5775) still caps role at 5,000.
         assert seen["conversation"][0]["content"] == long_doc
         assert _CAPTURE_TRUNCATION_SENTINEL not in seen["conversation"][0]["content"]
+        assert isinstance(seen["conversation"][0]["role"], str)
+        assert len(seen["conversation"][0]["role"]) == 5000
 
         # Session mode on the same >5,000-char turn keeps the #4897 cap.
         sdk._extract_session_v2(
