@@ -3077,78 +3077,30 @@ class TestEveryCurrencyCallHandsItBothAxes:
             assert total == 1, (path, offenders, total)
             assert len(offenders) == 1, (path, offenders)
 
-# ══ #14796 review round 9 — the two halves a finding's remedy left unpinned ═══
-# Both exist because a recorded finding's FIX had no assertion behind it: deleting
-# the primary path's `is_closed=`/`pipeline_slot=` kwargs left 288 passed/0 failed
-# across five suites, and reverting audit's `bool(carrier_closed)` to `is True`
-# left 474 green across five audit files. Pinned here (not in a new file) because
-# this module is already the position-axis home AND already manifest-registered,
-# so the pin adds no row to `config/ci-surfaces.yml` — an insert there would shift
-# every `ci-surfaces.yml:NNNN` pointer below it (`:8825`, `:10481`, `:6387-:6717`).
-_REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# ── 1. the primary decoration actually forwards the pair ──────────────────────
-def _fts_query_tree() -> ast.AST:
-    """``_tortoise_fts_query``'s body, parsed from the shipped sdk.py."""
-    source = (_REPO_ROOT / "tortoise" / "sdk.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_tortoise_fts_query":
-            return node
-    raise AssertionError(
-        "tortoise/sdk.py no longer defines _tortoise_fts_query — this pin's "
-        "subject moved, and it must be re-pointed rather than deleted")
+@_needs_db
+def test_primary_search_returns_position_markers_for_each_point():
+    """A Point can end by closure or by pipeline slot while its status stays live."""
+    sdk = _fresh_sdk()
+    try:
+        term = f"mooring{uuid.uuid4().hex[:12]}"
+        graph = sdk._get_proj().g
+        expected = {}
+        for label, closed, slot in (("open", False, "active"),
+                                    ("closed", True, "active"),
+                                    ("ended", False, TERMINAL_STAGE_SLOT)):
+            pid = sdk._create_point("statement", f"{term} {label}", status="live")["id"]
+            graph.query(
+                "MATCH (p:Point {id:$id}) SET p.isClosed=$closed, p.pipelineSlot=$slot",
+                params={"id": pid, "closed": closed, "slot": slot})
+            expected[pid] = (closed, slot)
 
-
-def _segment(source: str, node: ast.AST) -> str:
-    return ast.get_source_segment(source, node) or ""
-
-
-def test_the_primary_hit_carries_the_position_axis_from_the_state_map():
-    """FAIL VALUE: both keys absent from every primary-path hit.
-
-    The D8 gate in ``tortoise/ask_lane.py`` and ``time_aware.is_stale_entry``
-    read ``isClosed``/``pipelineSlot`` off the hit dict. ``SearchResult.to_dict``
-    emits them only when the producing query projected them, so this call site
-    is the whole producer half of the chain: with the kwargs gone the axis is
-    inert on EVERY production read while the suite stays green (measured above).
-    """
-    source = (_REPO_ROOT / "tortoise" / "sdk.py").read_text(encoding="utf-8")
-    body = _fts_query_tree()
-    calls = [n for n in ast.walk(body)
-             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "SearchResult"]
-    # ⛔ EXACTLY ONE, and the pin is required on EVERY one of them. A pin that
-    # merely required SOME call to carry the pair would go GREEN the day a second
-    # (dead, feature-flagged, or unreachable) construction site appeared carrying
-    # the kwargs while the real producer lost them — measured: a dead
-    # `if False:` `SearchResult(..., is_closed=…)` beside a stripped producer
-    # left this whole file green over an inert axis. The count is asserted because
-    # the answer "which call is the producer" is not decidable from source order.
-    assert len(calls) == 1, (
-        "the SearchResult construction count in _tortoise_fts_query moved "
-        f"({len(calls)}, expected 1) — re-point this pin at the producer rather "
-        "than letting a second site satisfy it")
-    found = {}
-    for call in calls:
-        for kw in call.keywords:
-            if kw.arg in ("is_closed", "pipeline_slot"):
-                found.setdefault(kw.arg, []).append(kw)
-
-    for kwarg, key in (("is_closed", "isClosed"), ("pipeline_slot", "pipelineSlot")):
-        assert kwarg in found, (
-            f"`{kwarg}=` is gone from _tortoise_fts_query's SearchResult(...) — "
-            f"the {key} marker then never reaches a hit and the position axis is "
-            "inert on every primary-path read")
-        for kw in found[kwarg]:
-            segment = _segment(source, kw.value)
-            assert "point_state" in segment, (
-                f"`{kwarg}=` no longer reads the epistemic state map "
-                f"(got {segment!r}) — the SAME map `status`/`outdated` come from "
-                "is the contract the recorded surface rows describe")
-            assert f'"{key}"' in segment, (
-                f"`{kwarg}=` reads a key other than {key!r} (got {segment!r}) — a "
-                "wrong STATE-MAP KEY leaves the gate inert with the suite green, "
-                "the exact class this pin exists for")
+        hits = sdk._tortoise_fts_query(term, include_terminal=True, _lexical_only=True)
+        assert {
+            hit["id"]: (hit["isClosed"], hit["pipelineSlot"]) for hit in hits
+        } == expected
+    finally:
+        sdk.close()
 
 
 # ── 2. audit's isClosed coercion, executed ───────────────────────────────────
