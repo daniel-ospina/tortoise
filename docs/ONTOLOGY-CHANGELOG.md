@@ -74,6 +74,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > never a read precondition (#6146).
 >
 > **Two surfaces moved WITH the kind, and they are not optional.**
+>
 > 1. *The near-miss rubric.* The pack's `kindDefs.rule.nearMisses: [standard]` was the deterministic
 >    `rule`/`standard` discrimination, and it also gated the pack's
 >    `extraction.enforcement.kinds.rule: retry`: `KindClassifier` reranks only on a DECLARED pair and
