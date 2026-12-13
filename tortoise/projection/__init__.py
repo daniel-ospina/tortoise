@@ -11657,7 +11657,7 @@ def split(points: dict[str, dict]) -> tuple[list[dict], list[dict]]:
 class Projection(Protocol):
     def _ensure_entity_type_schemes_for_apply(self) -> None:
         """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
-        if getattr(self, "_type_schemes_seeded", False):
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
@@ -11690,7 +11690,7 @@ class InMemoryProjection:
 
     def _ensure_entity_type_schemes_for_apply(self) -> None:
         """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
-        if getattr(self, "_type_schemes_seeded", False):
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
@@ -13772,7 +13772,7 @@ class FalkorProjection(
     @tolerates_altered_numbers
     def _ensure_entity_type_schemes_for_apply(self) -> None:
         """Seed SKOS Type Schemes on first entity apply so apply() == rebuild_all()."""
-        if getattr(self, "_type_schemes_seeded", False):
+        if getattr(self, "_in_replay_log", False) or getattr(self, "_type_schemes_seeded", False):
             return
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
@@ -15041,39 +15041,43 @@ class FalkorProjection(
         # Buffer the endpoints and re-apply them after the pass — the same
         # forward-reference treatment ``EntityLinked`` gets below.
         deferred_corrects: list[tuple[int, str, str]] = []
-        for seq, ev in enumerate(events):
-            if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
-                entity_link_events.append((seq, ev))
-                continue
-            # Key the dispatch on the PLAN, not the raw envelope type: the plan
-            # selects by the NORMALIZED type (``_norm`` splices a nested
-            # payload), so a ``type``-in-``point`` record is planned here but
-            # would miss a raw-type guard and fall through to ``apply()``'s
-            # inline branch — which folds EVERY terminalizer, skipping this
-            # engine's selection (#325/#3722's raw-vs-normalized class).
-            if seq in restamp_plan:
-                edge = self.apply_journal_point_restamp(
-                    ev, seq, restamp_plan, hard_deleted=hard_deleted)
-                if edge is not None:
-                    deferred_corrects.append(edge)
-                continue
-            _is_evrec = isinstance(ev, dict) and (
-                ev.get("type") == "EventRecorded"
-                or _norm(ev).get("type") == "EventRecorded")
-            self.apply(ev, journal_object_surviving=journal_object_surviving,
-                       journal_object_deleted=journal_object_deleted,
-                       journal_first_materialized=first_materialized,
-                       journal_existence=epistemic_existence,
-                       journal_object_established=object_established,
-                       journal_seq=seq,
-                       about_links_deferred=_is_evrec)
-            # #8398: buffer the record so its about* links are re-wired once
-            # every endpoint exists — deferred above, wired in the sweep below.
-            if _is_evrec:
-                # NORMALIZED, matching the edge-message sweep: a nested-payload
-                # record must be replayed through its inner dict, or the sweep
-                # reads a shape with no ``aboutLinks`` and drops the link.
-                about_link_events.append((seq, _norm(ev)))
+        self._in_replay_log = True
+        try:
+            for seq, ev in enumerate(events):
+                if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
+                    entity_link_events.append((seq, ev))
+                    continue
+                # Key the dispatch on the PLAN, not the raw envelope type: the plan
+                # selects by the NORMALIZED type (``_norm`` splices a nested
+                # payload), so a ``type``-in-``point`` record is planned here but
+                # would miss a raw-type guard and fall through to ``apply()``'s
+                # inline branch — which folds EVERY terminalizer, skipping this
+                # engine's selection (#325/#3722's raw-vs-normalized class).
+                if seq in restamp_plan:
+                    edge = self.apply_journal_point_restamp(
+                        ev, seq, restamp_plan, hard_deleted=hard_deleted)
+                    if edge is not None:
+                        deferred_corrects.append(edge)
+                    continue
+                _is_evrec = isinstance(ev, dict) and (
+                    ev.get("type") == "EventRecorded"
+                    or _norm(ev).get("type") == "EventRecorded")
+                self.apply(ev, journal_object_surviving=journal_object_surviving,
+                           journal_object_deleted=journal_object_deleted,
+                           journal_first_materialized=first_materialized,
+                           journal_existence=epistemic_existence,
+                           journal_object_established=object_established,
+                           journal_seq=seq,
+                           about_links_deferred=_is_evrec)
+                # #8398: buffer the record so its about* links are re-wired once
+                # every endpoint exists — deferred above, wired in the sweep below.
+                if _is_evrec:
+                    # NORMALIZED, matching the edge-message sweep: a nested-payload
+                    # record must be replayed through its inner dict, or the sweep
+                    # reads a shape with no ``aboutLinks`` and drops the link.
+                    about_link_events.append((seq, _norm(ev)))
+        finally:
+            self._in_replay_log = False
         if deferred_corrects:
             # Guarded like the other two engines' sweeps: ``fold_deferred_*``
             # must never abort a post-wipe replay (the graph was already
@@ -15329,6 +15333,7 @@ class FalkorProjection(
         from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
 
         ensure_graph_type_schemes_seeded(self, only_if_entities=True)
+        self._materialize_rebuild_kind_concept_edges()
 
     def _prewipe_graph_identity(self) -> dict:
         """The graph a pre-wipe sidecar describes, stamped into its payload.

@@ -5115,8 +5115,21 @@ class Test4051ChargeCoversTheLoopShape:
 
     @staticmethod
     def _node_total() -> int:
+        # #15783: exclude the one-time per-graph shipped SKOS Type Scheme
+        # singletons (:ConceptScheme and :Concept carrying a shipped type-scheme
+        # schemeId) seeded when the first Point/entity writes to a fresh store,
+        # while keeping user topic :Concepts and every Point/Session/Event/Source
+        # node strictly inside the #4051 node-growth budget.
+        from tortoise.skos_kind_resolver import SCHEME_IDS
+
+        shipped_scheme_ids = list(SCHEME_IDS.values())
         return int(_team_sdk()._get_proj().g.query(
-            "MATCH (n) RETURN count(n)").result_set[0][0])
+            "MATCH (n) WHERE NOT ("
+            "(n:ConceptScheme AND n.id IN $sids) "
+            "OR (n:Concept AND n.schemeId IN $sids)"
+            ") RETURN count(n)",
+            params={"sids": shipped_scheme_ids},
+        ).result_set[0][0])
 
     @staticmethod
     def _points_count() -> int:

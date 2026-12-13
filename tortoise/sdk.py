@@ -17163,8 +17163,6 @@ class TortoiseSDK:
         # env-pair answer still applies wherever nothing carried a value — the
         # #9188 fail-closed direction, not a widened one.
         self._proj._record_tenant = getattr(self, "_record_tenant", None)
-        if newly_created:
-            self._ensure_type_schemes_seeded()
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -17215,8 +17213,9 @@ class TortoiseSDK:
         from .skos_type_seeder import ensure_graph_type_schemes_seeded
 
         proj = self._get_proj()
-        with _replay_write_scope():
-            ensure_graph_type_schemes_seeded(proj)
+        if not getattr(proj, "_type_schemes_seeded", False):
+            with _replay_write_scope():
+                ensure_graph_type_schemes_seeded(proj)
         self._type_schemes_seeded = True
 
     def _get_event_log(self):
@@ -20863,6 +20862,8 @@ class TortoiseSDK:
                 "from the record until a replay folds it.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
         else:
+            if isinstance(props.get("kindConceptId") or _pt_kcid, str):
+                self._ensure_type_schemes_seeded()
             with _live_write_scope("create_point"):
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
@@ -25048,6 +25049,7 @@ class TortoiseSDK:
             **(({"eventId": event_id}) if event_id else {}),
         )
         if isinstance(stored_src_kcid, str) and stored_src_kcid.strip():
+            self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
                 "Source", "id", params["src_id"], kind_concept_id=stored_src_kcid,
             )
@@ -27337,6 +27339,7 @@ class TortoiseSDK:
         # dropped ones by an explicit id, so a re-issue after a non-landing
         # abort converges on the caller's tag list.
         if isinstance(props.get("kindConceptId"), str) and props["kindConceptId"].strip():
+            self._ensure_type_schemes_seeded()
             proj._sync_entity_kind_concept_edges(
                 "Point", "id", id, kind_concept_id=props["kindConceptId"],
             )
@@ -59987,6 +59990,8 @@ class TortoiseSDK:
         # contract.
         with self._record_tenant_scope(), _live_write_scope("create_entity"):
             apply_result = proj.apply(event)
+        if getattr(proj, "_type_schemes_seeded", False):
+            self._type_schemes_seeded = True
         # ⛔ #15708: journal the array the WRITER stored, never the caller's.
         # `Object`/`Subject` are MERGE folds and their alias rule is a UNION in
         # the writer (`projection.entities._union_entity_aliases`, existing
@@ -63614,6 +63619,7 @@ class TortoiseSDK:
                         _warn_point_name_not_lexically_indexed(
                             point_props, door="update_entity")
                         if isinstance(_pt_kcid, str) and _pt_kcid.strip():
+                            self._ensure_type_schemes_seeded()
                             proj._sync_entity_kind_concept_edges(
                                 label,
                                 match_prop,
@@ -63803,6 +63809,9 @@ class TortoiseSDK:
                         if label == "Source"
                         else None
                     )
+                    if ((isinstance(_np_kcid, str) and _np_kcid.strip())
+                            or (isinstance(_np_gcid, str) and _np_gcid.strip())):
+                        self._ensure_type_schemes_seeded()
                     proj._sync_entity_kind_concept_edges(
                         label,
                         match_prop,

@@ -2509,10 +2509,22 @@ def _ensure_record_schema(conn) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.journal_event')")
         if cur.fetchone()[0] is not None:
-            cur.execute("SELECT to_regclass('public.concept')")
-            has_concept = cur.fetchone()[0] is not None
+            cur.execute(
+                "SELECT pg_get_expr(d.adbin, d.adrelid) "
+                "FROM pg_attrdef d "
+                "JOIN pg_attribute a "
+                "  ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+                "WHERE d.adrelid = to_regclass('public.node_identity') "
+                "  AND a.attname = 'key_property'"
+            )
+            key_prop_row = cur.fetchone()
+            has_concept_key_prop = bool(
+                key_prop_row
+                and isinstance(key_prop_row[0], str)
+                and "'Concept'" in key_prop_row[0]
+            )
             for path, creates in RECORD_REAPPLY_STEPS:
-                if has_concept and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES:
+                if has_concept_key_prop and path.name in _RETIRED_KEY_PROPERTY_REAPPLIES:
                     continue
                 if creates is not None:
                     # The relation name is inlined, never passed as a parameter,

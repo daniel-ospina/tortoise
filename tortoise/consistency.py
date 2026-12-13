@@ -4302,9 +4302,20 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # collector, not a fold into `collect_identity_skips`: a malformed envelope
     # has no identity to attribute, and conflating the two causes would tell an
     # operator to look for an unwritable key on a record that has none.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _replay_log_scope():
+        projection._in_replay_log = True
+        try:
+            yield
+        finally:
+            projection._in_replay_log = False
+
     with collect_non_folded() as _nf_entries, \
             collect_identity_skips() as _id_skips, \
-            collect_malformed_envelopes() as _malformed:
+            collect_malformed_envelopes() as _malformed, \
+            _replay_log_scope():
         # #3305: the Point lifecycle terminalizers are folded by the SHARED
         # whole-journal plan, not by ``apply()``'s inline branch — that branch
         # folds every terminalizer, while ``rebuild_all`` deliberately drops the
@@ -4514,6 +4525,16 @@ def recover_from_log(events_dir: str, projection) -> dict:
     # from a loud refusal to a SILENT skip on the DB-recovery path.
     assert_no_non_folded(_nf_entries, engine="recover_from_log")
     ok = applied > 0 and after is not None and after > 0
+    if ok:
+        from tortoise.skos_type_seeder import ensure_graph_type_schemes_seeded
+
+        with _replay_write_scope():
+            ensure_graph_type_schemes_seeded(projection, only_if_entities=True)
+            _mat_edges = getattr(
+                projection, "_materialize_rebuild_kind_concept_edges", None,
+            )
+            if callable(_mat_edges):
+                _mat_edges()
     if refused:
         logger.warning(
             "recover_from_log: %d record(s) NOT replayed — the store's numeric "

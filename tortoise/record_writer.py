@@ -4657,7 +4657,8 @@ def write_live_record(record: Mapping[str, Any], *,
             position=True if allocate else seq is not None,
             first_seq=(1 if allocate
                        else (seq if seq is not None else 1)),
-            allocate=allocate, lost=journal_skipped, defer_seed_mark=True)
+            defer_seed_mark=True,
+            allocate=allocate, lost=journal_skipped)
         _close_live_breaker()
         connection = write.connection
         # ⛔ THE CUTOVER INVARIANT (#12894): while BOTH allocators exist they must

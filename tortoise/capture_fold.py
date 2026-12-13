@@ -312,8 +312,13 @@ _SINGLE_SLOTS = (
 #: report existed the receipt said "no per-occurrence evidence of its own to
 #: carry" over a duplicate whose `author`/`source` prop was about to be
 #: destroyed (measured), which is the same silence this module exists to close.
-_REPORTED_FIELDS = ("confidence", "pointKind", "eventId", "status",
-                    "is_operator")
+_REPORTED_FIELDS = ("confidence", "pointKind", "kindConceptId", "eventId",
+                    "status", "is_operator")
+
+#: Derived SKOS taxonomy edges mirroring ``kindConceptId`` / ``genreConceptId``
+#: (#15783). Verified as scalar mirrors targeting ``:Concept``, not uncarried
+#: domain attachments.
+_TAXONOMY_RELS = ("HAS_KIND", "HAS_GENRE")
 
 #: The props the fold neither carries nor reports because they are the ROW's
 #: identity or the projection's own bookkeeping rather than the occurrence's
@@ -806,6 +811,8 @@ def read_fold_evidence(proj: Any, dup_id: str) -> FoldEvidence | None:
             # over — it skipped the edge before the ref check could see it, and
             # the field's presence does not imply the canonical's edge exists.
             provenance_targets.append(target_id.strip())
+            continue
+        if rel in _TAXONOMY_RELS and label == "Concept":
             continue
         if rel not in _FOLD_ATTACHMENT_RELS:
             unexpected.append((rel, "out"))

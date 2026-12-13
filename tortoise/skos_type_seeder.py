@@ -381,7 +381,6 @@ def _build_core_specs() -> dict[tuple[str, str], ConceptSeedSpec]:
             "agent-ops:rule",
             "policy",
             "principle",
-            "guideline",
             "directive",
             "invariant",
         ),
