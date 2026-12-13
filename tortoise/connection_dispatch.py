@@ -3492,8 +3492,10 @@ def _triage_one(
     # ambiguous — whichever anchor `_nli_text` picks then splits INSIDE a statement
     # (`find` inside A, `rfind` inside B), and the Stage-1 judge is fed a wrong A/B
     # boundary. Both sides are flattened for the judge anyway, so collapsing here
-    # leaves exactly ONE "\nB: " in the pair. (#15834 review, measured: A carrying a
-    # "\nB: " line cost B 183 of its 220 betas under `find`.)
+    # leaves exactly ONE "\nB: " in the pair. MEASURED (`#15834` review): with this
+    # guard 154 betas survive the fixture below, without it 61. ⛔ It looks redundant
+    # beside `_nli_text`'s own `" ".join(...)` — it is not, because that flattening
+    # runs AFTER the split.
     answer, rung, choice = _ask(
         f"nli:{a.get('section')}:{a.get('index')}-"
         f"{b.get('section')}:{b.get('index')}",

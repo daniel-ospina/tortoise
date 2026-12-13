@@ -2733,14 +2733,35 @@ class TestDeciderRungStage2Confirm15834:
             f"B lost its share of the budget: {sent_prose.count('beta')} betas kept "
             "(the pre-fix splitter keeps 30) — the A/B split fell back to a flat "
             "delimiter")
-        # ⛔ THE MIRROR SHAPE (a statement carrying its own line-start `B: `) IS NOT
-        # PINNED BY A TEST, deliberately. `_triage_one` flattens each side with
-        # `_one_line` before joining, so the delimiter is UNIQUE by construction —
-        # that is the guard, and it is stated where it lives. An end-to-end assertion
-        # was tried and REMOVED: the budget lends slack from the shorter side, so a
-        # mis-split on this shape moves only ~3 of 157 betas and no assertion built on
-        # it could fail on the defect. A pin that cannot redden is a false PASS;
-        # better to say so than to add one.
+        # ⛔ AND THE MIRROR SHAPE IS PINNED HERE: a statement carrying its OWN
+        # line-start `B: ` must not cost B its budget. Without `_one_line` at the
+        # join (`connection_dispatch._triage_one`) the first anchor splits inside A
+        # and B loses most of what it delivered — measured on this fixture, WITH the
+        # guard 154 betas survive, WITHOUT it 61. `_one_line` looks redundant next to
+        # `_nli_text`'s own flattening; it is not, and this is the pin that says so.
+        a_inner = (("alpha " * 100)
+                   + "\nB: the vendor note quoted in the contract\n"
+                   + ("alpha " * 100))
+        inner_pair = batch(a_inner, "beta " * 200, source_a="doc-a", source_b="doc-a")
+        inner_seen: list[dict] = []
+
+        def inner_transport(payload: dict) -> dict:
+            inner_seen.append(payload)
+            qname = next(iter(payload["questions"]))
+            first_key = next(iter(payload["questions"][qname]["criteria"]))
+            return {"model": "jev-1.14.0",
+                    "answers": {qname: {"type": "choice", "choice": first_key}},
+                    "usage": {"input_tokens": 10, "output_tokens": 0}}
+
+        triage_pairs(question_scope(inner_pair, inner_pair["entities"]),
+                     decider=s2_decision_seam.dispatch_decider(
+                         transport=inner_transport))
+        inner_text = inner_seen[0]["state"][0]["text"]
+        assert len(inner_text) <= s2_decision_seam.NLI_ITEM_MAX
+        assert inner_text.count("beta") >= 100, (
+            f"a 'B: ' line inside statement A cost B its budget: "
+            f"{inner_text.count('beta')} betas survived (the guard keeps 154, "
+            "without it 61)")
         nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
         assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
         assert "kind_c0" in seen[1]["questions"], "non-NLI item must still use classify_tail"
