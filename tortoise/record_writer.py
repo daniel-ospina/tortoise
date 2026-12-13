@@ -4990,8 +4990,15 @@ def write_live_record(record: Mapping[str, Any], *,
             # exception text below, never this token.
             # ⛔ The cause rides BESIDE the token here too (#12822): a plan refusal
             # is deterministic per SHAPE, and the class is what names the shape
-            # (a `DatatypeMismatch` and a `ProgrammingError` for a missing schema
-            # are two different repairs, and the token alone cannot separate them).
+            # — but ⛔ the classes here are the PROJECTOR's own, never a driver's:
+            # `replay_plan` executes NO statement, so what this arm can carry is
+            # `RecordProjectionError` (a schema not on disk, an undeclared record
+            # type) or `TypeError` (`json.dumps` on an unserializable payload) —
+            # a `TypeError` is a payload fix, a missing schema is a redeploy, and
+            # the token alone cannot separate them. ⚠️ A `DatatypeMismatch` is a
+            # statement that RAN, which is `write_failed` (runbook: "refused with
+            # `DatatypeMismatch` and counted" on that token), and a driver class
+            # in this chain would name a pair this arm never emits.
             _count_write_failure("plan_refused", lost=journal_skipped,
                                  cause=_failure_cause(exc))
             # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the

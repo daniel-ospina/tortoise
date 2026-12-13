@@ -496,35 +496,30 @@ def test_health_seeds_the_new_keys_NULL_on_a_failed_snapshot(monkeypatch):
 # six turns blocked on one `flyctl logs` grep, and #15094's own suggested scope is
 # this field. These legs pin the channel, not the diagnosis.
 
-class _DriverError(Exception):
-    """A fake DRIVER exception carrying the ``pgcode`` the driver sets on it.
+class AdminShutdown(Exception):
+    """The DRIVER's class for ``57P01``, by name — the token the map must carry.
 
-    ⛔ THE SUBCLASS NAME IS THE TOKEN, so it must be the class psycopg2 actually
-    raises for that SQLSTATE — its CamelCase POSTGRES CONDITION name, which is
-    NOT the DB-API class. psycopg2 maps every SQLSTATE to the condition class
-    (``psycopg2.errors.lookup(code)``) and raises THAT for a coded error;
-    ``psycopg2.errors.lookup("57P01")`` is ``AdminShutdown`` (a subclass of
-    ``OperationalError``) and ``lookup("42703")`` is ``UndefinedColumn`` (a
-    subclass of ``ProgrammingError``). The bare ``OperationalError`` is what a
-    CONNECT-side failure raises, with no ``pgcode`` at all.
+    ⛔ Named the way ``psycopg2`` names it, which is NOT ``OperationalError``.
+    psycopg2 maps every SQLSTATE to its CamelCase POSTGRES CONDITION name
+    (``psycopg2.errors.lookup(code)``) and raises THAT for a coded error, so the
+    NAME must be the condition class for the code it carries: ``lookup("57P01")``
+    is ``AdminShutdown`` (a subclass of ``OperationalError``), ``lookup("42703")``
+    is ``UndefinedColumn`` (a subclass of ``ProgrammingError``), ``lookup("57014")``
+    is ``QueryCanceled``. The bare ``OperationalError`` is what a CONNECT-side
+    failure raises, with no ``pgcode`` at all.
 
     ⚠️ A fake named after the DB-API class while carrying a ``pgcode`` — or named
-    after one condition class while carrying ANOTHER's code — confirms a token
-    the driver never emits, which is the defect this naming exists to prevent:
-    the map's whole purpose is to name what an operator would grep for.
+    after one condition class while carrying ANOTHER's code, which is how this
+    pair reached main once as ``AdminShutdown/42703`` — confirms a token the
+    driver never emits, which is the defect this naming exists to prevent: the
+    map's whole purpose is to name what an operator would grep for. And no
+    driver class at all belongs on the ``plan_refused`` arm, which runs before
+    any statement (see ``_plan_arm`` below).
     """
 
     def __init__(self, message: str, pgcode: str) -> None:
         super().__init__(message)
         self.pgcode = pgcode
-
-
-class AdminShutdown(_DriverError):
-    """The driver's class for ``57P01`` — a coded admin shutdown."""
-
-
-class UndefinedColumn(_DriverError):
-    """The driver's class for ``42703`` — a column the plan-build could not find."""
 
 
 def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts):
@@ -540,7 +535,7 @@ def test_the_COUNTED_refusal_names_the_failing_class_and_sqlstate(armed, counts)
     def _seam(*_a, **_kw):
         try:
             raise AdminShutdown("server closed the connection unexpectedly",
-                                   "57P01")
+                                "57P01")
         except AdminShutdown as driver_exc:
             try:
                 raise rp.RecordStatementError("statement 1/3 failed") from driver_exc
@@ -824,16 +819,29 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     Only the generic `write_failed` arm was pinned, so deleting either
     forwarding `cause=` left both suites green — the class could regress to
     `None` silently on the two arms where it does the most work:
-    `plan_refused` is deterministic per SHAPE (a `DatatypeMismatch` is a payload
-    fix, a `ProgrammingError` for a schema not on disk is a redeploy), and the
-    allocator arm's `CursorNotActive` vs `PositionCollision` are likewise two
-    different repairs that the bare token cannot separate.
+
+    * `plan_refused` — ⛔ whose cause set is the PROJECTOR's own classes, never a
+      driver one: the plan build executes NO statement (`replay_plan`: "Every
+      statement a full replay emits, in order, WITHOUT executing any"), so what
+      can be raised there is `RecordProjectionError` (a schema not on disk, an
+      undeclared record type), `TypeError` (`json.dumps` on an unserializable
+      payload), or another projector class — none carrying a SQLSTATE. A
+      `DatatypeMismatch` is a statement that RAN, which the runbook already
+      records as `write_failed`, and the schema-not-on-disk case is
+      `RecordProjectionError` from the migrations-file parse, not a
+      `ProgrammingError` from a server. The class separates the shapes (`TypeError`
+      is a payload fix, a missing schema is a redeploy); a driver class in this
+      chain would name a pair the arm cannot emit.
+    * the ALLOCATOR arm's `CursorNotActive` vs `PositionCollision` are likewise
+      two different repairs that the bare token cannot separate.
 
     Scope, stated so the name is not read as wider than the leg (#16157 review
     F1/F3): it is NOT every exception-bearing arm — `journal_collision` and the
     SDK's own writer both hold an exception and name no class, the former
-    deliberately. And the allocator half pins what the channel PUBLISHES for a
-    `CursorNotActive` failure, not the arm's identity: it shares the
+    deliberately, and so does the door's `malformed_dsn` arm (it holds the
+    `RecordWriteError` from `record_dsn()` and publishes none; its REASON token
+    is the whole fact). And the allocator half pins what the channel PUBLISHES
+    for a `CursorNotActive` failure, not the arm's identity: it shares the
     `write_failed` token and the same `_failure_cause` with the generic fallback
     below it, so its assertions are equally satisfied by that fallback (the
     arm's own identity is pinned by its warning text, in
@@ -844,19 +852,18 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
     from tortoise import record_projection as rp
 
     def _plan_arm(*_a, **_kw):
-        # ⛔ `UndefinedColumn` carries `42703` because THAT is the class psycopg2
-        # raises for it (a `ProgrammingError` subclass). Naming this
-        # `AdminShutdown` was the same defect one rename on: `AdminShutdown` IS
-        # `57P01`, so `AdminShutdown/42703` is a pair the driver never emits.
-        driver_exc = UndefinedColumn("column does not exist", "42703")
-        plan_exc = rp.RecordProjectionError("the plan could not be built")
+        # ⛔ NO DRIVER CLASS HERE, and the reason is the arm's own definition:
+        # the plan build runs BEFORE any statement (`replay_plan`), so the only
+        # classes its chain can hold are the projector's own (`table_columns()`
+        # parsing the migrations files) or `TypeError` from `json.dumps`. A
+        # driver class carrying a SQLSTATE would be a pair this arm never emits
+        # — the defect `5be8f34`/`b8738db` exist to remove, one rename on.
+        plan_exc = rp.RecordProjectionError(
+            "the record schema is not on disk — no CREATE TABLE found for event")
         # The phase marker `_plan_refusal_cause` requires (it classifies the
         # PHASE, never the class — see its docstring).
         setattr(plan_exc, rp.PLAN_BUILD_PHASE_ATTR, True)
-        try:
-            raise plan_exc from driver_exc
-        except rp.RecordProjectionError as marked:
-            raise rw.RecordWriteError("the record write failed") from marked
+        raise rw.RecordWriteError("the record write failed") from plan_exc
 
     def _allocator_arm(*_a, **_kw):
         try:
@@ -865,7 +872,7 @@ def test_THE_allocator_AND_plan_refused_arms_name_their_class(armed):
             raise rw.RecordWriteError("the record write failed") from inactive
 
     for refusal, seam, cause in (
-            ("plan_refused", _plan_arm, "UndefinedColumn/42703"),
+            ("plan_refused", _plan_arm, "RecordProjectionError"),
             ("write_failed", _allocator_arm, "CursorNotActive")):
         monitoring.clear_record_write_failure_counters()
         monitoring.clear_record_last_refusal()

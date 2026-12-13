@@ -1415,13 +1415,15 @@ RECORD_FAILURE_CAUSE_CAP = 8
 #: The bucket every cause past :data:`RECORD_FAILURE_CAUSE_CAP` lands in. ⛔ A
 #: refusal is never DROPPED to stay in bounds: the counts must still sum to the
 #: number of refusals that STATED a cause, or this channel would silently
-#: under-report the thing it exists to expose. (An arm that holds no exception —
-#: a position refusal, a refused tenant — contributes no bucket at all, and so
-#: does ``journal_collision``, whose silence is deliberate because its REASON
-#: token already names its class. ⚠️ The SDK's own writer forwards none too, but
-#: that is a GAP rather than a decision: it holds the exception and publishes no
-#: class. Read the map BESIDE ``RECORD_WRITE_FAILURE_COUNT``, which is the
-#: total.)
+#: under-report the thing it exists to expose. (The map holds at most
+#: ``RECORD_FAILURE_CAUSE_CAP`` real tokens PLUS ``other``. An arm that holds no
+#: exception — a position refusal, a refused tenant — contributes no bucket at
+#: all, and so does ``journal_collision``, whose silence is deliberate because
+#: its REASON token already names its class. ⚠️ Three more hold an exception and
+#: still name no class: the SDK's own writer, and the door's ``malformed_dsn``
+#: arm — both GAPS rather than decisions — and the ``RecordWriteError`` sealed
+#: into them adds nothing over the reason token. Read the map BESIDE
+#: ``RECORD_WRITE_FAILURE_COUNT``, which is the total.)
 RECORD_FAILURE_CAUSE_OTHER = "other"
 
 #: ``{cause: count}`` over the life of the process — the channel that makes
@@ -2898,16 +2900,20 @@ def record_write_failure_cause_counts() -> dict[str, int]:
     Cause tokens are the failing driver exception's class plus its SQLSTATE
     (``AdminShutdown/57P01``, ``QueryCanceled/57014``), or just the class when
     the exception carries no SQLSTATE. Bounded to
-    :data:`RECORD_FAILURE_CAUSE_CAP` distinct values; everything past the cap is
+    :data:`RECORD_FAILURE_CAUSE_CAP` real tokens PLUS
+    :data:`RECORD_FAILURE_CAUSE_OTHER`; everything past the cap is
     folded into :data:`RECORD_FAILURE_CAUSE_OTHER`, so the counts always sum to
     the number of refusals that STATED a cause rather than silently dropping the
     rare class. ⚠️ An arm that holds no exception states none (a position
     refusal, a refused tenant), and ``journal_collision`` states none
-    deliberately — its REASON token already names its class. The SDK's own
-    writer forwards none either, but that is an unrecorded GAP, not a decision:
-    it holds the exception and publishes no class. None of those contributes a
-    bucket, so read this BESIDE :func:`record_write_failure_counts`, which is
-    the total.
+    deliberately — its REASON token already names its class. Three more hold an
+    exception and name no class: the SDK's own writer and the door's
+    ``malformed_dsn`` arm (both unrecorded GAPS, not decisions — the
+    ``RecordWriteError`` they seal adds nothing over the reason token), and the
+    ``plan_refused`` arm carries only the projector's OWN classes or a
+    ``TypeError``, never a driver one, because the plan build runs before any
+    statement. None of those contributes a bucket, so read this BESIDE
+    :func:`record_write_failure_counts`, which is the total.
 
     Read it as a RATIO over the lifetime counters (``record_write_failures`` /
     this / ``record_writes_applied``), never as a verdict: a class that stopped
