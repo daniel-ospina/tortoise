@@ -30,27 +30,23 @@ One harness, N mechanisms, no edit to the eval:
 ===================  ==========================================================
 ``--mechanism none``  today's default: no model at all (Guard 1 exact ordered identity
                       and Guard 2 the arithmetic leg only). Runs with no credential.
-``--mechanism jev``   Jev as the ``decider`` — the shipped closed-choice rung
-                      (``s2_decision_seam.classify_decider``); the vendor and
-                      model live in that module's ONE constant.
-``--mechanism llm``   the box's own chat model in the SAME closed-choice slot
-                      (``llm_choice.as_decider``): both decider rows ride
-                      ``batch_normalise.closed_choice`` (3 rounds, 2-of-3) and are
-                      offered the same label set, so the row is comparable — but it
-                      is ⛔ NOT a clean single-variable comparison: the slots ask
-                      DIFFERENT instructions (Jev's ``classify_tail`` poses the
-                      kinds question; ``llm_choice.ask`` carries the relation
-                      legend) and DIFFER in call count (``ask`` adds the reasoned
-                      confirm on a proposed write, ``classify_tail`` does not). A
-                      delta between them mixes mechanism with prompt and confirm.
+``--mechanism jev``   Jev as the ``decider`` — ``s2_decision_seam.dispatch_decider``
+                      (1-shot NLI relation prompt + criteria; vendor and model live in
+                      that module's ONE constant). Without a Stage-2 confirm model,
+                      non-mutating pairs resolve on Jev and proposed writes fail closed
+                      to ``held`` (``#15834``).
+``--mechanism llm``   the box's own chat model in the closed-choice slot
+                      (``llm_choice.as_decider``, 3 rounds, 2-of-3, self-confirming
+                      each mutating round via Stage-2 ``confirm_on_write=True``).
 ``--mechanism llm-escalate`` the same model in the ESCALATE slot instead — ONE
                       TRIAGE call per pair plus one confirm call per proposed
-                      write, and the only shape a capture can arm
+                      write, and the shipped default shape
                       (``TORTOISE_S3_DISPATCH_ESCALATE`` alone — ON by default since
                       `#15629`, `=0` disarms it — arms this slot and NO decider,
                       because the decider is gated by ``TORTOISE_S3_DISPATCH_JEV``).
-``--mechanism jev+llm`` Jev as ``decider``, the chat model as ``escalate`` — the
-                      full ladder.
+``--mechanism jev+llm`` Jev as Stage-1 ``decider`` (1-shot NLI), the chat model as
+                      Stage-2 confirm / fallback ``escalate`` — the full cascaded
+                      ladder (``#15834``).
 ===================  ==========================================================
 
 ⛔ **A mechanism that needs a credential and has none EXITS NON-ZERO with the
@@ -194,10 +190,11 @@ class _Meter:
 
     def __init__(self) -> None:
         self.decider_stats: dict = {
-            "calls": 0, "attempted": 0, "failed": 0, "error": None,
-            "cost_usd": 0.0, "cost_reported": False, "calls_without_cost": 0,
-            "input_tokens": 0, "output_tokens": 0, "models": set(),
-            "providers": set(),
+            "calls": 0, "confirm_calls": 0, "attempted": 0, "failed": 0,
+            "error": None, "cost_usd": 0.0, "cost_reported": False,
+            "calls_without_cost": 0, "input_tokens": 0, "output_tokens": 0,
+            "models": set(), "providers": set(),
+            "unnamed_model": 0, "unnamed_provider": 0,
         }
         # The escalate / Stage-2 confirm rung writes into THIS dict directly.
         self.escalate_stats: dict = {
@@ -216,11 +213,14 @@ class _Meter:
         unavail = int(stats.get("unavailable") or 0)
         failed = int(stats.get("failed") or 0) + unavail
         attempted = max(int(stats.get("attempted") or 0) + unavail, calls + failed)
+        in_tok = int(stats.get("input_tokens") or 0)
+        out_tok = int(stats.get("output_tokens") or 0)
         ds["calls"] += calls
+        ds["confirm_calls"] += int(stats.get("confirm_calls") or 0)
         ds["attempted"] += attempted
         ds["failed"] += failed
-        ds["input_tokens"] += int(stats.get("input_tokens") or 0)
-        ds["output_tokens"] += int(stats.get("output_tokens") or 0)
+        ds["input_tokens"] += in_tok
+        ds["output_tokens"] += out_tok
         charge = stats.get("cost_usd")
         if charge or stats.get("cost_reported"):
             ds["cost_usd"] += float(charge or 0.0)
@@ -230,15 +230,22 @@ class _Meter:
         if stats.get("calls_without_cost") is not None and (charge or stats.get("cost_reported")):
             ds["calls_without_cost"] += int(stats.get("calls_without_cost") or 0)
         ds["error"] = stats.get("error") or ds["error"]
+        spent_tokens = bool(in_tok or out_tok)
         served = stats.get("model_served") or stats.get("model")
         if isinstance(served, (list, tuple)):
-            for ver in served:
-                if ver:
-                    ds["models"].add(str(ver))
+            named = [str(ver) for ver in served if ver]
+            for ver in named:
+                ds["models"].add(ver)
+            if spent_tokens and not named:
+                ds["unnamed_model"] += 1
         elif served:
             ds["models"].add(str(served))
+        elif spent_tokens:
+            ds["unnamed_model"] += 1
         if stats.get("provider"):
             ds["providers"].add(str(stats["provider"]))
+        elif spent_tokens:
+            ds["unnamed_provider"] += 1
 
     def wrap(self, decider):
         """A decider that meters whatever the mechanism says it spent."""
@@ -271,13 +278,25 @@ class _Meter:
             + int(es.get("calls_without_cost") or 0)
         )
         models = set(ds["models"])
+        unnamed_model = int(ds.get("unnamed_model") or 0)
+        unnamed_provider = int(ds.get("unnamed_provider") or 0)
+        es_spent = bool(int(es.get("input_tokens") or 0)
+                        or int(es.get("output_tokens") or 0))
         if es.get("model"):
             models.add(str(es["model"]))
+        elif es_spent:
+            unnamed_model += 1
         providers = set(ds["providers"])
         if es.get("provider"):
             providers.add(str(es["provider"]))
-        single_model = next(iter(models)) if len(models) == 1 else None
-        single_provider = next(iter(providers)) if len(providers) == 1 else None
+        elif es_spent:
+            unnamed_provider += 1
+        single_model = (
+            next(iter(models)) if len(models) == 1 and not unnamed_model else None
+        )
+        single_provider = (
+            next(iter(providers)) if len(providers) == 1 and not unnamed_provider else None
+        )
 
         # Only price tokens when a single model served across both rungs so a
         # two-model cascade (`jev+llm`) never prices Jev tokens at the chat rate.
@@ -302,7 +321,7 @@ class _Meter:
             "calls": calls,
             "decider_calls": int(ds["calls"]),
             "escalate_calls": int(es["calls"]),
-            "confirm_calls": int(es.get("confirm_calls") or 0),
+            "confirm_calls": int(ds["confirm_calls"]) + int(es.get("confirm_calls") or 0),
             "attempted": attempted,
             "failed": failed,
             "error": es.get("error") or ds.get("error"),

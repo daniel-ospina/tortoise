@@ -1138,25 +1138,49 @@ _NLI_CRITERIA: dict[str, str] = {
 
 
 def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
-    """Normalise an NLI pair to one line while preserving the trailing ``Provenance:`` line.
+    """Normalise an NLI pair to one line while preserving A, B, and ``Provenance:``.
 
-    A naive ``_one_line(text, limit)`` chops from the right, so a long A/B pair
-    could silently discard the ``Provenance:`` line that tells the model whether
-    both statements share a source. When truncation is needed and a provenance
-    tail is present, trim the statement body first so the provenance instruction
-    survives intact.
+    A naive ``_one_line(text, limit)`` chops from the right, so a long Statement A
+    could silently discard all of Statement B and/or the trailing ``Provenance:``
+    line. When truncation is needed:
+
+    1. Reserve the trailing ``Provenance:`` line (when present and shorter than
+       ``limit``) so source identity survives intact.
+    2. Budget the remaining body across ``A:`` and ``B:`` — half each, lending any
+       unused slack from the shorter statement to the longer one — so neither side
+       is obliterated when the other is long (``#15834``).
     """
     marker = "Provenance:"
     flat = " ".join(str(text or "").split())
     if len(flat) <= limit:
         return flat
     idx = flat.rfind(marker)
-    if idx > 0:
+    tail = ""
+    body = flat
+    if idx > 0 and len(flat[idx:]) + 4 < limit:
         tail = flat[idx:]
-        if len(tail) + 4 < limit:
-            body_limit = limit - len(tail) - 1
-            return flat[:body_limit].rstrip() + " " + tail
-    return flat[:limit]
+        body = flat[:idx].rstrip()
+    body_limit = (limit - len(tail) - 1) if tail else limit
+    if len(body) > body_limit:
+        b_idx = body.find(" B: ")
+        if b_idx > 0 and body_limit >= 12:
+            part_a = body[:b_idx].rstrip()
+            part_b = body[b_idx + 1:]  # starts with "B: ..."
+            avail = body_limit - 1  # space between A and B
+            half = avail // 2
+            if len(part_a) <= half:
+                cap_a = len(part_a)
+                cap_b = avail - cap_a
+            elif len(part_b) <= avail - half:
+                cap_b = len(part_b)
+                cap_a = avail - cap_b
+            else:
+                cap_a = half
+                cap_b = avail - cap_a
+            body = part_a[:cap_a].rstrip() + " " + part_b[:cap_b].rstrip()
+        else:
+            body = body[:body_limit].rstrip()
+    return (body + " " + tail) if tail else body[:limit]
 
 
 def nli_choose(
@@ -1304,13 +1328,22 @@ def dispatch_decider(
             "schema_rejects": list(nli_stats.get("schema_rejects") or ()) + list(other_stats.get("schema_rejects") or ()),
             "skipped_no_offer": int(nli_stats.get("skipped_no_offer") or 0) + int(other_stats.get("skipped_no_offer") or 0),
         }
+        unnamed_served = False
         for sub in (nli_stats, other_stats):
             served = sub.get("model_served")
+            spent = bool(int(sub.get("calls") or 0) or float(sub.get("input_tokens") or 0.0))
             if isinstance(served, list):
-                for ver in served:
+                named = [ver for ver in served if ver]
+                for ver in named:
                     _record_served(merged_stats, ver)
+                if spent and not named:
+                    unnamed_served = True
             elif served:
                 _record_served(merged_stats, str(served))
+            elif spent:
+                unnamed_served = True
+        if unnamed_served:
+            merged_stats["model_served"] = None
         return {**nli_assign, **other_assign}, merged_stats
 
     decide.confirms_on_write = False  # type: ignore[attr-defined]

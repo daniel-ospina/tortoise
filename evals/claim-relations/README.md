@@ -269,9 +269,9 @@ shipped jev (classify_decider 2-of-3, unconf.)    40/83 48%   17/17     0/11    
 jev NLI-prompted 2-of-3 (unconfirmed ablation)    59/83 71%   17/17    11/11      24/55 44%     0       234          0    54.3 s
 jev NLI-prompted 1-shot (unconfirmed ablation)    60/83 72%   17/17    11/11      23/55 42%     0        78          0    19.4 s
 jev NLI-prompted batched (bs=5..40, unconf.)      67-72/83    16-17/17 11/11      11-16/55      0      2-16          0   0.8-3.8 s
-Arm 1: shipped jev 2-of-3 + Stage-2 confirm       67/83 80%   17/17    11/11      16/55 29%     1       234         54   197.4 s
-Arm 2: jev NLI 1-shot + Stage-2 confirm (#15834)  68/83 81%   17/17    11/11      15/55 27%     0        78         47   130.7 s
-Arm 3: pure llm-escalate (same confirm model)     68/83 81%   16/17    11/11      14/55 25%     0         0        119   404.4 s
+Arm 1: shipped jev 2-of-3 + Stage-2 confirm       67/83 81%   17/17    11/11      16/55 29%     1       234         54   197.4 s
+Arm 2: jev NLI 1-shot + Stage-2 confirm (#15834)  68/83 82%   17/17    11/11      15/55 27%     0        78         47   130.7 s
+Arm 3: pure llm-escalate (same confirm model)     68/83 82%   16/17    11/11      14/55 25%     0         0        119   404.4 s
 ```
 
 ⛔ **What this matrix settles (`#15834`):**
@@ -375,8 +375,9 @@ the model states the RIGHT direction is still prompt credit, and THAT is what th
 measures (absent 12/12 across both post-`#15835` measurement rounds). A lane that reads "closed
 by a CODE gate" as "the class cannot recur" would retire the measurement and lose the early
 warning. `#15834` (the jev rung's missing
-Stage-2 confirm) is untouched here
-and none of these alarms comes from that rung.
+Stage-2 confirm) is now closed by routing mutating Jev proposals through Stage-2 confirm
+(or holding them fail-closed when no confirm model is wired); none of the `llm-escalate`
+alarms above comes from that rung.
 
 The false alarms, BY CLASS — the UNION over the runs on this box, because naming them
 "report-vs-world and its neighbours" hid the one that matters. ⛔ **The SET moves between

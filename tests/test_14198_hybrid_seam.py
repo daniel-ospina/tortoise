@@ -2517,7 +2517,7 @@ class TestDeciderRungStage2Confirm15834:
         assert out_cross["nand"][0].get("provenance_downgraded") is True
         assert not out_cross["supersede_pairs"]
 
-        # 6. Unparseable Stage-2 fails closed to `held` (no fallthrough to Stage-1).
+        # 6. Unparseable or raising Stage-2 fails closed to `held` (no fallthrough).
         m_bad = FakeModel(["not valid format", "contradiction"])
         out_bad = dispatch_connections(
             pair,
@@ -2527,6 +2527,20 @@ class TestDeciderRungStage2Confirm15834:
         assert out_bad["nand"][0]["verdict"] == "held"
         assert out_bad["nand"][0]["choice"].get("confirm_held") is True
         assert len(m_bad.calls) == 1, "must not fall through to escalate after confirm hold"
+
+        def boom_confirm(_iid, _txt, _off, _proposed):
+            raise RuntimeError("confirm backend down")
+
+        esc_after_boom: list[dict] = []
+        out_boom = dispatch_connections(
+            pair,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("contradiction", [])),
+            escalate=stub_label("contradiction", calls=esc_after_boom),
+            confirm=boom_confirm)
+        assert out_boom["nand"][0]["verdict"] == "held"
+        assert "RuntimeError" in str(out_boom["nand"][0]["choice"].get("confirm_error"))
+        assert esc_after_boom == [], "confirm exception must fail closed, never fall through"
 
         # 7. Per-capture ceiling bounds Stage-2 confirm calls too (both via
         # `escalate.confirm_write` and explicit `confirm=`), failing closed on overflow.
@@ -2555,6 +2569,20 @@ class TestDeciderRungStage2Confirm15834:
         assert confirm_calls == MAX_ESCALATE_CALLS_PER_CAPTURE
         assert out_cap["stats"]["escalate_budget_exhausted"] is True
         assert any(v["verdict"] == "held" for v in out_cap["nand"])
+
+        # Same ceiling via production `escalate=as_escalate(...)` (`confirm_write`).
+        m_cap = FakeModel(
+            ["REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction"]
+            * (MAX_ESCALATE_CALLS_PER_CAPTURE + 10)
+        )
+        out_esc_cap = dispatch_connections(
+            many_batch,
+            decider=s2_decision_seam.dispatch_decider(
+                transport=self._jev_transport("contradiction", [])),
+            escalate=llm_choice.as_escalate(model=m_cap))
+        assert len(m_cap.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert out_esc_cap["stats"]["escalate_budget_exhausted"] is True
+        assert any(v["verdict"] == "held" for v in out_esc_cap["nand"])
 
     def test_self_confirming_as_decider_and_direct_confirm_and_seam_guards(
             self) -> None:
@@ -2625,19 +2653,27 @@ class TestDeciderRungStage2Confirm15834:
         assert assign == {"nli:0-1": "contradiction", "part_of:x": "Alpha"}, assign
         assert st["calls"] == 2 and st["model_served"] == "jev-1.14.0"
         nli_payload = seen[0]
-        assert prov in nli_payload["state"][0]["text"], (
-            "Provenance tail was truncated on long NLI pair")
+        sent_nli = nli_payload["state"][0]["text"]
+        assert len(sent_nli) <= s2_decision_seam.NLI_ITEM_MAX
+        assert prov in sent_nli, "Provenance tail was truncated on long NLI pair"
+        assert "B:" in sent_nli and "beta" in sent_nli, (
+            "Statement B was obliterated when Statement A was long")
+        assert "A:" in sent_nli and "alpha" in sent_nli
         nli_crit = nli_payload["questions"]["rel_c0"]["criteria"]
         assert "supersedes" in nli_crit and len(nli_crit["supersedes"]) > len("supersedes")
         assert "kind_c0" in seen[1]["questions"], "non-NLI item must still use classify_tail"
 
     def test_eval_meter_and_extractor_arming_guardrails(self, monkeypatch) -> None:
         import importlib.util
+        import json as _json
         from pathlib import Path
 
         from tortoise import extractor_v2, s2_decision_seam
 
-        # 1. `_arm_s3_decider` constructs `dispatch_decider` (NLI 1-shot, unconfirmed).
+        # 1. `_arm_s3_decider` constructs `dispatch_decider` (NLI 1-shot, unconfirmed),
+        # and `extract_session_v2` warns when Jev runs with escalate disabled (and
+        # does NOT emit that warning when Jev is off).
+
         monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
         monkeypatch.setattr(s2_decision_seam, "is_available", lambda: True)
         dec, avail, warns = extractor_v2._arm_s3_decider()
@@ -2645,8 +2681,48 @@ class TestDeciderRungStage2Confirm15834:
         assert getattr(dec, "confirms_on_write", True) is False
         assert getattr(dec, "nli_single_round", False) is True
 
-        # 2. `evals/claim-relations` `_Meter`: preserves flags across `wrap`, refuses
-        # mixed-model pricing and partial reported cost, and refuses a dead confirm rung.
+        embed_one = {
+            "entities": [{"name": "the lease", "kind": "core:workflow"}],
+            "events": [],
+            "points": [{"content": "The lease says 1000.", "pointKind": "statement",
+                        "about_entities": ["the lease"],
+                        "quote": "The lease says 1000."}],
+            "operators": [], "chain_notes": [], "link_before_create": [],
+            "relations": [],
+        }
+
+        class _CaptureModel:
+            route = "mock"
+
+            def complete(self, *, system: str, user: str, max_tokens=None) -> str:
+                if "STORY SUMMARIZER" in system:
+                    return "The lease says 1000."
+                if "ENTITY RESOLUTION" in system:
+                    return _json.dumps({"resolutions": [], "new": ["the lease"]})
+                return _json.dumps(embed_one)
+
+        monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "0")
+        monkeypatch.setattr(
+            s2_decision_seam, "dispatch_decider",
+            lambda **kw: s2_decision_seam.classify_decider(
+                transport=self._jev_transport("neutral", [])))
+        res_jev_only = extractor_v2.extract_session_v2(
+            _CaptureModel(), [{"role": "user", "content": "The lease says 1000."}],
+            session_id="s-15834-warn")
+        assert any("armed without a Stage-2 confirm model" in w
+                   for w in res_jev_only["connection_dispatch"]["warnings"]), (
+            res_jev_only["connection_dispatch"]["warnings"])
+
+        monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+        res_jev_off = extractor_v2.extract_session_v2(
+            _CaptureModel(), [{"role": "user", "content": "The lease says 1000."}],
+            session_id="s-15834-nowarn")
+        assert not any("armed without a Stage-2 confirm model" in w
+                       for w in res_jev_off["connection_dispatch"]["warnings"])
+
+        # 2. `evals/claim-relations` `_Meter`: preserves flags across `wrap`, counts
+        # decider `confirm_calls`, refuses mixed-model/unnamed pricing and partial
+        # reported cost, and refuses a dead confirm rung.
         run_path = (Path(__file__).resolve().parents[1]
                     / "evals" / "claim-relations" / "run.py")
         spec = importlib.util.spec_from_file_location("cr_run_15834", run_path)
@@ -2660,6 +2736,23 @@ class TestDeciderRungStage2Confirm15834:
         assert getattr(wrapped_jev, "confirms_on_write", True) is False
         wrapped_llm = meter.wrap(llm_choice.as_decider(model=FakeModel([])))
         assert getattr(wrapped_llm, "confirms_on_write", False) is True
+
+        # `--mechanism llm` reports `confirm_calls` recorded on the decider rung.
+        llm_meter = cr_run._Meter()
+        llm_meter.absorb({"calls": 6, "confirm_calls": 3, "input_tokens": 300,
+                          "output_tokens": 50, "model": "deepseek-flash",
+                          "provider": "deepseek"})
+        assert llm_meter.summary()["confirm_calls"] == 3
+
+        # Unnamed token-bearing decider rung vetoes single-model pricing.
+        unnamed_meter = cr_run._Meter()
+        unnamed_meter.absorb({"calls": 5, "input_tokens": 5000})  # no model
+        unnamed_meter.escalate_stats["calls"] = 2
+        unnamed_meter.escalate_stats["input_tokens"] = 1000
+        unnamed_meter.escalate_stats["model"] = "deepseek-flash"
+        unnamed_meter.escalate_stats["provider"] = "deepseek"
+        assert unnamed_meter.summary()["cost_model"] is None
+        assert unnamed_meter.summary()["cost_usd_priced"] is None
 
         # Simulate Jev (priced) + DeepSeek confirm (unreported charge, different model).
         meter.absorb({"calls": 78, "input_tokens": 50000, "cost_usd": 0.0021,
