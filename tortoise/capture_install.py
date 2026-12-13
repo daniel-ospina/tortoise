@@ -1115,6 +1115,35 @@ def antigravity_workspace_root(workspace: Path) -> Path:
         hook_install.get_layout("antigravity"), Path(workspace))
 
 
+def _workspace_dir_refusal(harness: str, scope: str | None,
+                           root: str | os.PathLike[str],
+                           home: Path) -> str | None:
+    """Refuse a ``--scope workspace`` whose ``--dir`` IS Antigravity's global root.
+
+    ``--dir`` names a WORKSPACE; ``~/.gemini/config`` is the harness's own
+    ``$HOME``-scoped root, and a reader round-trips it (``hook_install.
+    explicit_dir_root``). A WRITER must not: resolving it to
+    ``~/.gemini/config/.agents`` invents a seam no client reads, and NOT
+    resolving it installs the machine-wide recorder for a user who asked for a
+    repo-only one (#16054 review round 6, P1). Refuse, and name the verb that
+    does what they meant.
+    """
+    if scope != "workspace" or harness != "antigravity":
+        return None
+    try:
+        layout = hook_install.get_layout("antigravity")
+        global_root = hook_install.default_root(layout, home).resolve()
+    except Exception:
+        return None
+    if Path(root).expanduser().resolve() != global_root:
+        return None
+    return (f"--dir {root} is Antigravity's GLOBAL config root "
+            f"({global_root}), not a workspace. `--scope workspace` needs the "
+            "repository directory (`--dir <repo>`, which resolves to "
+            "<repo>/.agents); to write the global seam use `--scope global` "
+            "or omit --dir.")
+
+
 def _scope_refusal(harness: str, scope: str | None) -> str | None:
     """Why ``scope`` cannot be honoured for ``harness``, else ``None``.
 
@@ -4221,6 +4250,11 @@ def install_capture(
     refusal = _scope_refusal(harness, scope)
     if refusal is not None:
         return InstallResult(harness, error=refusal)
+    refusal = _workspace_dir_refusal(
+        harness, scope, root,
+        Path(home) if home is not None else Path.home())
+    if refusal is not None:
+        return InstallResult(harness, error=refusal)
     ag_target_root = (
         antigravity_workspace_root(Path(root))
         if harness == "antigravity" and scope == "workspace"
@@ -5007,6 +5041,10 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
             f"machine (recordable: {', '.join(sorted(RECORD_SEAMS))}). " + hint))
     if scope is not None:
         refusal = _scope_refusal(harness, scope)
+        if refusal is None:
+            refusal = _workspace_dir_refusal(
+                harness, scope, root,
+                Path(home) if home is not None else Path.home())
         if refusal is not None:
             return InstallResult(harness, error=refusal)
     try:

@@ -319,7 +319,7 @@ def resolve_install_root(harness: str,
     if install_dir is not None:
         layout = hook_install.get_layout_optional(harness)
         if layout is not None and layout.workspace_subdir is not None:
-            return hook_install.workspace_scope_root(layout, install_dir)
+            return hook_install.explicit_dir_root(layout, install_dir)
         return Path(install_dir)
     artifact = hook_install.artifact_root(harness, Path(home))
     if artifact is not None:

@@ -1561,6 +1561,27 @@ def test_a_global_seam_is_never_re_rooted_by_the_printed_repair_command(tmp_path
         "an explicit --dir naming the global root was re-rooted into a seam "
         f"the client never reads: {p_explicit.stdout}")
 
+    # …and a WRITER must REFUSE that same path rather than answer it: reading it
+    # as a workspace invented `<global>/.agents`, and reading it as the global
+    # root installed the MACHINE-WIDE recorder for a user who asked for
+    # repo-only (#16054 review round 6).
+    p_write = subprocess.run(
+        [sys.executable, "-m", "tortoise", "record", "on", "--harness",
+         "antigravity", "--scope", "workspace", "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_write.returncode == 1, p_write.stdout + p_write.stderr
+    assert "GLOBAL config root" in p_write.stderr, p_write.stderr
+    assert not (global_root / ".agents").exists()
+    p_install = subprocess.run(
+        [sys.executable, "-m", "tortoise", "install", "antigravity",
+         "--dir", str(global_root)],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert p_install.returncode == 1, p_install.stdout + p_install.stderr
+    assert "GLOBAL config root" in p_install.stderr, p_install.stderr
+    assert not (global_root / ".agents").exists()
+
 
 def test_a_dir_naming_the_seam_itself_is_round_tripped_by_both_halves(tmp_path):
     """#16017: `--dir <repo>/.agents` is the seam, not a workspace one level up.

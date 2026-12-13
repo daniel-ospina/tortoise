@@ -7257,6 +7257,7 @@ def _cmd_install_antigravity(args) -> int:
     claims only what it wrote — never that the client connected.
     """
     from tortoise import antigravity_config as _ag
+    from tortoise import hook_install
     from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
     from tortoise.capture_install import (
         antigravity_workspace_root,
@@ -7281,6 +7282,26 @@ def _cmd_install_antigravity(args) -> int:
     scope = getattr(args, "scope", "both") or "both"
     api_key = getattr(args, "api_key", None)
     rc = 0
+    # ⛔ `--dir` NAMES A WORKSPACE, NEVER ANTIGRAVITY'S OWN CONFIG ROOT. Under a
+    # scope that writes the workspace half, resolving that path as a workspace
+    # wrote `~/.gemini/config/.agents/mcp_config.json` — a file no client reads —
+    # while the hooks half (whose reader DOES round-trip the global root) wrote
+    # the global seam, so one run reported two different roots (#16054 review
+    # round 6, P2). Refused HERE, before either half writes: a later refusal
+    # would still have left the phantom MCP file behind.
+    if scope != "global":
+        _ag_layout = hook_install.get_layout("antigravity")
+        _ag_global_root = hook_install.default_root(_ag_layout, Path.home())
+        if Path(workspace).expanduser().resolve() == _ag_global_root.resolve():
+            print(
+                f"--dir {workspace} is Antigravity's GLOBAL config root "
+                f"({_ag_global_root}), not a workspace. `--scope {scope}` "
+                "writes the workspace half too, and that needs the repository "
+                "directory (`--dir <repo>`, which resolves to <repo>/.agents). "
+                "To write only the global files use `--scope global` (or omit "
+                "--dir).",
+                file=sys.stderr)
+            return 1
 
     if getattr(args, "uninstall", False):
         # Registrations/artifacts first (the recorder), then the tool entry:
@@ -10131,11 +10152,11 @@ def _cmd_hooks(args) -> int:
         default_root,
         detect_artifact_install,
         detect_install,
+        explicit_dir_root,
         get_layout,
         is_manual_fix,
         is_partial_fix,
         upgrade_install,
-        workspace_scope_root,
     )
 
     # `--harness` is implicit for the default (claude) in every hint this
@@ -10207,7 +10228,7 @@ def _cmd_hooks(args) -> int:
             # real `.agents` seam stale — the silent no-capture this command
             # exists to prevent, reported as a success (#16054 review, P1).
             if layout is not None:
-                root = workspace_scope_root(layout, root)
+                root = explicit_dir_root(layout, root)
         else:
             resolved_home = _P.home()
             # A non-shell seam has no layout to resolve a default from: its
