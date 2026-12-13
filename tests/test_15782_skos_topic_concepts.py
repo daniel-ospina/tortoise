@@ -2163,3 +2163,56 @@ def test_record_projection_supersede_cycle_prevention_and_restore_parity(tmp_pat
         assert "cpt_safe_p" in loaded.broader_parents("cpt_s2")
     finally:
         p_rec.close()
+
+
+def test_create_point_resolves_tags_outside_claim_write_lock_and_dreamer_init(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """[P2/P3] _create_point resolves tags outside claim_write_lock; Dreamer init sets _last_topic_consolidation."""
+    import threading
+
+    from tortoise.dedup_service import claim_write_lock
+    from tortoise.sdk import TortoiseSDK, _content_hash
+
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "lock_order.db"),
+        event_log_path=str(tmp_path / "lock_order.jsonl"),
+    )
+    try:
+        # [P3] Dreamer.__init__ initializes _last_topic_consolidation to {} before first dream_all().
+        assert sdk._get_dreamer()._last_topic_consolidation == {}
+
+        content = "Claim resolving tags before write lock"
+        identity = _content_hash(content)
+        graph_name = str(getattr(sdk, "_graph_name", "") or "")
+        orig_resolve = sdk._resolve_tags_for_sync
+        probe = {"calls": 0, "acquired": False, "error": None}
+
+        def _wrapped_resolve(proj, tags, *, allow_llm=True):
+            probe["calls"] += 1
+
+            def _try_acquire() -> None:
+                try:
+                    with claim_write_lock(graph_name, "statement", identity):
+                        probe["acquired"] = True
+                except BaseException as exc:  # pragma: no cover - asserted below
+                    probe["error"] = exc
+
+            t = threading.Thread(target=_try_acquire)
+            t.start()
+            t.join(timeout=2.0)
+            assert not t.is_alive(), "claim_write_lock was held while _resolve_tags_for_sync ran"
+            return orig_resolve(proj, tags, allow_llm=allow_llm)
+
+        monkeypatch.setattr(sdk, "_resolve_tags_for_sync", _wrapped_resolve)
+        pt = sdk._create_point("statement", content, tags=["alpha"])
+        assert probe["calls"] == 1
+        assert probe["error"] is None
+        assert probe["acquired"] is True
+        tagged = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:TAGGED]->(c:Concept {prefLabel:'alpha'}) RETURN count(c)",
+            params={"pid": pt["id"]},
+        ).result_set
+        assert tagged[0][0] == 1
+    finally:
+        sdk.close()

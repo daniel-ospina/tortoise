@@ -239,6 +239,7 @@ class Dreamer:
         # set is stashed here for the caller's dirty-root sweep — without it
         # ``_dream_full`` swept an empty set and the backlog never cleared.
         self._last_affected_claims: set[str] = set()
+        self._last_topic_consolidation: dict = {}
 
     def _snapshot_ep_epoch(self) -> None:
         """Capture the graph's current EP epoch as this pass's world-view."""

@@ -19357,8 +19357,31 @@ class TortoiseSDK:
                 credibility=credibility, claim_class=claim_class, **props)
         _identity = str(
             props.get("id") or props.get("key") or _content_hash(content))
+        _pre_resolved_tags: tuple[dict, list[dict]] | None = None
+        _raw_tags = props.get("tags")
+        if _raw_tags is None and isinstance(props.get("props"), dict):
+            _raw_tags = props["props"].get("tags")
+        if (
+            isinstance(_raw_tags, (list, tuple))
+            and any(
+                isinstance(t, (str, int, float, bool)) and str(t).strip()
+                for t in _raw_tags
+            )
+            and isinstance(kind, str)
+            and isinstance(content, str)
+        ):
+            _refuse_invisible_kind("pointKind", kind, door="create_point")
+            self._refuse_unapproved_kind("pointKind", kind)
+            _pre_resolved_tags = self._resolve_tags_for_sync(
+                self._get_proj(), _raw_tags,
+            )
         with claim_write_lock(
                 str(getattr(self, "_graph_name", "") or ""), kind, _identity):
+            if _pre_resolved_tags is not None:
+                return self._create_point_locked(
+                    kind, content, is_episodic=is_episodic,
+                    credibility=credibility, claim_class=claim_class,
+                    _pre_resolved_tags=_pre_resolved_tags, **props)
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class, **props)
@@ -19367,6 +19390,7 @@ class TortoiseSDK:
                              is_episodic: bool | None = None,
                              credibility: str | int | float | None = None,
                              claim_class: str | None = None,
+                             _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -21057,7 +21081,10 @@ class TortoiseSDK:
         _cp_tags_for_sync = tags
         _cp_committed_skos: list[dict] = []
         if isinstance(tags, (list, tuple)):
-            _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
+            if _pre_resolved_tags is not None:
+                _cp_concept_map, _cp_skos_events = _pre_resolved_tags
+            else:
+                _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
             # #15782 + #13829: journal SKOS events before PointAdded, deferring graph fold
             # until after _cache_denial checks below so cache-denied writes mutate zero graph state.
             _cp_committed_skos, _cp_failed_cids = self._commit_skos_tag_events(
