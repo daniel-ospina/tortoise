@@ -338,3 +338,12 @@ def test_cli_export_exit_codes(tmp_path):
     # 1 on unreachable graph
     res = _run_cli("export", "--db", "docker://localhost:1/", "--output", good)
     assert res.returncode == 1
+    # 1 on an unreachable URI graph reached through `--db` (which the verb's help
+    # advertises) — and the URI's password is NEVER echoed: an error path is what a
+    # user pastes into a bug report (#15704).
+    res = _run_cli(
+        "export", "--db", "docker://:sup3r-secret-pw@127.0.0.1:1/zz", "--output", good,
+    )
+    assert res.returncode == 1
+    assert "cannot open graph" in res.stderr
+    assert "sup3r-secret-pw" not in res.stdout + res.stderr

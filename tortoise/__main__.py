@@ -15857,12 +15857,29 @@ def _cmd_export(args) -> int:
         try:
             conn = open_record_for_read()
         except Exception as e:
-            print(f"Error: cannot open Postgres record: {e}", file=sys.stderr)
+            # ⛔ The record DSN carries a password and a driver's error text often
+            # quotes it. The shared predicate the rest of this CLI uses is
+            # `_redact_db_value`, NOT a second, narrower one (#2987).
+            print(
+                "Error: cannot open Postgres record: "
+                + _redact_db_value(f"{e}", _os.environ.get("TORTOISE_RECORD_DSN")),
+                file=sys.stderr,
+            )
             return 1
         source_surface = "postgres_record"
     else:
         try:
-            target = _resolve_db_target(args.db)
+            # ⛔ `_resolve_db_target` hands an explicit value to
+            # `resolve_db_path`, which REFUSES a URI ("route it through
+            # FalkorProjection.from_uri() instead") — so `--db docker://…`, which
+            # this verb's own help advertises, could never reach a URI graph. A
+            # URI-shaped `--db` is therefore taken VERBATIM here and the embedded
+            # path stays the resolver's job (the routing #715 made one choke-point).
+            target = (
+                args.db
+                if (args.db and is_db_uri(args.db))
+                else _resolve_db_target(args.db)
+            )
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
@@ -15875,7 +15892,19 @@ def _cmd_export(args) -> int:
                 else FalkorProjection(resolve_db_path(target))
             )
         except Exception as e:
-            print(f"Error: cannot open graph {target!r}: {e}", file=sys.stderr)
+            # ⛔ The target is a CONNECTION string and may carry a password
+            # (`docker://:pw@host:port/db`); the driver's own text often quotes it
+            # too. An error path is what a user pastes into a bug report, so it is
+            # the LAST place a credential may appear (CodeQL
+            # py/clear-text-logging-sensitive-data). `_redact_db_value` is this
+            # CLI's ONE predicate for that cut.
+            detail = _redact_db_value(
+                f"cannot open graph {target!r}: {e}",
+                target,
+                _os.environ.get("TORTOISE_DB_URI"),
+                _os.environ.get("TORTOISE_DB_PATH"),
+            )
+            print(f"Error: {detail}", file=sys.stderr)
             return 1
         source_surface = "selfhost" if is_uri else "embedded"
 
@@ -15903,7 +15932,17 @@ def _cmd_export(args) -> int:
             proj=proj,
         )
     except Exception as e:
-        print(f"Error: graph dump failed: {e}", file=sys.stderr)
+        print(
+            "Error: graph dump failed: "
+            + _redact_db_value(
+                f"{e}",
+                target if not use_record else None,
+                _os.environ.get("TORTOISE_DB_URI"),
+                _os.environ.get("TORTOISE_DB_PATH"),
+                _os.environ.get("TORTOISE_RECORD_DSN"),
+            ),
+            file=sys.stderr,
+        )
         if proj is not None:
             proj.close()
         if conn is not None:
