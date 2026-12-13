@@ -1244,11 +1244,13 @@ def test_a_truthy_string_is_not_a_delivery_and_nan_is_not_a_balance():
     check (Decimal accepts it) and produced a page reading "USD NaN". Both are
     field-level corruption in a state object that parses.
     """
+    # (a) `sent: "no"` on a REAL latched tier: the string is the opposite of
+    # delivered, so the owed page must still go out.
     storage = _memory_storage()
     storage.upload(pb.state_key("deepseek"), json.dumps({
         "provider": "deepseek", "currency": "USD", "episode": 1,
         "tiers": {
-            "warn_100": {"latched": True, "initial_balance": "NaN",
+            "warn_100": {"latched": True, "initial_balance": "90",
                          "channels": {"telegram": {"sent": "no", "attempts": 3},
                                       "email": {"sent": "no", "attempts": 3}}},
         },
@@ -1258,7 +1260,24 @@ def test_a_truthy_string_is_not_a_delivery_and_nan_is_not_a_balance():
                       telegram=recorder.telegram, email=recorder.email).run()
     assert result.summary["channels"]["telegram"] == "sent", (
         'sent: "no" was read as delivered — the owed page was suppressed')
-    assert "NaN" not in recorder.calls[0][1]
+
+    # (b) a non-finite frozen reading must never reach the body (latched or not).
+    for latched in (True, False):
+        storage = _memory_storage()
+        storage.upload(pb.state_key("deepseek"), json.dumps({
+            "provider": "deepseek", "currency": "USD", "episode": 1,
+            "tiers": {"warn_100": {"latched": latched, "initial_balance": "NaN",
+                                   "channels": {"telegram": {"sent": False,
+                                                             "attempts": 3},
+                                                "email": {"sent": False,
+                                                          "attempts": 3}}}},
+        }).encode())
+        recorder = _Recorder()
+        result = _monitor(reading=_balance(90), storage=storage,
+                          telegram=recorder.telegram, email=recorder.email).run()
+        assert result.summary["tier"] == "warn_100"
+        assert all("NaN" not in call[1] for call in recorder.calls
+                   if call[0] == "telegram")
 
 
 def test_a_never_latched_tier_is_cleared_when_the_balance_recovers():
