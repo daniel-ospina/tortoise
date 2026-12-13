@@ -1,4 +1,4 @@
-"""Out-of-band DeepSeek credit-balance monitor (#16025).
+"""Out-of-band provider balance monitor (#16025, #16060).
 
 WHY THIS EXISTS
 ---------------
@@ -9,6 +9,28 @@ This module is the missing pre-depletion observer — it polls
 ``GET https://api.deepseek.com/user/balance`` and pages an operator over BOTH
 channels the fleet already has (Telegram, and Resend email) as the remaining
 balance crosses descending tiers.
+
+THE SECOND PROVIDER — THE BACKUP KEY (#16060)
+---------------------------------------------
+DeepSeek is not the only way hosted traffic can run dry: OpenRouter is the
+automatic backup when DeepSeek refuses on billing exhaustion (#16050), and its
+own key carries a key-level allowance. So ``--provider openrouter`` polls
+``GET https://openrouter.ai/api/v1/key`` with the EXISTING inference key — no
+management credential, and account-wide credits are deliberately out of scope
+(owner decision, 2026-12-13). The tiers are the same $100 warning / $50 urgent /
+$0 critical LINE, but they measure **remaining key allowance** (``limit_remaining``)
+and the pages say so, because that figure is not the prepaid account balance.
+Everything else — the ratchet, the channel retries, the private state object, the
+idempotency keys, the drill — is the same monitor with ``provider`` threaded
+through, and each provider gets its own ``ops/provider-balance/<provider>.json``
+so neither poll can read, suppress or re-arm the other's memory.
+
+An UNLIMITED key (``limit`` and ``limit_remaining`` both null) is HEALTHY: it never
+breaches a tier, is reported as ``unlimited`` in the public summary, and pages
+nothing. A finite ``limit`` with a null ``limit_remaining`` is the opposite — an
+inconsistent body whose cap is missing — and is refused loudly rather than read as
+"unlimited", because disarming the monitor is the one outcome the owner decision
+rules out.
 
 WHERE IT RUNS (and why not in the app)
 --------------------------------------
@@ -24,8 +46,8 @@ WHAT IS DELIBERATELY *NOT* HERE
   ``python3 -m tortoise.provider_balance`` on a stock GitHub runner, so the only
   imports are the standard library plus three dependency-free ``tortoise``
   modules (``security``, ``env_truthy``, ``telegram_push``).
-* No incident KIND: the state lives in a private R2 object
-  (``ops/provider-balance/deepseek.json``) that no other writer touches. A
+* No incident KIND: the state lives in a private R2 object per provider
+  (``ops/provider-balance/<provider>.json``), each with exactly one writer. A
   threshold crossing is an operator page, not a durable GitHub incident — and the
   public-repo incident body would publish our balance history.
 * No spend policy. The tier values are WARNINGS, never refusals; nothing here can
@@ -63,7 +85,7 @@ EVERY FAILURE MODE IS LOUD
 A monitor that silently skips is worse than none: it converts "we do not know" into
 "we checked". So:
 
-* a DeepSeek fetch/parse failure increments a persisted ``consecutive_failures``
+* a provider fetch/parse failure increments a persisted ``consecutive_failures``
   and, at 3 (or immediately on 401/403 or a missing key) + a 6 h cooldown, pages
   the same two channels; it always exits non-zero and auto-clears on recovery;
 * an R2 outage is NEVER read as empty state (that would re-page every tier from
@@ -144,6 +166,14 @@ DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 STATE_KEY_TEMPLATE = "ops/provider-balance/{provider}.json"
 
 PROVIDER_DEEPSEEK = "deepseek"
+PROVIDER_OPENROUTER = "openrouter"
+PROVIDERS: tuple[str, ...] = (PROVIDER_DEEPSEEK, PROVIDER_OPENROUTER)
+
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+#: ``GET /api/v1/key`` reports ``limit``/``limit_remaining`` in USD and carries no
+#: currency field, so a non-USD label cannot be validated against the body — it would
+#: only MISLABEL a dollar figure on an operator page (R1: incorrect units).
+OPENROUTER_CURRENCY = "USD"
 
 TIER_CRITICAL = "critical_0"
 TIER_URGENT = "urgent_50"
@@ -167,7 +197,8 @@ MAX_CHANNEL_ATTEMPTS = 6
 #: not a retry loop.
 ABANDONED_REPROBE_EVERY = MAX_CHANNEL_ATTEMPTS
 
-#: Consecutive DeepSeek failures before the monitor pages about ITSELF being blind.
+#: Consecutive provider fetch failures before the monitor pages about ITSELF being
+#: blind (provider-generic: the OpenRouter poll relies on the same threshold).
 FAILURE_ALERT_THRESHOLD = 3
 #: Minimum gap between two monitor-error pages.
 MONITOR_ERROR_COOLDOWN_S = 6 * 60 * 60
@@ -177,6 +208,7 @@ MONITOR_ERROR_COOLDOWN_S = 6 * 60 * 60
 #: publication.
 SECRET_ENV_NAMES: tuple[str, ...] = (
     "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
     "RESEND_API_KEY",
     "RESEND_FROM_EMAIL",
     "BILLING_FROM_EMAIL",
@@ -194,7 +226,34 @@ THRESHOLD_URGENT_ENV = "DEEPSEEK_THRESHOLD_URGENT_USD"
 THRESHOLD_CRITICAL_ENV = "DEEPSEEK_THRESHOLD_CRITICAL_USD"
 HYSTERESIS_ENV = "DEEPSEEK_REARM_HYSTERESIS_USD"
 CURRENCY_ENV = "DEEPSEEK_BALANCE_CURRENCY"
+OPENROUTER_THRESHOLD_WARN_ENV = "OPENROUTER_THRESHOLD_WARN_USD"
+OPENROUTER_THRESHOLD_URGENT_ENV = "OPENROUTER_THRESHOLD_URGENT_USD"
+OPENROUTER_THRESHOLD_CRITICAL_ENV = "OPENROUTER_THRESHOLD_CRITICAL_USD"
+OPENROUTER_HYSTERESIS_ENV = "OPENROUTER_REARM_HYSTERESIS_USD"
+OPENROUTER_CURRENCY_ENV = "OPENROUTER_BALANCE_CURRENCY"
 DRY_RUN_ENV = "PROVIDER_BALANCE_DRY_RUN"
+
+#: ONE table from provider to its threshold knobs, so a provider cannot be
+#: half-plumbed: the CLI selects the provider and the env names together. The
+#: DeepSeek names are the originals (a rename would silently reset a deployment's
+#: configured tiers) and OpenRouter has its own, so tuning one cannot move the
+#: other. Both default to the owner-decided $100/$50/$0 line.
+PROVIDER_THRESHOLD_ENVS: dict[str, dict[str, str]] = {
+    PROVIDER_DEEPSEEK: {
+        "warn": THRESHOLD_WARN_ENV,
+        "urgent": THRESHOLD_URGENT_ENV,
+        "critical": THRESHOLD_CRITICAL_ENV,
+        "hysteresis": HYSTERESIS_ENV,
+        "currency": CURRENCY_ENV,
+    },
+    PROVIDER_OPENROUTER: {
+        "warn": OPENROUTER_THRESHOLD_WARN_ENV,
+        "urgent": OPENROUTER_THRESHOLD_URGENT_ENV,
+        "critical": OPENROUTER_THRESHOLD_CRITICAL_ENV,
+        "hysteresis": OPENROUTER_HYSTERESIS_ENV,
+        "currency": OPENROUTER_CURRENCY_ENV,
+    },
+}
 
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
@@ -260,10 +319,13 @@ def _scrub_env() -> Mapping[str, str]:
     mapping — the process environment is never mutated.
     """
     env: dict[str, str] = dict(os.environ)
-    raw = (env.get("BILLING_NOTIFY_TO") or "").strip()
-    for index, address in enumerate(part.strip() for part in raw.split(",")):
-        if address:
-            env[f"_BILLING_NOTIFY_TO_{index}"] = address
+    # ONE enumeration with `_scrub_names` (`_split_recipients` drops blank slots).
+    # Enumerating the RAW split here instead made a doubled comma shift every later
+    # synthetic name, so the address under `_BILLING_NOTIFY_TO_2` was never read by
+    # the redactor while the same list still sent mail — a scrub that looks whole.
+    for index, address in enumerate(
+            _split_recipients(env.get("BILLING_NOTIFY_TO") or "")):
+        env[f"_BILLING_NOTIFY_TO_{index}"] = address
     return env
 
 
@@ -345,20 +407,29 @@ class Thresholds:
         raise ConfigurationError(f"unknown tier: {tier!r}")
 
     @classmethod
-    def from_env(cls) -> Thresholds:
-        currency = (_env_text(CURRENCY_ENV, "USD")).upper()
+    def from_env(cls, provider: str = PROVIDER_DEEPSEEK) -> Thresholds:
+        names = PROVIDER_THRESHOLD_ENVS.get(provider)
+        if names is None:
+            raise ConfigurationError(f"unknown provider: {provider!r}")
+        currency = (_env_text(names["currency"], "USD")).upper()
+        if provider == PROVIDER_OPENROUTER and currency != OPENROUTER_CURRENCY:
+            raise ConfigurationError(
+                f"{names['currency']}={currency!r} is not usable: the OpenRouter key "
+                f"endpoint reports USD only, so a non-USD label would mislabel the "
+                f"reading (expected {OPENROUTER_CURRENCY!r})")
         return cls(
-            warn=_to_decimal(_env_text(THRESHOLD_WARN_ENV, "100"), THRESHOLD_WARN_ENV),
-            urgent=_to_decimal(_env_text(THRESHOLD_URGENT_ENV, "50"),
-                              THRESHOLD_URGENT_ENV),
-            critical=_to_decimal(_env_text(THRESHOLD_CRITICAL_ENV, "0"),
-                                THRESHOLD_CRITICAL_ENV),
-            hysteresis=_to_decimal(_env_text(HYSTERESIS_ENV, "5"), HYSTERESIS_ENV),
+            warn=_to_decimal(_env_text(names["warn"], "100"), names["warn"]),
+            urgent=_to_decimal(_env_text(names["urgent"], "50"),
+                              names["urgent"]),
+            critical=_to_decimal(_env_text(names["critical"], "0"),
+                                names["critical"]),
+            hysteresis=_to_decimal(_env_text(names["hysteresis"], "5"),
+                                   names["hysteresis"]),
             currency=currency,
         )
 
 
-# ── DeepSeek balance ─────────────────────────────────────────────────────────
+# ── provider readings (shared transport; DeepSeek and OpenRouter) ───────────
 
 
 @dataclasses.dataclass(frozen=True)
@@ -371,6 +442,19 @@ class ProviderBalance:
     #: ``False`` means the provider itself says it cannot serve (exhausted). It is
     #: AUTHORITATIVE — the critical tier fires on it whatever the balance rows say.
     is_available: bool
+    #: The provider reports NO cap at all (OpenRouter: ``limit`` and
+    #: ``limit_remaining`` both null). ``total_balance`` is then a placeholder, not
+    #: a reading — :func:`tier_breached` short-circuits so an unlimited key can
+    #: never fire a false low-allowance page, while :func:`tier_rearmed` clears
+    #: every latch (an uncapped key is not inside any tier, so a stale latch from
+    #: a previous capped life must not survive into the next descent).
+    unlimited: bool = False
+    #: The key's own maximum allowance, when it reports one (OpenRouter's
+    #: ``data.limit``). A capped quantity cannot recover past this ceiling, so a
+    #: re-arm cushion that reaches beyond it would never be met — see
+    #: :func:`tier_rearmed`. ``None`` means "no cap known" (DeepSeek's shape, and an
+    #: unlimited key), where the plain ``threshold + hysteresis`` rule applies.
+    allowance_cap: Decimal | None = None
 
 
 def _balance_amount(raw: object, currency: str) -> Decimal:
@@ -445,6 +529,53 @@ def parse_balance_payload(payload: object, *, provider: str = PROVIDER_DEEPSEEK,
         "currencies")
 
 
+class BalanceFetcher(Protocol):
+    """One provider read. The monitor needs only this."""
+
+    def fetch(self) -> ProviderBalance: ...
+
+
+def _get_json(url: str, api_key: str, *, credential: str, label: str,
+              timeout: float) -> object:
+    """Authenticated GET → parsed JSON, with ONE failure taxonomy.
+
+    Both providers share this so a 401 pages IMMEDIATELY as a credential problem
+    (no streak can fix a revoked key) and a timeout stays transient — a second copy
+    of the classification is how one leg starts treating a refusal as a flake.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        raise BalanceAuthError(
+            f"{credential} is not set — the {label} cannot be read")
+    request = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {key}",
+        "User-Agent": RESEND_USER_AGENT,
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:  # FIRST: it is also a URLError
+        detail = ""
+        with exc, contextlib.suppress(Exception):
+            detail = exc.read()[:200].decode("utf-8", "replace")
+        if exc.code in (401, 403):
+            raise BalanceAuthError(
+                f"{label} endpoint refused the credential (HTTP {exc.code}); "
+                f"{credential} is missing, revoked or lacks the required scope "
+                f"({detail})") from exc
+        raise BalanceFetchError(
+            f"{label} endpoint answered HTTP {exc.code} ({detail})") from exc
+    except (urllib.error.URLError, TimeoutError, OSError,
+            http.client.HTTPException) as exc:
+        raise BalanceFetchError(f"{label} endpoint unreachable: {exc}") from exc
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except ValueError as exc:
+        raise BalanceFetchError(
+            f"{label} endpoint returned a non-JSON body ({exc})") from exc
+
+
 class DeepSeekBalanceFetcher:
     """``GET /user/balance`` over stdlib urllib (no third-party client)."""
 
@@ -456,37 +587,104 @@ class DeepSeekBalanceFetcher:
         self._currency = currency
 
     def fetch(self) -> ProviderBalance:
-        if not self._api_key:
-            raise BalanceAuthError(
-                "DEEPSEEK_API_KEY is not set — the balance cannot be read")
-        request = urllib.request.Request(self._url, headers={
-            "Authorization": f"Bearer {self._api_key}",
-            "User-Agent": RESEND_USER_AGENT,
-            "Accept": "application/json",
-        })
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                raw = response.read()
-        except urllib.error.HTTPError as exc:  # FIRST: it is also a URLError
-            detail = ""
-            with exc, contextlib.suppress(Exception):
-                detail = exc.read()[:200].decode("utf-8", "replace")
-            if exc.code in (401, 403):
-                raise BalanceAuthError(
-                    f"balance endpoint refused the credential (HTTP {exc.code}); "
-                    "DEEPSEEK_API_KEY is missing, revoked or lacks balance scope "
-                    f"({detail})") from exc
-            raise BalanceFetchError(
-                f"balance endpoint answered HTTP {exc.code} ({detail})") from exc
-        except (urllib.error.URLError, TimeoutError, OSError,
-                http.client.HTTPException) as exc:
-            raise BalanceFetchError(f"balance endpoint unreachable: {exc}") from exc
-        try:
-            payload = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError as exc:
-            raise BalanceFetchError(
-                f"balance endpoint returned a non-JSON body ({exc})") from exc
+        payload = _get_json(self._url, self._api_key,
+                            credential="DEEPSEEK_API_KEY", label="balance",
+                            timeout=self._timeout)
         return parse_balance_payload(payload, currency=self._currency)
+
+
+#: Sentinel distinguishing an ABSENT field from a documented explicit ``null``:
+#: `data: {}` must not read as "unlimited" (that would silently disarm the monitor).
+_MISSING = object()
+
+
+def _openrouter_amount(raw: object, field: str) -> Decimal:
+    """One USD number from the key body — a JSON number, refused if unusable."""
+    if isinstance(raw, bool):
+        raise BalanceFetchError(f"data.{field} is a boolean, not a number")
+    try:
+        parsed = Decimal(str(raw).strip())
+    except (decimal.InvalidOperation, ValueError, ArithmeticError) as exc:
+        raise BalanceFetchError(
+            f"data.{field} is not a decimal: {raw!r}") from exc
+    if not parsed.is_finite():
+        raise BalanceFetchError(f"data.{field} is not finite: {raw!r}")
+    return parsed
+
+
+def parse_openrouter_key_payload(payload: object, *,
+                                 provider: str = PROVIDER_OPENROUTER,
+                                 currency: str = "USD") -> ProviderBalance:
+    """Read ``GET /api/v1/key``'s ``data.limit_remaining`` (owner decision #16060).
+
+    The documented shape (verified 2026-12-13) is ``{data: {limit: number | null,
+    limit_remaining: number | null, limit_reset: string | null, ...}}``, where BOTH
+    nulls together mean "unlimited". Four refusals keep the reading honest:
+
+    * an ABSENT ``limit_remaining`` field is not an unlimited key — it is a body we
+      cannot read, and reading it as unlimited would silently disarm the monitor;
+    * a finite ``limit`` with a null ``limit_remaining`` is contradictory, for the
+      same reason (the documented null pair is the only unlimited case);
+    * the MIRROR is refused for the same reason: a finite ``limit_remaining`` with
+      no ``limit`` has no knowable cap, and the cap is what decides when a tier can
+      re-arm (see :func:`tier_rearmed`) — guessing it either disarms the latch for
+      ever or re-pages every poll;
+    * a non-numeric / non-finite / boolean value is refused rather than coerced.
+    """
+    target = currency.strip().upper()
+    if target != OPENROUTER_CURRENCY:
+        raise BalanceFetchError(
+            f"the OpenRouter key payload reports {OPENROUTER_CURRENCY} only; "
+            f"refusing to label its allowance {target!r}")
+    if not isinstance(payload, Mapping):
+        raise BalanceFetchError("key payload is not a JSON object")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise BalanceFetchError("key payload has no data object")
+    limit = data.get("limit", _MISSING)
+    remaining = data.get("limit_remaining", _MISSING)
+    if remaining is _MISSING:
+        raise BalanceFetchError(
+            "key payload has no limit_remaining field — cannot tell the remaining "
+            "allowance")
+    if remaining is None:
+        if limit is not _MISSING and limit is not None:
+            raise BalanceFetchError(
+                "key payload reports a finite limit but a null limit_remaining — "
+                "refusing to read a missing cap as unlimited")
+        return ProviderBalance(provider=provider, currency=target,
+                               total_balance=Decimal("0"), is_available=True,
+                               unlimited=True)
+    if limit is _MISSING or limit is None:
+        # The mirror of the pair above, and refused for the same reason: the cap is
+        # what decides when a tier can RE-ARM (see `tier_rearmed`), so a finite
+        # allowance with no cap is a body whose recovery point cannot be known.
+        # Guessing one either disarms a latch for ever or re-pages every poll.
+        raise BalanceFetchError(
+            "key payload reports a finite limit_remaining but no limit — refusing "
+            "to guess the cap that decides when the tier re-arms")
+    cap = _openrouter_amount(limit, "limit")
+    return ProviderBalance(
+        provider=provider, currency=target,
+        total_balance=_openrouter_amount(remaining, "limit_remaining"),
+        is_available=True, allowance_cap=cap)
+
+
+class OpenRouterBalanceFetcher:
+    """``GET /api/v1/key`` — the EXISTING inference key, no management credential."""
+
+    def __init__(self, api_key: str | None, *, url: str = OPENROUTER_KEY_URL,
+                 timeout: float = 15.0, currency: str = "USD"):
+        self._api_key = (api_key or "").strip()
+        self._url = url
+        self._timeout = timeout
+        self._currency = currency
+
+    def fetch(self) -> ProviderBalance:
+        payload = _get_json(self._url, self._api_key,
+                            credential="OPENROUTER_API_KEY",
+                            label="OpenRouter key", timeout=self._timeout)
+        return parse_openrouter_key_payload(payload, currency=self._currency)
 
 
 # ── R2 state store (stdlib AWS SigV4) ────────────────────────────────────────
@@ -697,6 +895,16 @@ def read_balance_status(storage: StateStore,
         logger.warning("provider balance state is not an object — re-evaluating "
                        "from scratch")
         return None
+    claimed = parsed.get("provider")
+    if isinstance(claimed, str) and claimed.strip() and claimed.strip() != provider:
+        # The key already isolates the objects; this catches a hand-copied, restored
+        # or mis-keyed object. Its latches are another provider's memory, so reading
+        # it as warm state would suppress (or re-arm) a tier here — silently, with a
+        # green run. Cold start is the loud direction: the deepest breach pages.
+        logger.warning("provider balance state at %s names provider %r, not %r — "
+                       "re-evaluating from scratch", state_key(provider), claimed,
+                       provider)
+        return None
     return _sanitise_state(parsed)
 
 
@@ -818,8 +1026,18 @@ def empty_state(provider: str, currency: str) -> dict:
 def tier_breached(tier: str, balance: ProviderBalance,
                   thresholds: Thresholds) -> bool:
     """Is ``balance`` inside ``tier``? Critical also fires on ``is_available=false``."""
+    if tier == TIER_CRITICAL and not balance.is_available:
+        # `is_available` is AUTHORITATIVE and is checked BEFORE `unlimited`: a
+        # reading that says both "no cap" and "cannot serve" still means the
+        # provider will not serve, and suppressing that page would be the silent
+        # skip this module exists to remove.
+        return True
+    if balance.unlimited:
+        # No cap means no allowance to be low on. Reading the placeholder zero as
+        # a balance would page a FALSE critical on a perfectly healthy key.
+        return False
     if tier == TIER_CRITICAL:
-        return (not balance.is_available) or balance.total_balance <= thresholds.critical
+        return balance.total_balance <= thresholds.critical
     return balance.total_balance < thresholds.amount(tier)
 
 
@@ -834,8 +1052,37 @@ def tier_rearmed(tier: str, balance: ProviderBalance,
     a balance that is still inside the cushion as whole again.
     """
     cushion = thresholds.amount(tier) + thresholds.hysteresis
-    if tier == TIER_CRITICAL:
+    if balance.unlimited:
+        # Nothing is inside a tier on an uncapped key, so every latch is re-armed.
+        return True
+    clamped = False
+    if balance.allowance_cap is not None:
+        # A CAPPED allowance cannot recover past its own ceiling. When the cap sits
+        # inside the re-arm cushion ($104 against $100 + $5, and — the commonest
+        # case of all — a $100 cap against the $100 line itself), waiting for
+        # $105 means the latch NEVER clears: the next descent is deduped into
+        # silence and the warning is a once-ever page. Reaching the cap IS the
+        # recovery, so that is the re-arm point.
+        #
+        # The lower bound differs per tier because the BREACH boundary does:
+        # warn/urgent breach strictly BELOW the line, so a balance equal to the
+        # line is already outside the tier and `cap == threshold` is a real
+        # recovery. Critical breaches AT OR BELOW its threshold, so a cap of 0 is
+        # permanently inside it and must stay latched instead of paging every poll.
+        inside = (balance.allowance_cap > thresholds.amount(tier)
+                  if tier == TIER_CRITICAL
+                  else balance.allowance_cap >= thresholds.amount(tier))
+        if inside and balance.allowance_cap <= cushion:
+            cushion = balance.allowance_cap
+            clamped = True
+    if tier == TIER_CRITICAL and not clamped:
+        # Without a clamp the cushion is a real cushion, and a balance that has
+        # only just climbed above the zero line is not "recovered" yet.
         return balance.total_balance > cushion
+    # A clamped cushion IS the maximum this key can ever hold, so reaching it must
+    # clear the latch (a strict `>` would be unreachable by construction). The
+    # clamp bound is INCLUSIVE for the same reason: a cap exactly at the cushion
+    # (critical $0 + $5 → cap $5) is a real ceiling, not a reachable cushion.
     return balance.total_balance >= cushion
 
 
@@ -962,7 +1209,7 @@ def evaluate(balance: ProviderBalance, thresholds: Thresholds, state: dict | Non
     """
     cold_start = state is None
     working = copy.deepcopy(state) if state else empty_state(provider, balance.currency)
-    working["provider"] = balance.provider
+    working["provider"] = provider
     working["currency"] = balance.currency
     tiers = working.get("tiers")
     if not isinstance(tiers, dict):
@@ -1414,12 +1661,75 @@ def _deliver(tier: str, amount: Decimal, balance: ProviderBalance,
     return results
 
 
-def _tier_label(tier: str) -> str:
-    return {
+#: Per-provider wording. OpenRouter's figure is a KEY allowance, not the prepaid
+#: account balance (owner decision #16060), so every surface that names it says so —
+#: an operator who reads "$99 left" on the backup key as the account balance would
+#: make exactly the wrong top-up decision.
+_PROVIDER_COPY: dict[str, dict[str, str]] = {
+    PROVIDER_DEEPSEEK: {
+        "monitor_telegram":
+            "the balance monitor is BLIND: {error_type} — no balance reading this "
+            "poll. Hosted credits are UNKNOWN (not necessarily fine).",
+        "monitor_subject": "balance monitor BLIND — hosted credits unknown",
+        "monitor_email":
+            "The out-of-band DeepSeek balance monitor could not read the balance "
+            "({error_type}). This is a monitor failure, not a balance reading: "
+            "hosted credits are UNKNOWN. Check DEEPSEEK_API_KEY and the endpoint.",
+        "remaining": "remaining",
+    },
+    PROVIDER_OPENROUTER: {
+        "monitor_telegram":
+            "the OpenRouter backup key allowance monitor is BLIND: {error_type} — "
+            "no key reading this poll. The remaining OpenRouter backup key "
+            "allowance is UNKNOWN (not necessarily fine).",
+        "monitor_subject":
+            "OpenRouter allowance monitor BLIND — key allowance unknown",
+        "monitor_email":
+            "The out-of-band OpenRouter backup key allowance monitor could not read "
+            "GET /api/v1/key ({error_type}). This is a monitor failure, not an "
+            "allowance reading: the remaining OpenRouter backup key allowance is "
+            "UNKNOWN. Check OPENROUTER_API_KEY and the endpoint.",
+        "remaining": "remaining key allowance",
+    },
+}
+
+
+def _copy(provider: str) -> dict[str, str]:
+    try:
+        return _PROVIDER_COPY[provider]
+    except KeyError as exc:
+        # Same polarity as Thresholds.from_env: an unknown provider is a
+        # configuration error, never a silent fall back to DeepSeek's copy under
+        # another provider's name (which would report a green check from the wrong
+        # account).
+        raise ConfigurationError(f"unknown provider: {provider!r}") from exc
+
+
+#: Severity labels, one map per provider. Declared as a map (not an `if`) so an
+#: unknown provider is REFUSED rather than silently rendering another provider's
+#: product on the first line of a page — the same polarity as :func:`_copy`.
+_TIER_LABELS: dict[str, dict[str, str]] = {
+    PROVIDER_DEEPSEEK: {
         TIER_CRITICAL: "CRITICAL — hosted LLM credits are EXHAUSTED",
         TIER_URGENT: "URGENT — hosted LLM credits below the urgent threshold",
         TIER_WARN: "WARNING — hosted LLM credits below the warning threshold",
-    }.get(tier, tier)
+    },
+    PROVIDER_OPENROUTER: {
+        TIER_CRITICAL: "CRITICAL — OpenRouter backup key allowance EXHAUSTED",
+        TIER_URGENT:
+            "URGENT — OpenRouter backup key allowance below the urgent threshold",
+        TIER_WARN:
+            "WARNING — OpenRouter backup key allowance below the warning threshold",
+    },
+}
+
+
+def _tier_label(tier: str, provider: str = PROVIDER_DEEPSEEK) -> str:
+    try:
+        labels = _TIER_LABELS[provider]
+    except KeyError as exc:
+        raise ConfigurationError(f"unknown provider: {provider!r}") from exc
+    return labels.get(tier, tier)
 
 
 def _telegram_text(provider: str, tier: str, amount: Decimal,
@@ -1436,8 +1746,12 @@ def _telegram_text(provider: str, tier: str, amount: Decimal,
     idempotency KEY stable; the body drifting is handled on the Resend side as a
     409 that reads as "already accepted" — see ``_deliver``.)
     """
-    lines = [f"[provider-balance] {_tier_label(tier)}",
+    copy = _copy(provider)
+    lines = [f"[provider-balance] {_tier_label(tier, provider)}",
              f"provider: {provider}"]
+    if provider == PROVIDER_OPENROUTER:
+        lines.append("scope: remaining key allowance (not the prepaid account "
+                     "balance)")
     if detail:
         for key in sorted(detail):
             lines.append(f"{key}: {detail[key]}")
@@ -1446,13 +1760,14 @@ def _telegram_text(provider: str, tier: str, amount: Decimal,
     if not balance.is_available:
         lines.append("the provider reports is_available=false")
     elif retry:
-        lines.append(f"remaining when first detected: {balance.currency} {amount}")
+        lines.append(f"{copy['remaining']} when first detected: "
+                     f"{balance.currency} {amount}")
         lines.append("(a delivery to the other channel failed and is being "
                      "retried; the current balance may already be higher)")
     else:
         # The number IS the message here — operator Telegram is private
         # (a bot chat), unlike the public Actions log.
-        lines.append(f"remaining: {balance.currency} {amount}")
+        lines.append(f"{copy['remaining']}: {balance.currency} {amount}")
     if tier != TIER_CRITICAL and not retry:
         lines.append(
             "tier persisted in R2; no repeat page while the balance stays "
@@ -1464,7 +1779,7 @@ def _email_message(provider: str, tier: str, amount: Decimal,
                    balance: ProviderBalance,
                    detail: Mapping[str, object] | None,
                    *, retry: bool = False) -> tuple[str, str]:
-    subject = f"[tortoise] {_tier_label(tier)} ({balance.currency})"
+    subject = f"[tortoise] {_tier_label(tier, provider)} ({balance.currency})"
     return subject, _telegram_text(provider, tier, amount, balance, detail,
                                    retry=retry)
 
@@ -1479,10 +1794,11 @@ class MonitorResult:
 
 
 class BalanceMonitor:
-    """One poll of the DeepSeek balance, with the durable ratchet as its memory."""
+    """One poll of a provider's balance/allowance, with the durable ratchet as its
+    memory."""
 
     def __init__(self, *, thresholds: Thresholds,
-                 fetcher: DeepSeekBalanceFetcher,
+                 fetcher: BalanceFetcher,
                  storage: StateStore | None,
                  storage_error: str | None = None,
                  sender_telegram: TelegramSender | None = None,
@@ -1494,6 +1810,8 @@ class BalanceMonitor:
         self.fetcher = fetcher
         self.storage = storage
         self.storage_error = storage_error
+        if provider not in PROVIDERS:
+            raise ConfigurationError(f"unknown provider: {provider!r}")
         self.sender_telegram = sender_telegram
         self.sender_email = sender_email
         self.dry_run = dry_run
@@ -1540,6 +1858,17 @@ class BalanceMonitor:
             balance = self.fetcher.fetch()
         except BalanceFetchError as exc:
             return self._on_fetch_failure(exc, state, storage_error)
+        if balance.provider != self.provider:
+            # The state KEY, the copy, the labels and the delivery ids all come
+            # from `self.provider`; the reading carries its own. If a wiring
+            # mistake ever pairs them differently, the run would write one
+            # provider's figures into the other's object under its own name — so
+            # refuse the mixed reading instead of assuming the two agree.
+            return self._on_fetch_failure(
+                BalanceFetchError(
+                    f"the fetcher reported provider {balance.provider!r} for a "
+                    f"{self.provider!r} poll — refusing a mixed reading"),
+                state, storage_error)
         return self._on_balance(balance, state, storage_error)
 
     # -- fetch failure ------------------------------------------------------
@@ -1584,9 +1913,9 @@ class BalanceMonitor:
             # three real R2 writes (review P1).
             for channel in self.available_channels:
                 channels[channel] = "dry_run"
-        logger.error("provider balance: could not read the balance (%s); "
-                     "consecutive_failures=%d page=%s", scrub_error(exc),
-                     failures, should_page)
+        logger.error("provider balance: could not read the %s reading (%s); "
+                     "consecutive_failures=%d page=%s", self.provider,
+                     scrub_error(exc), failures, should_page)
         if self.dry_run:
             # `skips all sends and R2 WRITES` is the contract on every path, not
             # only the happy one.
@@ -1598,6 +1927,7 @@ class BalanceMonitor:
             "status": "auth_failed" if immediate else "fetch_failed",
             "tier": None,
             "is_available": None,
+            "unlimited": None,
             "currency": self.thresholds.currency,
             "channels": channels,
             "state": {"consecutive_failures": failures,
@@ -1611,23 +1941,22 @@ class BalanceMonitor:
         """Page BOTH channels that the monitor is blind. Day-scoped idempotency."""
         detail = {"monitor": "balance-unreadable",
                   "error_type": type(exc).__name__}
+        copy = _copy(self.provider)
         results: dict[str, bool] = {}
         day = self._utc_day()
         for channel in self.available_channels:
             try:
                 if channel == CHANNEL_TELEGRAM and self.sender_telegram is not None:
                     self.sender_telegram(
-                        "[provider-balance] the balance monitor is BLIND: "
-                        f"{detail['error_type']} — no balance reading this poll. "
-                        "Hosted credits are UNKNOWN (not necessarily fine).")
+                        "[provider-balance] "
+                        + copy["monitor_telegram"].format(
+                            error_type=detail["error_type"]))
                     results[channel] = True
                 elif channel == CHANNEL_EMAIL and self.sender_email is not None:
                     body = self.sender_email(
-                        "[tortoise] balance monitor BLIND — hosted credits unknown",
-                        "The out-of-band DeepSeek balance monitor could not read "
-                        f"the balance ({detail['error_type']}). This is a monitor "
-                        "failure, not a balance reading: hosted credits are "
-                        "UNKNOWN. Check DEEPSEEK_API_KEY and the endpoint.",
+                        f"[tortoise] {copy['monitor_subject']}",
+                        copy["monitor_email"].format(
+                            error_type=detail["error_type"]),
                         f"provider-balance:{self.provider}:monitor-error:{day}")
                     results[channel] = _report(body)
             except Exception as send_exc:
@@ -1652,6 +1981,14 @@ class BalanceMonitor:
     # -- the happy path -----------------------------------------------------
     def _on_balance(self, balance: ProviderBalance, state: dict | None,
                     storage_error: str | None) -> MonitorResult:
+        if balance.unlimited:
+            # Loud, not silent: an uncapped key means this arm can never page a
+            # low allowance, so "green every poll" must not be read as "watched".
+            # Metadata only — no figure, no credential.
+            logger.warning(
+                "provider balance: %s reports NO key-level allowance cap "
+                "(unlimited) — this poll confirms nothing about the allowance; "
+                "configure a per-key limit to arm the tiers", self.provider)
         if storage_error is not None:
             return self._on_degraded_storage(balance, storage_error)
         channels = self.available_channels
@@ -1689,7 +2026,13 @@ class BalanceMonitor:
 
         if decision.alert_tier is not None:
             tier = decision.alert_tier
-            amount = decision.alert_balance or balance.total_balance
+            # `or` would discard a FROZEN $0 — the canonical critical reading is
+            # Decimal("0"), which is falsy — and the retry would then print the
+            # LIVE balance as "when first detected", the exact inversion the retry
+            # wording exists to prevent.
+            amount = (decision.alert_balance
+                      if decision.alert_balance is not None
+                      else balance.total_balance)
             # `no_channels` is the more actionable verdict and must survive: a
             # low balance with nowhere to send it is still a deaf monitor.
             if status != "no_channels":
@@ -1755,6 +2098,7 @@ class BalanceMonitor:
             "status": status,
             "tier": decision.alert_tier,
             "is_available": balance.is_available,
+            "unlimited": balance.unlimited,
             "currency": balance.currency,
             "channels": channel_status,
             "state": {
@@ -1828,6 +2172,7 @@ class BalanceMonitor:
             "status": status,
             "tier": deepest,
             "is_available": balance.is_available,
+            "unlimited": balance.unlimited,
             "currency": balance.currency,
             "channels": channel_status,
             "state": {"degraded": True, "latched": []},
@@ -1876,9 +2221,28 @@ def public_summary(result: MonitorResult) -> str:
 # ── entry point ──────────────────────────────────────────────────────────────
 
 
-def build_monitor(*, dry_run: bool) -> BalanceMonitor:
-    """Wire the production dependencies from the environment."""
-    thresholds = Thresholds.from_env()
+def _fetcher_for(provider: str, currency: str) -> BalanceFetcher:
+    """The ONE provider → (credential, endpoint, parser) selection."""
+    if provider == PROVIDER_OPENROUTER:
+        return OpenRouterBalanceFetcher(os.environ.get("OPENROUTER_API_KEY"),
+                                        currency=currency)
+    if provider == PROVIDER_DEEPSEEK:
+        return DeepSeekBalanceFetcher(os.environ.get("DEEPSEEK_API_KEY"),
+                                      currency=currency)
+    raise ConfigurationError(f"unknown provider: {provider!r}")
+
+
+def build_monitor(*, dry_run: bool,
+                  provider: str = PROVIDER_DEEPSEEK) -> BalanceMonitor:
+    """Wire the production dependencies from the environment.
+
+    ``provider`` comes from the CLI (the workflow invokes this once per provider),
+    and it selects the FETCHER, the THRESHOLD env names and the private state
+    object together — so a run cannot poll one provider and page another's tiers.
+    """
+    if provider not in PROVIDERS:
+        raise ConfigurationError(f"unknown provider: {provider!r}")
+    thresholds = Thresholds.from_env(provider)
     storage: StateStore | None = None
     storage_error: str | None = None
     try:
@@ -1889,35 +2253,41 @@ def build_monitor(*, dry_run: bool) -> BalanceMonitor:
         storage_error = scrub_error(exc)
     return BalanceMonitor(
         thresholds=thresholds,
-        fetcher=DeepSeekBalanceFetcher(os.environ.get("DEEPSEEK_API_KEY"),
-                                       currency=thresholds.currency),
+        fetcher=_fetcher_for(provider, thresholds.currency),
         storage=storage,
         storage_error=storage_error,
         sender_telegram=telegram_sender_from_env(),
         sender_email=email_sender_from_env(),
         dry_run=dry_run,
+        provider=provider,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python3 -m tortoise.provider_balance",
-        description="Poll the hosted DeepSeek credit balance and page the operator "
-                    "as it crosses the configured tiers.")
+        description="Poll a hosted provider's credit balance (or the OpenRouter "
+                    "backup key allowance) and page the operator as it crosses "
+                    "the configured tiers.")
+    parser.add_argument("--provider", choices=PROVIDERS,
+                        default=PROVIDER_DEEPSEEK,
+                        help="which provider to monitor (default: deepseek — the "
+                             "original scheduled command)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Poll and evaluate, but send nothing and write no state")
     args = parser.parse_args(argv)
+    provider = args.provider
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s provider-balance %(message)s")
     dry_run = bool(args.dry_run) or env_flag(DRY_RUN_ENV, False)
     try:
-        monitor = build_monitor(dry_run=dry_run)
+        monitor = build_monitor(dry_run=dry_run, provider=provider)
     except ConfigurationError as exc:
         # A bad threshold makes every comparison meaningless: refuse rather than
         # compare against a number nobody chose.
         logger.error("provider balance: configuration refused (%s)", scrub_error(exc))
-        print(scrub(json.dumps({"provider": PROVIDER_DEEPSEEK,
+        print(scrub(json.dumps({"provider": provider,
                                 "status": "config_error",
                                 "dry_run": dry_run}, sort_keys=True)))
         return 2

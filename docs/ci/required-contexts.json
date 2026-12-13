@@ -148,6 +148,12 @@
         "dedup-check"
       ]
     ],
+    "deepseek": [
+      [
+        "provider-balance-watch.yml",
+        "deepseek"
+      ]
+    ],
     "dependencies (dependency-review)": [
       [
         "security.yml",
@@ -326,6 +332,12 @@
       [
         "tenant-provision-monitor.yml",
         "monitor"
+      ]
+    ],
+    "openrouter": [
+      [
+        "provider-balance-watch.yml",
+        "openrouter"
       ]
     ],
     "ops-harnesses": [
@@ -602,12 +614,6 @@
         "verify-legal"
       ]
     ],
-    "watch": [
-      [
-        "provider-balance-watch.yml",
-        "watch"
-      ]
-    ],
     "website-functions-typecheck": [
       [
         "ci.yml",
@@ -631,7 +637,7 @@
       ]
     ]
   },
-  "gate_digest": "7b72e804d89ef171ff0a998261fccabae95b71593244f630906467c7b284e471",
+  "gate_digest": "002b47fb1d5c707128fc5a9650ed40d0e3eeb4fb7cbcef229663d3fe554e9502",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -659,5 +665,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-13T00:01:50Z"
+  "verified_at": "2026-12-13T18:46:36Z"
 }
