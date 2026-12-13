@@ -1048,14 +1048,18 @@ def _ask(
        * **``escalate`` — enforced in the SLOT, deliberately not here.** The
          caller's LLM rung runs Stage 1 AND Stage 2 inside :func:`llm_choice.ask`,
          so the answer it returns is already confirmed;
-         :func:`llm_choice.as_escalate` — the only way production builds this slot
-         (``extractor_v2._arm_s3_decider``) — advertises that with
-         ``confirms_on_write=True``. Re-confirming it here would spend a second
+         :func:`llm_choice.as_escalate` — which is how production builds this slot
+         (inline in ``extractor_v2.extract_session_v2``, the
+         ``as_escalate(stats=_s3_escalate_stats)`` construction) — advertises that
+         with ``confirms_on_write=True``. Re-confirming it here would spend a second
          model call re-deciding a decision the slot already took, and would break
-         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT: a
-         hand-rolled ``escalate`` callable that answers ``contradiction`` /
-         ``replacement`` without confirming has that answer written as-is. Build
-         the slot with ``as_escalate``.
+         the slot's own contract. ⛔ The corollary is a CALLER CONTRACT, and it is
+         ENFORCED for the one case that can be detected: a slot that explicitly
+         DECLARES ``confirms_on_write is False``
+         (:func:`llm_choice.as_escalate` with ``confirm_on_write=False``) is held on a
+         mutating answer rather than trusted. A callable carrying NO marker is
+         trusted, because a hand-rolled rung cannot be asked to declare something it
+         has never heard of — build the slot with ``as_escalate`` and it does.
 
        Non-mutating answers (``neutral`` / ``entailment``), self-confirming
        deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
@@ -1129,6 +1133,20 @@ def _ask(
             stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
             answer = None
         if answer in offered:
+            # ⛔ A slot that EXPLICITLY declares it does not confirm
+            # (`as_escalate(confirm_on_write=False)`) is held, not trusted (#15834).
+            # TRI-STATE on purpose: only a literal `False` holds. A callable with no
+            # marker at all is the documented caller contract (see the rung docstring)
+            # and a `True` slot already ran Stage 2 inside `ask` — holding either here
+            # would either break a hand-rolled rung or double-confirm a real one.
+            if (is_nli
+                    and _canonical_label(answer) in NLI_MUTATING_LABELS
+                    and getattr(escalate, "confirms_on_write", None) is False):
+                return None, "held", {
+                    **stats,
+                    "unconfirmed_write_held": True,
+                    "proposed_unconfirmed": answer,
+                }
             return answer, "escalated", stats
     return None, "held", stats
 
@@ -3715,6 +3733,14 @@ def _bounded_escalate(
     raw_confirm = getattr(escalate, "confirm_write", None)
     if callable(raw_confirm):
         bounded.confirm_write = _bounded_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+    # ⛔ PROPAGATE THE TRI-STATE MARKER (#15834). Wrapping the slot must not silently
+    # erase what it declares: `_ask` holds a mutating answer from a slot that
+    # declares ``confirms_on_write is False``, and a wrapper that dropped the
+    # attribute would make every bounded slot read as unmarked — i.e. trusted —
+    # which is the one case the check exists to catch. Only copied when the slot
+    # declares it, so a hand-rolled callable stays unmarked on purpose.
+    if hasattr(escalate, "confirms_on_write"):
+        bounded.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
     return bounded
 
 

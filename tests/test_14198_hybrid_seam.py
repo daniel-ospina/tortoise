@@ -2438,12 +2438,27 @@ class TestDeciderRungStage2Confirm15834:
             "an unconfirmed decider fell through to unconfirmed escalate")
 
         # 3. Plain escalate callable without `.confirm_write` also fails closed.
+        #    (`decider` is the rung asked here, so this is the DECIDER contract.)
         plain_calls: list[dict] = []
         out_plain = dispatch_connections(
             pair, decider=decider,
             escalate=stub_label("contradiction", calls=plain_calls))
         assert out_plain["nand"][0]["verdict"] == "held"
         assert plain_calls == []
+
+        # 3b. The ESCALATE rung asked ALONE — the rung whose Stage-2 lives in the slot,
+        #     not in `_ask`. `_ask` only catches a slot that EXPLICITLY declares it
+        #     does not confirm; it must not disturb the other two states.
+        assert dispatch_connections(
+            pair, escalate=esc_unconfirmed)["nand"][0]["verdict"] == "held"
+        declares_true = stub_label("contradiction")
+        declares_true.confirms_on_write = True
+        assert dispatch_connections(
+            pair, escalate=declares_true)["nand"][0]["verdict"] == "contradiction"
+        # No marker at all: the documented caller contract — still written.
+        assert dispatch_connections(
+            pair, escalate=stub_label("contradiction"))["nand"][0]["verdict"] == (
+                "contradiction")
 
         # 4. Non-mutating answers (`neutral`, `entailment`) still resolve on `jev`
         # with ZERO confirm calls.
