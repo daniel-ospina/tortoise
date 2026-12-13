@@ -12,33 +12,31 @@ no S4"* and deleting `run_s4`, or reaching for `TORTOISE_S4_DELTA=0` to turn S4 
 and silently shipping the legacy contract to production instead. They are pinned
 against the SHIPPED CODE, not against the passage that says them.
 
-WHAT THIS PINS (`#14924`)
--------------------------
+WHAT THIS PINS (`#14924`, updated `#14936`)
+-------------------------------------------
 The shipped-code facts, resolved with `ast` so whitespace reformatting cannot red
-them:
+them, plus live behavioural checks:
 
-  * `run_s4` is called under `if story:` and under NO OTHER guard at all — an
-    ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag spellings (a
-    nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real off switch while a
-    spelling check reports clean);
-  * `_s4_delta_enabled()` defaults True, and its value is threaded as the call's
-    `delta` OUTPUT-contract kwarg — not used as a call gate;
+  * `run_s4` is called under `if story:` (synthetic fixtures) or `if story and
+    extract_mode == 'session':` (live entry point) and under NO OTHER guard at
+    all — an ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag
+    spellings (a nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real off
+    switch while a spelling check reports clean);
+  * `_s4_delta_enabled()` defaults True, selects the `delta` OUTPUT-contract
+    kwarg, and never acts as a call gate (also verified live in
+    `test_session_s4_runs_even_when_delta_flag_is_zero`);
   * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when it
     reaches `result["embed_list"]` — no bare rebinding of the merge target, and no
     clearing of the S4 result, in between (assignment to a name with a matching
     spelling alone left a replace-not-merge green; #8601 review);
-  * the three side-effect bypass paths exist ON THE ROUTE THAT REACHES
-    `extract_session_v2` (the `sdk.py` v1/`summary=` dispatch — pinned as a ROUTING
-    to the S4-less path, not merely as a predicate — and the empty-conversation
-    early return before S1);
+  * the surviving empty-conversation early return (`not edus`) runs before S4
+    and reports `degraded: True` (`v1`/`summary=` dispatch paths were deleted with
+    `commit_session` in #4282);
   * and the NEGATIVE half: a SOURCE-ORDER scan of `extract_session_v2` — no early
     `return`/`raise` appears before the S4 call site other than the enumerated
-    empty-conversation one, so a fourth exit on the entry-to-call path reds the
-    guard instead of landing invisibly (the #8601 review proved a new early return
-    left the positive checks above green). This is a source-order scan, NOT a
-    reachability analysis: an exit on the `not story` side of the call's own
-    `if story:` guard is deliberately outside it, because S4 is already gated off
-    on that path.
+    empty-conversation return and entry `ValueError` validation (`extract_mode` /
+    `piece_chars`), so a new unenumerated exit on the entry-to-call path reds
+    the guard instead of landing invisibly.
 
 Three tests are BEHAVIOURAL: they import the shipped modules in-process
 (`tortoise.vet_gate`, `tortoise.extractor_v2`) and CALL them, because the claims are
@@ -259,8 +257,16 @@ def _scan(source: str | None = None) -> _StageScan:
     return scan
 
 
+def _is_allowed_s4_guard(test: ast.expr) -> bool:
+    """True for the documented S4 call guard (`story` or session-mode variant)."""
+    if isinstance(test, ast.Name) and test.id == "story":
+        return True
+    return ast.unparse(test) == "story and extract_mode == 'session'"
+
+
 def _s4_call_gate_violations(source: str) -> list[str]:
-    """Every reason `run_s4`'s call site is not gated ONLY by `if story:`.
+    """Every reason `run_s4`'s call site is not gated ONLY by the documented
+    `if story:` / `if story and extract_mode == 'session':` guard.
 
     POLARITY, not another deny-list (the #8601 review proved the four-spelling
     deny-list let a NESTED gate through): a bare `story` name survived in the
@@ -268,26 +274,24 @@ def _s4_call_gate_violations(source: str) -> list[str]:
     ``if s4_delta: s4 = run_s4(...)`` kept the guard green while making
     ``TORTOISE_S4_DELTA=0`` a real S4 off switch — the destructive misreading
     this file exists to prevent. The property is an ALLOW-LIST: EVERY `If`
-    test enclosing the call must be exactly the bare ``Name('story')``.
+    test enclosing the call must satisfy :func:`_is_allowed_s4_guard`.
     """
     scan = _scan(source)
     if scan.s4_call is None:
         return ["`run_s4` is no longer called from `extract_session_v2`"]
     violations: list[str] = []
-    if not any(
-        isinstance(test, ast.Name) and test.id == "story"
-        for test in scan.s4_guards
-    ):
+    if not any(_is_allowed_s4_guard(test) for test in scan.s4_guards):
         violations.append(
-            "the S4 call is no longer guarded by the bare `if story:` — "
+            "the S4 call is no longer guarded by `if story:` / "
+            "`if story and extract_mode == 'session':` — "
             f"enclosing guards: {[ast.unparse(t) for t in scan.s4_guards]}"
         )
     for test in scan.s4_guards:
-        if not (isinstance(test, ast.Name) and test.id == "story"):
+        if not _is_allowed_s4_guard(test):
             violations.append(
                 "the S4 call is gated by "
-                f"`{ast.unparse(test)}`, not the bare `if story:` the record "
-                "states — a non-`story` gate is an S4 OFF SWITCH"
+                f"`{ast.unparse(test)}`, not the documented S4 guard — a "
+                "non-documented gate is an S4 OFF SWITCH"
             )
     return violations
 
@@ -342,27 +346,37 @@ def _empty_conversation_returns(fn: ast.FunctionDef) -> list[ast.stmt]:
     return returns
 
 
+def _entry_validation_raises(fn: ast.FunctionDef) -> list[ast.stmt]:
+    """Entry-point ``ValueError`` checks before any stage runs (invalid
+    ``extract_mode`` or ``piece_chars < 500``; #14936)."""
+    raises: list[ast.stmt] = []
+    allowed_tests = {
+        "extract_mode not in ('session', 'document')",
+        "piece_chars < 500",
+    }
+    for node in _own_ifs(fn.body):
+        if ast.unparse(node.test) in allowed_tests:
+            raises.extend(n for n in node.body if isinstance(n, ast.Raise))
+    return raises
+
+
 def _undocumented_exits(source: str) -> list[ast.stmt]:
     """Early `return`/`raise` in `extract_session_v2` BEFORE the S4 call IN
     SOURCE ORDER that the record does not enumerate — an undocumented exit on
-    the entry→call path.
+    the entry->call path.
 
-    Documented here: (iii) the empty-conversation return. Documents elsewhere
-    and therefore not an early exit of THIS function: (i)/(ii) the `sdk.py` v1
-    dispatch, which never enters `extract_session_v2`.
-
-    Deliberately NOT a reachability analysis (the #8601 review proved the older
-    wording over-claimed it). An exit on the `not story` side of the call's own
-    `if story:` guard is textually AFTER the call and so is never returned here;
-    it is not a missed S4 bypass either, because S4 is already gated off on that
-    path — the record's 'runs whenever a story exists' claim is about a truthy
-    `story`, and the call's guard already encodes it.
+    Documented here: (iii) the empty-conversation return, and the entry-point
+    ``ValueError`` raises on invalid ``extract_mode`` / ``piece_chars``.
     """
     fn = _function(ast.parse(source), "extract_session_v2")
     s4 = _scan(source).s4_call
     if s4 is None:
         return []
-    documented = {node.lineno for node in _empty_conversation_returns(fn)}
+    documented = {
+        node.lineno for node in _empty_conversation_returns(fn)
+    } | {
+        node.lineno for node in _entry_validation_raises(fn)
+    }
     return [
         node for node in _own_exits(fn.body)
         if node.lineno < s4.lineno and node.lineno not in documented
@@ -378,10 +392,6 @@ def _undocumented_exits(source: str) -> list[ast.stmt]:
 def test_run_s4_is_called_under_if_story_with_no_flag_gate():
     """The record states S4 has NO off switch; this is an ALLOW-LIST over the
     guards enclosing the call, not a deny-list of flag spellings (#8601 review).
-
-    A deny-list is satisfied by any spelling it does not enumerate — the review
-    proved a nested `if s4_delta:` gate made `TORTOISE_S4_DELTA=0` disable S4
-    while every check here stayed green.
     """
     source = EXTRACTOR.read_text(encoding="utf-8")
     assert _scan(source).s4_call is not None, (
@@ -395,6 +405,62 @@ def test_run_s4_is_called_under_if_story_with_no_flag_gate():
         "that the only skips are side effects of other paths; either the code "
         "or the marker is now false. " + "; ".join(violations)
     )
+
+def test_session_s4_runs_even_when_delta_flag_is_zero(monkeypatch):
+    """Behavioural S4 non-gating pin: `TORTOISE_S4_DELTA=0` changes only the
+    S4 output contract — S4 (`GAP REVIEWER`) must still execute whenever a story
+    exists in session mode (`#14936` replacement for AST `if story:` pin)."""
+    import json
+
+    from tortoise import extractor_v2 as v2
+
+    story = "We shipped the ticket fix."
+    s2_body = {
+        "entities": [{"name": "the ticket fix", "kind": "core:plan",
+                      "lifecycle": "created", "note": None}],
+        "events": [], "points": [], "operators": [], "relations": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+    s4_body = {
+        "entities": [], "events": [], "points": [], "operators": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+
+    class _Model:
+        def __init__(self) -> None:
+            self.stage_calls: list[str] = []
+            self.last_prompt_tokens = 0
+            self.last_completion_tokens = 0
+
+        def complete(self, *, system: str, user: str,
+                     max_tokens: int | None = None) -> str:
+            if "STORY SUMMARIZER" in system:
+                self.stage_calls.append("S1")
+                return story
+            if "GRAPH MAPPER" in system:
+                self.stage_calls.append("S2")
+                return json.dumps(s2_body)
+            if "GAP REVIEWER" in system:
+                self.stage_calls.append("S4")
+                return json.dumps(s4_body)
+            raise AssertionError(f"unexpected stage prompt: {system[:120]}")
+
+    for delta_flag in ("0", "1"):
+        for key in ("TORTOISE_DB_URI", "TORTOISE_API_URL", "TORTOISE_CLASSIFY_LATER",
+                    "TORTOISE_S2_DECISION_SEAM", "TORTOISE_REFERENTIALITY",
+                    "TORTOISE_EXTRACTOR_PROMPT"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("TORTOISE_VET", "0")
+        monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+        monkeypatch.setenv("TORTOISE_S4_DELTA", delta_flag)
+
+        model = _Model()
+        v2.extract_session_v2(model, [{"role": "user", "content": story}],
+                              extract_mode="session",
+                              session_id=f"s4-non-gate-{delta_flag}")
+        assert model.stage_calls.count("S4") == 1, (
+            f"TORTOISE_S4_DELTA={delta_flag} prevented S4 from running: {model.stage_calls}"
+        )
 
 
 def test_the_s4_flag_selects_the_output_contract_not_whether_s4_runs():
@@ -476,10 +542,8 @@ def test_the_e4_union_is_consumed_not_discarded():
 
 
 def test_the_three_side_effect_bypass_paths_exist():
-    """The record states these are the ONLY skips ON THE ROUTE THAT REACHES
-    `extract_session_v2`, and that none is an S4 switch. If one disappears the
-    record's enumeration is wrong; the NEGATIVE half — a fourth, undocumented
-    bypass — is pinned by `test_no_undocumented_early_exit_skips_s4`.
+    """The surviving path (iii) (empty-conversation early return before S4) is
+    verified here alongside its `degraded: True` return payload.
 
     The `sdk.py` arm USED to be pinned as a ROUTING, not merely as a predicate:
     the #8601 review swapped the two callees and every test stayed green while
@@ -526,13 +590,9 @@ def test_the_three_side_effect_bypass_paths_exist():
 def test_no_undocumented_early_exit_skips_s4():
     """NEGATIVE half of the bypass enumeration (#8601 review finding 2).
 
-    The positive checks above only prove the three NAMED paths still exist; a
-    FOURTH exit on the entry→call path was invisible to all of them. This
-    asserts that the only way `extract_session_v2` leaves BEFORE the S4 call in
-    SOURCE ORDER is the enumerated empty-conversation return. It is not a
-    reachability analysis — an exit on the `not story` side of the call's own
-    guard is after the call and is not an S4 bypass (S4 is already gated off
-    there); see `_undocumented_exits`.
+    Asserts that the only ways `extract_session_v2` leaves BEFORE the S4 call
+    in SOURCE ORDER are the enumerated empty-conversation return and entry
+    validation raises.
     """
     undocumented = _undocumented_exits(EXTRACTOR.read_text(encoding="utf-8"))
     assert not undocumented, (
@@ -576,12 +636,7 @@ def test_the_undocumented_exit_scan_is_not_vacuous():
 
 
 def test_the_undocumented_exit_scan_sees_a_match_case_body():
-    """#8601 review finding (P3) — `_own_exits` did not recurse into `match`.
-
-    A `return` inside an `ast.Match` case is an exit from `extract_session_v2`,
-    but the scan could not see it, so a fourth bypass of that shape would land
-    invisibly while the design marker claims it is caught.
-    """
+    """#8601 review finding (P3) — `_own_exits` did not recurse into `match`."""
     source = EXTRACTOR.read_text(encoding="utf-8")
     anchor = (
         "    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───"
@@ -698,13 +753,7 @@ def test_the_degraded_check_pins_the_value_not_the_word():
 
 def test_a_nested_flag_gate_reds_the_off_switch_check():
     """#8601 review finding — the four-spelling deny-list let a NESTED gate
-    through, and a nested gate is behaviourally an off switch.
-
-    The review's proof, reproduced as a fixture: wrapping the live call in
-    ``if s4_delta:`` made `TORTOISE_S4_DELTA=0` disable S4, while the bare
-    `story` name in the guard stack satisfied the old check and `s4_delta` was
-    not one of the four denied spellings. The allow-list must red here.
-    """
+    through, and a nested gate is behaviourally an off switch."""
     source = EXTRACTOR.read_text(encoding="utf-8")
     call = (
         "            s4 = run_s4(model, story, search, embed_list, master,\n"
