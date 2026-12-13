@@ -82,8 +82,11 @@
 > OpenRouter the automatic backup when DeepSeek answers HTTP 402 (**OVERRIDES
 > #1987/#1509/#4960**, recorded on #16050, #4960 and #1987), so `RoutingModel` now fails over
 > on the FULL `is_billing_exhausted` class (bare 402 + key-limit 403). `FATAL_STATUS_CODES` /
-> `is_fatal(402)` are untouched — 402 is still FATAL to M2/M3 and the preflight probe. Live
-> pin: `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402 test
+> `is_fatal(402)` are untouched: M2/M3's retry-abort still classifies a 402 FATAL, and a
+> SINGLE-lane pre-flight probe still aborts on it — but a probe through a failover-capable
+> wrapper is served by the backup instead and reports `ok` with `route` naming that lane
+> (`tools/longmem_eval/preflight.py`). Live pin:
+> `tests/test_model_adapters_routing.py::test_failover_policy_pin` and the 402 test
 > beside it.
 
 ## E2E-9: Point-in-time restore (V3 mechanism; window assertions V4-conditional)

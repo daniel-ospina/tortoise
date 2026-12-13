@@ -487,9 +487,12 @@ def _half_open_probe_state(model, cooldown_s: float = 300.0) -> None:
 
 def test_half_open_probe_402_recools_primary_and_falls_back():
     """#16050 SITE 1: the half-open probe is a real call on a primary that has
-    ALREADY failed once, so its refusal must be CLASSIFIED rather than escape
-    raw. A 402 on the probe re-cools the primary and falls through to Site 2
-    (the fallback), which is the healthy option in that branch.
+    ALREADY failed once, so its failure must be CLASSIFIED rather than escape
+    raw. A 402 on the probe re-cools the primary and falls through to Site 2.
+
+    The fallback is NOT "healthy" in this branch — it is cooling from its own
+    abort, which is why the probe was attempted at all — it is simply the only
+    lane left.
 
     REDs on the pre-#16050 tree, where Site 1 had no ``try/except``: the 402
     escaped to the caller and ``fallback.calls`` stayed 0, stranding a session
@@ -511,12 +514,15 @@ def test_half_open_probe_402_recools_primary_and_falls_back():
 
 
 def test_half_open_probe_fatal_401_raises_without_calling_fallback():
-    """#16050 SITE 1: only BILLING exhaustion falls through to the fallback.
+    """#16050 SITE 1: a non-billing FATAL re-raises; the call does not fail over.
 
-    A 401 on the probe means the primary's credential is wrong — the same bug
-    would be the same on the fallback, so the exception re-raises untouched,
-    the fallback is never called, and the primary is not re-cooled for a fault
-    that is not a provider-load signal."""
+    The classifier is ``is_fatal(e) and not is_billing_exhausted(e)``, so this
+    branch suppresses EVERYTHING else — billing exhaustion AND the transient
+    class (see ``test_half_open_probe_transient_also_falls_through``). A 401 on
+    the probe means the primary's credential is wrong — the same bug would be
+    the same on the fallback, so the exception re-raises untouched, the fallback
+    is never called, and the primary is not re-cooled for a fault that is not a
+    provider-load signal."""
     primary = _StubAdapter("deepseek-direct").fail_with(_http_error(401))
     fallback = _StubAdapter("openrouter")
     model = RoutingModel(primary, fallback, cooldown_s=300)
@@ -529,6 +535,27 @@ def test_half_open_probe_fatal_401_raises_without_calling_fallback():
     assert _primary_in_cooldown("deepseek-direct", 300) is False, (
         "a non-billing fatal is not a cooldown-worthy failure")
     assert any("HTTPError" in e for e in model.errors), model.errors
+
+
+def test_half_open_probe_transient_also_falls_through():
+    """#16050 SITE 1's OTHER arm, which the fatal-negative above does not cover:
+    the classifier suppresses every non-billing error, not only billing ones.
+
+    A transient on the probe (connection reset, 5xx, 429) must reach the
+    fallback too — a maintainer who tightened the gate to billing-only would
+    strand the session on a refused primary, which is the very defect Site 1's
+    guard removes. REDs on that tightening (``fallback.calls`` stays 0)."""
+    primary = _StubAdapter("deepseek-direct").fail_with(
+        requests.ConnectionError("reset"))
+    fallback = _StubAdapter("openrouter")
+    model = RoutingModel(primary, fallback, cooldown_s=300)
+    _half_open_probe_state(model)
+
+    out = model.complete(system="s", user="u")
+    assert out.startswith("openrouter:"), out
+    assert primary.calls == 1
+    assert fallback.calls == 1, "a transient probe failure must reach Site 2"
+    assert _primary_in_cooldown("deepseek-direct", 300) is True
 
 
 def test_fatal_credential_error_reraises_without_failover():

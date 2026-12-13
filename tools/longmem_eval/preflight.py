@@ -7,10 +7,12 @@ reader ping, judge ping. Any fatal-class result aborts the run with an
 aggregated, actionable message (E2E-2: a run cannot silently degrade).
 
 ⛔ **A fatal result must ESCAPE the model to be seen here, and since #16050 a
-failover-capable wrapper does not let a billing refusal escape.** The probe
-call goes through `RoutingModel` on the production path, so a 402/403 on the
-primary is served by the configured backup and the probe reports `ok` with
-`route` naming the lane that actually answered (see `ping_model`). The gate
+failover-capable wrapper does not let a BILLING refusal escape.** The probe
+call goes through `RoutingModel` on the production path, so a bare 402, or a
+403 carrying a key-limit body, on the primary is served by the configured
+backup and the probe reports `ok` with `route` naming the lane that actually
+answered (see `ping_model`). A 401 or a signature-less 403 still escapes and
+stays fatal. The gate
 therefore certifies "the extractor lane can complete a request" — which is
 true — rather than "the primary's balance is funded"; the operator learns
 about the empty primary from the `PROVIDER_BILLING_EXHAUSTED` alert the
