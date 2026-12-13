@@ -265,14 +265,23 @@ on `gemini-3.1-flash-lite` with `0` transport errors):
 
 ```text
 configuration                                     score       caught   replaced  false alarm  held  jev calls  llm calls   wall
-shipped jev (classify_decider 2-of-3, unconf.)    40/83 48%   17/17     0/11      32/55 58%     0       234          0    57.2 s
+PRE-FIX jev (classify_decider 2-of-3, unconf.)     40/83 48%   17/17     0/11      32/55 58%     0       234          0    57.2 s
+post-fix --mechanism jev alone (fail-closed)      59/83 71%   4/17      0/11      0/55 0%       48        78          0    18.9 s
 jev NLI-prompted 2-of-3 (unconfirmed ablation)    59/83 71%   17/17    11/11      24/55 44%     0       234          0    54.3 s
 jev NLI-prompted 1-shot (unconfirmed ablation)    60/83 72%   17/17    11/11      23/55 42%     0        78          0    19.4 s
 jev NLI-prompted batched (bs=5..40, unconf.)      67-72/83    16-17/17 11/11      11-16/55      0      2-16          0   0.8-3.8 s
-Arm 1: shipped jev 2-of-3 + Stage-2 confirm       67/83 81%   17/17    11/11      16/55 29%     1       234         54   197.4 s
+Arm 1: PRE-FIX jev 2-of-3 + Stage-2 (ablation)    67/83 81%   17/17    11/11      16/55 29%     1       234         54   197.4 s
 Arm 2: jev NLI 1-shot + Stage-2 confirm (#15834)  68/83 82%   17/17    11/11      15/55 27%     0        78         47   130.7 s
 Arm 3: pure llm-escalate (same confirm model)     68/83 82%   16/17    11/11      14/55 25%     0         0        119   404.4 s
 ```
+
+⛔ **`PRE-FIX` and `ablation` rows are NOT reproducible from this tree.** `--mechanism jev` now
+runs `s2_decision_seam.dispatch_decider` (1-shot NLI relation prompt), so the `classify_decider`
+2-of-3 rows record what the flag did BEFORE this change, and the ablation rows were produced by
+editing the wiring mid-investigation. The `post-fix` row IS the shipped wiring measured with
+`TORTOISE_S3_DISPATCH_JEV=1` and **no** Stage-2 confirm model wired (`TORTOISE_S3_DISPATCH_ESCALATE=0`):
+every proposed `contradiction`/`replacement` is HELD rather than written unconfirmed, which is why
+`replaced` is `0/11` and `held` is `48` (`jev-1.14.0`, this PR's verification run).
 
 ⛔ **What this matrix settles (`#15834`):**
 1. **2-of-3 self-consistency on Jev is NOT a substitute for Stage-2 confirmation** — shipped

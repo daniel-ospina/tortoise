@@ -2610,7 +2610,12 @@ class TestDeciderRungStage2Confirm15834:
         verdicts_self, _ = triage_pairs(
             question_scope(pair, pair["entities"]), decider=self_conf)
         assert verdicts_self[0]["verdict"] == NLI_CONTRADICTION
-        assert len(m_dec.calls) == 6  # 3 rounds * (1 fast + 1 confirm), no 7th call
+        # ⛔ One confirm per round, never a second: expressed against the round knob
+        # itself so a legitimate retune of CHOICE_ROUNDS cannot redden this, while a
+        # double-confirm still does (2 calls per mutating round, not 3).
+        from tortoise.batch_normalise import CHOICE_ROUNDS
+
+        assert len(m_dec.calls) == 2 * CHOICE_ROUNDS
 
         # `as_decider(confirm_on_write=False)` IS unconfirmed → held without confirm.
         m_dec_off = FakeModel(["contradiction"] * 3)
