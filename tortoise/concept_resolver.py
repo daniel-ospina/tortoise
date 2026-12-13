@@ -267,21 +267,6 @@ class ConceptResolver:
         out.sort(key=lambda item: (-item[1], item[0]))
         return out[:limit]
 
-    def _pgvector_candidates(
-        self,
-        conn: Any,
-        *,
-        scheme_id: str,
-        query_vec: list[float],
-        limit: int = TOPIC_ARBITER_MAX_CANDIDATES,
-    ) -> list[tuple[str, float]]:
-        return self._query_pgvector_candidates(
-            conn,
-            scheme_id=scheme_id,
-            query_vec=query_vec,
-            limit=limit,
-        ) or []
-
     def _in_memory_candidates(
         self,
         *,

@@ -844,7 +844,7 @@ class TestQueryPointsByTag:
         assert len(results) == 1
         assert results[0]["id"] == tagged["id"]
 
-    def test_tag_case_sensitive(self, sdk):
+    def test_tag_case_insensitive_skos_topic(self, sdk):
         """#15782: SKOS Topic Concepts normalize case-insensitively ('Alpha' == 'alpha')."""
         p = sdk._create_point("statement", "x", tags=["Alpha"])
         assert [r["id"] for r in sdk._query_points_by_tag("alpha")] == [p["id"]]

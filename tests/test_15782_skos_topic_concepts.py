@@ -1903,3 +1903,9 @@ def test_record_restore_concept_links_cycle_safe_merge_and_cache_denial(
     assert "skipping malformed ConceptScheme row" in caplog.text
     assert "skipping malformed Concept row" in caplog.text
     assert "skipping malformed Concept relation row" in caplog.text
+
+    # 5. [P2] skos_revision Meta node is excluded from DR exports/backups (#15782).
+    from tortoise.hosted_api import _EXPORT_SKIP_META_KEYS, _is_export_skip_node
+
+    assert "skos_revision" in _EXPORT_SKIP_META_KEYS
+    assert _is_export_skip_node(["Meta"], {"key": "skos_revision"}) is True

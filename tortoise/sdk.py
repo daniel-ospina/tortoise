@@ -60229,6 +60229,14 @@ class TortoiseSDK:
             # so _SOURCE_EXTRA_PROPS doesn't reject/drop it. Both still sync EntityTagged below.
             if event_type != "DocumentCreated":
                 event.pop("tags", None)
+            # #15702 slice 2 — `url` is a LOOKUP PROPERTY, not the identity.
+            # `id_val` is the canonical `id` now, so overwriting the caller's
+            # `url` with it would key the node's lookup property to its opaque
+            # id and make every by-url reader miss the node entirely (measured:
+            # `register_source('https://example.test/doc/x')` left
+            # `url == 'src_<ulid>'`, and `MATCH (s:Source {url: …})` returned
+            # nothing). The default still covers the `Document` alias, whose
+            # event carries no `url` at all — there the document id IS the url.
             event["url"] = event.get("url") or id_val
         if label in ("Event", "Object", "Subject"):
             # #2061: 'point'/'payload' are JSONL-envelope-reserved names (the
