@@ -679,8 +679,9 @@ kill_timeout = 30
   # zero-hit one is reported `status: degraded` UNLESS the record answered and
   # held nothing too (`record_consulted`), which keeps `empty` — the §17.2 rule
   # that a partial store may never serve an unconsulted miss as absence. The
-  # marker rides as a TOP-LEVEL `residency` field (`hosted_api.py`) whenever a
-  # verdict was reached.
+  # marker rides as a TOP-LEVEL `residency` field on the SEARCH response
+  # (`hosted_api.py:18226`) and NESTED under `detail` on the point-by-id 404
+  # (`:16703`/`:16711`), whenever a verdict was reached.
   #
   # ⛔ THE DOOR THAT ROUTES A SET-READ TO THE RECORD IS THE TEXT LEG, not armed
   # here: `record_lexical.set_read_route` is reached only under
