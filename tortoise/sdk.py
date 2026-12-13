@@ -60420,7 +60420,9 @@ class TortoiseSDK:
                 event["eventId"] = id_val
         if label == "Source":
             # Keep tags on DocumentCreated (#228 passthrough); pop on SourceCreated
-            # so _SOURCE_EXTRA_PROPS doesn't reject/drop it. Both still sync EntityTagged below.
+            # so _SOURCE_EXTRA_PROPS doesn't reject/drop it. DocumentCreated syncs
+            # EntityTagged below; SourceCreated skips EntityTagged (see
+            # event_type != 'SourceCreated' guards below).
             if event_type != "DocumentCreated":
                 event.pop("tags", None)
             # #15702 slice 2 — `url` is a LOOKUP PROPERTY, not the identity.

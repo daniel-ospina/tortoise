@@ -1956,3 +1956,210 @@ def test_in_memory_candidates_tolerates_concurrent_vector_mutation() -> None:
     )
     assert hits == [(c1.id, 1.0)]
     assert "cpt_concurrent_add" in vecs
+
+
+def test_record_projection_supersede_cycle_prevention_and_restore_parity(tmp_path: Path) -> None:
+    """[P2] record_projection ConceptSuperseded prevents inbound/outbound BROADER cycles."""
+    import sqlite3
+
+    from tortoise import cache_projection as cp
+    from tortoise import record_projection as rp
+    from tortoise.concept_cache import (
+        DEFAULT_TOPIC_SCHEME_ID,
+        DEFAULT_TOPIC_SCHEME_SLUG,
+        ConceptCache,
+    )
+    from tortoise.projection import FalkorProjection
+
+    events = [
+        {
+            "seq": 1,
+            "ts": "2026-12-13T00:00:00Z",
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        *[
+            {
+                "seq": idx + 2,
+                "ts": "2026-12-13T00:00:00Z",
+                "type": "ConceptCreated",
+                "id": cid,
+                "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "slug": cid,
+                "pref_label": cid,
+                "origin": "runtime",
+            }
+            for idx, cid in enumerate(
+                ["cpt_s", "cpt_a", "cpt_v", "cpt_safe_c", "cpt_s2", "cpt_d", "cpt_v2", "cpt_safe_p"]
+            )
+        ],
+        # Inbound cycle risk: cpt_s -> cpt_a -> cpt_v, merge cpt_v -> cpt_s (+ safe child).
+        {"seq": 10, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_s", "rel_type": "BROADER", "tgt_id": "cpt_a"},
+        {"seq": 11, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_a", "rel_type": "BROADER", "tgt_id": "cpt_v"},
+        {"seq": 12, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_safe_c", "rel_type": "BROADER", "tgt_id": "cpt_v"},
+        # Outbound cycle risk: cpt_v2 -> cpt_d -> cpt_s2, merge cpt_v2 -> cpt_s2 (+ safe parent).
+        {"seq": 13, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_v2", "rel_type": "BROADER", "tgt_id": "cpt_d"},
+        {"seq": 14, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_d", "rel_type": "BROADER", "tgt_id": "cpt_s2"},
+        {"seq": 15, "ts": "2026-12-13T00:00:00Z", "type": "ConceptLinked", "src_id": "cpt_v2", "rel_type": "BROADER", "tgt_id": "cpt_safe_p"},
+    ]
+    sup_events = [
+        {
+            "seq": 16,
+            "ts": "2026-12-13T00:00:01Z",
+            "type": "ConceptSuperseded",
+            "id": "cpt_v",
+            "superseded_by": "cpt_s",
+            "merged_into": "cpt_s",
+            "absorbed_alt_labels": ["cpt_v"],
+        },
+        {
+            "seq": 17,
+            "ts": "2026-12-13T00:00:02Z",
+            "type": "ConceptSuperseded",
+            "id": "cpt_v2",
+            "superseded_by": "cpt_s2",
+            "merged_into": "cpt_s2",
+            "absorbed_alt_labels": ["cpt_v2"],
+        },
+    ]
+
+    # Verify ordering & CTE presence in mutations_for / replay_plan.
+    plan_sup = rp.replay_plan(sup_events, org_id="org-1", graph_id="graph-1", position=False)
+    sqls = [s.sql for s in plan_sup]
+    idx_anc = next(i for i, s in enumerate(sqls) if "WITH RECURSIVE broader_anc" in s)
+    idx_in_upd = next(i for i, s in enumerate(sqls) if "UPDATE public.relation SET tgt_key" in s)
+    idx_desc = next(i for i, s in enumerate(sqls) if "WITH RECURSIVE broader_desc" in s)
+    idx_out_upd = next(i for i, s in enumerate(sqls) if "UPDATE public.relation SET src_key" in s)
+    assert idx_anc < idx_in_upd < idx_desc < idx_out_upd
+
+    # Execute the generated broader_anc / broader_desc CTE + UPDATE SQL against SQLite and verify
+    # end-to-end record_restore -> ConceptCache.load_from_graph parity.
+    con = sqlite3.connect(":memory:")
+    con.execute("ATTACH DATABASE ':memory:' AS public")
+    con.execute(
+        "CREATE TABLE public.concept (org_id TEXT, graph_id TEXT, node_key TEXT)"
+    )
+    con.execute(
+        "CREATE TABLE public.relation ("
+        "org_id TEXT, graph_id TEXT, rel_type TEXT, src_label TEXT, src_key TEXT, "
+        "tgt_label TEXT, tgt_key TEXT, idx INT)"
+    )
+    for cid in ["cpt_s", "cpt_a", "cpt_v", "cpt_safe_c", "cpt_s2", "cpt_d", "cpt_v2", "cpt_safe_p"]:
+        con.execute("INSERT INTO public.concept VALUES ('org-1', 'graph-1', ?)", (cid,))
+    for ev in events:
+        if ev["type"] == "ConceptLinked":
+            con.execute(
+                "INSERT INTO public.relation VALUES ('org-1', 'graph-1', 'BROADER', 'Concept', ?, 'Concept', ?, 0)",
+                (ev["src_id"], ev["tgt_id"]),
+            )
+    for stmt in plan_sup:
+        if "FROM public.relation" not in stmt.sql and "UPDATE public.relation" not in stmt.sql:
+            continue
+        # Adapt PostgreSQL alias syntax ("DELETE FROM public.relation r ... r.col") to SQLite.
+        s_sql = stmt.sql.replace("%s", "?")
+        s_sql = s_sql.replace("DELETE FROM public.relation r WHERE ", "DELETE FROM public.relation WHERE ")
+        s_sql = re.sub(r"\br\.([a-z_]+)", r"public.relation.\1", s_sql)
+        con.execute(s_sql, stmt.params)
+
+    rel_rows = [
+        {"rel_type": r[0], "src_label": "Concept", "src_key": r[1], "tgt_label": "Concept", "tgt_key": r[2], "idx": 0, "props": {}}
+        for r in con.execute(
+            "SELECT rel_type, src_key, tgt_key FROM public.relation ORDER BY src_key, tgt_key"
+        ).fetchall()
+    ]
+    con.close()
+    assert {(r["src_key"], r["tgt_key"]) for r in rel_rows} == {
+        ("cpt_s", "cpt_a"),
+        ("cpt_safe_c", "cpt_s"),
+        ("cpt_d", "cpt_s2"),
+        ("cpt_s2", "cpt_safe_p"),
+    }
+
+    concepts = [
+        {
+            "id": cid,
+            "node_key": cid,
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": cid,
+            "pref_label": cid,
+            "alt_labels": [],
+            "definition": None,
+            "status": "superseded" if cid in {"cpt_v", "cpt_v2"} else "live",
+            "origin": "runtime",
+            "pack_id": None,
+            "behavior": {},
+            "superseded_by": "cpt_s" if cid == "cpt_v" else ("cpt_s2" if cid == "cpt_v2" else None),
+            "props": {},
+        }
+        for cid in ["cpt_s", "cpt_a", "cpt_v", "cpt_safe_c", "cpt_s2", "cpt_d", "cpt_v2", "cpt_safe_p"]
+    ]
+    fake_tables = {
+        "point": [], "object": [], "subject": [], "event": [],
+        "source": [], "session": [], "journal_event": [],
+        "concept_scheme": [
+            {
+                "id": DEFAULT_TOPIC_SCHEME_ID,
+                "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                "role": "topic",
+                "governance_mode": "open",
+                "title": "Topics",
+                "description": None,
+            }
+        ],
+        "concept": concepts,
+        "relation": rel_rows,
+    }
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._rows: list = []
+            self._last = ""
+            self._tenant = None
+
+        def execute(self, sql, params=None):
+            self._last = sql
+            if sql == cp._rp.TENANT_GUC_SQL:
+                self._tenant = params[0] if params else None
+                return
+            m = re.search(r"FROM public\.(\w+)", sql)
+            tbl = m.group(1) if m else None
+            rows = list(fake_tables.get(tbl, []))
+            if tbl == "relation":
+                if "src_label <> 'Concept' AND tgt_label <> 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] != "Concept" and r["tgt_label"] != "Concept"]
+                elif "src_label = 'Concept' AND tgt_label = 'Concept'" in sql:
+                    rows = [r for r in rows if r["src_label"] == "Concept" or r["tgt_label"] == "Concept"]
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def fetchone(self):
+            if self._last == cp._rp.TENANT_SCOPE_SQL:
+                return (self._tenant, False)
+            return (self._tenant,)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+    rec_view = cp.read_record_view(_FakeConn(), org_id="org-1", graph_id="graph-1")
+    p_rec = FalkorProjection(path=str(tmp_path / "rec_cycle_parity.db"))
+    try:
+        p_rec.rebuild_from_record(rec_view, confirm_destructive=True)
+        loaded = ConceptCache.load_from_graph(p_rec.g)
+        assert "cpt_s" in loaded.broader_parents("cpt_safe_c")
+        assert "cpt_safe_p" in loaded.broader_parents("cpt_s2")
+    finally:
+        p_rec.close()

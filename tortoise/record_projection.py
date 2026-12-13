@@ -7671,6 +7671,30 @@ def _skos_mutation_statements(
                 ")",
                 (org_id, graph_id, cid, sup_by, sup_by),
             ))
+            # Drop incoming BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_anc(node_key, depth) AS ("
+                "SELECT r0.tgt_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.src_key = %s "
+                "UNION "
+                "SELECT r1.tgt_key, a.depth + 1 "
+                "FROM broader_anc a "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.src_key = a.node_key "
+                "WHERE a.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.tgt_key = %s "
+                "AND r.src_key IN (SELECT node_key FROM broader_anc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
+            ))
             stmts.append(Statement(
                 "UPDATE public.relation SET tgt_key = %s "
                 "WHERE org_id = %s AND graph_id = %s "
@@ -7688,8 +7712,8 @@ def _skos_mutation_statements(
                 "DELETE FROM public.relation r "
                 "WHERE r.org_id = %s AND r.graph_id = %s "
                 "AND r.rel_type IN ('BROADER', 'RELATED', 'EXACT_MATCH') "
-                "AND r.src_label = 'Concept' AND r.src_key = %s "
-                "AND r.tgt_label = 'Concept' "
+                "AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
                 "AND ("
                 "r.tgt_key = %s "
                 "OR EXISTS ("
@@ -7702,6 +7726,30 @@ def _skos_mutation_statements(
                 ")"
                 ")",
                 (org_id, graph_id, cid, sup_by, sup_by),
+            ))
+            # Drop outgoing BROADER edges on old concept that would close a
+            # transitive [:BROADER*1..16] cycle onto target when repointed.
+            stmts.append(Statement(
+                "WITH RECURSIVE broader_desc(node_key, depth) AS ("
+                "SELECT r0.src_key, 1 FROM public.relation r0 "
+                "WHERE r0.org_id = %s AND r0.graph_id = %s "
+                "AND r0.rel_type = 'BROADER' AND r0.src_label = 'Concept' AND r0.tgt_label = 'Concept' "
+                "AND r0.tgt_key = %s "
+                "UNION "
+                "SELECT r1.src_key, d.depth + 1 "
+                "FROM broader_desc d "
+                "JOIN public.relation r1 "
+                "ON r1.org_id = %s AND r1.graph_id = %s "
+                "AND r1.rel_type = 'BROADER' AND r1.src_label = 'Concept' AND r1.tgt_label = 'Concept' "
+                "AND r1.tgt_key = d.node_key "
+                "WHERE d.depth < 16"
+                ") "
+                "DELETE FROM public.relation r "
+                "WHERE r.org_id = %s AND r.graph_id = %s "
+                "AND r.rel_type = 'BROADER' AND r.src_label = 'Concept' AND r.tgt_label = 'Concept' "
+                "AND r.src_key = %s "
+                "AND r.tgt_key IN (SELECT node_key FROM broader_desc)",
+                (org_id, graph_id, sup_by, org_id, graph_id, org_id, graph_id, cid),
             ))
             stmts.append(Statement(
                 "UPDATE public.relation SET src_key = %s "
