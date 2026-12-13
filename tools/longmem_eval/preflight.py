@@ -188,19 +188,28 @@ def ping_model(model: Any, *, what: str) -> dict[str, Any]:
     "the primary's balance is funded" — the operator alert covers that. With no
     backup configured the refusal escapes and stays fatal.
 
-    ``route`` always names the LANE INVOLVED, and the two shapes resolve it
-    differently because they know different things:
+    ``route``'s meaning is per shape, and each shape states only what it can
+    guarantee:
 
     * **``ok``** — :func:`_serving_route`, i.e. ``last_route`` (the wrapper's own
-      "route of the most recent call") before the active ``route``. The wrapper
-      flips ``route`` forward on failover and restores it only on the next
-      successful PRIMARY call, so ``route`` alone is stale for exactly the
-      half-open-probe case the field exists to make visible.
+      "route of the most recent call") before the active ``route``. ``route``
+      alone is stale because a routing wrapper flips it forward on failover and
+      NEVER restores it on the instance, so it keeps naming the old backup for
+      every later primary-served call — the half-open probe is just the case
+      this field is most often asked about.
     * **``fatal``/``transient``** — ``RoutingModel.last_error_provider`` (set in
       ``_call``'s handler, the only place that knows which adapter raised),
       falling back to :func:`_serving_route` for objects that expose neither. A
       refusal from the BACKUP would otherwise be attributed to the configured
       primary — pointing an operator at the wrong lane to re-key.
+
+    ⚠️ **Scope of the fatal-shape attribution, stated rather than implied:** it is
+    EXACT for ``RoutingModel`` — the 2-key production path this change is about —
+    and APPROXIMATE elsewhere. A ``RotatingModel`` (>= 3 configured providers)
+    has no ``last_error_provider`` and updates ``route`` only on success, so a
+    refusal there is attributed to whichever lane it is active on, which may not
+    be the leg that raised. Do not read this field as exact on a rotation pool
+    until ``RotatingModel`` records its raising lane.
 
     Pinned by ``test_preflight_probe_through_the_router_absorbs_a_primary_402``
     (both shapes) and ``test_preflight_probe_names_the_primary_again_after_a_failover``.
