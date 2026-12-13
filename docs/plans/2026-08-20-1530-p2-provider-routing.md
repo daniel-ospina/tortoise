@@ -89,7 +89,9 @@ Unset inference orders DEEPSEEK first — the owner-confirmed production decisio
 > abort, no retry, no failover`). All three are the ORIGINAL decision and are
 > kept as written for the audit trail, but the shipped gate is
 > `is_fatal(e) and not is_billing_exhausted(e)`, so the billing half (bare 402 +
-> key-limit 403) fails over and the TRANSIENT **and** UNKNOWN classes fail over
+> key-limit 403) fails over **when a fallback is configured** — with
+> `fallback=None` the same refusal still re-raises (`or self.fallback is None`)
+> — and the TRANSIENT **and** UNKNOWN classes fail over
 > exactly as before.
 
 `RoutingModel.complete()`: try primary; classify the exception:
