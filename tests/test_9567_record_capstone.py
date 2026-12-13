@@ -1301,8 +1301,8 @@ def test_D5_D6_the_restore_reproduces_the_record_per_label_and_per_predicate(res
     # The record reader partitions Concept endpoints out of ordinary relations.
     # Compare both partitions against the same restored graph, including the
     # shipped hierarchy and the captured entities' links into it.
-    written_nodes.update(("Concept", row["node_key"]) for row in view.skos_concepts)
-    expected_rels.update(
+    written_nodes |= {("Concept", row["node_key"]) for row in view.skos_concepts}
+    expected_rels += Counter(
         row["rel_type"]
         for row in view.skos_relations
         if _admissible((row["src_label"], row["src_key"]))
