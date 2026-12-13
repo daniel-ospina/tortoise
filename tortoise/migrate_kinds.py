@@ -175,6 +175,17 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `{'indicator','core:indicator','dev:doraMetric'}`), so those nodes are
     # invisible to their own kind. Idempotent: a second run matches 0.
     ("dev:indicator", "core:indicator",               "object"),
+    # #14936 (owner ruling 2026-12-12, Decision 1 Option 1): `rule` was the
+    # `agent-ops` pack's objectKind until the ruling made it a CORE kind and
+    # retired the pack-owned spelling. Rows already stored under
+    # `agent-ops:rule` stay READABLE through `LEGACY_KIND_ALIASES` (this table is
+    # the OPT-IN convergence — never a read precondition, #6146) — but without
+    # this row the normaliser the changelog points a reader at could not converge
+    # them at all, leaving one bare name with two stored spellings and no
+    # sanctioned exit. Same shape as `dev:indicator` above, and inert on a clean
+    # graph. The BARE `rule` row is deliberately absent: `rule` is still a
+    # declared spelling, so it needs no migration.
+    ("agent-ops:rule", "core:rule",                   "object"),
     # #7848 owner ruling: `requirement` is an OBJECT kind declared once by
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the
